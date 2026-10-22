@@ -86,16 +86,21 @@ test('packaged picker selects Archie and live fixed-file updates preserve intent
 
     await page.getByRole('button', { name: 'Open settings' }).click()
 
-    await page.getByRole('button', { name: 'Appearance', exact: true }).click()
-    await page.getByRole('button', { name: 'Theme', exact: true }).click()
+    if (compositor) {
+      await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+      await page.getByRole('button', { name: 'Theme', exact: true }).click()
+    } else {
+      await page.getByRole('button', { name: /Main model/ }).click()
+      await page.getByRole('menuitem', { name: 'Theme', exact: true }).click()
+    }
 
     const archie = page.locator('button').filter({ hasText: 'Archie' }).first()
     await expect(archie).toBeVisible()
     await archie.click()
     await expect.poll(async () => (await painted(page)).accent).toBe('#6aa2d4')
 
-    const native = await app.evaluate(async ({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0]
+    const nativeWindow = await app.browserWindow(page)
+    const measureNative = () => nativeWindow.evaluate(async win => {
       const shot = await win.webContents.capturePage()
       const pixels = shot.toBitmap()
       let translucent = 0
@@ -107,9 +112,18 @@ test('packaged picker selects Archie and live fixed-file updates preserve intent
       return { background: win.getBackgroundColor(), opacity: win.getOpacity(), translucent, total: pixels.length / 4 }
     })
 
+    if (compositor) {
+      await expect.poll(async () => {
+        const sample = await measureNative()
+        return sample.translucent / sample.total
+      }).toBeGreaterThan(0.1)
+    }
+    const native = await measureNative()
     fs.writeFileSync(path.join(evidenceDir!, 'native-alpha.json'), JSON.stringify(native))
     expect(native.opacity).toBe(1)
-    expect(native.background).toBe('#00000000')
+    // Electron's getter normalizes the clear native backing to RGB on Linux;
+    // the captured pixel alpha below is the transparency contract.
+    expect(native.background).toMatch(/^#000000(?:00)?$/)
 
     if (compositor) {expect(native.translucent).toBeGreaterThan(native.total * 0.1)}
     expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toMatch(/0\.82\)/)
@@ -138,6 +152,7 @@ test('packaged picker selects Archie and live fixed-file updates preserve intent
     })
 
     expect(inkAlpha).toEqual([255, 255, 255, 255])
+    await page.screenshot({ path: path.join(evidenceDir!, 'native-archie-selected.png'), fullPage: true })
     results.clicked = await painted(page)
 
     writeAtomic(paletteFile, JSON.stringify(palette('#d48b6a')))
