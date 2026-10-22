@@ -1,3 +1,5 @@
+import './walglass-theme-runtime'
+
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
@@ -794,6 +796,7 @@ const DEV_SERVER = process.env.HERMES_DESKTOP_DEV_SERVER
 const IS_PACKAGED = app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED)
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
+const IS_LINUX = process.platform === 'linux'
 const IS_WSL = isWslEnvironment()
 // Truthful macOS kernel major (Tahoe = 25). Product version lies (16 vs 26) per
 // build SDK, so gate Tahoe workarounds on Darwin instead.
@@ -1569,7 +1572,9 @@ function applyWindowTranslucency(win, changed = { backing: true, material: true,
         applyWindowsBackdrop(win, translucencyState, changed, getWindowBackgroundColor())
       } else {
         if (changed.backing && typeof win.setBackgroundColor === 'function') {
-          win.setBackgroundColor(glassActive(translucencyState) ? '#00000000' : getWindowBackgroundColor())
+          // Linux chat windows stay alpha-capable; each renderer paints its own
+          // opaque theme field or WalGlass's translucent field.
+          win.setBackgroundColor(IS_LINUX || glassActive(translucencyState) ? '#00000000' : getWindowBackgroundColor())
         }
 
         // Animate deliberate macOS frost changes, not unrelated tint updates.
@@ -1600,6 +1605,13 @@ function applyWindowTranslucency(win, changed = { backing: true, material: true,
 // are `transparent: true` windows that own their backgrounds and are
 // deliberately not chat windows.
 function chatWindowSurfaceOptions() {
+  // Linux alpha must be chosen at creation; the renderer owns each window's
+  // theme and paints built-ins opaque, so only WalGlass shows the compositor
+  // blur through. Never fade text or image pixels with whole-window opacity.
+  if (IS_LINUX) {
+    return { transparent: true, backgroundColor: '#00000000' }
+  }
+
   return {
     vibrancy: IS_MAC ? vibrancyForTranslucency(translucencyState) : undefined,
     // Pin the material to its ACTIVE appearance: several NSVisualEffectView

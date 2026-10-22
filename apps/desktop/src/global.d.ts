@@ -27,6 +27,7 @@ import type {
   QuickEntrySubmitPayload,
   QuickEntrySubmitResult
 } from './store/quick-entry'
+import type { WalGlassPalette } from './themes/types'
 
 export {}
 
@@ -431,6 +432,8 @@ declare global {
       onStreamWorkWake?: (callback: (token: string) => void) => () => void
       setTitleBarTheme?: (payload: HermesTitleBarTheme) => void
       setNativeTheme?: (mode: 'dark' | 'light' | 'system') => void
+      /** Main-process fact: chat windows are alpha-capable for the Linux WalGlass theme. */
+      linuxGlassSupported?: boolean
       /** Main-process fact: this OS can back glass with a native material. */
       glassSupported?: boolean
       /** Main-process fact: this OS can do any translucency at all (not Linux). */
@@ -446,6 +449,11 @@ declare global {
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
        *  `/api/ui-preferences` on the Webapp. */
       uiPreferences?: UiPreferencesBridge
+      /** Fixed-path palette validated by main before crossing the bridge. */
+      walGlassTheme?: {
+        get: () => Promise<WalGlassPalette | null>
+        onChanged: (callback: (palette: WalGlassPalette | null) => void) => () => void
+      }
       setTranslucency?: (payload: TranslucencyState) => void
       setKeepAwake?: (mode: KeepAwakeMode) => void
       onKeepAwakeOffer?: (callback: () => void) => () => void

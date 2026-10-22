@@ -31,6 +31,7 @@ import { unwrapExpectedNotFound } from './api-expected-404'
 
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
+  linuxGlassSupported: process.platform === 'linux',
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may
   // show the local-models surfaces. Static for the window's lifetime.
@@ -50,6 +51,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:ui-preferences:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:ui-preferences:changed', listener)
+    }
+  },
+  walGlassTheme: {
+    get: () => ipcRenderer.invoke('hermes:walglass:get'),
+    onChanged: callback => {
+      const listener = (_event, palette) => callback(palette)
+      ipcRenderer.on('hermes:walglass:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:walglass:changed', listener)
     }
   },
   getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts),

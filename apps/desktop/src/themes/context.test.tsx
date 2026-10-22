@@ -9,6 +9,7 @@ import { skinPref, ThemeProvider, useTheme } from './context'
 import { everforestTheme, midnightTheme } from './presets'
 import type { DesktopTheme } from './types'
 import { installUserTheme } from './user-themes'
+import { resetArchieTheme, setArchiePalette } from './walglass'
 
 // These cases pin the CLASSIC shell's default skin (Nous); the redesign's own
 // default (Portal) is covered in shell-default-skin.test.tsx.
@@ -30,6 +31,7 @@ describe('ThemeProvider ← backend skin sync', () => {
   beforeEach(() => {
     window.localStorage.clear()
     __resetBackendSkinSync()
+    resetArchieTheme()
   })
 
   afterEach(cleanup)
@@ -102,6 +104,93 @@ describe('ThemeProvider ← backend skin sync', () => {
 
     expect(cssVar('--theme-background-seed')).toBe('#000000')
     expect(skinPref.resolve('default')).toBe('bloomberg')
+  })
+})
+
+describe('ThemeProvider ← live Archie WalGlass theme', () => {
+  let ctx: ReturnType<typeof useTheme>
+
+  function Probe() {
+    ctx = useTheme()
+
+    return null
+  }
+
+  const palette = (accent: string) => ({
+    background: '#0c1318',
+    surface: '#1c2329',
+    foreground: '#f5f6f8',
+    accent,
+    selection_text: '#06090a',
+    selection_contrast: 7.35,
+    worst_case_body_contrast: 10.14
+  })
+
+  beforeEach(() => {
+    cleanup()
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+    resetArchieTheme()
+  })
+
+  afterEach(cleanup)
+
+  it('keeps a persisted Archie selection unresolved until a valid palette arrives, then repaints live', () => {
+    window.localStorage.setItem('hermes-desktop-theme-v2', 'archie')
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>
+    )
+
+    expect(ctx.themeName).not.toBe('archie')
+
+    act(() => setArchiePalette(palette('#6aa2d4')))
+    expect(ctx.themeName).toBe('archie')
+    expect(cssVar('--theme-primary')).toBe('#6aa2d4')
+    expect(skinPref.stored('default')).toBe('archie')
+
+    act(() => setArchiePalette(palette('#d48b6a')))
+    expect(cssVar('--theme-primary')).toBe('#d48b6a')
+    expect(ctx.themeName).toBe('archie')
+  })
+
+  it('switches the Linux Archie glass field without fading content or changing built-ins', () => {
+    const previous = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { linuxGlassSupported: true } })
+
+    try {
+      render(<ThemeProvider><Probe /></ThemeProvider>)
+      act(() => setArchiePalette(palette('#6aa2d4')))
+      act(() => ctx.setTheme('archie'))
+      expect(window.document.documentElement.hasAttribute('data-archie-glass')).toBe(true)
+      expect(cssVar('--theme-foreground')).toBe('#f5f6f8')
+      expect(window.document.documentElement.style.opacity).toBe('')
+      act(() => ctx.setTheme('nous'))
+      expect(window.document.documentElement.hasAttribute('data-archie-glass')).toBe(false)
+      act(() => setArchiePalette(palette('#d48b6a')))
+      expect(window.document.documentElement.hasAttribute('data-archie-glass')).toBe(false)
+      act(() => ctx.setTheme('archie'))
+      expect(window.document.documentElement.hasAttribute('data-archie-glass')).toBe(true)
+      act(() => resetArchieTheme())
+      expect(window.document.documentElement.hasAttribute('data-archie-glass')).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: previous })
+    }
+  })
+
+  it('registers non-selected palette updates without changing the active theme', () => {
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>
+    )
+    const before = cssVar('--theme-primary')
+
+    act(() => setArchiePalette(palette('#6aa2d4')))
+    expect(ctx.availableThemes.some(theme => theme.name === 'archie')).toBe(true)
+    expect(ctx.themeName).not.toBe('archie')
+    expect(cssVar('--theme-primary')).toBe(before)
   })
 })
 

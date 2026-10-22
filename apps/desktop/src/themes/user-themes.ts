@@ -18,6 +18,7 @@ import { writeJson } from '@/lib/storage'
 import { $backendThemes } from './backend-sync'
 import { BUILTIN_THEMES } from './presets'
 import { type DesktopTheme, isValidTheme } from './types'
+import { $archieTheme, ARCHIE_THEME_NAME } from './walglass'
 
 const USER_THEMES_KEY = 'hermes-desktop-user-themes-v1'
 
@@ -44,7 +45,7 @@ function readStored(): Record<string, DesktopTheme> {
 
     for (const [key, value] of Object.entries(parsed)) {
       // Never let a stored theme shadow a built-in name.
-      if (!BUILTIN_THEMES[key] && isValidTheme(value)) {
+      if (!BUILTIN_THEMES[key] && key !== ARCHIE_THEME_NAME && isValidTheme(value)) {
         out[key] = value
       }
     }
@@ -66,7 +67,7 @@ export const $userThemes = atom<Record<string, DesktopTheme>>(typeof window === 
 
 /** Install (or replace) a user theme. Returns the stored theme. */
 export function installUserTheme(theme: DesktopTheme): DesktopTheme {
-  if (BUILTIN_THEMES[theme.name]) {
+  if (BUILTIN_THEMES[theme.name] || theme.name === ARCHIE_THEME_NAME) {
     throw new Error(`"${theme.name}" collides with a built-in theme.`)
   }
 
@@ -148,6 +149,10 @@ export function contributedThemes(): DesktopTheme[] {
 
 /** Resolve a theme by name across the merged set (built-in + user + backend + contributed). */
 export function resolveTheme(name: string): DesktopTheme | undefined {
+  if (name === ARCHIE_THEME_NAME) {
+    return $archieTheme.get() ?? undefined
+  }
+
   return (
     BUILTIN_THEMES[name] ??
     $userThemes.get()[name] ??
@@ -160,10 +165,12 @@ export function resolveTheme(name: string): DesktopTheme | undefined {
 export function listAllThemes(): DesktopTheme[] {
   const user = $userThemes.get()
   const backend = $backendThemes.get()
+  const archie = $archieTheme.get()
   const shadows = (theme: DesktopTheme) => user[theme.name] || backend[theme.name]
 
   return [
     ...Object.values(BUILTIN_THEMES),
+    ...(archie ? [archie] : []),
     ...contributedThemes().filter(theme => !shadows(theme)),
     ...Object.values(backend).filter(theme => !user[theme.name]),
     ...Object.values(user)

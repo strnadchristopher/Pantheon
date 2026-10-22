@@ -20,7 +20,7 @@ import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
-import { setAppearance } from '@/store/translucency'
+import { isChatWindow, setAppearance } from '@/store/translucency'
 
 import { $accentOverride } from './accent-override'
 import {
@@ -45,6 +45,7 @@ import { $pendingModeApply } from './request'
 import { retintTheme } from './retint'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
 import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
+import { $archieTheme, resetArchieTheme, setArchiePalette } from './walglass'
 
 // Legacy global skin (pre per-profile themes). Still the inheritance fallback
 // for any profile without its own assignment, so single-profile users and old
@@ -363,6 +364,10 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   holdTransitionsThroughModeSwitch(root, rendered)
   root.style.setProperty('color-scheme', rendered)
+  root.toggleAttribute(
+    'data-archie-glass',
+    skinName === 'archie' && isChatWindow() && window.hermesDesktop?.linuxGlassSupported === true
+  )
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
   root.classList.toggle('dark', isDark)
@@ -567,6 +572,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // import or a plugin registration shows up live in the palette, settings
   // grid, and `/skin` without a reload.
   const userThemes = useStore($userThemes)
+  const archieTheme = useStore($archieTheme)
   const backendThemes = useStore($backendThemes)
   const backendCustomCSS = useStore($backendCustomCSS)
   const registryVersion = useStore($registryVersion)
@@ -584,11 +590,50 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         })),
     // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [portalShell, userThemes, backendThemes, registryVersion]
+    [portalShell, userThemes, archieTheme, backendThemes, registryVersion]
   )
+
+  useEffect(() => {
+    const bridge = window.hermesDesktop?.walGlassTheme
+
+    if (!bridge) {
+      return
+    }
+
+    let active = true
+    let sawChange = false
+
+    const stop = bridge.onChanged(palette => {
+      sawChange = true
+
+      if (palette) {
+        setArchiePalette(palette)
+      } else {
+        resetArchieTheme()
+      }
+    })
+
+    void bridge.get().then(palette => {
+      if (!active || sawChange) {
+        return
+      }
+
+      if (palette) {
+        setArchiePalette(palette)
+      } else {
+        resetArchieTheme()
+      }
+    })
+
+    return () => {
+      active = false
+      stop()
+    }
+  }, [])
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
     typeof window === 'undefined' ? null : storedSkin(BOOT_PROFILE_KEY)
+
   )
 
   const [mode, setModeState] = useState<ThemeMode>(() =>
@@ -639,7 +684,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [themeName, portalShell, userThemes, backendThemes, registryVersion]
+    [themeName, portalShell, userThemes, archieTheme, backendThemes, registryVersion]
   )
 
   const paintedName = preview ? preview.name : committedName
@@ -652,7 +697,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // skin (live theme authoring) must repaint, not just a name switch. The
     // backend CSS store matters the same way for built-in-named user skins.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
+    [paintedName, paintedMode, userThemes, archieTheme, backendThemes, backendCustomCSS, registryVersion]
   )
 
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns

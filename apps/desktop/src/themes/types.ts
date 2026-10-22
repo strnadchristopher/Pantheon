@@ -49,6 +49,17 @@ export interface DesktopThemeColors {
   userBubbleBorder?: string
 }
 
+/** Validated, opaque palette emitted by the local WalGlass generator. */
+export interface WalGlassPalette {
+  accent: string
+  background: string
+  foreground: string
+  selection_contrast: number
+  selection_text: string
+  surface: string
+  worst_case_body_contrast: number
+}
+
 export interface DesktopThemeTypography {
   fontSans: string
   fontMono: string
