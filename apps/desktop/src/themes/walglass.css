@@ -1,0 +1,42 @@
+/* Linux's compositor blurs the real desktop beneath Electron's alpha surface.
+   One field painter avoids stacking 82% fills into an opaque background. */
+:root[data-archie-glass] {
+  background-color: transparent !important;
+  --ui-chat-surface-background: transparent;
+  --ui-sidebar-surface-background: transparent;
+  --ui-editor-surface-background: transparent;
+  --ui-terminal-surface-background: var(--theme-background-seed);
+  --ui-selection-background: var(--theme-primary);
+  --ui-text-primary: var(--theme-foreground);
+  --ui-text-secondary: color-mix(in srgb, var(--theme-foreground) 85%, var(--theme-background-seed));
+  --ui-text-tertiary: color-mix(in srgb, var(--theme-foreground) 78%, var(--theme-background-seed));
+  --ui-text-quaternary: color-mix(in srgb, var(--theme-foreground) 74%, var(--theme-background-seed));
+  --conversation-scaffold-text: var(--ui-text-secondary);
+  --conversation-scaffold-meta: var(--ui-text-tertiary);
+  --ui-inline-code-foreground: var(--theme-foreground);
+}
+
+:root[data-archie-glass] body {
+  background: color-mix(in srgb, var(--theme-background-seed) 82%, transparent);
+}
+
+:root[data-archie-glass] [data-contrib-shell],
+:root[data-archie-glass] [data-slot='sidebar-wrapper'] {
+  background-color: transparent !important;
+}
+
+:root[data-archie-glass] [data-chat-backdrop] {
+  display: none;
+}
+
+/* Masks and raised surfaces still separate content from content. */
+:root[data-archie-glass] :is([data-glass-opaque], [data-glass-raised]) {
+  --ui-chat-surface-background: var(--theme-background-seed);
+  --ui-sidebar-surface-background: var(--theme-sidebar-seed);
+  --ui-editor-surface-background: var(--theme-background-seed);
+}
+
+:root[data-archie-glass] ::selection {
+  color: var(--dt-primary-foreground);
+  background: var(--theme-primary);
+}
