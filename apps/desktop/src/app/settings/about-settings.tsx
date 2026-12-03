@@ -1,3 +1,4 @@
+import { ForkUpdateStatusView } from '@/components/fork-update-status'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect } from 'react'
 
@@ -215,7 +216,7 @@ function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowP
           </Button>
         </div>
       }
-      description={clientOwned ? lead : statusDescription(lead, view, lastChecked)}
+      description={<>{clientOwned ? lead : statusDescription(lead, view, lastChecked)}<ForkUpdateStatusView /></>}
       title={u.appName}
     />
   )

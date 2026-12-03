@@ -1,3 +1,5 @@
+import { ForkUpdateStatusView } from '@/components/fork-update-status'
+import { $forkUpdate } from '@/store/fork-update'
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
@@ -185,6 +187,7 @@ function overlayPhase(apply: UpdateApplyState): 'idle' | 'applying' | 'manual' |
 export function UpdatesOverlay() {
   const open = useStore($updateOverlayOpen)
   const target = useStore($updateOverlayTarget)
+  const forkUpdate = useStore($forkUpdate)
 
   const clientStatus = useStore($updateStatus)
   const clientChecking = useStore($updateChecking)
@@ -246,6 +249,7 @@ export function UpdatesOverlay() {
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying'}
       >
+        {!isBackend && forkUpdate ? <ForkUpdateStatusView /> : <>
         {phase === 'applying' && (
           <ApplyingView apply={apply} isBackend={isBackend} statusMechanism={status?.mechanism} />
         )}
@@ -295,6 +299,7 @@ export function UpdatesOverlay() {
             version={desktopVersion}
           />
         )}
+        </>}
       </DialogContent>
     </Dialog>
   )

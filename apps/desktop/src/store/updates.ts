@@ -1,3 +1,4 @@
+import { startForkUpdate } from './fork-update'
 /**
  * Desktop self-update store. Tracks distance from the configured branch,
  * surfaces it as an ambient pill, and orchestrates the apply flow.
@@ -747,6 +748,12 @@ export async function setUpdateChannel(channel: SourceUpdateChannel): Promise<De
 const CLOUD_OWNED: DesktopUpdateApplyResult = { ok: false, error: 'cloud-managed' }
 
 export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promise<DesktopUpdateApplyResult> {
+  if (await startForkUpdate()) {
+    $updateOverlayTarget.set('client')
+    $updateOverlayOpen.set(true)
+    return { ok: true }
+  }
+
   if (cloudOwnsUpdates('client')) {
     return CLOUD_OWNED
   }
