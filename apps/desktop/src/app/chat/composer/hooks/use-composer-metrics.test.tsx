@@ -3,6 +3,7 @@ import { type RefObject, StrictMode, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { COMPOSER_HEIGHT_VAR, COMPOSER_SURFACE_HEIGHT_VAR } from '@/app/chat/surface-vars'
+import { browserUiScale } from '@/lib/browser-zoom'
 
 import { COMPOSER_MINIMAL_PX } from '../composer-utils'
 
@@ -49,11 +50,22 @@ const deliverResize = () => {
 }
 
 const sized =
-  (ref: RefObject<HTMLDivElement | null>, height: number) =>
+  (ref: RefObject<HTMLDivElement | null>, height: number, paintScale = 1) =>
   (node: HTMLDivElement | null): void => {
     if (node) {
+      Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => height / browserUiScale(node) })
       node.getBoundingClientRect = () =>
-        ({ bottom: height, height, left: 0, right: 640, top: 0, width: 640, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+        ({
+          bottom: height * paintScale,
+          height: height * paintScale,
+          left: 0,
+          right: 640,
+          top: 0,
+          width: 640,
+          x: 0,
+          y: 0,
+          toJSON: () => ({})
+        }) as DOMRect
     }
 
     ref.current = node
@@ -62,11 +74,13 @@ const sized =
 function Harness({
   dockHeight,
   surfaceHeight,
-  width = 640
+  width = 640,
+  paintScale = 1
 }: {
   dockHeight: number
   surfaceHeight: number
   width?: number
+  paintScale?: number
 }) {
   const composerDockRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLFormElement | null>(null)
@@ -77,18 +91,22 @@ function Harness({
 
   return (
     <div data-chat-surface="">
-      <div ref={sized(composerDockRef, dockHeight)}>
+      <div ref={sized(composerDockRef, dockHeight, paintScale)}>
         <form
           ref={node => {
             composerRef.current = node
 
             if (node) {
+              Object.defineProperty(node, 'offsetWidth', {
+                configurable: true,
+                get: () => width / browserUiScale(node)
+              })
               node.getBoundingClientRect = () => ({ width, height: surfaceHeight }) as DOMRect
             }
           }}
         >
           <output data-testid="fit">{JSON.stringify(fit)}</output>
-          <div ref={sized(composerSurfaceRef, surfaceHeight)}>
+          <div ref={sized(composerSurfaceRef, surfaceHeight, paintScale)}>
             <div ref={editorRef} />
           </div>
         </form>
@@ -116,7 +134,7 @@ describe('useComposerMetrics — published clearance survives an effect replay',
   // Native Desktop collapses its composer at main's fixed widths and never
   // splits the row into one column, whatever --composer-control-size resolves
   // to (a theme's larger base font size grows that rem token).
-  it('keeps main\'s collapse widths in native Desktop whatever the control-size token measures', () => {
+  it("keeps main's collapse widths in native Desktop whatever the control-size token measures", () => {
     const fitAt = (width: number) => {
       const style = vi.spyOn(window, 'getComputedStyle').mockReturnValue({
         getPropertyValue: (name: string) => (name === '--composer-control-size' ? '30px' : '')
@@ -137,7 +155,9 @@ describe('useComposerMetrics — published clearance survives an effect replay',
 
   it('uses a single control column below the two-touch-target budget', () => {
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
-    vi.spyOn(window, 'getComputedStyle').mockReturnValue({ getPropertyValue: () => '44px' } as unknown as CSSStyleDeclaration)
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      getPropertyValue: () => '44px'
+    } as unknown as CSSStyleDeclaration)
     const { getByTestId } = render(<Harness dockHeight={200} surfaceHeight={120} width={80} />)
     expect(JSON.parse(getByTestId('fit').textContent!)).toMatchObject({ minimal: true, singleColumn: true })
     vi.restoreAllMocks()
@@ -165,6 +185,16 @@ describe('useComposerMetrics — published clearance survives an effect replay',
 
     expect(minimalAt(24)).toBe(false)
     expect(minimalAt(44)).toBe(true)
+  })
+
+  it('reserves layout height while a tile animation scales its painted bounds', () => {
+    const { container, rerender } = render(<Harness dockHeight={224} paintScale={2} surfaceHeight={176} />)
+    act(deliverResize)
+    expect(surfaceOf(container).style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('224px')
+    expect(surfaceOf(container).style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('176px')
+    rerender(<Harness dockHeight={224} paintScale={0.5} surfaceHeight={176} />)
+    act(deliverResize)
+    expect(surfaceOf(container).style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('224px')
   })
 
   it('republishes the dock height after StrictMode replays the cleanup', () => {

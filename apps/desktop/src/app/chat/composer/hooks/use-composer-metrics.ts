@@ -9,7 +9,6 @@ import {
   setSurfaceVar
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
-import { browserUiScale } from '@/lib/browser-zoom'
 import { hostHas } from '@/lib/host-capabilities'
 
 import {
@@ -159,11 +158,12 @@ export function useComposerMetrics({
       return
     }
 
-    const scale = browserUiScale(dock)
-    const height = dock.getBoundingClientRect().height / scale
-    const width = composer.getBoundingClientRect().width / browserUiScale(composer)
-    const surface = composerSurfaceRef.current
-    const surfaceHeight = surface ? surface.getBoundingClientRect().height / browserUiScale(surface) : undefined
+    // FLIP tiling animations transform painted bounds without changing layout.
+    // Publishing those bounds caches an inflated clearance after the animation.
+    // Offset sizes are CSS layout pixels, independent of transforms and CSS zoom.
+    const height = dock.offsetHeight
+    const width = composer.offsetWidth
+    const surfaceHeight = composerSurfaceRef.current?.offsetHeight
 
     if (width > 0) {
       const nextFit = composerFit(composer, width)
