@@ -2784,3 +2784,18 @@ polling fallback. Otherwise verify the backend exposes the matching
 
 **Colors look wrong after a theme switch.** You hardcoded a color. Replace it with
 a `var(--ui-*)` theme variable.
+
+### Archie fork: chat geometry and transitions
+
+`host.state.chatAreaSize` is a read-only `{ width, height }` atom measured by
+ResizeObserver from the chat zones, excluding sidebars and rails.
+`host.state.sessionLayoutGesture` is true during a sash drag. Consumers should
+coalesce structural changes, debounce orientation changes, and leave sash sizes
+alone. `host.layout.setSessionAnimations(boolean)` opts in to interruptible
+200 ms transform/opacity transitions for chat frames and kept-alive chat bodies;
+set false on plugin disposal. Reduced motion always overrides this setting.
+
+`host.layout.redirectNewSession(() => boolean)` redirects the new-session
+shortcut. As with `redirectNewSessionTab`, the latest registration wins, false
+or an exception falls through, and the disposer clears only its own handler.
+`host.composer.focus(id, { caret: 'end' })` explicitly puts the caret after a draft.

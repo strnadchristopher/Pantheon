@@ -1,3 +1,4 @@
+import { $newSessionRedirect } from '@/sdk/layout'
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
@@ -346,6 +347,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.forward': historyForward,
 
     'session.new': () => {
+      if ($newSessionRedirect.get()?.()) return
       // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
       // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
