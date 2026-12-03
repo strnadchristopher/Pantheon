@@ -61,6 +61,7 @@ fail() {
     git -C "$worktree" -c core.hooksPath=/dev/null reset --hard "$before"
   fi
   if [[ -n $plugin_before && $committed == false ]]; then
+    git -C "$plugin" -c core.hooksPath=/dev/null merge --abort 2>/dev/null
     git -C "$plugin" -c core.hooksPath=/dev/null reset --hard "$plugin_before"
     (cd "$plugin" && npm run build)
   fi
@@ -94,7 +95,8 @@ export npm_config_devdir="$worktree/.cache/node-gyp"
 status fetch 5
 timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$upstream" main
 incoming=$(git rev-parse FETCH_HEAD)
-timeout 900 git -C "$plugin" -c core.hooksPath=/dev/null fetch --no-tags origin archie-fork
+# archie-fork is local-only; follow the plugin's published main and merge it in.
+timeout 900 git -C "$plugin" -c core.hooksPath=/dev/null fetch --no-tags origin main
 plugin_incoming=$(git -C "$plugin" rev-parse FETCH_HEAD)
 frontend_changed=true
 plugin_changed=true
@@ -155,9 +157,10 @@ if [[ $frontend_changed == true ]]; then
 fi
 if [[ $plugin_changed == true ]]; then
   status plugin 42
-  git -C "$plugin" -c core.hooksPath=/dev/null merge --ff-only "$plugin_incoming"
+  git -C "$plugin" -c core.hooksPath=/dev/null merge --no-edit "$plugin_incoming"
   (cd "$plugin" && nice -n 10 npm run build && npm run check && npm test)
 fi
+# The installed plugin is a symlink to $plugin/desktop/plugin.js, so the rebuild above is the deploy.
 status tests 50
 pnpm --dir apps/desktop exec vitest run src/app/open-session.test.ts src/components/pane-shell/tree/plugin-layout-ops.test.ts src/sdk/layout.test.ts src/app/chat/composer/floating-target-claim.test.ts src/lib/keybinds/keybind-combos.test.tsx src/components/pane-shell/tree/session-motion.test.ts electron/walglass-theme.test.ts src/themes/context.test.tsx src/app/chat/composer/plain-paste.test.ts src/app/chat/composer/plain-paste-composer.test.tsx electron/fork-update.test.ts electron/fork-install.test.ts src/store/fork-update.test.ts --maxWorkers=3
 status electron_prep 60
