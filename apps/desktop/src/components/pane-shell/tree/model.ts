@@ -753,7 +753,30 @@ export function arrangeChatGroups(
   const walk = (n: LayoutNode): LayoutNode =>
     n === host ? replaced : n.type === 'split' ? { ...n, children: n.children.map(walk) } : n
 
-  return normalize(walk(root))
+  const next = normalize(walk(root))
+
+  // Re-applying the arrangement already on screen keeps the tree: fresh split
+  // ids would re-key every chat pane and remount it for no visible change.
+  return next && sameArrangement(next, root) ? root : next
+}
+
+/** Same shape, zones and proportions; split ids are not compared. */
+function sameArrangement(a: LayoutNode, b: LayoutNode): boolean {
+  if (a.type === 'group' || b.type === 'group') {
+    return a === b
+  }
+
+  if (a.orientation !== b.orientation || a.children.length !== b.children.length) {
+    return false
+  }
+
+  const totalA = a.weights.reduce((sum, w) => sum + w, 0) || 1
+  const totalB = b.weights.reduce((sum, w) => sum + w, 0) || 1
+
+  return a.children.every(
+    (child, i) =>
+      Math.abs(a.weights[i] / totalA - b.weights[i] / totalB) < 1e-6 && sameArrangement(child, b.children[i])
+  )
 }
 
 // ---------------------------------------------------------------------------

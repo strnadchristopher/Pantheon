@@ -20,6 +20,7 @@
  * the id is deferred to a later pass instead of being dropped.
  */
 
+import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { getSession } from '@/hermes'
 import { mapPool } from '@/lib/pool'
 import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes } from '@/store/composer'
@@ -164,6 +165,13 @@ function collectCandidates(): string[] {
   }
 
   return [...candidates].filter(id => {
+    // A fresh-chat scope is no session at all, and a chat minted this run has no
+    // state.db row until its first turn persists: both 404 by id, yet hold the
+    // live unsent draft — never a stale reference.
+    if (isFreshDraftScope(id) || sessionCreatedThisRun(id)) {
+      return false
+    }
+
     const expiresAt = alive.get(id)
 
     return !(expiresAt !== undefined && Date.now() < expiresAt) && !inFlight.has(id)

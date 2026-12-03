@@ -104,6 +104,14 @@ describe('arrangeChatGroups', () => {
     expect(next.weights).toEqual([1, 6, 1])
   })
 
+  it('returns the same tree when re-applying the arrangement already on screen (no pane remount)', () => {
+    const arranged = arrangeChatGroups(app(), grid, isChat)!
+
+    expect(arrangeChatGroups(arranged, grid, isChat)).toBe(arranged)
+    // A real change (other proportions) still rebuilds.
+    expect(arrangeChatGroups(arranged, { ...grid, weights: [3, 1] }, isChat)).not.toBe(arranged)
+  })
+
   it('moves whole zones: stacked tabs and the active tab travel together', () => {
     const next = arrangeChatGroups(app(), grid, isChat) as SplitNode
     const moved = (next.children[1] as SplitNode).children[1] as GroupNode
