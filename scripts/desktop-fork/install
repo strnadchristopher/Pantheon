@@ -7,7 +7,7 @@ verify() {
   local dir=$1
   [[ -f $dir/resources/app.asar && -x $dir/Hermes ]] || { echo 'Incomplete Linux app' >&2; return 1; }
   grep -Fq 'hermes:walglass:get' "$dir/resources/app.asar.unpacked/dist/electron-main.mjs" || { echo 'Missing WalGlass main-process marker' >&2; return 1; }
-  grep -rFq 'redirectNewSessionTab' "$dir/resources/app.asar.unpacked/dist/assets" || { echo 'Missing renderer docking marker' >&2; return 1; }
+  grep -rFq 'hermes.desktop.tiling.global.v1.' "$dir/resources/app.asar.unpacked/dist/assets" || { echo 'Missing renderer docking marker' >&2; return 1; }
 }
 verify "$source_dir"
 mkdir -p "$state/releases"

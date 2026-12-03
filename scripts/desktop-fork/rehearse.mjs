@@ -9,8 +9,6 @@ const root = resolve(import.meta.dirname, '../..')
 const sandbox = join(root, '.cache/updater-rehearsal')
 const frontend = join(sandbox, 'frontend')
 const upstream = join(sandbox, 'upstream')
-const pluginSource = join(sandbox, 'plugin-source')
-const plugin = join(sandbox, 'plugin')
 const state = join(sandbox, 'state')
 const fixture = 'apps/desktop/src/lib/fork-merge-fixture.ts'
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -26,9 +24,6 @@ if (mode === 'prepare') {
   commit(upstream, 'test fixture: shared base')
   git(frontend, 'fetch', '--no-tags', upstream, 'main')
   git(frontend, 'reset', '--hard', 'FETCH_HEAD')
-  const realPlugin = resolve(process.env.HOME, 'GitHub/tiled-sessions')
-  git(root, 'clone', '--shared', '--branch', 'archie-fork', realPlugin, pluginSource)
-  git(root, 'clone', '--shared', '--branch', 'archie-fork', pluginSource, plugin)
   for (const name of ['node_modules', 'apps/desktop/node_modules', 'apps/shared/node_modules', 'apps/bootstrap-installer/node_modules', 'ui-tui/node_modules', 'web/node_modules', 'tests-js/node_modules']) symlinkSync(join(root, name), join(frontend, name))
   mkdirSync(join(frontend, '.cache'), { recursive: true })
   symlinkSync(join(root, '.cache/npm'), join(frontend, '.cache/npm'))
@@ -39,14 +34,13 @@ if (mode === 'prepare') {
     commit(upstream, 'test fixture: incoming upstream behavior')
     writeFileSync(join(frontend, fixture), "// Merge fixture: retain every feature identifier.\nexport const features = ['baseline', 'archie-customization']\n")
     commit(frontend, 'test fixture: Archie behavior to preserve')
-    writeFileSync(join(pluginSource, 'README.md'), readFileSync(join(pluginSource, 'README.md'), 'utf8') + '\n<!-- updater rehearsal: changed fork branch -->\n')
-    commit(pluginSource, 'test fixture: changed plugin fork')
+
   }
   const before = git(frontend, 'rev-parse', 'HEAD')
   const output = join(sandbox, `${mode}.log`)
   const fd = openSync(output, 'w')
   const start = performance.now()
-  const child = spawn('bash', [join(root, 'scripts/desktop-fork/update'), '--worktree', frontend, '--plugin', plugin,
+  const child = spawn('bash', [join(root, 'scripts/desktop-fork/update'), '--worktree', frontend,
     '--upstream-url', upstream, '--state-dir', state, '--no-install', '--no-restart', '--run-id', `rehearsal-${mode}`], {
     cwd: frontend, stdio: ['ignore', fd, fd], env: { ...process.env, TMPDIR: join(root, '.cache/tmp'), npm_config_cache: join(root, '.cache/npm'), npm_config_devdir: join(root, '.cache/node-gyp') }
   })
@@ -63,6 +57,5 @@ if (mode === 'prepare') {
     assert(module.features.includes('upstream-behavior'))
     assert(module.features.includes('archie-customization'))
     assert.equal(status.phase, 'verified')
-    assert.equal(git(plugin, 'rev-parse', 'HEAD'), git(pluginSource, 'rev-parse', 'HEAD'))
   } else assert.equal(status.phase, 'done')
 } else throw new Error('Usage: node scripts/desktop-fork/rehearse.mjs prepare|noop|conflict')

@@ -1,42 +1,48 @@
 # Archie frontend updates
 
-These are the versioned sources of `~/.local/bin/hermes-desktop-fork-install`
-and `~/.local/bin/hermes-desktop-fork-update`. Copy them there with mode 755.
-Copying the helpers does not install or launch Desktop.
+Versioned sources for the local-only `archie-desktop` build. Never push this branch.
+Noah installs the reviewed build; building does not install or launch Desktop.
 
-The installer verifies `hermes:walglass:get` and `redirectNewSessionTab` in the shipped
-`resources/app.asar.unpacked/dist/` main bundle and renderer assets, copies the default-brand Linux unpacked app into an
-immutable `releases/build-*` directory, then atomically changes `previous` and
-`current` symlinks. There is no point at which `current` names half-copied files.
-Old releases are retained for review/rollback. A pre-existing ordinary directory
-at either pointer is rejected rather than introducing a non-atomic migration.
+The installer verifies `hermes:walglass:get` and `hermes.desktop.tiling.global.v1.`
+in the unpacked main/renderer bundles, copies the default-brand Linux unpacked app
+into an immutable release directory, then atomically changes `previous` and
+`current`. It retains old releases for rollback.
 
-The updater requires clean `archie-desktop` and `archie-fork` branches. A
-900-second fetch reads upstream main without changing origin; a separate fetch
-reads the plugin's origin/archie-fork. Both already contained means no build.
-It merges, optionally runs noninteractive ephemeral Codex to resolve conflicts,
-verifies unmerged paths/markers/whitespace and typecheck, tests and packs. It
-reuses dependencies, installs the frozen lock only when changed or absent,
-explicitly prepares Electron, and preserves upstream's native-input receipts.
-Build/test home, runtime, temp and cache paths are confined to the worktree; an explicit Python interpreter prevents automatic runtime bootstrapping. Only after packed-marker verification may it call the installer. Failure resets
-tracked source state to the two original commits, restores the install pointers
-if necessary and publishes an error with the log path. Nothing pushes.
+The updater requires a clean `archie-desktop` branch. Its bounded fetch reads
+upstream main without changing origin. An already-contained main means no build.
+It merges, optionally resolves conflicts with ephemeral Codex, checks whitespace,
+conflict markers and typecheck, runs the fork's Vitest list (including core tiling),
+prepares Electron and packs. It reuses dependencies and installs the pinned frozen
+lock only when needed. Its build home/runtime/cache/temp directories are isolated.
+Only after packed-marker verification may it install. Failure restores tracked
+source state and install pointers. Nothing pushes.
 
-The frontend's **client** update action selects this helper on Linux when it is
-executable; backend actions retain their separate upstream paths. The main
-process starts it in a transient user unit, polls its run-ID-bound JSON status,
-and requests a normal app quit at `ready_to_restart`. The script waits for that
-exact PID/start-time pair to disappear, then invokes the existing launcher in a
-new transient unit. It never signals the app or gateway. A stock host without
-the helper uses the stock updater. Logs and atomic status snapshots are under
-`~/.local/share/hermes-desktop-fork/`.
+Tiling now lives in `apps/desktop/src/features/tiling/`. There is no plugin checkout,
+fetch, merge, build or deployment in this flow. The renderer ignores the retired
+`tiled-sessions` disk plugin. Legacy plugin settings/workspaces are copied once to
+`hermes.desktop.tiling.global.v1.*`; old keys remain for rollback. Shortcut action
+IDs remain `tiled-sessions.*`, preserving existing overrides. Sessions header
+controls and Settings → Sessions own tiling settings and saved workspaces.
 
-For isolated verification, the updater accepts `--worktree`, `--plugin`,
-`--state-dir`, `--upstream-url`, `--no-install` and `--no-restart`. Use **both**
-last flags in test clones. `verified` is their successful terminal status;
-`done` is a no-op or a completed installed update. These overrides are never
-supplied by the UI. No-op tests still fetch both local fixture repositories.
+The client update action selects the local helper when present; backend update
+paths stay separate. The main process polls its run-ID-bound status and requests
+a normal quit only at `ready_to_restart`. The helper waits for that exact
+PID/start-time pair and then invokes the existing launcher. It never signals the
+app or gateway.
 
-The helper does not deploy the plugin into an active plugin installation.
-Building `~/GitHub/tiled-sessions/desktop/plugin.js` prepares the artifact for
-Noah's separate plugin verification and deployment.
+For isolated updater verification use `--worktree`, `--state-dir`, `--upstream-url`,
+`--no-install` and `--no-restart` (both final flags required for rehearsals).
+`node --test scripts/desktop-fork/update.test.mjs` verifies frontend-only no-op and
+fetch-failure recovery without any plugin repository. `rehearse.mjs` exercises
+merges in local clones.
+
+Visual tests must never use the live display or user profile. Run under:
+
+```sh
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE xvfb-run -a -s "-screen 0 1920x1920x24" <command>
+```
+
+The `e2e/archie-polish.spec.ts` fixture passes `--ozone-platform=x11`, supplies an
+isolated HOME, HERMES_HOME and user-data directory, and writes portrait/landscape
+evidence to `~/.hermes/cache/polish-shots/`. Xvfb cannot demonstrate compositor
+blur; computed styles prove the palette, masks and surface contract.
