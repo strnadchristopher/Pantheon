@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 umask 077
 worktree=$HOME/.hermes/cache/wt-desktop-fork
-plugin=$HOME/GitHub/tiled-sessions
 state=$HOME/.local/share/hermes-desktop-fork
 upstream=https://github.com/NousResearch/hermes-agent.git
 no_install=false
@@ -13,7 +12,6 @@ run_id=$(date -u +%Y%m%dT%H%M%S)-$$
 while (($#)); do
   case $1 in
     --worktree) worktree=$(realpath "$2"); shift 2 ;;
-    --plugin) plugin=$(realpath "$2"); shift 2 ;;
     --state-dir) state=$2; shift 2 ;;
     --upstream-url) upstream=$2; shift 2 ;;
     --run-id) run_id=$2; shift 2 ;;
@@ -33,7 +31,6 @@ exec > >(tee -a "$log") 2>&1
 start_seconds=$SECONDS
 phase=prepare
 before=''
-plugin_before=''
 installed=false
 committed=false
 old_current=$(readlink "$state/current" || true)
@@ -60,11 +57,6 @@ fail() {
     git -C "$worktree" -c core.hooksPath=/dev/null merge --abort 2>/dev/null
     git -C "$worktree" -c core.hooksPath=/dev/null reset --hard "$before"
   fi
-  if [[ -n $plugin_before && $committed == false ]]; then
-    git -C "$plugin" -c core.hooksPath=/dev/null merge --abort 2>/dev/null
-    git -C "$plugin" -c core.hooksPath=/dev/null reset --hard "$plugin_before"
-    (cd "$plugin" && npm run build)
-  fi
   if [[ $installed == true && $committed == false ]]; then restore_pointer current "$old_current"; restore_pointer previous "$old_previous"; fi
   status error 0 "Failed during $phase at line $line (exit $code). See log."
   exit "${code:-1}"
@@ -73,11 +65,8 @@ trap 'fail $LINENO' ERR
 trap 'false' INT TERM
 status prepare 2
 [[ $(git -C "$worktree" branch --show-current) == archie-desktop ]]
-[[ $(git -C "$plugin" branch --show-current) == archie-fork ]]
 [[ -z $(git -C "$worktree" status --porcelain) ]]
-[[ -z $(git -C "$plugin" status --porcelain) ]]
 before=$(git -C "$worktree" rev-parse HEAD)
-plugin_before=$(git -C "$plugin" rev-parse HEAD)
 cd "$worktree"
 mkdir -p .cache/tmp .cache/build-home .cache/build-runtime
 # No activation, lifecycle hook, test bootstrap or build cache may write into
@@ -95,18 +84,12 @@ export npm_config_devdir="$worktree/.cache/node-gyp"
 status fetch 5
 timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$upstream" main
 incoming=$(git rev-parse FETCH_HEAD)
-# archie-fork is local-only; follow the plugin's published main and merge it in.
-timeout 900 git -C "$plugin" -c core.hooksPath=/dev/null fetch --no-tags origin main
-plugin_incoming=$(git -C "$plugin" rev-parse FETCH_HEAD)
-frontend_changed=true
-plugin_changed=true
-if git merge-base --is-ancestor "$incoming" HEAD; then frontend_changed=false; fi
-if git -C "$plugin" merge-base --is-ancestor "$plugin_incoming" HEAD; then plugin_changed=false; fi
-if [[ $frontend_changed == false && $plugin_changed == false ]]; then
-  echo 'Upstream main and the plugin fork are already contained; nothing to build.'
+if git merge-base --is-ancestor "$incoming" HEAD; then
+  echo 'Upstream main is already contained; nothing to build.'
   status done 100
   exit 0
 fi
+frontend_changed=true
 pin=$(node -p "require('./pm/lock.json').packages.pnpm.version")
 find_pnpm() {
   local file
@@ -138,7 +121,7 @@ if [[ $frontend_changed == true ]]; then
   if ! git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$incoming"; then
     [[ -n $(git diff --name-only --diff-filter=U) ]]
     status resolve_conflicts 20
-    brief="Resolve the current merge in this worktree only. Preserve refreshed upstream behaviour AND Archie features: WalGlass transparent Linux window and palette, plugin session docking/layout/composer focus/redirectNewSessionTab, verbatim Ctrl+Shift+V paste, fork frontend updater. Do not change other checkouts, config, services, installed plugins, remotes or running processes. Do not commit, push, install or launch Desktop. Resolve all conflicted files and any necessary companion fixes. Do not stage: the sandbox protects .git; the parent updater will stage after validating the files. Verify git diff --check and no conflict markers, and run the desktop typecheck using node '$pnpm_cli' --dir apps/desktop typecheck. Keep dependency changes minimal. Never read user image prompts or private runtime state."
+    brief="Resolve the current merge in this worktree only. Preserve refreshed upstream behaviour AND Archie features: WalGlass transparent Linux window and palette, core tiling layouts/workspaces/session creation/composer focus, verbatim Ctrl+Shift+V paste, fork frontend updater. Do not change other checkouts, config, services, installed plugins, remotes or running processes. Do not commit, push, install or launch Desktop. Resolve all conflicted files and any necessary companion fixes. Do not stage: the sandbox protects .git; the parent updater will stage after validating the files. Verify git diff --check and no conflict markers, and run the desktop typecheck using node '$pnpm_cli' --dir apps/desktop typecheck. Keep dependency changes minimal. Never read user image prompts or private runtime state."
     timeout 1800 nice -n 10 codex exec --ephemeral --sandbox workspace-write -c approval_policy='"never"' -C "$worktree" "$brief"
   fi
 fi
@@ -155,14 +138,9 @@ if [[ $frontend_changed == true ]]; then
   git add -A
   git -c core.hooksPath=/dev/null commit --no-edit
 fi
-if [[ $plugin_changed == true ]]; then
-  status plugin 42
-  git -C "$plugin" -c core.hooksPath=/dev/null merge --no-edit "$plugin_incoming"
-  (cd "$plugin" && nice -n 10 npm run build && npm run check && npm test)
-fi
-# The installed plugin is a symlink to $plugin/desktop/plugin.js, so the rebuild above is the deploy.
 status tests 50
-pnpm --dir apps/desktop exec vitest run src/app/open-session.test.ts src/components/pane-shell/tree/plugin-layout-ops.test.ts src/sdk/layout.test.ts src/app/chat/composer/floating-target-claim.test.ts src/lib/keybinds/keybind-combos.test.tsx src/components/pane-shell/tree/session-motion.test.ts electron/walglass-theme.test.ts src/themes/context.test.tsx src/app/chat/composer/plain-paste.test.ts src/app/chat/composer/plain-paste-composer.test.tsx electron/fork-update.test.ts electron/fork-install.test.ts src/store/fork-update.test.ts --maxWorkers=3
+node --test scripts/desktop-fork/update.test.mjs
+pnpm --dir apps/desktop exec vitest run src/app/chat/composer/end-focus-handoff.test.ts src/features/tiling/engine.test.ts src/features/tiling/controller.test.ts src/features/tiling/preferences.test.ts src/contrib/runtime-loader.test.ts src/app/open-session.test.ts src/components/pane-shell/tree/plugin-layout-ops.test.ts src/sdk/layout.test.ts src/app/chat/composer/floating-target-claim.test.ts src/lib/keybinds/keybind-combos.test.tsx src/components/pane-shell/tree/session-motion.test.ts electron/walglass-theme.test.ts src/themes/context.test.tsx src/app/chat/composer/plain-paste.test.ts src/app/chat/composer/plain-paste-composer.test.tsx electron/fork-update.test.ts electron/fork-install.test.ts src/store/fork-update.test.ts --maxWorkers=3
 status electron_prep 60
 nice -n 10 node scripts/build/electron-runtime.mjs --source "$worktree"
 status pack 65
@@ -170,7 +148,7 @@ status pack 65
 pnpm --dir apps/desktop run pack
 status verify 90
 grep -Fq 'hermes:walglass:get' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/electron-main.mjs
-grep -rFq 'redirectNewSessionTab' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/assets
+grep -rFq 'hermes.desktop.tiling.global.v1.' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/assets
 grep -Fq 'hermes:walglass:get' apps/desktop/dist/electron-main.mjs
 if [[ $no_install == true ]]; then
   committed=true
