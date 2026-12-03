@@ -22,6 +22,7 @@ export function saveWorkspace(name?: string, replaceId?: string): void {
   if (!sessions.length) {
     return
   }
+
   const routes: NonNullable<SavedWorkspace['routes']> = {}
 
   for (const id of sessions) {
@@ -40,6 +41,7 @@ export function saveWorkspace(name?: string, replaceId?: string): void {
   for (let n = 2; all.some(w => w.id !== replaceId && w.name === label); n++) {
     label = `Workspace ${n}`
   }
+
   setWorkspaces([
     ...all.filter(w => w.id !== replaceId),
     {
@@ -62,6 +64,7 @@ export async function restoreWorkspace(id: string): Promise<void> {
   if (!ws) {
     return
   }
+
   const main = $selectedStoredSessionId.get()
 
   const open = groups($layoutTree.get())
@@ -86,6 +89,7 @@ export async function restoreWorkspace(id: string): Promise<void> {
           if (error && typeof error === 'object' && 'status' in error && error.status === 404) {
             return null
           }
+
           throw error
         }
       })
@@ -116,6 +120,7 @@ export async function restoreWorkspace(id: string): Promise<void> {
   if (!main || !wanted.includes(main)) {
     closeTabPane('workspace')
   }
+
   setTilingSettings({
     layout: ws.layout,
     flipped: ws.flipped ?? false,

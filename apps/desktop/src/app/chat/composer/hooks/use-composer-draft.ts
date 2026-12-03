@@ -44,6 +44,7 @@ import {
   isPendingDraftPersistCurrent,
   type QueueEditState
 } from '../composer-utils'
+import { claimFloatingComposerForTarget } from '../floating-target'
 import {
   ackComposerInsert,
   type ComposerInsertMode,
@@ -208,6 +209,7 @@ export function useComposerDraft({
       return
     }
 
+    claimFloatingComposerForTarget(target)
     focusComposerInput(editorRef.current)
     markActiveComposer(target)
   }, [target])
@@ -355,9 +357,12 @@ export function useComposerDraft({
       }
 
       detail.claimed = true
+
       if (detail.caret === 'end') {
         focusInput()
-        if (editorRef.current) placeCaretEnd(editorRef.current)
+
+        if (editorRef.current) {placeCaretEnd(editorRef.current)}
+
         return
       }
 

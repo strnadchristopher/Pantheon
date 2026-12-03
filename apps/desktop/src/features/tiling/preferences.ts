@@ -172,6 +172,7 @@ export function transformWorkspaceOwners(
   if (!workspaces.length) {
     return
   }
+
   setWorkspaces(
     workspaces.map(ws => {
       const routes: NonNullable<SavedWorkspace['routes']> = {}
@@ -182,11 +183,13 @@ export function transformWorkspaceOwners(
         if (!route) {
           return true
         }
+
         const next = transform(route)
 
         if (!next) {
           return false
         }
+
         routes[id] = next
 
         return true

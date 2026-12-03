@@ -26,8 +26,8 @@ import {
   type Direction,
   fullscreenArrangement,
   isChat,
-  neighbor,
   needsFitting,
+  neighbor,
   nextPortrait,
   orientedArrangement,
   reconcileOrder,
@@ -76,10 +76,13 @@ const focusedGroup = () => {
 export function orderWorkspaceSessions(sessions: string[]): void {
   const tree = $layoutTree.get(),
     main = $selectedStoredSessionId.get()
-  if (!tree) return
+
+  if (!tree) {return}
+
   const ids = sessions
     .map(id => findGroupOfPane(tree, id === main ? 'workspace' : `session-tile:${id}`)?.id)
     .filter((id): id is string => Boolean(id))
+
   order = reconcileOrder(
     ids,
     chatZones(tree).map(z => z.groupId)
@@ -93,6 +96,7 @@ export function retile(): void {
   if (zones.length < 2) {
     return
   }
+
   const s = $tilingSettings.get()
   arrangeTreeChat(
     orientedArrangement(
@@ -134,6 +138,7 @@ function fullscreen(group: string): void {
   if (!selected || zones.length < 2) {
     return
   }
+
   $fullscreen.set(group)
   arrangeTreeChat(
     fullscreenArrangement(
@@ -161,6 +166,7 @@ export function promoteFocused(): void {
   if (!group) {
     return
   }
+
   orderedZones()
   order = [group, ...order.filter(id => id !== group)]
   retile()
@@ -172,6 +178,7 @@ export function focusPane(pane: string): void {
   if (!stored) {
     return
   }
+
   focusOpenSession(stored)
   requestComposerFocus(pane === 'workspace' ? 'main' : `tile:${stored}`, { caret: 'end' })
 }
@@ -183,6 +190,7 @@ export function directionAction(direction: Direction, swap = false): void {
   if (!tree || !from) {
     return
   }
+
   const zones = orderedZones()
   const rects = treeRects(tree, { ...area(), x: 0, y: 0 })
 
@@ -191,6 +199,7 @@ export function directionAction(direction: Direction, swap = false): void {
       rects.delete(id)
     }
   }
+
   const to = neighbor(rects, from, direction, history)
 
   const a = zones.find(z => z.groupId === from),
@@ -222,6 +231,7 @@ export function moveFocusedToMain(): void {
   if (!pane || pane === 'workspace') {
     return
   }
+
   const id = pane.slice('session-tile:'.length)
   openSession(id, requestRoute, 'main', { workspaceMode: 'sessions', ownerRoute: sessionTileOwnerRoute(id) })
 }
@@ -245,6 +255,7 @@ export function newTile(
   if (!create) {
     return false
   }
+
   const pane = anchor ?? $focusedTreePaneId.get() ?? 'workspace'
   insertAfter = focusedGroup()
   void create({
@@ -269,6 +280,7 @@ function rememberMasterRatio(): void {
     if (node.type === 'group') {
       return null
     }
+
     const index = node.children.findIndex(c => c.type === 'group' && c.id === master)
     const chat = node.children.map(c => chatZones(c).length > 0)
 
@@ -333,6 +345,7 @@ export function installTiling(): () => void {
     if (queued) {
       return
     }
+
     queued = true
     queueMicrotask(() => {
       queued = false
@@ -349,6 +362,7 @@ export function installTiling(): () => void {
       if (key === next) {
         return
       }
+
       key = next
 
       if ($tilingSettings.get().auto_tile || $fullscreen.get()) {
@@ -363,6 +377,7 @@ export function installTiling(): () => void {
       if ($sessionLayoutGesture.get()) {
         return
       }
+
       const next = nextPortrait(portrait, $chatAreaSize.get(), $tilingSettings.get().follow_orientation)
 
       if (next !== portrait) {
@@ -401,6 +416,7 @@ export function installTiling(): () => void {
       if (!group || !chatZones($layoutTree.get()).some(z => z.groupId === group)) {
         return
       }
+
       history = [group, ...history.filter(id => id !== group)].slice(0, 32)
 
       if ($fullscreen.get() && $fullscreen.get() !== group) {
@@ -420,6 +436,7 @@ export function installTiling(): () => void {
     if ($newTilingChat.get() === newTile) {
       $newTilingChat.set(null)
     }
+
     $sessionMotion.set(false)
   }
 }

@@ -30,6 +30,7 @@ describe('tiling geometry contracts', () => {
 
 it('detects an undersized chat after a same-orientation sidebar resize', async () => {
   const { needsFitting } = await import('./engine')
+
   const root = {
     type: 'split' as const,
     id: 'row',
@@ -40,6 +41,7 @@ it('detects an undersized chat after a same-orientation sidebar resize', async (
       { type: 'group' as const, id: 'b', panes: ['session-tile:b'], active: 'session-tile:b' }
     ]
   }
+
   expect(needsFitting(root, { w: 700, h: 1800 })).toBe(false)
   expect(needsFitting(root, { w: 600, h: 1800 })).toBe(true)
 })
