@@ -95,6 +95,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
         .catch(() => undefined)
       const styles = await page.evaluate(() => ({
         body: getComputedStyle(document.body).backgroundColor,
+        delegating: getComputedStyle(document.documentElement).getPropertyValue('--portal-status-delegating').trim(),
         rail: document.querySelector('.portal-rail')!.getBoundingClientRect().width,
         composers: [...document.querySelectorAll('[data-slot="composer-surface"]')].map(e => ({
           background: getComputedStyle(e).backgroundColor,
@@ -117,6 +118,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
       fs.writeFileSync(`${shots}/${phase}-${label}-styles.json`, JSON.stringify(styles, null, 2))
       if (phase === 'after') {
         expect(styles.body).toMatch(/0\.82\)/)
+        expect(styles.delegating).toBe('#a8a8a8')
         expect(styles.rail).toBe(48)
         expect(styles.composers.every(s => s.image === 'none' && s.border === '1px' && s.shadow === 'none')).toBe(true)
         expect(styles.micOffsets.every(offset => offset === null || Math.abs(offset) < 2)).toBe(true)

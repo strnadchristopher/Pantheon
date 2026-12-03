@@ -64,6 +64,8 @@
   --portal-raw-blue: var(--theme-primary);
   --portal-raw-blue-ink-dark: var(--theme-primary);
   --portal-raw-navy: var(--theme-background-seed);
+  --portal-raw-navy-channels: from var(--theme-background-seed) r g b;
+  --portal-status-delegating: var(--theme-primary);
   --portal-raw-accent: var(--theme-primary);
   --portal-raw-accent-on: var(--dt-primary-foreground);
   --portal-raw-accent-ink-light: var(--theme-primary);
