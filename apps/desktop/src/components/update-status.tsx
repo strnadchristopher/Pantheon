@@ -36,6 +36,8 @@ export interface UpdateStatusView {
   tone: UpdateStatusTone
   error?: string
   updateAvailable: boolean
+  readyToRestart: boolean
+  prestaging: boolean
   applying: boolean
   supported: boolean
 }
@@ -49,6 +51,8 @@ function retirementStatus(
   // Suffixed-identity build: nothing to download or migrate — just the notice.
   return {
     applying,
+    prestaging: false,
+    readyToRestart: false,
     supported,
     updateAvailable: false,
     tone: 'error',
@@ -122,9 +126,21 @@ function ordinaryUpdateStatus({
   const updateAvailable = behind > 0 || Boolean(status?.updateAvailable)
   const supported = status?.supported !== false
   const applying = apply.applying || apply.stage === 'restart'
+  const readyToRestart = updateAvailable && !applying && target === 'client' && Boolean(status?.preparedVersion)
+
+  const prestaging =
+    updateAvailable && !applying && !readyToRestart && target === 'client' && status?.prestageStatus === 'staging'
 
   if (!supported) {
-    return { applying, line: status?.message ?? u.unsupportedMessage, supported, tone: 'unsupported', updateAvailable }
+    return {
+      applying,
+      line: status?.message ?? u.unsupportedMessage,
+      prestaging: false,
+      readyToRestart: false,
+      supported,
+      tone: 'unsupported',
+      updateAvailable
+    }
   }
 
   if (status?.error) {
@@ -132,6 +148,8 @@ function ordinaryUpdateStatus({
       applying,
       error: [status.message, status.error].filter(l => !!l).join('\n'),
       line: u.cantReach,
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'error',
       updateAvailable
@@ -139,13 +157,21 @@ function ordinaryUpdateStatus({
   }
 
   if (applying) {
-    return { applying, line: u.installing, supported, tone: 'available', updateAvailable }
+    return { applying, line: u.installing, prestaging: false, readyToRestart: false, supported, tone: 'available', updateAvailable }
   }
 
   if (updateAvailable) {
+    const line = readyToRestart
+      ? u.updateStagedReady
+      : prestaging
+        ? u.updatePreparingBackground
+        : availableLine(status, behind, u, rollback)
+
     return {
       applying,
-      line: availableLine(status, behind, u, rollback),
+      line,
+      prestaging,
+      readyToRestart,
       supported,
       tone: 'available',
       updateAvailable
@@ -156,13 +182,23 @@ function ordinaryUpdateStatus({
     return {
       applying,
       line: currentLine(status, target, u, latestRelease, held),
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'idle',
       updateAvailable
     }
   }
 
-  return { applying, line: checking ? u.checking : u.tapCheck, supported, tone: 'idle', updateAvailable }
+  return {
+    applying,
+    line: checking ? u.checking : u.tapCheck,
+    prestaging: false,
+    readyToRestart: false,
+    supported,
+    tone: 'idle',
+    updateAvailable
+  }
 }
 
 /** The line for an install with nothing to apply: a held release, the pinned stable release, or "latest". */
@@ -322,7 +358,7 @@ function UpdateActions({ target, u, view }: UpdateActionsProps): ReactElement | 
   return (
     <>
       <Button onClick={() => startActiveUpdate(target)} size="sm">
-        {u.updateNow}
+        {view.readyToRestart ? u.restartToUpdate : u.updateNow}
       </Button>
       <Button onClick={() => openUpdateOverlayFor(target)} size="sm" variant="textStrong">
         {u.seeWhatsNew}
