@@ -9,6 +9,7 @@ upstream=https://github.com/NousResearch/hermes-agent.git
 fork_url=${HERMES_DESKTOP_FORK_URL:-https://github.com/strnadchristopher/hermes-agent.git}
 fork_branch=archie-desktop
 fork_push_user=${HERMES_DESKTOP_FORK_PUSH_USER:-strnadchristopher}
+upstream_overridden=false
 role=''
 no_install=false
 no_restart=false
@@ -19,7 +20,7 @@ while (($#)); do
   case $1 in
     --worktree) worktree=$(realpath "$2"); shift 2 ;;
     --state-dir) state=$2; shift 2 ;;
-    --upstream-url) upstream=$2; shift 2 ;;
+    --upstream-url) upstream=$2; upstream_overridden=true; shift 2 ;;
     --role) role=$2; shift 2 ;;
     --run-id) run_id=$2; shift 2 ;;
     --wait-pid) wait_pid=$2; shift 2 ;;
@@ -92,6 +93,9 @@ export npm_config_devdir="$worktree/.cache/node-gyp"
 # Never update origin or any other checkout's shared branch refs.
 push_fork() {
   # Publishing is best-effort: a failed push must never undo a verified local update.
+  # Test and rehearsal runs override the upstream; they must never publish to the
+  # real fork unless they also name an explicit (fixture) fork URL.
+  if [[ $upstream_overridden == true && -z ${HERMES_DESKTOP_FORK_URL:-} ]]; then echo 'fork push disabled for an overridden upstream'; return 0; fi
   command -v gh >/dev/null || { echo 'fork push skipped: gh not installed'; return 0; }
   timeout 300 git -c core.hooksPath=/dev/null -c credential.helper= \
     -c "credential.helper=!f() { echo username=$fork_push_user; echo password=\$(gh auth token -u $fork_push_user); }; f" \
@@ -111,8 +115,10 @@ else
   incoming=$(git rev-parse FETCH_HEAD)
   if git merge-base --is-ancestor "$incoming" HEAD; then
     echo 'Upstream main is already contained; nothing to build.'
-    remote_head=$(timeout 120 git ls-remote "$fork_url" "refs/heads/$fork_branch" | cut -f1 || true)
-    [[ $remote_head == "$(git rev-parse HEAD)" ]] || push_fork
+    if [[ $upstream_overridden == false || -n ${HERMES_DESKTOP_FORK_URL:-} ]]; then
+      remote_head=$(timeout 120 git ls-remote "$fork_url" "refs/heads/$fork_branch" | cut -f1 || true)
+      [[ $remote_head == "$(git rev-parse HEAD)" ]] || push_fork
+    fi
     status done 100
     exit 0
   fi
