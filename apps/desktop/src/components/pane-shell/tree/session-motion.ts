@@ -85,7 +85,13 @@ export function installSessionMotion(
       positions.push({ x, y, width: el.offsetWidth, height: el.offsetHeight })
     })
     if (!positions.length) return
-    const width = Math.max(...positions.map(p => p.x + p.width)) - Math.min(...positions.map(p => p.x))
+    let rootX = 0
+    for (let n: HTMLElement | null = root; n; n = n.offsetParent as HTMLElement | null) rootX += n.offsetLeft
+    // A minimum-width tile can overflow flexbox. Its painted width is not the
+    // available chat area; cap at the viewport-side edge so fitting can heal it.
+    const paintedRight = Math.max(...positions.map(p => p.x + p.width))
+    const right = root.clientWidth > 0 ? Math.min(paintedRight, rootX + root.clientWidth) : paintedRight
+    const width = right - Math.min(...positions.map(p => p.x))
     const height = Math.max(...positions.map(p => p.y + p.height)) - Math.min(...positions.map(p => p.y))
     const old = $chatAreaSize.get()
     if (width > 0 && height > 0 && (old.width !== width || old.height !== height)) $chatAreaSize.set({ width, height })

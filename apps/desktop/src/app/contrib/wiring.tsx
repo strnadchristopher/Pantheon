@@ -28,6 +28,8 @@ import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
+import { installTiling } from '@/features/tiling/controller'
+import { $createTilingChat } from '@/features/tiling/new-chat'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
@@ -279,6 +281,7 @@ function useStatusbarSurfaces(
     [actions, agentsOpen, chatOpen, commandCenterOpen, renderStatusbar]
   )
 }
+
 // Recovery actions raised by toast buttons (Restart Hermes, Open Billing, cron
 // review) fire from stores with no router context. Each counter is
 // consumed here: the ref skips the initial mount value, and only a fresh
@@ -1014,6 +1017,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       pinSession(pinId)
     }
   }, [])
+
+  useEffect(() => installTiling(), [])
+  useEffect(() => {
+    $createTilingChat.set(({ pane, pos, profile, route }) => openNewSessionTile(pos, { anchor: pane, listed: false, profile, route }))
+
+    return () => $createTilingChat.set(null)
+  }, [openNewSessionTile])
 
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])

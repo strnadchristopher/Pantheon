@@ -33,6 +33,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import type { WorkspaceMode } from '@/contrib/types'
+import { transformWorkspaceOwners } from '@/features/tiling/preferences'
 import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
@@ -2645,10 +2646,12 @@ export function dropTilesForProfile(
   // connection scope so deletion cannot erase same-named local tabs instead.
   const ambientConnection = tileConnectionId || LOCAL_CONNECTION_ID
   const removedScope = backendScopeKey(route ? routeConnection : ambientConnection, routeProfile || name)
+
   const droppedOwner = {
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
   }
+
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
@@ -2683,6 +2686,8 @@ export function dropTilesForProfile(
       (ownerProfile === name || ownerTarget === name) && (ownerConnection || LOCAL_CONNECTION_ID) === ambientConnection
     )
   }
+
+  transformWorkspaceOwners(owner => ownerMatches(owner) ? undefined : owner)
 
   // The profile's own sessions bucket (Bot tiles live in the shared bucket
   // and are keyed by ownerRoute, not by bucket).
@@ -2756,6 +2761,8 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   await migrateDesktopMetricsForProfile(from, to)
 
   const renamedOwner = (owner: SessionProfileRoute | undefined) => renameLocalOwnerRoute(owner, from, to)
+
+  transformWorkspaceOwners(renamedOwner)
 
   const moved = tilesByProfile[from]
 

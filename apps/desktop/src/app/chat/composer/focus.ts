@@ -235,8 +235,13 @@ const subscribe = <T>(name: string, handler: (detail: T) => void) => {
   return () => window.removeEventListener(name, listener)
 }
 
+// A targeted caret handoff survives the destination composer's first mount.
+let pendingEndFocus: FocusDetail | null = null
+
 export const markActiveComposer = (target: ComposerTarget) => {
   activeTarget = target
+
+  if (pendingEndFocus && pendingEndFocus.target !== target) {pendingEndFocus = null}
 }
 
 /** Hand the routing key back when a composer unmounts, so `'active'` can never
@@ -302,6 +307,7 @@ export const requestComposerFocus = (
   { typeChar, caret }: { typeChar?: string; caret?: 'end' } = {}
 ) => {
   const detail: FocusDetail = { target: resolve(target), typeChar, caret }
+  pendingEndFocus = null
   const owner = $floatingComposerOwner.get()
 
   // A first character must land before subsequent native input events, not
@@ -329,6 +335,8 @@ export const requestComposerFocus = (
     window.setTimeout(() => {
       if (!owner || $floatingComposerOwner.get() === owner) {
         dispatchNow<FocusDetail>(FOCUS_EVENT, detail)
+
+        if (!detail.claimed && detail.caret === 'end') {pendingEndFocus = detail}
       }
     }, 0)
   }
@@ -414,8 +422,17 @@ if (typeof window !== 'undefined') {
   })
 }
 
-export const onComposerFocusRequest = (handler: (detail: FocusDetail) => void) =>
-  subscribe<FocusDetail>(FOCUS_EVENT, handler)
+export const onComposerFocusRequest = (handler: (detail: FocusDetail) => void) => {
+  const off = subscribe<FocusDetail>(FOCUS_EVENT, handler)
+
+  if (pendingEndFocus) {
+    handler(pendingEndFocus)
+
+    if (pendingEndFocus.claimed) {pendingEndFocus = null}
+  }
+
+  return off
+}
 
 export const onComposerInsertRequest = (handler: (detail: InsertDetail) => void) =>
   subscribe<InsertDetail>(INSERT_EVENT, handler)

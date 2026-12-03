@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
   extendRefreshPageToOverlap,
@@ -12,6 +13,8 @@ import {
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import type { SessionInfo } from '@/hermes'
 import {
   deleteSession,
@@ -893,6 +896,7 @@ export function useSessionActions({
   const selectSidebarItem = useCallback(
     (item: SidebarNavItem) => {
       if (item.action === 'new-session') {
+        if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.()) {return}
         prepareDefaultNewSession()
         setWorkspaceScope('sessions')
         startFreshSessionDraft()
@@ -1120,6 +1124,7 @@ export function useSessionActions({
         }
 
         focusOpenSession(stored, workspaceScope)
+        requestComposerFocus(`tile:${stored}`, { caret: 'end' })
 
         if (listed) {
           broadcastSessionsChanged()
