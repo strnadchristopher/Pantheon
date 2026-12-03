@@ -29,7 +29,7 @@ if (mode === 'prepare') {
   const realPlugin = resolve(process.env.HOME, 'GitHub/tiled-sessions')
   git(root, 'clone', '--shared', '--branch', 'archie-fork', realPlugin, pluginSource)
   git(root, 'clone', '--shared', '--branch', 'archie-fork', pluginSource, plugin)
-  for (const name of ['node_modules', 'apps/desktop/node_modules', 'apps/shared/node_modules', 'apps/bootstrap-installer/node_modules', 'ui-tui/node_modules', 'web/node_modules']) symlinkSync(join(root, name), join(frontend, name))
+  for (const name of ['node_modules', 'apps/desktop/node_modules', 'apps/shared/node_modules', 'apps/bootstrap-installer/node_modules', 'ui-tui/node_modules', 'web/node_modules', 'tests-js/node_modules']) symlinkSync(join(root, name), join(frontend, name))
   mkdirSync(join(frontend, '.cache'), { recursive: true })
   symlinkSync(join(root, '.cache/npm'), join(frontend, '.cache/npm'))
   console.log(`Prepared ${sandbox}`)
