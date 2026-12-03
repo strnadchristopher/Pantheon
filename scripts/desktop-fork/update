@@ -4,6 +4,12 @@ umask 077
 worktree=$HOME/.hermes/cache/wt-desktop-fork
 state=$HOME/.local/share/hermes-desktop-fork
 upstream=https://github.com/NousResearch/hermes-agent.git
+# One machine (the merger, Archie) merges upstream and publishes the verified
+# branch to the fork; followers (IdeaPad) only fast-forward to that branch.
+fork_url=${HERMES_DESKTOP_FORK_URL:-https://github.com/strnadchristopher/hermes-agent.git}
+fork_branch=archie-desktop
+fork_push_user=${HERMES_DESKTOP_FORK_PUSH_USER:-strnadchristopher}
+role=''
 no_install=false
 no_restart=false
 wait_pid=''
@@ -14,6 +20,7 @@ while (($#)); do
     --worktree) worktree=$(realpath "$2"); shift 2 ;;
     --state-dir) state=$2; shift 2 ;;
     --upstream-url) upstream=$2; shift 2 ;;
+    --role) role=$2; shift 2 ;;
     --run-id) run_id=$2; shift 2 ;;
     --wait-pid) wait_pid=$2; shift 2 ;;
     --no-install) no_install=true; shift ;;
@@ -22,6 +29,8 @@ while (($#)); do
   esac
 done
 [[ $run_id =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+if [[ -z $role ]]; then if [[ -f $state/role ]]; then role=$(<"$state/role"); else role=merger; fi; fi
+[[ $role == merger || $role == follower ]] || { echo "Unknown role: $role" >&2; exit 2; }
 [[ -z $wait_pid || $wait_pid =~ ^[0-9]+$ ]] || exit 2
 mkdir -p "$state/logs"
 exec 9>"$state/update.lock"
@@ -81,13 +90,32 @@ export ELECTRON_BUILDER_CACHE="$worktree/.cache/electron-builder"
 export npm_config_cache="$worktree/.cache/npm"
 export npm_config_devdir="$worktree/.cache/node-gyp"
 # Never update origin or any other checkout's shared branch refs.
+push_fork() {
+  # Publishing is best-effort: a failed push must never undo a verified local update.
+  command -v gh >/dev/null || { echo 'fork push skipped: gh not installed'; return 0; }
+  timeout 300 git -c core.hooksPath=/dev/null -c credential.helper= \
+    -c "credential.helper=!f() { echo username=$fork_push_user; echo password=\$(gh auth token -u $fork_push_user); }; f" \
+    push "$fork_url" "HEAD:refs/heads/$fork_branch" || echo 'WARNING: fork push failed; followers stay on the previous fork commit.'
+}
 status fetch 5
-timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$upstream" main
-incoming=$(git rev-parse FETCH_HEAD)
-if git merge-base --is-ancestor "$incoming" HEAD; then
-  echo 'Upstream main is already contained; nothing to build.'
-  status done 100
-  exit 0
+if [[ $role == follower ]]; then
+  timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$fork_url" "$fork_branch"
+  incoming=$(git rev-parse FETCH_HEAD)
+  if git merge-base --is-ancestor "$incoming" HEAD; then
+    echo "Fork $fork_branch is already contained; nothing to build."
+    status done 100
+    exit 0
+  fi
+else
+  timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$upstream" main
+  incoming=$(git rev-parse FETCH_HEAD)
+  if git merge-base --is-ancestor "$incoming" HEAD; then
+    echo 'Upstream main is already contained; nothing to build.'
+    remote_head=$(timeout 120 git ls-remote "$fork_url" "refs/heads/$fork_branch" | cut -f1 || true)
+    [[ $remote_head == "$(git rev-parse HEAD)" ]] || push_fork
+    status done 100
+    exit 0
+  fi
 fi
 pin=$(node -p "require('./pm/lock.json').packages.pnpm.version")
 find_pnpm() {
@@ -116,7 +144,10 @@ install_dependencies() {
   fi
 }
 status merge 15
-if ! git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$incoming"; then
+if [[ $role == follower ]]; then
+  # Followers never resolve conflicts or carry local commits: the fork is the source of truth.
+  git -c core.hooksPath=/dev/null merge --ff-only "$incoming"
+elif ! git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$incoming"; then
   [[ -n $(git diff --name-only --diff-filter=U) ]]
   status resolve_conflicts 20
   brief="Resolve the current merge in this worktree only. Preserve refreshed upstream behaviour AND Archie features: WalGlass transparent Linux window and palette, core tiling layouts/workspaces/session creation/composer focus, verbatim Ctrl+Shift+V paste, fork frontend updater. Do not change other checkouts, config, services, installed plugins, remotes or running processes. Do not commit, push, install or launch Desktop. Resolve all conflicted files and any necessary companion fixes. Do not stage: the sandbox protects .git; the parent updater will stage after validating the files. Verify git diff --check and no conflict markers, and run the desktop typecheck using node '$pnpm_cli' --dir apps/desktop typecheck. Keep dependency changes minimal. Never read user image prompts or private runtime state."
@@ -131,8 +162,10 @@ git add -A
 git diff --cached --check
 status typecheck 35
 pnpm --dir apps/desktop typecheck
-git add -A
-git -c core.hooksPath=/dev/null commit --no-edit
+if [[ $role == merger ]]; then
+  git add -A
+  git -c core.hooksPath=/dev/null commit --no-edit
+fi
 status tests 50
 node --test scripts/desktop-fork/update.test.mjs
 pnpm --dir apps/desktop exec vitest run src/app/chat/composer/end-focus-handoff.test.ts src/app/chat/composer/hooks/use-composer-metrics.test.tsx src/features/tiling/engine.test.ts src/features/tiling/controller.test.ts src/features/tiling/preferences.test.ts src/contrib/runtime-loader.test.ts src/app/open-session.test.ts src/components/pane-shell/tree/plugin-layout-ops.test.ts src/sdk/layout.test.ts src/app/chat/composer/floating-target-claim.test.ts src/lib/keybinds/keybind-combos.test.tsx src/components/pane-shell/tree/session-motion.test.ts src/components/assistant-ui/tool/tool-group.test.tsx electron/walglass-theme.test.ts src/themes/context.test.tsx src/app/chat/composer/plain-paste.test.ts src/app/chat/composer/plain-paste-composer.test.tsx electron/fork-update.test.ts electron/fork-install.test.ts src/store/fork-update.test.ts --maxWorkers=3
@@ -145,6 +178,7 @@ status verify 90
 grep -Fq 'hermes:walglass:get' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/electron-main.mjs
 grep -rFq 'hermes.desktop.tiling.global.v1.' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/assets
 grep -Fq 'hermes:walglass:get' apps/desktop/dist/electron-main.mjs
+[[ $role == merger ]] && { status publish 92; push_fork; }
 if [[ $no_install == true ]]; then
   committed=true
   status verified 100
