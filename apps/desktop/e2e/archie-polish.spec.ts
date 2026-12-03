@@ -120,6 +120,11 @@ test('Archie portal tiling and glass in both orientations', async () => {
         expect(styles.micOffsets.every(offset => offset === null || Math.abs(offset) < 2)).toBe(true)
         expect(styles.sidebar).toBeGreaterThanOrEqual(237)
       }
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('[data-tree-group]')].every(e =>
+          e.getAnimations().every(a => a.playState !== 'running')
+        )
+      )
       await page.screenshot({ path: `${shots}/${phase}-${label}.png` })
       if (phase === 'after') {
         for (const layout of ['grid', 'master', 'dwindle', 'columns']) {
@@ -135,12 +140,27 @@ test('Archie portal tiling and glass in both orientations', async () => {
               })
             )
             .toBe(true)
+          await page.waitForFunction(() =>
+            [...document.querySelectorAll('[data-tree-group]')].every(e =>
+              e.getAnimations().every(a => a.playState !== 'running')
+            )
+          )
           await page.screenshot({ path: `${shots}/after-${label}-${layout}.png` })
         }
         await page.getByRole('button', { name: 'Flip layout', exact: true }).click()
+        await page.waitForFunction(() =>
+          [...document.querySelectorAll('[data-tree-group]')].every(e =>
+            e.getAnimations().every(a => a.playState !== 'running')
+          )
+        )
         await page.screenshot({ path: `${shots}/after-${label}-flipped.png` })
         await page.getByRole('button', { name: 'Flip layout', exact: true }).click()
         await page.getByRole('button', { name: 'Fullscreen tile', exact: true }).click()
+        await page.waitForFunction(() =>
+          [...document.querySelectorAll('[data-tree-group]')].every(e =>
+            e.getAnimations().every(a => a.playState !== 'running')
+          )
+        )
         await page.screenshot({ path: `${shots}/after-${label}-fullscreen.png` })
         await page.getByRole('button', { name: 'Fullscreen tile', exact: true }).click()
         await page.getByRole('button', { name: 'Layout: grid', exact: true }).click()
