@@ -29,6 +29,15 @@ const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapsh
 
 import { unwrapExpectedNotFound } from './api-expected-404'
 
+// Preserve the native command in ordinary inputs, terminals and guests.
+ipcRenderer.on('hermes:requestPlainPaste', () => {
+  if (document.activeElement?.getAttribute('data-slot') === 'composer-rich-input') {
+    // The focused composer captures its own caret before reading asynchronously.
+  } else {
+    void ipcRenderer.invoke('hermes:context-menu:edit', 'pasteAndMatchStyle')
+  }
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
   linuxGlassSupported: process.platform === 'linux',
@@ -392,6 +401,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   saveTextFileAs: request => ipcRenderer.invoke('hermes:saveTextFileAs', request),
   writeClipboard: text => ipcRenderer.invoke('hermes:writeClipboard', text),
   readClipboard: () => ipcRenderer.invoke('hermes:readClipboard'),
+  onPlainTextPaste: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:requestPlainPaste', listener)
+    return () => ipcRenderer.removeListener('hermes:requestPlainPaste', listener)
+  },
   saveGatewayFile: payload => ipcRenderer.invoke('hermes:saveGatewayFile', payload),
   saveImageFromUrl: url => ipcRenderer.invoke('hermes:saveImageFromUrl', url),
   contextMenuEdit: command => ipcRenderer.invoke('hermes:context-menu:edit', command),

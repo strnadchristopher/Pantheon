@@ -6329,12 +6329,11 @@ function buildApplicationMenu() {
       { role: 'cut' },
       { role: 'copy' },
       { role: 'paste' },
-      // ⌘⇧V is only wired up by this item existing: an accelerator with no menu
-      // entry is never translated into an editor command, so the chord was a
-      // no-op in every input in the app. The composer inserts plain text on
-      // every paste anyway, so this is the same result as ⌘V there — it's the
-      // terminal, preview, and other editable surfaces that need the strip.
-      { role: 'pasteAndMatchStyle' },
+      {
+        label: 'Paste and Match Style',
+        accelerator: 'CommandOrControl+Shift+V',
+        click: () => BrowserWindow.getFocusedWindow()?.webContents.send('hermes:requestPlainPaste')
+      },
       { role: 'delete' },
       { role: 'selectAll' },
       ...(IS_MAC
@@ -15919,6 +15918,8 @@ ipcMain.handle('hermes:context-menu:edit', (event, command) => {
     contents.cut()
   } else if (command === 'paste') {
     contents.paste()
+  } else if (command === 'pasteAndMatchStyle') {
+    contents.pasteAndMatchStyle()
   } else if (command === 'selectAll') {
     contents.selectAll()
   }
