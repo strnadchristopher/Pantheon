@@ -355,6 +355,11 @@ export function useComposerDraft({
       }
 
       detail.claimed = true
+      if (detail.caret === 'end') {
+        focusInput()
+        if (editorRef.current) placeCaretEnd(editorRef.current)
+        return
+      }
 
       // Type-to-focus appends at end; bare Enter just focuses.
       if (typeChar) {

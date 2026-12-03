@@ -13,6 +13,8 @@
 
 import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
+import { $sessionLayoutGesture } from './tree/session-motion'
+
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { $paneStates } from '@/store/panes'
 import { $connection } from '@/store/session'
@@ -173,12 +175,14 @@ let onSashDragEnd: null | (() => void) = null
 
 export function beginSashDrag() {
   sashDragDepth += 1
+  $sessionLayoutGesture.set(true)
 }
 
 export function endSashDrag() {
   sashDragDepth = Math.max(0, sashDragDepth - 1)
 
   if (sashDragDepth === 0) {
+    $sessionLayoutGesture.set(false)
     onSashDragEnd?.()
   }
 }

@@ -26,6 +26,8 @@ import {
   swapTreePanes,
   treeSplitArity
 } from '@/components/pane-shell/tree/store'
+import { $chatAreaSize, $sessionMotion, $sessionLayoutGesture } from '@/components/pane-shell/tree/session-motion'
+import { atom } from 'nanostores'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
@@ -77,6 +79,13 @@ const validWeights = (weights: unknown): weights is number[] =>
   Array.isArray(weights) && weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
 
 export const layoutHost = {
+  /** Opt in to host-owned transform/opacity transitions. Dispose on plugin unload. */
+  setSessionAnimations: (enabled: boolean): void => { $sessionMotion.set(Boolean(enabled)) },
+  redirectNewSession: (handler: () => boolean): (() => void) => {
+    const own = () => { try { return handler() === true } catch { return false } }
+    $newSessionRedirect.set(own)
+    return () => { if ($newSessionRedirect.get() === own) $newSessionRedirect.set(null) }
+  },
   /** Resize a split: one positive weight per child. Persisted. */
   setSplitWeights: (splitId: string, weights: number[]): boolean => {
     const arity = splitId ? treeSplitArity(splitId) : null
@@ -174,3 +183,6 @@ export const layoutHost = {
     }
   }
 }
+
+export { $chatAreaSize, $sessionLayoutGesture }
+export const $newSessionRedirect = atom<(() => boolean) | null>(null)

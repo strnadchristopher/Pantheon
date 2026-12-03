@@ -21,11 +21,12 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
 import { $layoutTree, trackActiveTreeGroup } from '../store'
+import { installSessionMotion } from '../session-motion'
 import { useTabKeyHints } from '../tab-key-hint-state'
 import { ZoneEditor } from '../zone-editor'
 
@@ -37,6 +38,8 @@ import { TreeNode } from './tree-node'
 
 export function LayoutTreeRoot({ children, titlebar = false }: { children?: ReactNode; titlebar?: boolean }) {
   const tree = useStore($layoutTree)
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => root.current ? installSessionMotion(root.current, $layoutTree) : undefined, [])
 
   useLayoutEditHotkey(true)
   useTabKeyHints()
@@ -48,7 +51,7 @@ export function LayoutTreeRoot({ children, titlebar = false }: { children?: Reac
   useEffect(publishWorkspaceGeometry, [])
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree">
+    <div ref={root} className="relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree">
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its
           own edge chrome. App components (asides, the shadcn sidebar) carry

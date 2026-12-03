@@ -135,7 +135,7 @@ export const composerHost = {
    *  hand-built `hermes:composer-focus` CustomEvent. Fail-closed like the
    *  rest: an absent tile drops the request instead of focusing whatever
    *  the primary happens to show. */
-  focus: (sessionId: null | string = null): void => {
+  focus: (sessionId: null | string = null, opts?: { caret?: 'end' }): void => {
     const { target } = resolveComposerAddress(sessionId)
 
     if (target !== null) {
@@ -145,7 +145,7 @@ export const composerHost = {
         claimFloatingComposerForTarget(target)
       }
 
-      requestComposerFocus(target)
+      requestComposerFocus(target, opts)
     }
   }
 }

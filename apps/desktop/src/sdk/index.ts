@@ -110,7 +110,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
-import { $pluginPinnedSessionIds, $pluginSessionLayout, layoutHost, type PluginSessionLayout } from './layout'
+import { $chatAreaSize, $sessionLayoutGesture, $pluginPinnedSessionIds, $pluginSessionLayout, layoutHost, type PluginSessionLayout } from './layout'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -615,6 +615,8 @@ export const host = {
      *  `workspace` and `session-tile:<storedId>`. Pair with `host.layout` and
      *  `host.openSession(id, { intent: 'tab', dock })` to tile sessions. */
     sessionLayout: readonlyAtom<PluginSessionLayout>($pluginSessionLayout),
+    chatAreaSize: readonlyAtom($chatAreaSize),
+    sessionLayoutGesture: readonlyAtom($sessionLayoutGesture),
     /** Gateway socket state: 'idle' | 'connecting' | 'open' | …. Not turn-busy. */
     gateway: readonlyAtom<string>($gatewayState),
     /** Current main model slug. */

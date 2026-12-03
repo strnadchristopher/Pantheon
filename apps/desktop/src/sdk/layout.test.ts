@@ -184,4 +184,17 @@ describe('host.state.sessionLayout / host.layout', () => {
     })
     expect(store.$newSessionTabRedirect.get()!('session-tile:a')).toBe(false)
   })
+  it('redirects only the new-session shortcut and lets stale disposers leave the latest handler intact', async () => {
+    const { host } = await setup()
+    const { $newSessionRedirect } = await import('./layout')
+    const old = host.layout.redirectNewSession(() => true)
+    const latest = host.layout.redirectNewSession(() => false)
+    old()
+    expect($newSessionRedirect.get()?.()).toBe(false)
+    latest()
+    expect($newSessionRedirect.get()).toBeNull()
+    host.layout.redirectNewSession(() => { throw new Error('test') })
+    expect($newSessionRedirect.get()?.()).toBe(false)
+  })
+
 })

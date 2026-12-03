@@ -26,6 +26,7 @@ export type ComposerTarget = 'edit' | 'main' | (string & {})
 export type ComposerInsertMode = 'block' | 'inline' | 'prefix'
 
 export interface FocusDetail {
+  caret?: 'end'
   target: ComposerTarget
   /** Append after focus (type-to-focus / soft `/`). */
   typeChar?: string
@@ -298,9 +299,9 @@ export const takeUnclaimedTypedChars = (target: ComposerTarget, adoptedSessionKe
 
 export const requestComposerFocus = (
   target: ComposerTarget | 'active' = 'active',
-  { typeChar }: { typeChar?: string } = {}
+  { typeChar, caret }: { typeChar?: string; caret?: 'end' } = {}
 ) => {
-  const detail: FocusDetail = { target: resolve(target), typeChar }
+  const detail: FocusDetail = { target: resolve(target), typeChar, caret }
   const owner = $floatingComposerOwner.get()
 
   // A first character must land before subsequent native input events, not
