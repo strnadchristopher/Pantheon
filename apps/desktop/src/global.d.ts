@@ -1,3 +1,5 @@
+export interface ForkUpdateStatus { runId: string; phase: string; progress: number; error: string | null; log: string }
+
 import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
@@ -792,6 +794,13 @@ declare global {
       /** Restart the app in place — loads the swapped bundle when bundleSwapPending. */
       relaunchApp?: () => Promise<void>
       getRemoteDisplayReason?: () => Promise<string | null>
+      forkUpdate?: {
+        available: () => Promise<boolean>
+        start: () => Promise<ForkUpdateStatus>
+        status: () => Promise<ForkUpdateStatus | null>
+        onStatus: (callback: (status: ForkUpdateStatus) => void) => () => void
+        openLog: () => Promise<void>
+      }
       updates: {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>

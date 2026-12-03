@@ -1,3 +1,4 @@
+import { ForkUpdater } from './fork-update'
 import './walglass-theme-runtime'
 
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
@@ -16608,6 +16609,22 @@ const terminalIpc = registerTerminalIpc({
 })
 
 const disposeTerminalSession = terminalIpc.disposeTerminalSession
+
+const forkUpdater = new ForkUpdater({
+  platform: process.platform,
+  home: os.homedir(),
+  pid: process.pid,
+  quit: () => app.quit(),
+  publish: status => BrowserWindow.getAllWindows().forEach(window => window.webContents.send('hermes:fork-update:status', status))
+})
+ipcMain.handle('hermes:fork-update:available', () => forkUpdater.available())
+ipcMain.handle('hermes:fork-update:start', () => forkUpdater.start())
+ipcMain.handle('hermes:fork-update:status', () => forkUpdater.status())
+ipcMain.handle('hermes:fork-update:open-log', async () => {
+  const log = await forkUpdater.logPath()
+  if (log) await shell.openPath(log)
+})
+app.once('will-quit', () => forkUpdater.close())
 
 ipcMain.handle(
   'hermes:updates:check',

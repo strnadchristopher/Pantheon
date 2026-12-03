@@ -1,3 +1,4 @@
+import { ForkUpdateStatusView } from './fork-update-status'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, type ReactNode, useState } from 'react'
 
@@ -413,6 +414,7 @@ function UpdateStatusCardBody({
         (view.tone === 'idle' || view.tone === 'unsupported') && 'border-border/70 bg-muted/20 text-foreground'
       )}
     >
+      {target === 'client' && <ForkUpdateStatusView />}
       <div className="flex items-start gap-2">
         {view.tone === 'available' ? (
           <Codicon className="mt-0.5 size-4 shrink-0 text-primary" name="cloud-download" size="1rem" />
