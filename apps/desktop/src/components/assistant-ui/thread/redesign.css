@@ -599,3 +599,13 @@
     color: var(--ui-text-primary);
   }
 }
+
+:root[data-shell='portal'] :is([data-tool-summary], [data-tool-row]) [data-slot='disclosure-row-toggle'] > span:first-child {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+:root[data-shell='portal'] [data-tool-summary] {
+  min-width: 0;
+  max-width: 100%;
+}

@@ -370,6 +370,15 @@ afterEach(() => {
 })
 
 describe('settled tool run', () => {
+  it('keeps the complete summary available on hover and the underlying activity on expand', async () => {
+    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+    const summary = await screen.findByTitle('Explored wiring.tsx, ran 1 command')
+
+    expect(summary.textContent).toBe(summary.getAttribute('title'))
+    fireEvent.click(summary)
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(0))
+  })
+
   it('collapses to a summary line naming the work', async () => {
     const { container } = render(<GroupHarness message={settledRunMessage()} />)
 
