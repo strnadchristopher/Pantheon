@@ -54,9 +54,10 @@ test('Archie portal tiling and glass in both orientations', async () => {
     })
   )
   fs.mkdirSync(shots, { recursive: true })
+  const packaged = process.env.HERMES_E2E_PACKAGED_DIR
   const app = await _electron.launch({
-    executablePath: resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
-    args: [process.env.POLISH_APP || path.resolve('.'), '--disable-gpu', '--no-sandbox', '--ozone-platform=x11'],
+    executablePath: packaged ? path.join(packaged, 'Hermes') : resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
+    args: [...(packaged ? [] : [process.env.POLISH_APP || path.resolve('.')]), '--disable-gpu', '--no-sandbox', '--ozone-platform=x11'],
     env: coreAppEnv(sandbox)
   })
   try {
