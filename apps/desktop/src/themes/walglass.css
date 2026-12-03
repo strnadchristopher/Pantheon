@@ -56,3 +56,67 @@
   --artwork-panel-noise: none;
   --artwork-stage-noise: none;
 }
+
+/* Portal's blue/navy primitives also paint tab chips, avatars and floating
+   menus. Resolve them at the palette boundary, including a selected portal
+   accent, so no downstream surface can retain a second brand colour. */
+:root[data-shell='portal'][data-archie-glass] {
+  --portal-raw-blue: var(--theme-primary);
+  --portal-raw-blue-ink-dark: var(--theme-primary);
+  --portal-raw-navy: var(--theme-background-seed);
+  --portal-raw-accent: var(--theme-primary);
+  --portal-raw-accent-on: var(--dt-primary-foreground);
+  --portal-raw-accent-ink-light: var(--theme-primary);
+  --portal-raw-accent-ink-dark: var(--theme-primary);
+  --portal-raw-elevated-dark: var(--theme-sidebar-seed);
+  --portal-raw-elevated-light: var(--theme-sidebar-seed);
+  --portal-raw-spectrum-red: var(--theme-primary);
+  --portal-raw-spectrum-yellow: var(--theme-primary);
+  --portal-composer-fill: var(--theme-sidebar-seed);
+  --portal-shadow-composer: none;
+  --portal-orb-mask-blue: var(--theme-primary);
+  --portal-orb-mask-violet: var(--theme-primary);
+  --portal-orb-mask-pink: var(--theme-primary);
+  --portal-orb-mask-red: var(--theme-primary);
+  --portal-orb-mask-orange: var(--theme-primary);
+  --portal-orb-mask-yellow: var(--theme-primary);
+  --portal-orb-mask-green: var(--theme-primary);
+  --portal-orb-mask-cyan: var(--theme-primary);
+  --portal-rail-width: calc(var(--portal-rail-button) + 8px);
+  --portal-rail-reserve: var(--portal-rail-width);
+  --global-nav-width: var(--portal-rail-width);
+}
+
+:root[data-shell='portal'][data-archie-glass] [data-slot='composer-dock']::before,
+:root[data-shell='portal'][data-archie-glass] [data-slot='composer-backdrop-fade'],
+:root[data-shell='portal'][data-archie-glass] .portal-composer-edge {
+  display: none;
+}
+
+:root[data-shell='portal'][data-archie-glass] [data-redesigned-composer] [data-slot='composer-surface'] {
+  background: var(--portal-composer-fill);
+  border: 1px solid var(--dt-border);
+  border-radius: var(--portal-radius-panel);
+  box-shadow: none;
+  padding-bottom: 0;
+}
+
+:root[data-shell='portal'][data-archie-glass] [data-slot='composer-dock'],
+:root[data-shell='portal'][data-archie-glass] [data-slot='composer-fade'] {
+  mask-image: none;
+  background-image: none;
+}
+
+/* The footer was w-full inside a wrapping trailing-actions row. Any
+   contributed action consumed the first line and pushed mic + Send below +. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-footer-controls'] {
+  width: auto;
+  flex: 1 1 0;
+}
+
+:root[data-shell='portal'][data-archie-glass] {
+  --portal-sidebar-offer-art-filter: grayscale(1);
+}
+:root[data-shell='portal'][data-archie-glass] [data-slot='composer-fade'] {
+  opacity: 1;
+}
