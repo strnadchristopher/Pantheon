@@ -29,11 +29,11 @@ if (mode === 'prepare') {
   const realPlugin = resolve(process.env.HOME, 'GitHub/tiled-sessions')
   git(root, 'clone', '--shared', '--branch', 'archie-fork', realPlugin, pluginSource)
   git(root, 'clone', '--shared', '--branch', 'archie-fork', pluginSource, plugin)
-  for (const name of ['node_modules', 'apps/desktop/node_modules']) symlinkSync(join(root, name), join(frontend, name))
+  for (const name of ['node_modules', 'apps/desktop/node_modules', 'apps/shared/node_modules', 'apps/bootstrap-installer/node_modules', 'ui-tui/node_modules', 'web/node_modules']) symlinkSync(join(root, name), join(frontend, name))
   mkdirSync(join(frontend, '.cache'), { recursive: true })
   symlinkSync(join(root, '.cache/npm'), join(frontend, '.cache/npm'))
   console.log(`Prepared ${sandbox}`)
-} else if (mode === 'noop' || mode === 'conflict') {
+} else if (mode === 'noop' || mode === 'conflict' || mode === 'conflict-fixed') {
   if (mode === 'conflict') {
     writeFileSync(join(upstream, fixture), "// Merge fixture: retain every feature identifier.\nexport const features = ['baseline', 'upstream-behavior']\n")
     commit(upstream, 'test fixture: incoming upstream behavior')
@@ -58,7 +58,7 @@ if (mode === 'prepare') {
   writeFileSync(join(sandbox, `${mode}-result.json`), JSON.stringify(result, null, 2) + '\n')
   console.log(JSON.stringify(result, null, 2))
   if (code !== 0) process.exitCode = Number(code) || 1
-  else if (mode === 'conflict') {
+  else if (mode !== 'noop') {
     const module = await import(pathToFileURL(join(frontend, fixture)))
     assert(module.features.includes('upstream-behavior'))
     assert(module.features.includes('archie-customization'))

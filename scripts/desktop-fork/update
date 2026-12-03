@@ -108,7 +108,7 @@ find_pnpm() {
   return 1
 }
 find_pnpm
-pnpm() { nice -n 10 node "$pnpm_cli" "$@"; }
+pnpm() { PATH="${pnpm_cli%/pnpm/bin/pnpm.mjs}/.bin:$PATH" nice -n 10 node "$pnpm_cli" "$@"; }
 install_dependencies() {
   local new_pin
   new_pin=$(node -p "require('./pm/lock.json').packages.pnpm.version")
@@ -125,16 +125,17 @@ if [[ $frontend_changed == true ]]; then
   if ! git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$incoming"; then
     [[ -n $(git diff --name-only --diff-filter=U) ]]
     status resolve_conflicts 20
-    brief="Resolve the current merge in this worktree only. Preserve refreshed upstream behaviour AND Archie features: WalGlass transparent Linux window and palette, plugin session docking/layout/composer focus/redirectNewSessionTab, verbatim Ctrl+Shift+V paste, fork frontend updater. Do not change other checkouts, config, services, installed plugins, remotes or running processes. Do not commit, push, install or launch Desktop. Resolve all conflicted files, stage resolutions and any necessary companion fixes. Verify git diff --check, no unmerged paths or conflict markers, and run the desktop typecheck using node '$pnpm_cli' --dir apps/desktop typecheck. Keep dependency changes minimal. Never read user image prompts or private runtime state."
+    brief="Resolve the current merge in this worktree only. Preserve refreshed upstream behaviour AND Archie features: WalGlass transparent Linux window and palette, plugin session docking/layout/composer focus/redirectNewSessionTab, verbatim Ctrl+Shift+V paste, fork frontend updater. Do not change other checkouts, config, services, installed plugins, remotes or running processes. Do not commit, push, install or launch Desktop. Resolve all conflicted files and any necessary companion fixes. Do not stage: the sandbox protects .git; the parent updater will stage after validating the files. Verify git diff --check and no conflict markers, and run the desktop typecheck using node '$pnpm_cli' --dir apps/desktop typecheck. Keep dependency changes minimal. Never read user image prompts or private runtime state."
     timeout 1800 codex exec --ephemeral --sandbox workspace-write -c approval_policy='"never"' -C "$worktree" "$brief"
   fi
 fi
 install_dependencies
-[[ -z $(git diff --name-only --diff-filter=U) ]]
 git diff --check
-git diff --cached --check
 # Anchored, tracked-file scan; exclude fixture strings and documentation examples.
 if git grep -n -I -E '^(<<<<<<< |=======|>>>>>>> )' -- apps/desktop/src apps/desktop/electron; then false; else [[ $? == 1 ]]; fi
+git add -A
+[[ -z $(git diff --name-only --diff-filter=U) ]]
+git diff --cached --check
 status typecheck 35
 pnpm --dir apps/desktop typecheck
 if [[ $frontend_changed == true ]]; then
