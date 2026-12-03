@@ -31,6 +31,7 @@ export function chatZones(root: LayoutNode | null): Zone[] {
   if (root.type === 'split') {
     return root.children.flatMap(chatZones)
   }
+
   const chats = root.panes.filter(isChat)
 
   return chats.length ? [{ groupId: root.id, pane: chats.includes(root.active) ? root.active : chats[0] }] : []
@@ -92,6 +93,7 @@ export function arrangement(layout: TileLayout, panes: string[], area: Area, mas
       if (i === panes.length - 1) {
         return leaves[i]
       }
+
       const wide = rect.w >= rect.h
 
       return {
@@ -176,6 +178,7 @@ export function orientedArrangement(
   for (let i = 0; i < panes.length; i += cols) {
     rows.push(split('row', panes.slice(i, i + cols).map(leaf)))
   }
+
   const candidates = [want]
 
   if (layout === 'master' && panes.length > 2) {
@@ -204,12 +207,14 @@ export function fullscreenArrangement(panes: string[], focused: string, area: Ar
   if (!others.length) {
     return leaf(focused)
   }
+
   const cols = Math.max(1, Math.floor(area.w / 320))
   const rows = []
 
   for (let i = 0; i < others.length; i += cols) {
     rows.push(split('row', others.slice(i, i + cols).map(leaf)))
   }
+
   const strip = Math.min(area.h * 0.4, 36 * rows.length)
 
   return { orientation: 'column', weights: [area.h - strip, strip], children: [leaf(focused), split('column', rows)] }
@@ -237,12 +242,14 @@ export function neighbor(
   if (!current) {
     return null
   }
+
   const candidates: Array<{ id: string; gap: number; span: number }> = []
 
   for (const [id, r] of rects) {
     if (id === from) {
       continue
     }
+
     const horizontal = direction === 'left' || direction === 'right'
 
     const span = horizontal
@@ -270,19 +277,27 @@ export function neighbor(
 
 /** Project just chat geometry, retaining the user's sash weights. */
 export function chatArrangement(root: LayoutNode | null): ChatArrangement | null {
-  if (!root) return null
+  if (!root) {return null}
+
   if (root.type === 'group') {
     const pane = root.panes.includes(root.active) && isChat(root.active) ? root.active : root.panes.find(isChat)
+
     return pane ? { pane } : null
   }
+
   const entries = root.children
     .map((child, index) => ({ child: chatArrangement(child), weight: root.weights[index] }))
     .filter((entry): entry is { child: ChatArrangement; weight: number } => entry.child !== null)
-  if (!entries.length) return null
-  if (entries.length === 1) return entries[0].child
+
+  if (!entries.length) {return null}
+
+  if (entries.length === 1) {return entries[0].child}
+
   return { orientation: root.orientation, children: entries.map(e => e.child), weights: entries.map(e => e.weight) }
 }
+
 export function needsFitting(root: LayoutNode | null, area: Area): boolean {
   const spec = chatArrangement(root)
+
   return Boolean(spec && [...specRects(spec, { ...area, x: 0, y: 0 }).values()].some(r => r.w < 319.5))
 }

@@ -191,7 +191,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
       await expect(surfaces).toHaveCount(before + 1, { timeout: 15_000 })
       await page.keyboard.press('Control+n')
       await expect(surfaces).toHaveCount(before + 2, { timeout: 15_000 })
-      await page.getByRole('button', { name: 'New session tab', exact: true }).first().click()
+      await page.getByRole('button', { name: /^New (?:(?:session|chat) )?tab$/ }).first().click()
       await expect(surfaces).toHaveCount(before + 3, { timeout: 15_000 })
       await page.keyboard.press('Control+k')
       await page.locator('[cmdk-input]').fill('New chat')

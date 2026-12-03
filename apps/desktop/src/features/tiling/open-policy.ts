@@ -14,6 +14,7 @@ export function sessionTileDock(): { pane: string; pos: 'right' | 'bottom' | 'ce
   if (!tree) {
     return { pane: 'workspace', pos: 'right' }
   }
+
   const size = $chatAreaSize.get()
   const rects = treeRects(tree, { x: 0, y: 0, w: size.width || 960, h: size.height || 800 })
   const zones = chatZones(tree)
