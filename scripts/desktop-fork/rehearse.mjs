@@ -33,7 +33,7 @@ if (mode === 'prepare') {
   mkdirSync(join(frontend, '.cache'), { recursive: true })
   symlinkSync(join(root, '.cache/npm'), join(frontend, '.cache/npm'))
   console.log(`Prepared ${sandbox}`)
-} else if (mode === 'noop' || mode === 'conflict' || mode === 'conflict-fixed') {
+} else if (mode === 'noop' || mode === 'conflict' || mode === 'conflict-fixed' || mode === 'conflict-final') {
   if (mode === 'conflict') {
     writeFileSync(join(upstream, fixture), "// Merge fixture: retain every feature identifier.\nexport const features = ['baseline', 'upstream-behavior']\n")
     commit(upstream, 'test fixture: incoming upstream behavior')

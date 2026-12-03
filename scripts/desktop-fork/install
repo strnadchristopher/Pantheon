@@ -3,11 +3,13 @@ set -Eeuo pipefail
 # current/previous are atomic symlink pointers to immutable unpacked releases.
 state=${DESKTOP_FORK_STATE_DIR:-$HOME/.local/share/hermes-desktop-fork}
 source_dir=$(realpath "${1:?Usage: hermes-desktop-fork-install <unpacked-dir>}")
-archive=$source_dir/resources/app.asar
-for marker in 'hermes:walglass:get' 'redirectNewSessionTab'; do
-  grep -aFq "$marker" "$archive" || { echo "Missing packed marker: $marker" >&2; exit 1; }
-done
-[[ -x $source_dir/Hermes ]] || { echo 'Missing executable: Hermes' >&2; exit 1; }
+verify() {
+  local dir=$1
+  [[ -f $dir/resources/app.asar && -x $dir/Hermes ]] || { echo 'Incomplete Linux app' >&2; return 1; }
+  grep -Fq 'hermes:walglass:get' "$dir/resources/app.asar.unpacked/dist/electron-main.mjs" || { echo 'Missing WalGlass main-process marker' >&2; return 1; }
+  grep -rFq 'redirectNewSessionTab' "$dir/resources/app.asar.unpacked/dist/assets" || { echo 'Missing renderer docking marker' >&2; return 1; }
+}
+verify "$source_dir"
 mkdir -p "$state/releases"
 exec 8>"$state/install.lock"
 flock 8
@@ -17,7 +19,7 @@ release=$(mktemp -d "$state/releases/build-XXXXXXXX")
 cleanup() { rm -f "$state/.current-$$" "$state/.previous-$$"; [[ -z ${release:-} ]] || rm -rf "$release"; }
 trap cleanup EXIT
 cp -a --reflink=auto "$source_dir/." "$release/"
-for marker in 'hermes:walglass:get' 'redirectNewSessionTab'; do grep -aFq "$marker" "$release/resources/app.asar"; done
+verify "$release"
 if [[ -L $state/current ]]; then
   ln -s "$(readlink "$state/current")" "$state/.previous-$$"
   mv -Tf "$state/.previous-$$" "$state/previous"

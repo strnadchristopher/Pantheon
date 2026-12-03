@@ -78,7 +78,18 @@ status prepare 2
 before=$(git -C "$worktree" rev-parse HEAD)
 plugin_before=$(git -C "$plugin" rev-parse HEAD)
 cd "$worktree"
-mkdir -p .cache
+mkdir -p .cache/tmp .cache/build-home .cache/build-runtime
+# No activation, lifecycle hook, test bootstrap or build cache may write into
+# the live Hermes home or its shared runtime store.
+export HERMES_HOME="$worktree/.cache/build-home"
+export HERMES_RUNTIME_DIR="$worktree/.cache/build-runtime"
+export HERMES_PYTHON="${HERMES_PYTHON:-$(command -v python3)}"
+export TMPDIR="$worktree/.cache/tmp"
+export XDG_CACHE_HOME="$worktree/.cache"
+export ELECTRON_CACHE="$worktree/.cache/electron"
+export ELECTRON_BUILDER_CACHE="$worktree/.cache/electron-builder"
+export npm_config_cache="$worktree/.cache/npm"
+export npm_config_devdir="$worktree/.cache/node-gyp"
 # Never update origin or any other checkout's shared branch refs.
 status fetch 5
 timeout 900 git -c core.hooksPath=/dev/null fetch --no-tags "$upstream" main
@@ -155,7 +166,8 @@ status pack 65
 # The renderer caches transforms; pnpm/vite reuses node_modules and native outputs.
 pnpm --dir apps/desktop run pack
 status verify 90
-for marker in 'hermes:walglass:get' 'redirectNewSessionTab'; do grep -aFq "$marker" apps/desktop/release/linux-unpacked/resources/app.asar; done
+grep -Fq 'hermes:walglass:get' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/electron-main.mjs
+grep -rFq 'redirectNewSessionTab' apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/dist/assets
 grep -Fq 'hermes:walglass:get' apps/desktop/dist/electron-main.mjs
 if [[ $no_install == true ]]; then
   committed=true

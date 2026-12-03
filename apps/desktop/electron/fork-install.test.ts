@@ -13,7 +13,11 @@ describe('atomic fork installer', () => {
       mkdirSync(path.join(dir, 'resources'), { recursive: true })
       writeFileSync(path.join(dir, 'Hermes'), '#!/bin/sh\nexit 0\n')
       chmodSync(path.join(dir, 'Hermes'), 0o700)
-      writeFileSync(path.join(dir, 'resources/app.asar'), markers ? `hermes:walglass:get redirectNewSessionTab ${name}` : 'invalid')
+      writeFileSync(path.join(dir, 'resources/app.asar'), `archive ${name}`)
+      const dist = path.join(dir, 'resources/app.asar.unpacked/dist')
+      mkdirSync(path.join(dist, 'assets'), { recursive: true })
+      writeFileSync(path.join(dist, 'electron-main.mjs'), markers ? 'hermes:walglass:get' : 'invalid')
+      writeFileSync(path.join(dist, 'assets/renderer.js'), markers ? 'redirectNewSessionTab' : 'invalid')
       return dir
     }
     const install = (dir: string) => execFileSync('bash', [script, dir], { env: { ...process.env, DESKTOP_FORK_STATE_DIR: state }, stdio: 'pipe' })
