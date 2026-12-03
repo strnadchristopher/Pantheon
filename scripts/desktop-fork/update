@@ -90,6 +90,8 @@ export ELECTRON_CACHE="$worktree/.cache/electron"
 export ELECTRON_BUILDER_CACHE="$worktree/.cache/electron-builder"
 export npm_config_cache="$worktree/.cache/npm"
 export npm_config_devdir="$worktree/.cache/node-gyp"
+# tsc on the full desktop project needs more than Node's default heap on 16 GB laptops.
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144"
 # Never update origin or any other checkout's shared branch refs.
 push_fork() {
   # Publishing is best-effort: a failed push must never undo a verified local update.
