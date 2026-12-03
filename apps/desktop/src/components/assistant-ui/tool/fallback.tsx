@@ -37,7 +37,6 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
-import { FadeText } from '@/components/ui/fade-text'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { ToolIcon } from '@/components/ui/tool-icon'
@@ -318,14 +317,17 @@ function ToolTitle({
   titleAction?: ToolTitleAction
 }) {
   return (
-    <FadeText
+    <span
       className={cn(
+        'block min-w-0 truncate',
         SCAFFOLD_LABEL_CLASS,
         isPending && 'text-(--conversation-scaffold-meta)',
         status === 'error' && 'text-destructive',
         status === 'warning' && 'text-amber-700 dark:text-amber-300',
         legendary && !isPending && 'tool-memory-legendary-title text-transparent'
       )}
+      data-slot="tool-title"
+      title={title}
     >
       {isPending && titleAction ? (
         <>
@@ -336,7 +338,7 @@ function ToolTitle({
       ) : (
         title
       )}
-    </FadeText>
+    </span>
   )
 }
 
@@ -897,9 +899,13 @@ function ToolRunHeader({
         open={open}
         trailing={<TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />}
       >
-        <FadeText className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>
+        <span
+          className={cn(SCAFFOLD_LABEL_CLASS, 'block min-w-0 truncate')}
+          data-slot="tool-run-summary"
+          title={summary}
+        >
           {live ? <span className="shimmer">{summary}</span> : summary}
-        </FadeText>
+        </span>
       </ScaffoldRow>
     </div>
   )
@@ -1048,7 +1054,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
       <motion.div
         animate={{ height: collapsed ? 0 : 'auto' }}
         aria-hidden={collapsed || undefined}
-        className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+        className="grid grid-cols-[minmax(0,1fr)] min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
         data-slot="tool-block"
         data-tool-count={count}
         data-tool-group=""
@@ -1068,7 +1074,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
           />
         )}
         {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-        {expanded && <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)">{children}</div>}
+        {expanded && <div className="grid grid-cols-[minmax(0,1fr)] min-w-0 max-w-full gap-(--tool-row-gap)">{children}</div>}
       </motion.div>
     </ToolRunDisclosureContext.Provider>
   )

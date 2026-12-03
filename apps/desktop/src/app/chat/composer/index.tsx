@@ -1251,19 +1251,37 @@ export function ChatBar({
     </div>
   )
 
+  const sessionStatusDrawer = (
+    <SessionStatusDrawer collapsed={statusDrawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
+      <ComposerStatusStack
+        onSubmit={onSubmit}
+        queue={renderComposerQueueSlot({
+          activeQueueSessionKey,
+          beginQueuedEdit,
+          busy,
+          drainNextQueued,
+          exitQueuedEdit,
+          gateway,
+          queueEdit,
+          queueParked,
+          queuedPrompts,
+          sendQueuedNow,
+          sessionId,
+          steerQueuedNow,
+          t
+        })}
+        sessionId={statusSessionId}
+      />
+    </SessionStatusDrawer>
+  )
+
   return (
     <>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
-            [micro actions] · [status stack] · [composer] · [underside].
-            Anchored at the bottom, so in-flow children grow upward and still
-            overlay the thread — no absolute lane needed.
-
-            The strips are siblings of the composer, not children: the pop-out
-            drag region is `absolute inset-0` INSIDE the composer, so anything
-            rendered in there is inside the grab area by construction. Keeping
-            them out here is what makes that impossible rather than excluded. */}
+        {/* The dock publishes its complete footprint for thread clearance.
+            Portal keeps status inside the surface; classic retains its stack.
+            Micro actions stay outside the pop-out drag region. */}
         <div
           className={cn(
             'group/composer-dock z-30 flex flex-col',
@@ -1310,27 +1328,7 @@ export function ChatBar({
               queue). An in-flow dock child: the dock is bottom-anchored, so it
               grows upward over the thread and the dock's own measurement covers
               it. Collapses to nothing when every status is empty. */}
-          <SessionStatusDrawer collapsed={statusDrawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
-            <ComposerStatusStack
-              onSubmit={onSubmit}
-              queue={renderComposerQueueSlot({
-                activeQueueSessionKey,
-                beginQueuedEdit,
-                busy,
-                drainNextQueued,
-                exitQueuedEdit,
-                gateway,
-                queueEdit,
-                queueParked,
-                queuedPrompts,
-                sendQueuedNow,
-                sessionId,
-                steerQueuedNow,
-                t
-              })}
-              sessionId={statusSessionId}
-            />
-          </SessionStatusDrawer>
+          {!redesigned && sessionStatusDrawer}
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',
@@ -1414,7 +1412,7 @@ export function ChatBar({
               poppedOut={poppedOut}
             />
             <div className="relative w-full rounded-[inherit]">
-              {!hudMode && !guidedChat && (
+              {!redesigned && !hudMode && !guidedChat && (
                 <StatusDrawerToggle
                   collapsed={statusDrawerCollapsed}
                   controls={`${statusDrawerId} ${codingDrawerId}`}
@@ -1439,6 +1437,15 @@ export function ChatBar({
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />
+                {redesigned && sessionStatusDrawer}
+                {redesigned && !hudMode && !guidedChat && (
+                  <StatusDrawerToggle
+                    collapsed={statusDrawerCollapsed}
+                    controls={`${statusDrawerId} ${codingDrawerId}`}
+                    integrated
+                    onToggle={toggleStatusDrawer}
+                  />
+                )}
                 <ComposerCodingStatus
                   clearDraft={clearDraft}
                   collapsed={statusDrawerCollapsed}

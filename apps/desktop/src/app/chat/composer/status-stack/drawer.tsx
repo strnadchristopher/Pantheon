@@ -4,8 +4,10 @@ import type { ReactNode } from 'react'
 
 import { FreePlanLimitStrip } from '@/components/free-tier/plan-limit'
 import { Button } from '@/components/ui/button'
+import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
 
 interface StatusDrawerContentProps {
   children: ReactNode
@@ -44,9 +46,10 @@ interface StatusDrawerToggleProps {
   collapsed: boolean
   controls: string
   onToggle: () => void
+  integrated?: boolean
 }
 
-export function StatusDrawerToggle({ collapsed, controls, onToggle }: StatusDrawerToggleProps) {
+export function StatusDrawerToggle({ collapsed, controls, integrated, onToggle }: StatusDrawerToggleProps) {
   const { t } = useI18n()
   const label = collapsed ? t.statusStack.showStack : t.statusStack.hideStack
 
@@ -56,14 +59,21 @@ export function StatusDrawerToggle({ collapsed, controls, onToggle }: StatusDraw
         aria-controls={controls}
         aria-expanded={!collapsed}
         aria-label={label}
-        className="status-drawer-toggle absolute -top-2 left-1/2 z-10 -translate-x-1/2"
+        className={cn(
+          'status-drawer-toggle absolute z-10',
+          integrated ? 'status-drawer-integrated right-2 top-1' : '-top-2 left-1/2 -translate-x-1/2'
+        )}
         data-slot="status-drawer-toggle"
         onClick={onToggle}
         size="grip"
         type="button"
         variant="grip"
       >
-        <span aria-hidden className="h-0.75 w-7 rounded-full bg-current" />
+        {integrated ? (
+          <DisclosureCaret open={!collapsed} />
+        ) : (
+          <span aria-hidden className="h-0.75 w-7 rounded-full bg-current" />
+        )}
       </Button>
     </Tip>
   )
