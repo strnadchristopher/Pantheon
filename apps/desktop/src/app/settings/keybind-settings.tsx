@@ -365,8 +365,8 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
  * plugin's own page needn't repeat its prefix). Renders nothing for an unknown id.
  */
 export function KeybindEditor({ actionId, label }: { actionId: string; label?: string }) {
-  const contributions = useContributions(KEYBINDS_AREA)
-  const action = allKeybindActions(contributions).find(a => a.id === actionId)
+  const actions = useStore($offeredKeybindActions)
+  const action = actions.find(a => a.id === actionId)
 
   return action ? <KeybindRow action={label ? { ...action, label } : action} /> : null
 }

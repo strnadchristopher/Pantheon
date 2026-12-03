@@ -166,7 +166,7 @@ describe('openSession', () => {
   it('tab docks a new tile on the requested edge of the requested pane', () => {
     focusOpenSession.mockReturnValue(null)
     openSession('s1', navigate, 'tab', undefined, { pane: 'session-tile:s0', pos: 'bottom' })
-    expect(openSessionTile).toHaveBeenCalledWith('s1', 'bottom', 'session-tile:s0')
+    expect(openSessionTile).toHaveBeenCalledWith('s1', 'bottom', 'session-tile:s0', undefined, { workspaceMode: 'sessions' })
   })
 
   it('tab ignores a dock for a session already on screen', () => {
