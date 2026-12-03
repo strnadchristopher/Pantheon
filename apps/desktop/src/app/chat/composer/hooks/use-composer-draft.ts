@@ -352,7 +352,7 @@ export function useComposerDraft({
     const offFocus = onComposerFocusRequest(detail => {
       const { target: requested, typeChar } = detail
 
-      if (requested !== target) {
+      if (requested !== target || !visibleRef.current) {
         return
       }
 
@@ -402,7 +402,7 @@ export function useComposerDraft({
       offFocus()
       offInsert()
     }
-  }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
+  }, [appendExternalText, focusInput, inputDisabled, paintDraft, paneVisible, target])
 
   const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
     (isFreshDraftScope(a) || !a ? null : a) === (isFreshDraftScope(b) || !b ? null : b)
