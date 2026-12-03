@@ -189,14 +189,18 @@ test('Archie portal tiling and glass in both orientations', async () => {
       const before = await surfaces.count()
       await page.getByRole('button', { name: 'New chat', exact: true }).click()
       await expect(surfaces).toHaveCount(before + 1, { timeout: 15_000 })
+      await expect(page.locator('[data-slot="composer-rich-input"]:focus')).toHaveCount(1)
       await page.keyboard.press('Control+n')
       await expect(surfaces).toHaveCount(before + 2, { timeout: 15_000 })
+      await expect(page.locator('[data-slot="composer-rich-input"]:focus')).toHaveCount(1)
       await page.getByRole('button', { name: /^New (?:(?:session|chat) )?tab$/ }).first().click()
       await expect(surfaces).toHaveCount(before + 3, { timeout: 15_000 })
       await page.keyboard.press('Control+k')
       await page.locator('[cmdk-input]').fill('New chat')
       await page.keyboard.press('Enter')
       await expect(surfaces).toHaveCount(before + 4, { timeout: 15_000 })
+      await expect(page.locator('[data-slot="composer-rich-input"]:focus')).toHaveCount(1)
+      await page.screenshot({ path: `${shots}/after-new-chat-entrypoints-portrait.png` })
     }
   } finally {
     await app.close()
