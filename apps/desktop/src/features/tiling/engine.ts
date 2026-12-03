@@ -270,7 +270,11 @@ export function neighbor(
     }
   }
 
-  candidates.sort((a, b) => a.gap - b.gap || b.span - a.span || history.indexOf(a.id) - history.indexOf(b.id))
+  const rank = (id: string) => { const index = history.indexOf(id);
+
+ return index < 0 ? Number.MAX_SAFE_INTEGER : index }
+
+  candidates.sort((a, b) => a.gap - b.gap || b.span - a.span || rank(a.id) - rank(b.id))
 
   return candidates[0]?.id ?? null
 }

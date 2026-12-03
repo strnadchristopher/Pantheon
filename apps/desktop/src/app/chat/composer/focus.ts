@@ -333,7 +333,7 @@ export const requestComposerFocus = (
     }
   } else if (typeof window !== 'undefined') {
     window.setTimeout(() => {
-      if (!owner || $floatingComposerOwner.get() === owner) {
+      if (target !== 'active' || !owner || $floatingComposerOwner.get() === owner) {
         dispatchNow<FocusDetail>(FOCUS_EVENT, detail)
 
         if (!detail.claimed && detail.caret === 'end') {pendingEndFocus = detail}
