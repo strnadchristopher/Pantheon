@@ -357,6 +357,7 @@ declare global {
       }) => Promise<{ canceled?: boolean; path?: string; saved: boolean }>
       writeClipboard: (text: string) => Promise<boolean>
       readClipboard: () => Promise<string>
+      onPlainTextPaste?: (callback: () => void) => () => void
       saveGatewayFile?: (payload: {
         connectionId?: null | string
         /** A route that serves this file from the host that wrote it (an allow-listed

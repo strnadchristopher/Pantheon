@@ -1,3 +1,4 @@
+import { notifyError } from '@/store/notifications'
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
@@ -78,6 +79,7 @@ import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
+import { insertPlainPaste, isPlainPasteChord } from './plain-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { enterLocked, pausedReplyControls } from './paused-reply'
@@ -562,6 +564,23 @@ export function ChatBar({
     recordUndoPoint()
   }
 
+  const pastePlainClipboard = (editor: HTMLDivElement) => {
+    const selection = window.getSelection()
+    const range = selection?.rangeCount && editor.contains(selection.anchorNode)
+      ? selection.getRangeAt(0).cloneRange() : undefined
+    void window.hermesDesktop?.readClipboard().then(text => {
+      if (!editor.isConnected) return
+      recordUndoPoint()
+      insertPlainPaste(editor, text, { range, moveCaret: document.activeElement === editor })
+      scheduleFlushEditorToDraft(editor)
+    }).catch(error => notifyError(error, 'Could not paste clipboard text'))
+  }
+
+  useEffect(() => window.hermesDesktop?.onPlainTextPaste?.(() => {
+    const editor = editorRef.current
+    if (editor && document.activeElement === editor && !disabled) pastePlainClipboard(editor)
+  }))
+
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
 
@@ -664,6 +683,15 @@ export function ChatBar({
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Native menus deliver this via onPlainTextPaste; this also covers browser
+    // hosts whose keydown reaches the editor instead of a menu accelerator.
+    if (isPlainPasteChord(event) && typeof window.hermesDesktop?.readClipboard === 'function') {
+      event.preventDefault()
+      event.stopPropagation()
+      pastePlainClipboard(event.currentTarget)
+      return
+    }
+
     // Self-heal a stale composition flag before the guard below reads it.
     // compositionend can be missed (focus jumps, input-source switches, or a
     // programmatic DOM swap mid-preedit abort the composition without the
