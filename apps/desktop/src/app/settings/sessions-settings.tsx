@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
+import { TilingPreferences } from '@/features/tiling/controls'
 import { deleteSession, setSessionArchived } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -274,6 +275,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
             </>
           )}
         </SettingsGroup>
+        <SettingsGroup title="Session tiling"><SettingsCard><TilingPreferences /></SettingsCard></SettingsGroup>
         {includeDefaultDirectory && redesign && (
           <SettingsGroup title={pages.newSessions}>
             <SettingsCard>

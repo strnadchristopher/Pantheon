@@ -1283,3 +1283,10 @@ describe('linked dev package: the source checkout drives the desktop half', () =
     }
   })
 })
+
+it('never evaluates the retired tiled-sessions disk plugin, including a resolved development symlink', async () => {
+  for (const file of ['/fixture/tiled-sessions/plugin.js', '/GitHub/tiled-sessions/desktop/plugin.js']) {
+    const id = await loadRuntimePlugin('throw new Error("external tiler evaluated")', file, { file })
+    expect(id).toBeNull()
+  }
+})

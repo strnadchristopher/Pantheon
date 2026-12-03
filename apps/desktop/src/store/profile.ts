@@ -1,6 +1,8 @@
 import { LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 import { atom, batch, computed } from 'nanostores'
 
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import type { HermesConnection } from '@/global'
 import { getProfiles, hermesApi, setApiRequestProfile, STARTUP_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { hostHas } from '@/lib/host-capabilities'
@@ -1197,6 +1199,8 @@ export function pinNewChatProfile(name: string): string {
 export function newSessionInProfile(name: string): void {
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
+
+  if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.({ profile: target })) {return}
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
   runRailSwitch(target, `Failed to open profile "${target}"`)
@@ -1228,6 +1232,8 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 export function newSessionInAgent(route: AgentProfileRoute): void {
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
+
+  if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.({ profile: captured.profile, route: captured })) {return}
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
   void ensureGatewayAgent(captured.connectionId, captured.profile).catch((error: unknown) => {

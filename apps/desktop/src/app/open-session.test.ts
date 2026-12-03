@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const focusOpenSession = vi.fn()
 const frontMainIfSelected = vi.fn((storedSessionId: string) => false)
@@ -13,6 +13,9 @@ const focusedSessionWorkspaceScope = vi.fn<() => { workspaceMode: 'bots' | 'sess
 const openSessionInNewWindow = vi.fn()
 const canOpenSessionWindow = vi.fn(() => true)
 const workspaceIsPageGet = vi.fn(() => false)
+
+vi.mock('@/features/tiling/open-policy', () => ({ sessionTileDock: () => ({ pane: 'workspace', pos: 'right' }) }))
+vi.mock('@/app/chat/composer/focus', () => ({ requestComposerFocus: vi.fn() }))
 
 vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => true }))
 
@@ -37,6 +40,8 @@ vi.mock('./routes', () => ({
   sessionRoute: (id: string) => `/c/${encodeURIComponent(id)}`
 }))
 
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings, DEFAULTS } from '@/features/tiling/preferences'
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
 import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
@@ -365,4 +370,17 @@ describe('openSession marks a chat the person opened', () => {
     expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
     expect(currentUserSessionOpen()).toBe(before)
   })
+})
+
+
+afterEach(() => { $newTilingChat.set(null); $tilingSettings.set(DEFAULTS) })
+it('opens sidebar and picker session clicks beside the existing chat under core tiling', () => {
+  $newTilingChat.set(() => true)
+  focusOpenSession.mockReturnValue(null)
+  const navigate = vi.fn()
+  openSessionTile.mockClear()
+  openSession('other-chat', navigate, 'in-place')
+  expect(openSessionTile).toHaveBeenCalledWith('other-chat', 'right', 'workspace', undefined, { workspaceMode: 'sessions' })
+  expect(navigate).not.toHaveBeenCalled()
+  expect(openSessionIntentFromModifiers({ altKey: true })).toBe('replace')
 })

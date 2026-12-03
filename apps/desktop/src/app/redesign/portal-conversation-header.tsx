@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
+import { $newTilingChat } from '@/features/tiling/new-chat'
 import { useI18n } from '@/i18n'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -35,6 +36,7 @@ import {
   PortalPanelMoreMenu,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
+
 /** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
  *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
 function isConversationPane(paneId: string): boolean {
@@ -58,6 +60,7 @@ export function usePortalConversation(paneId: string) {
  *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs (no `+` button), +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
+  const tiling = useStore($newTilingChat)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
   const conversation = usePortalConversation(options.active)
@@ -117,6 +120,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
 
     const overflowCount = Math.max(0, options.shown.length - 5)
+
     const closeAllExtra = () => {
       for (const id of options.shown) {
         if (id !== 'workspace') {
@@ -128,7 +132,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     return {
       conversationBar: true,
       conversationHeader: <PortalConversationHeader paneId={options.active} />,
-      hideNewTab: true,
+      hideNewTab: !tiling,
       stripTrailing:
         overflowCount > 0 ? (
           <PortalTabOverflowChip

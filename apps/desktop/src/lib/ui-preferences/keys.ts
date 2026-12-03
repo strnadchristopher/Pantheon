@@ -96,7 +96,10 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
 ])
 
 /** Families whose scope rides in the key suffix (gateway aliases/order/collapsed). */
-const SHARED_PREFIXES: readonly string[] = ['hermes.desktop.sidebar.gatewayGroups.v1.']
+const SHARED_PREFIXES: readonly string[] = [
+  'hermes.desktop.sidebar.gatewayGroups.v1.',
+  'hermes.desktop.tiling.global.v1.'
+]
 
 export function isSharedPreferenceKey(key: string): boolean {
   return SHARED_KEYS.has(key) || SHARED_PREFIXES.some(prefix => key.startsWith(prefix))

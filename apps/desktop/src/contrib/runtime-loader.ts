@@ -395,6 +395,7 @@ export async function loadRuntimePlugin(
   origin: string,
   options: LoadOptions = {}
 ): Promise<null | string> {
+  if (options.packageName === 'tiled-sessions' || /(?:^|[\\/])tiled-sessions[\\/](?:desktop[\\/])?plugin\.js$/.test(options.file ?? origin)) {return null}
   installPluginSdk()
 
   try {
@@ -444,6 +445,8 @@ export async function loadRuntimePlugin(
     // undiscoverable while (on shells without the bundled twin) the same
     // folder actively breaks the feature it shadows. The inventory row
     // carries the file path so Capabilities → Plugins can reveal it for deletion.
+    if (plugin.id === 'tiled-sessions') {return null}
+
     if ($pluginRecords.get()[plugin.id]?.kind === 'bundled') {
       console.info(`[plugins] ${origin} skipped — "${plugin.id}" already ships bundled with the app`)
       publishPlugin({

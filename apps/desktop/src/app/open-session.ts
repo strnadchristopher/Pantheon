@@ -14,7 +14,12 @@
  *   - `window` (⇧⌘-click) — pop into its own window; falls back to `tab` when
  *     the bridge has no session-window support.
  */
+
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import type { WorkspaceMode } from '@/contrib/types'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { sessionTileDock } from '@/features/tiling/open-policy'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { $activeSessionId, $selectedStoredSessionId, markSessionRead, requestSessionResume } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
@@ -34,7 +39,7 @@ import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { $workspaceIsPage, sessionRoute } from './routes'
 
-export type OpenSessionIntent = 'in-place' | 'main' | 'stack' | 'tab' | 'window'
+export type OpenSessionIntent = 'in-place' | 'replace' | 'main' | 'stack' | 'tab' | 'window'
 
 export type OpenSessionNavigate = (to: string, options?: { replace?: boolean }) => void
 
@@ -61,12 +66,16 @@ export function mainChatOccupied(activeSessionId: null | string, selectedStoredS
  *  window. `base` is what an unmodified select means for the caller: the
  *  sidebar spends main (`in-place`), a palette-style open doesn't (`stack`). */
 export function openSessionIntentFromModifiers(
-  event?: null | { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+  event?: null | { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean },
   base: OpenSessionIntent = 'in-place'
 ): OpenSessionIntent {
   if (!event) {
     return base
   }
+
+  const settings = $tilingSettings.get()
+
+  if ($newTilingChat.get() && (settings.replace_modifier === 'alt' ? event.altKey : event.shiftKey) && !event.metaKey && !event.ctrlKey) {return 'replace'}
 
   const mod = Boolean(event.metaKey || event.ctrlKey)
 
@@ -166,6 +175,13 @@ export function openSession(
   // No pop-out support → treat like a new tab.
   let resolved: OpenSessionIntent = intent === 'window' ? 'tab' : intent
 
+  if ($newTilingChat.get() && workspaceScope.workspaceMode === 'sessions' && (resolved === 'in-place' || resolved === 'stack') && $tilingSettings.get().click === 'new-tile') {
+    resolved = 'tab'
+    tileDock ??= sessionTileDock()
+  }
+
+  if (resolved === 'replace') {resolved = 'in-place'}
+
   // A chat opened in this window: the launch restore must not close it.
   noteUserSessionOpen()
 
@@ -203,6 +219,8 @@ export function openSession(
     const focused = focusOpenSession(storedSessionId, workspaceScope)
 
     if (focused) {
+      requestComposerFocus(focused === 'main' ? 'main' : `tile:${storedSessionId}`, { caret: 'end' })
+
       if (focusedSessionNeedsRoute(focused, $workspaceIsPage.get())) {
         navigate(sessionRoute(storedSessionId))
       }
@@ -223,6 +241,7 @@ export function openSession(
     openSessionTile(storedSessionId, tileDock?.pos ?? 'center', tileDock?.pane, undefined, workspaceScope)
 
     focusOpenSession(storedSessionId, workspaceScope)
+    requestComposerFocus(`tile:${storedSessionId}`, { caret: 'end' })
 
     return
   }

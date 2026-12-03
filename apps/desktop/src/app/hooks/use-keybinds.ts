@@ -1,4 +1,3 @@
-import { $newSessionRedirect } from '@/sdk/layout'
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
@@ -18,6 +17,8 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
@@ -35,6 +36,7 @@ import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } f
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { $newSessionRedirect } from '@/sdk/layout'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
@@ -347,7 +349,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.forward': historyForward,
 
     'session.new': () => {
-      if ($newSessionRedirect.get()?.()) return
+      if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.()) {return}
+
+      if ($newSessionRedirect.get()?.()) {return}
+
       // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
       // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft

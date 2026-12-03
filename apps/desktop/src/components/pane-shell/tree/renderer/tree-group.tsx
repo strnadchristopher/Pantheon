@@ -40,6 +40,8 @@ import {
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
@@ -430,6 +432,7 @@ function PortalWcoSpacer() {
 
   return width > 0 ? <div aria-hidden="true" className="shrink-0" style={{ width }} /> : null
 }
+
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -457,6 +460,7 @@ function ClassicTitlebarTrailing({
     </>
   )
 }
+
 function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
   return pinFirstPaneId && shown.includes(pinFirstPaneId)
     ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
@@ -482,6 +486,7 @@ function tabPinnedFlag(pinned: boolean): true | undefined {
 function canShowNewTab(newTab: unknown, hideNewTab?: boolean): boolean {
   return Boolean(newTab) && !hideNewTab
 }
+
 function beginOrTapTabDrag(params: {
   chrome: ReturnType<typeof paneChrome>
   e: ReactPointerEvent<HTMLDivElement>
@@ -615,6 +620,8 @@ export function TreeGroup({
             // A tiling plugin may open the new chat as its own tile beside this
             // zone instead; it names the zone by its active chat pane.
             const anchor = isSessionStripPane(activeId) ? activeId : shown.find(isSessionStripPane)
+
+            if (anchor && $tilingSettings.get().plus_new_tile && $newTilingChat.get()?.(undefined, anchor)) {return}
             const redirect = $newSessionTabRedirect.get()
 
             if (anchor && redirect?.(anchor)) {
@@ -688,6 +695,7 @@ export function TreeGroup({
       paneFor,
       shown
     })
+
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -701,6 +709,7 @@ export function TreeGroup({
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
     !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
+
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.

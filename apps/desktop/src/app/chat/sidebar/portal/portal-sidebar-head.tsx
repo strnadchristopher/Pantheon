@@ -6,6 +6,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
+import { TilingControls } from '@/features/tiling/controls'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -70,7 +71,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   const hasUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
 
   return (
-    <div className="portal-sidebar-head">
+    <div className="portal-sidebar-head flex-wrap">
       <div aria-hidden className="portal-sidebar-brand">
         <span className="portal-sidebar-wordmark">{WORDMARK}</span>
         <span className="portal-sidebar-brand-caption">{WORDMARK_CAPTION}</span>
@@ -108,6 +109,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
           </Button>
         </Tip>
       </div>
+      <TilingControls />
     </div>
   )
 }

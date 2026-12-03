@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { useI18n } from '@/i18n'
 import { recordAction } from '@/store/desktop-metrics'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
@@ -99,6 +101,8 @@ export function PortalSessionTab() {
           disabled={!openTab}
           onClick={() => {
             recordAction('session.newTab', 'click')
+
+            if ($tilingSettings.get().plus_new_tile && $newTilingChat.get()?.(undefined, paneId ?? undefined)) {return}
             openTab?.()
           }}
           onPointerDown={event => event.stopPropagation()}
