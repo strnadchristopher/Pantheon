@@ -40,3 +40,19 @@
   color: var(--dt-primary-foreground);
   background: var(--theme-primary);
 }
+
+/* The refreshed shell normally repeats opaque artwork under each panel. The
+   wallpaper is the artwork for Archie: keep the same single body tint as classic. */
+:root[data-shell='portal'][data-archie-glass] {
+  --portal-surface-canvas: transparent;
+  --portal-surface-stage: transparent;
+  --portal-surface-stage-veil: transparent;
+  --portal-surface-stage-veil-conversation: transparent;
+  --portal-sidebar-background: transparent;
+  --portal-page-background: transparent;
+  --portal-page-sidebar-background: transparent;
+  --artwork-paint: none;
+  --artwork-veil: transparent;
+  --artwork-panel-noise: none;
+  --artwork-stage-noise: none;
+}
