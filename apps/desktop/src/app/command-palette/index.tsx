@@ -21,6 +21,8 @@ import { codiconIcon } from '@/components/ui/codicon'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
@@ -873,7 +875,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'nav-new',
             keywords: ['chat', 'create'],
             label: cc.nav.newChat.title,
-            run: go(NEW_CHAT_ROUTE)
+            run: () => {
+              if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.()) {return}
+              go(NEW_CHAT_ROUTE)()
+            }
           },
           ...(canOpenNewWindow()
             ? [

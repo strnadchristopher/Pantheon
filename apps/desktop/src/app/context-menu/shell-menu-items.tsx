@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router'
 
 import { toggleTargetZoneTabStrip } from '@/components/pane-shell/tree/store'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
+import { $newTilingChat } from '@/features/tiling/new-chat'
+import { $tilingSettings } from '@/features/tiling/preferences'
 import { type Translations, useI18n } from '@/i18n'
 import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { openCommandPalette } from '@/store/command-palette'
@@ -28,7 +30,10 @@ function shellSections(
     icon: 'add',
     key: 'shell-new-chat',
     label: t.commandCenter.nav.newChat.title,
-    onSelect: () => navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+    onSelect: () => {
+      if ($tilingSettings.get().new_key_tile && $newTilingChat.get()?.()) {return}
+      navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+    }
   })
 
   const settings = renderActionItem(kit, {
