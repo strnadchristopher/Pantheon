@@ -28,3 +28,6 @@ ln -s "$release" "$state/.current-$$"
 mv -Tf "$state/.current-$$" "$state/current"
 release=''
 echo "Installed $(readlink "$state/current")"
+# Keep only the current and previous releases (~350 MB each).
+keep_c=$(readlink "$state/current"); keep_p=$(readlink "$state/previous" || true)
+for d in "$state"/releases/build-*; do [[ $d == "$keep_c" || $d == "$keep_p" ]] || rm -rf -- "$d"; done
