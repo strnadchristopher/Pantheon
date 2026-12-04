@@ -62,8 +62,11 @@ jobs:
             '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > apps/desktop/build/fork-release/fork-build.json
       - name: Package Linux archive
         if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pnpm --dir apps/desktop pack
+          # `pnpm pack` is pnpm's npm-tarball builtin; the app script needs `run`.
+          pnpm --dir apps/desktop run pack
           unpacked=apps/desktop/release/linux-unpacked
           test -x "$unpacked/Hermes"
           test -s "$unpacked/resources/fork-build.json"
