@@ -31,6 +31,7 @@ export function resolveVenvDir(updateRoot: string): string {
 
 import { resolveProbeTimeoutMs } from './backend-probes'
 import { platformDefaultHermesHome } from './data-paths'
+import { INTERNAL_ARG_PREFIXES } from './launch-arg-prefixes'
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
 /** Exact installation identity; PATH may refer to another checkout. */
@@ -506,27 +507,6 @@ export function wrapHandoffForDetachedConsole(
     detached: false
   }
 }
-
-/**
- * Electron/Chromium internal switches that must NOT be replayed on re-exec:
- * runtime artifacts of THIS launch, not user intent (ported from the deleted
- * update-relaunch.ts; #45205). `--no-sandbox` is deliberately kept — it is
- * the user's sandbox opt-out and the signal that makes a relaunch safe when
- * chrome-sandbox isn't setuid.
- */
-export const INTERNAL_ARG_PREFIXES = [
-  '--type=',
-  '--user-data-dir=',
-  '--enable-features=',
-  '--disable-features=',
-  '--field-trial-handle=',
-  '--enable-logging',
-  '--log-file=',
-  '--disable-gpu-sandbox',
-  '--lang=',
-  '--inspect',
-  '--remote-debugging-port='
-]
 
 /** Filter Electron internals from process.argv.slice(1) so the relaunched
  * app replays only user/launcher intent (deep links, app flags). */

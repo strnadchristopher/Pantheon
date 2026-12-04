@@ -84,19 +84,16 @@ it('reserves a separate touch row for phone tabs even when the titlebar reports 
 
     return new DOMRect(0, 0, 430, 844)
   })
-  $layoutTree.set({ ...group([ids[0]]), active: ids[0], tabStrip: 'always' })
   const newTab = vi.fn()
   $newSessionTabAction.set(newTab)
   const { container } = render(<><div data-titlebar-cluster="left" /><div data-titlebar-cluster="right" /><Host topEdge /></>)
   const header = container.querySelector<HTMLElement>('[data-panel-header]')!
   const height = () => parseFloat(header.style.height)
 
-  // The chrome leaves 148px, but the drag handle and new-tab target consume
-  // 92px of it. The picker needs its own row to keep its label and glyphs apart.
+  // The stacked sessions need a full-height touch row even with room in the titlebar.
   const touchHeader = height()
-  expect(screen.getByRole('button', { name: '1 tab Session 1' })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'New session tab' }))
-  expect(newTab).toHaveBeenCalledOnce()
+  expect(screen.getByRole('button', { name: '3 tabs Session 1' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'New session tab' })).toBeNull()
 
   // The edit veil starts below the taller header instead of covering the picker.
   const zone = header.parentElement!

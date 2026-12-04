@@ -72,8 +72,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /out:apps/desktop/build/fork-release/fork-junction.exe scripts/desktop-fork/fork-junction.cs
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $source = Join-Path $env:GITHUB_WORKSPACE 'scripts\desktop-fork\fork-junction.cs'
+          $output = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\build\fork-release\fork-junction.exe'
+          & $compiler /nologo /target:exe "/out:$output" $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "Missing junction helper at $output" }
       - name: Package Windows zip
         if: runner.os == 'Windows'
         env:
@@ -115,27 +119,40 @@ jobs:
           merge-multiple: true
       - name: Publish release
         run: |
-          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
-          if jq -e --arg commit "$GITHUB_SHA" --arg suffix "-${GITHUB_SHA:0:12}" \
-            'any(.[]; .target_commitish == $commit or (.tag_name | endswith($suffix)))' <<< "$releases"; then
+          branch_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/archie-desktop" --jq '.object.sha')
+          if [[ "$GITHUB_SHA" != "$branch_head" ]]; then
+            echo "Skipping fork release for $GITHUB_SHA; archie-desktop is at $branch_head."
             exit 0
           fi
-          tag="fork-$BUILD_ID"
-          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
-          asset() {
-            jq -n --arg name "$1" --arg url "$base/$1" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
-              --argjson size "$(stat -c %s "$1")" '{name:$name,url:$url,sha256:$sha256,size:$size}'
-          }
-          linux="Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
-          windows="Hermes-fork-$BUILD_ID-win32-x64.zip"
-          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg publishedAt "$(date -u +%FT%TZ)" \
-            --argjson linux "$(asset "$linux")" --argjson windows "$(asset "$windows")" \
-            '{buildId:$buildId,commit:$commit,publishedAt:$publishedAt,assets:{"linux-x64":$linux,"win32-x64":$windows}}' > latest.json
-          latest=true
-          newest=$(jq -r 'map(.tag_name) | max // ""' <<< "$releases")
-          if [[ "$tag" < "$newest" ]]; then latest=false; fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
-            --title "Hermes Fork $BUILD_ID" --notes "Desktop build for $GITHUB_SHA." "$linux" "$windows" latest.json
-          jq -r --arg tag "$tag" 'map(.tag_name) + [$tag] | sort | reverse | .[5:][]' <<< "$releases" |
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
+          tags=$(jq -c 'map(.tag_name)' <<< "$releases")
+          if jq -e --arg commit "$GITHUB_SHA" --arg suffix "-${GITHUB_SHA:0:12}" \
+            'any(.[]; .target_commitish == $commit or (.tag_name | endswith($suffix)))' <<< "$releases"; then
+            echo "A fork release already exists for $GITHUB_SHA; checking retention."
+          else
+            tag="fork-$BUILD_ID"
+            base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+            asset() {
+              jq -n --arg name "$1" --arg url "$base/$1" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
+                --argjson size "$(stat -c %s "$1")" '{name:$name,url:$url,sha256:$sha256,size:$size}'
+            }
+            linux="Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
+            windows="Hermes-fork-$BUILD_ID-win32-x64.zip"
+            jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg publishedAt "$(date -u +%FT%TZ)" \
+              --argjson linux "$(asset "$linux")" --argjson windows "$(asset "$windows")" \
+              '{buildId:$buildId,commit:$commit,publishedAt:$publishedAt,assets:{"linux-x64":$linux,"win32-x64":$windows}}' > latest.json
+            latest=true
+            newest=$(jq -r 'max // ""' <<< "$tags")
+            if [[ "$tag" < "$newest" ]]; then latest=false; fi
+            branch_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/archie-desktop" --jq '.object.sha')
+            if [[ "$GITHUB_SHA" != "$branch_head" ]]; then
+              echo "Skipping fork release for $GITHUB_SHA; archie-desktop moved to $branch_head."
+              exit 0
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
+              --title "Hermes Fork $BUILD_ID" --notes "Desktop build for $GITHUB_SHA." "$linux" "$windows" latest.json
+            tags=$(jq -c --arg tag "$tag" '. + [$tag]' <<< "$tags")
+          fi
+          jq -r 'sort | reverse | .[5:][]' <<< "$tags" |
             while IFS= read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes; done

@@ -1,10 +1,10 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { type ForkPlatform } from './fork-release-manifest'
-import { ForkUpdater } from './fork-update'
+import { forkLaunchArgs, ForkUpdater } from './fork-update'
 
 export const forkUpdatesEnabled = process.arch === 'x64' && ['linux', 'win32'].includes(process.platform)
 
@@ -54,21 +54,21 @@ export function registerForkUpdate(options: {
         window.webContents.send('hermes:fork-update:status', status)
       }
     },
-    prepareShortcut:
+    writeShortcut:
       platform === 'win32'
         ? () => {
             const directory = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
             mkdirSync(directory, { recursive: true })
             const target = path.join(root, 'current', 'Hermes.exe')
-            const args = argv.slice(1).map(shortcutArgument).join(' ')
-            if (
-              !shell.writeShortcutLink(path.join(directory, 'Hermes.lnk'), 'create', {
-                target,
-                args,
-                cwd: path.dirname(target)
-              })
-            ) {
-              throw new Error('Could not write the Hermes Start Menu shortcut.')
+            const args = forkLaunchArgs(argv.slice(1)).map(shortcutArgument).join(' ')
+            const candidate = path.join(directory, `.Hermes-${process.pid}.lnk`)
+            try {
+              if (!shell.writeShortcutLink(candidate, 'create', { target, args, cwd: path.dirname(target) })) {
+                throw new Error('Could not write the Hermes Start Menu shortcut.')
+              }
+              renameSync(candidate, path.join(directory, 'Hermes.lnk'))
+            } finally {
+              rmSync(candidate, { force: true })
             }
           }
         : undefined

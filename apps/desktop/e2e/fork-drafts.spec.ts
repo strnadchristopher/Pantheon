@@ -44,7 +44,12 @@ test('an unsent new-chat draft survives a hard kill and becomes exactly one sess
     await composer(page).press('Enter')
     await expect(page.getByText(reply, { exact: true })).toBeVisible({ timeout: 60_000 })
     await expect(composer(page)).toHaveText('')
-    const records = await page.evaluate(() => window.hermesDesktop?.forkDrafts?.snapshot() ?? [])
+    const records = await page.evaluate(() => {
+      const desktop = window as Window & {
+        hermesDesktop?: { forkDrafts?: { snapshot(): { text: string | null }[] | null } }
+      }
+      return desktop.hermesDesktop?.forkDrafts?.snapshot() ?? []
+    })
     expect(records.filter((r: { text: string | null }) => r.text?.includes(draft))).toEqual([])
     // The real session may be titled from this text; the draft row must not remain beside it.
     expect(await draftRows(page).count()).toBeLessThanOrEqual(1)

@@ -27,7 +27,7 @@ const panes = () => {
       area: 'panes',
       id: 'workspace',
       title: 'My chat',
-      data: { placement: 'main', newTab: () => {} },
+      data: { placement: 'main', uncloseable: true, newTab: () => {} },
       render: () => null
     }),
     registry.register({
@@ -39,7 +39,13 @@ const panes = () => {
     })
   ]
 
-  return () => act(() => disposers.forEach(dispose => dispose()))
+  registerPaneCloser('workspace', () => {})
+
+  return () =>
+    act(() => {
+      registerPaneCloser('workspace')
+      disposers.forEach(dispose => dispose())
+    })
 }
 
 afterEach(() => {
@@ -61,36 +67,23 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
+it('gives the primary session the same title and close control in both interface modes', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
 
   try {
-    const { container } = renderZone()
+    const { container } = renderZone(group(['workspace'], { id: 'main', tabStrip: 'always' }))
+    const panel = header(container)!
+    const title = within(panel).getByRole('button', { name: /^My chat$/ })
+    const close = within(panel).getByRole('button', { name: /^Close$/ })
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
-    // The lone chat tab now lives in the bar (the band pill is gone).
-    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
-    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
-  } finally {
-    dispose()
-  }
-})
+    expect(panel.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(within(container).getAllByRole('button')).toEqual([title, close])
 
-it('Simple mode: hides the 48px chat bar and keeps only the floating right-sidebar toggle', () => {
-  const dispose = panes()
-  $shellChoice.set(true)
-  setInterfaceMode('simple')
-
-  try {
-    const { container } = renderZone()
-
-    expect(header(container)).toBeNull()
-    expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
-    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    act(() => setInterfaceMode('simple'))
+    expect(header(container)).toBe(panel)
+    expect(within(container).getAllByRole('button')).toEqual([title, close])
   } finally {
     dispose()
   }
@@ -112,22 +105,39 @@ it('a second side-panel tab opens its own tab row in Simple mode', () => {
   }
 })
 
-it('switches between Simple and Engineer bar controls without remounting the zone', () => {
-  const dispose = panes()
-  $shellChoice.set(true)
+it.each(['advanced', 'simple'] as const)(
+  'keeps stacked session tabs reachable in %s mode with no header toolbar',
+  mode => {
+    const dispose = panes()
+    const paneId = 'session-tile:stacked-chat'
+    const disposeTile = registry.register({
+      area: 'panes',
+      id: paneId,
+      title: 'Stacked chat',
+      data: { placement: 'main', newTab: () => {} },
+      render: () => null
+    })
+    $shellChoice.set(true)
+    setInterfaceMode(mode)
 
-  try {
-    renderZone()
-    act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
-    act(() => setInterfaceMode('advanced'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
-  } finally {
-    dispose()
+    try {
+      const { container } = renderZone(group(['workspace', paneId], { id: 'main' }))
+      expect(
+        within(header(container)!)
+          .getAllByRole('tab')
+          .map(tab => tab.textContent)
+      ).toEqual(['My chat', 'Stacked chat'])
+      expect(
+        within(container)
+          .getAllByRole('button')
+          .every(button => button.getAttribute('aria-label') === 'Close')
+      ).toBe(true)
+    } finally {
+      disposeTile()
+      dispose()
+    }
   }
-})
+)
 
 it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
   const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
@@ -197,13 +207,20 @@ it('gives a split session tile its full title and only a close action, and close
   try {
     const { container } = renderZone(node)
     const tileHeader = header(container)!
-    const label = within(tileHeader).getByText(title, { exact: true })
+    const label = within(tileHeader).getByRole('button', { name: title })
     const close = within(tileHeader).getByRole('button', { name: /^Close$/ })
 
-    expect(within(tileHeader).getAllByRole('button')).toEqual([close])
+    expect(within(tileHeader).getAllByRole('button')).toEqual([label, close])
     expect(within(tileHeader).queryByRole('tab')).toBeNull()
     act(() => setInterfaceMode('simple'))
-    expect(within(container).getAllByRole('button')).toEqual([close])
+    expect(within(container).getAllByRole('button')).toEqual([label, close])
+    act(() => label.focus())
+    expect(document.activeElement).toBe(label)
+    for (const key of ['Enter', ' ']) {
+      act(() => $activeTreeGroup.set(null))
+      fireEvent.keyDown(label, { key })
+      expect($activeTreeGroup.get()).toBe(node.id)
+    }
     fireEvent.pointerDown(label, { button: 0, pointerType: 'mouse' })
     expect(drag).toHaveBeenCalledOnce()
     expect($activeTreeGroup.get()).toBe(node.id)

@@ -590,14 +590,12 @@ export function TreeGroup({
 
   const active = paneFor(activeId)
   const isEmpty = shown.length === 0
-  // A separate session tile needs a title and close handle. A real stack
-  // still needs its strip to switch tabs, including hidden siblings.
-  const simpleTileHeader =
+  const sessionHeader =
     workspaceMode === 'sessions' &&
     !node.minimized &&
-    node.panes.length === 1 &&
-    activeId !== 'workspace' &&
-    isSessionStripPane(activeId)
+    !paneChrome(active).headerVeto &&
+    (isSessionStripPane(activeId) || shown.filter(isSessionStripPane).length > 1)
+  const simpleTileHeader = sessionHeader && shown.length === 1
   const sidebarGroup = !node.panes.some(id => id === 'workspace' || paneChrome(paneFor(id)).placement === 'main')
 
   const { compactTabs, tabStripHeight, tabsBelowControls, tabsInTitlebar, titlebarHeight } = useZoneHeaderLayout({
@@ -698,7 +696,7 @@ export function TreeGroup({
 
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
-  const { conversationBar, conversationHeader, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
+  const { conversationBar, conversationHeader, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible: providedStrip } =
     useZoneHeader(node, {
       active: activeId,
       isCollapsePane,
@@ -706,6 +704,7 @@ export function TreeGroup({
       shown
     })
 
+  const stripVisible = sessionHeader || providedStrip
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -718,11 +717,10 @@ export function TreeGroup({
   // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
-    !isEmpty && !verticalCollapse &&
-    (simpleTileHeader || Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
+    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
 
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
-  const showNewTab = canShowNewTab(newTab, hideNewTab)
+  const showNewTab = canShowNewTab(newTab, hideNewTab || sessionHeader)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
     enabled: headerVisible && !compactTabs && !simpleTileHeader,
@@ -798,7 +796,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
-    stripVisible: simpleTileHeader ? undefined : stripVisible,
+    stripVisible: sessionHeader ? undefined : stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane
   }
@@ -958,7 +956,7 @@ export function TreeGroup({
                 trailing={
                   <>
                     {stripTrailing}
-                    {minimizable && (
+                    {minimizable && !sessionHeader && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
@@ -1113,7 +1111,7 @@ export function TreeGroup({
             </ZoneMenu>
           ) : null}
           {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
-          {!simpleTileHeader && conversationBar && conversationHeader}
+          {!sessionHeader && conversationBar && conversationHeader}
           {/* Tabs sharing the titlebar band are all `no-drag` and the strip's
               list scrolls, so a crowded strip can cover every draggable pixel
               (#112964). Keep one fixed handle OUTSIDE the list. When the tabs
@@ -1132,7 +1130,7 @@ export function TreeGroup({
       )}
 
       {/* Default mode: one floating control over the stage's top-end corner, no bar. */}
-      {!simpleTileHeader && !conversationBar && conversationHeader}
+      {!sessionHeader && !conversationBar && conversationHeader}
 
       {/* Body: the zone's pane content — the active pane and bounded hot-hidden
           cache stay mounted in absolute layers; parked panes are unmounted.

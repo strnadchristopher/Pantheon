@@ -117,7 +117,8 @@ export async function flipForkPointers(
   stage: string,
   platform: ForkPlatform,
   release: string,
-  io: ForkPointerFs
+  io: ForkPointerFs,
+  afterFlip?: () => void
 ): Promise<Set<string>> {
   const current = path.join(root, 'current')
   const previous = path.join(root, 'previous')
@@ -125,6 +126,7 @@ export async function flipForkPointers(
   const oldCurrent = await io.readlink(current).catch(ignoreMissing)
   const oldPrevious = await io.readlink(previous).catch(ignoreMissing)
   if (oldCurrent && path.resolve(root, oldCurrent) === release) {
+    afterFlip?.()
     return new Set([release, ...(oldPrevious ? [path.resolve(root, oldPrevious)] : [])])
   }
 
@@ -140,9 +142,16 @@ export async function flipForkPointers(
 
   const former = oldCurrent ? path.resolve(root, oldCurrent) : undefined
   if (former) await replace('next-previous', previous, former, Boolean(oldPrevious))
+  let flipped = false
   try {
     await replace('next-current', current, release, Boolean(oldCurrent))
+    flipped = true
+    afterFlip?.()
   } catch (error) {
+    if (flipped) {
+      if (former) await replace('restore-current', current, former, true)
+      else await io.unlink(current)
+    }
     if (former) {
       if (oldPrevious) await replace('restore-previous', previous, path.resolve(root, oldPrevious), true)
       else await io.unlink(previous)
@@ -159,7 +168,7 @@ export async function installForkRelease(options: {
   release: ForkRelease
   fetchAsset(url: string): Promise<Response>
   progress(percent: number): void
-  prepareShortcut?(): void
+  writeShortcut?(): void
   runningDirectory?: string
 }): Promise<void> {
   const { root, platform, release } = options
@@ -194,16 +203,22 @@ export async function installForkRelease(options: {
 
     const helper = path.join(destination, 'resources', 'fork-junction.exe')
     if (platform === 'win32') await fs.access(helper)
-    options.prepareShortcut?.()
-    const keep = await flipForkPointers(root, stage, platform, destination, {
-      readlink: fs.readlink,
-      symlink: fs.symlink,
-      rename: fs.rename,
-      unlink: fs.unlink,
-      replaceJunction: async (candidate, pointer) => {
-        await exec(helper, [candidate, pointer], { windowsHide: true })
-      }
-    })
+    const keep = await flipForkPointers(
+      root,
+      stage,
+      platform,
+      destination,
+      {
+        readlink: fs.readlink,
+        symlink: fs.symlink,
+        rename: fs.rename,
+        unlink: fs.unlink,
+        replaceJunction: async (candidate, pointer) => {
+          await exec(helper, [candidate, pointer], { windowsHide: true })
+        }
+      },
+      options.writeShortcut
+    )
     installed = true
 
     // A running image can still be using its directory (especially on Windows).
@@ -211,7 +226,14 @@ export async function installForkRelease(options: {
     await pruneForkReleases(root, keep, options.runningDirectory).catch(() => {})
   } finally {
     await fs.rm(stage, { recursive: true, force: true }).catch(() => {})
-    if (created && !installed) await fs.rm(destination, { recursive: true, force: true }).catch(() => {})
+    if (created && !installed) {
+      // If restoring the pointer itself failed, leave its target launchable.
+      const inUse = await fs
+        .realpath(path.join(root, 'current'))
+        .then(async current => current === (await fs.realpath(destination)))
+        .catch((error: NodeJS.ErrnoException) => error.code !== 'ENOENT')
+      if (!inUse) await fs.rm(destination, { recursive: true, force: true }).catch(() => {})
+    }
   }
 }
 
