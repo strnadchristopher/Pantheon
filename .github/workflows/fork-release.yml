@@ -1,0 +1,141 @@
+name: Fork Desktop release
+on:
+  push:
+    branches: [archie-desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.stamp.outputs.build }}
+      time: ${{ steps.stamp.outputs.time }}
+    steps:
+      - id: stamp
+        run: |
+          echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: identity
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: linux-x64
+          - runner: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_ID: ${{ needs.identity.outputs.build }}
+      BUILT_AT: ${{ needs.identity.outputs.time }}
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: |
+          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm rebuild esbuild node-pty
+      - name: Verify desktop
+        if: runner.os == 'Linux'
+        run: |
+          pnpm --dir apps/desktop typecheck
+          mapfile -t tests < <(bash scripts/desktop-fork/update --test-list)
+          HERMES_PYTHON="$(command -v python3)" pnpm --dir apps/desktop exec vitest run "${tests[@]}" --maxWorkers=3
+      - name: Prepare Electron and build identity
+        run: |
+          node scripts/build/electron-runtime.mjs --source "$PWD"
+          mkdir -p apps/desktop/build/fork-release artifacts
+          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" \
+            '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > apps/desktop/build/fork-release/fork-build.json
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          pnpm --dir apps/desktop pack
+          unpacked=apps/desktop/release/linux-unpacked
+          test -x "$unpacked/Hermes"
+          test -s "$unpacked/resources/fork-build.json"
+          tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
+      - name: Build Windows junction helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /out:apps/desktop/build/fork-release/fork-junction.exe scripts/desktop-fork/fork-junction.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pnpm --dir apps/desktop run build
+          pnpm --dir apps/desktop run builder --win zip --x64 --publish never
+          mapfile -t zips < <(find apps/desktop/release -maxdepth 1 -name '*.zip')
+          test "${#zips[@]}" -eq 1
+          "$(cygpath -u "$WINDIR")/System32/tar.exe" -tf "${zips[0]}" |
+            tr -d '\r' | sed 's#^\./##' > artifacts/windows-members.txt
+          grep -Fxq 'Hermes.exe' artifacts/windows-members.txt
+          grep -Fxq 'resources/fork-build.json' artifacts/windows-members.txt
+          grep -Fxq 'resources/fork-junction.exe' artifacts/windows-members.txt
+          rm artifacts/windows-members.txt
+          mv "${zips[0]}" "artifacts/Hermes-fork-$BUILD_ID-win32-x64.zip"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fork-${{ matrix.target }}
+          path: artifacts/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [identity, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: fork-desktop-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BUILD_ID: ${{ needs.identity.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: fork-*
+          merge-multiple: true
+      - name: Publish release
+        run: |
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
+          if jq -e --arg commit "$GITHUB_SHA" --arg suffix "-${GITHUB_SHA:0:12}" \
+            'any(.[]; .target_commitish == $commit or (.tag_name | endswith($suffix)))' <<< "$releases"; then
+            exit 0
+          fi
+          tag="fork-$BUILD_ID"
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+          asset() {
+            jq -n --arg name "$1" --arg url "$base/$1" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
+              --argjson size "$(stat -c %s "$1")" '{name:$name,url:$url,sha256:$sha256,size:$size}'
+          }
+          linux="Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
+          windows="Hermes-fork-$BUILD_ID-win32-x64.zip"
+          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg publishedAt "$(date -u +%FT%TZ)" \
+            --argjson linux "$(asset "$linux")" --argjson windows "$(asset "$windows")" \
+            '{buildId:$buildId,commit:$commit,publishedAt:$publishedAt,assets:{"linux-x64":$linux,"win32-x64":$windows}}' > latest.json
+          latest=true
+          newest=$(jq -r 'map(.tag_name) | max // ""' <<< "$releases")
+          if [[ "$tag" < "$newest" ]]; then latest=false; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
+            --title "Hermes Fork $BUILD_ID" --notes "Desktop build for $GITHUB_SHA." "$linux" "$windows" latest.json
+          jq -r --arg tag "$tag" 'map(.tag_name) + [$tag] | sort | reverse | .[5:][]' <<< "$releases" |
+            while IFS= read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes; done

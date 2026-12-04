@@ -39,9 +39,11 @@ import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
+import { announceGoneSessionDraft, freshDraftScope, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { forkDraftRoute, restoreDraftPaneIdentity } from '@/store/fork-draft-routing'
+import { forkDraftOwner, hasNativeDrafts, rememberForkDraftOwner } from '@/store/fork-drafts'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -124,6 +126,7 @@ import {
   holdSessionOwnerUntilForeground,
   isSessionInForeground,
   openSessionTile,
+  rekeySessionTile,
   patchSessionTile,
   publishSessionState,
   releaseSessionOwnerHold,
@@ -274,6 +277,7 @@ interface FreshSessionDraftOptions {
   preserveRoute?: boolean
   replaceRoute?: boolean
   rotateFreshDraftKey?: boolean
+  existingDraftKey?: string
   workspaceTarget?: NewChatWorkspaceTarget
 }
 
@@ -511,7 +515,7 @@ export function useSessionActions({
         : undefined
 
       if (draftOptions.rotateFreshDraftKey !== false) {
-        rotateFreshDraftKey()
+        rotateFreshDraftKey(draftOptions.existingDraftKey)
       }
 
       resetViewSync()
@@ -596,7 +600,9 @@ export function useSessionActions({
         // (resolveNewSessionCwd — a project's new session keeps its repo cwd).
         // Home is an explicit detached scope: do not let a stale live cwd from
         // the previously selected project leak into this new session (#84220).
-        const workspaceTarget = $newChatWorkspaceTarget.get()
+        const draftOwner = forkDraftOwner(freshDraftScope())
+        const liveWorkspaceTarget = $newChatWorkspaceTarget.get()
+        const workspaceTarget = liveWorkspaceTarget === undefined ? draftOwner?.cwd : liveWorkspaceTarget
         const homeScope = $projectScope.get() === NO_PROJECT_ID
 
         const cwd =
@@ -613,8 +619,8 @@ export function useSessionActions({
         // profile-rail path (selectProfile clears $newChatRoute) can no longer
         // reduce the owner to a bare profile name that later RPCs dial on a
         // different socket than the one that minted the runtime.
-        const capturedRoute = resolveNewChatOwnerRoute()
-        const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
+        const capturedRoute = forkDraftRoute(draftOwner) ?? resolveNewChatOwnerRoute()
+        const capturedProfile = draftOwner?.profile || $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
         const legacyProfileIntent = isLegacyNewChatProfile(capturedProfile)
 
         const params = {
@@ -932,9 +938,11 @@ export function useSessionActions({
         profile?: string
         route?: AgentProfileRoute | null
         workspaceScope?: SessionTileWorkspaceScope
+        replacesDraft?: string
       }
     ) => {
-      const listed = options?.listed ?? true
+      const localDraft = hasNativeDrafts() && options?.workspaceScope?.workspaceMode !== 'bots'
+      const listed = !localDraft && (options?.listed ?? true)
 
       try {
         // A tile anchored at a project path belongs to the profile the project
@@ -1009,7 +1017,7 @@ export function useSessionActions({
 
         // #52589 provenance for the tile path: an explicitly-passed cwd is a
         // deliberate workspace pick; a resolved default is inherited.
-        setCurrentCwdExplicit(typeof options?.cwd === 'string')
+        if (!options?.replacesDraft) setCurrentCwdExplicit(typeof options?.cwd === 'string')
 
         // Bot-workspace tabs target an agent profile without switching the
         // window's ambient composer. Do not leak that unrelated session's
@@ -1039,7 +1047,7 @@ export function useSessionActions({
             options?.route === null || defaultTarget?.route === null,
             workspaceScope.workspaceMode !== 'bots'
           )),
-          request_id: randomUuid()
+          request_id: options?.replacesDraft ? `restore-draft-${options.replacesDraft}` : randomUuid()
         }
 
         // Same lease chain as createBackendSessionForSend: owner socket held
@@ -1114,6 +1122,21 @@ export function useSessionActions({
         // (#76696). Split/side tiles deliberately stay isolated.
         const runtimeInfo = applyRuntimeInfo(created.info, backgroundRuntimeOptions(capturedRoute, requestedProfile))
         updateSessionState(created.session_id, state => (runtimeInfo ? { ...state, ...runtimeInfo } : state), stored)
+
+        if (localDraft) {
+          rememberForkDraftOwner(stored, { kind: 'tile', profile: requestedProfile, ...capturedRoute, cwd: options?.cwd })
+        }
+
+        if (options?.replacesDraft) {
+          const old = options.replacesDraft
+          if ($sessionTiles.get().some(tile => tile.storedSessionId === old)) {
+            migrateSessionDraft(old, stored)
+            restoreDraftPaneIdentity(old, stored)
+            rekeySessionTile(old, stored)
+            patchSessionTile(stored, { runtimeId: created.session_id, error: undefined })
+          }
+          return
+        }
 
         openSessionTile(stored, dir, options?.anchor, options?.before, workspaceScope)
         patchSessionTile(stored, { runtimeId: created.session_id })

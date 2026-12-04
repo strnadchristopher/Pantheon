@@ -70,7 +70,7 @@ export function createAppRelauncher(
       }
 
       const args = options.args ?? process.argv.slice(1)
-      const target = relaunchTarget(execPath, env)
+      const target = options.execPath ?? relaunchTarget(execPath, env)
       // The new process skips `hermes desktop`: it needs the launcher's short socket TMPDIR,
       // not the long one main.ts restored after the lock (linux-sandbox-relaunch.ts).
       const childEnv = { ...env }
@@ -93,7 +93,7 @@ export function createAppRelauncher(
         }
       }
 
-      app.relaunch({ args })
+      app.relaunch({ ...options, args })
     },
     exit: code => {
       exiting = true

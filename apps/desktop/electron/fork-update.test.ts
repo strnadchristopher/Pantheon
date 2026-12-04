@@ -1,52 +1,138 @@
-import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises'
+import * as fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ForkUpdater } from './fork-update'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const roots: string[] = []
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))) })
-async function fixture() {
-  const home = await mkdtemp(path.join(process.cwd(), '.cache-fork-update-'))
-  roots.push(home)
-  const quit = vi.fn()
-  const launch = vi.fn(async () => {})
-  const publish = vi.fn()
-  const updater = new ForkUpdater({ home, platform: 'linux', pid: 123, quit, launch, publish })
-  await mkdir(path.dirname(updater.script), { recursive: true })
-  await mkdir(updater.directory, { recursive: true })
-  await writeFile(updater.script, '#!/bin/sh\nexit 0\n')
-  await chmod(updater.script, 0o700)
-  const status = (s: unknown) => writeFile(path.join(updater.directory, 'status.json'), JSON.stringify(s))
-  return { updater, status, quit, launch, publish }
-}
-describe('fork frontend updater', () => {
-  it('hands off once and quits only for this run after verified installation', async () => {
-    const { updater, status, quit, launch, publish } = await fixture()
-    const run = await updater.start()
-    expect((await updater.start()).runId).toBe(run.runId)
-    expect(launch).toHaveBeenCalledOnce()
-    expect(launch.mock.calls[0]).toEqual([updater.script, ['--run-id', run.runId, '--wait-pid', '123']])
-    await status({ ...run, runId: 'old-run', phase: 'ready_to_restart' })
-    await updater.poll()
-    expect(quit).not.toHaveBeenCalled()
-    await status({ ...run, phase: 'pack', progress: 65 })
-    await updater.poll()
-    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'pack' }))
-    await status({ ...run, phase: 'ready_to_restart', progress: 98 })
-    await updater.poll()
-    expect(quit).toHaveBeenCalledOnce()
-    updater.close()
+import { forkReleaseFixture } from './fork-release-fixture'
+import { flipForkPointers, installForkRelease } from './fork-release-install'
+import { isNewerBuild, parseForkRelease } from './fork-release-manifest'
+import { forkRestartTarget, ForkUpdater } from './fork-update'
+
+describe.runIf(process.platform === 'linux')('fork release updater', () => {
+  let root: string
+  let current: string
+  let releases: string
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'fork-release-unit-'))
+    releases = path.join(root, 'releases')
+    current = path.join(root, 'current')
+    await fs.mkdir(path.join(releases, 'build-original'), { recursive: true })
+    await fs.symlink('releases/build-original', current)
   })
-  it('keeps the app alive on failure and fences the Open log path', async () => {
-    const { updater, status, quit } = await fixture()
-    const run = await updater.start()
-    await status({ ...run, phase: 'error', error: 'pack failed', log: '/etc/passwd' })
-    await updater.poll()
-    expect(quit).not.toHaveBeenCalled()
-    expect(await updater.logPath()).toBeNull()
-    const log = path.join(updater.directory, 'logs/update-test.log')
-    await status({ ...run, phase: 'error', log })
-    expect(await updater.logPath()).toBe(log)
-    updater.close()
+  afterEach(async () => fs.rm(root, { force: true, recursive: true }))
+
+  it('validates the complete feed and detects old and unidentified builds', () => {
+    const { release } = forkReleaseFixture(root, 'https://example.invalid')
+    expect(parseForkRelease(release)).toEqual(release)
+    const linux = release.assets['linux-x64']
+    for (const invalid of [
+      { ...release, buildId: '../current' },
+      { ...release, commit: 'b'.repeat(40) },
+      { ...release, publishedAt: 'unknown' },
+      { ...release, assets: { 'linux-x64': linux } },
+      ...[{ size: '1' }, { size: -1 }, { sha256: 'bad' }, { name: '../bad.tar.gz' }, { url: 'file:///tmp/bad' }].map(
+        patch => ({ ...release, assets: { ...release.assets, 'linux-x64': { ...linux, ...patch } } })
+      )
+    ])
+      expect(() => parseForkRelease(invalid)).toThrow()
+    expect(isNewerBuild(release.buildId)).toBe(true)
+    expect(isNewerBuild(release.buildId, release.buildId)).toBe(false)
+    expect(isNewerBuild(release.buildId, release.buildId.replace('0400', '0359'))).toBe(true)
+    expect(isNewerBuild(release.buildId, release.buildId.replace('0400', '0401'))).toBe(false)
+  })
+
+  it('rejects bad size and hash without touching the current release', async () => {
+    const { bytes, release } = forkReleaseFixture(root, 'https://example.invalid')
+    const original = { ...release.assets['linux-x64'] }
+    for (const patch of [{ size: bytes.length - 1 }, { size: bytes.length + 1 }, { sha256: 'b'.repeat(64) }]) {
+      release.assets['linux-x64'] = { ...original, ...patch }
+      await expect(
+        installForkRelease({
+          root,
+          platform: 'linux',
+          release,
+          fetchAsset: async () => new Response(bytes),
+          progress: vi.fn()
+        })
+      ).rejects.toThrow(/size|checksum/)
+      expect(await fs.readlink(current)).toBe('releases/build-original')
+      expect(await fs.readdir(releases)).toEqual(['build-original'])
+    }
+  })
+
+  it('rotates real Linux symlinks and prunes the old release', async () => {
+    const first = forkReleaseFixture(root, 'https://example.invalid')
+    const second = forkReleaseFixture(root, 'https://example.invalid', 'b'.repeat(40), '0401')
+    for (const { bytes, release } of [first, second]) {
+      await installForkRelease({
+        root,
+        platform: 'linux',
+        release,
+        fetchAsset: async () => new Response(bytes),
+        progress: vi.fn()
+      })
+      expect(await fs.realpath(current)).toBe(path.join(releases, release.buildId))
+    }
+    expect(await fs.realpath(path.join(root, 'previous'))).toBe(path.join(releases, first.release.buildId))
+    expect((await fs.readdir(releases)).sort()).toEqual([first.release.buildId, second.release.buildId])
+  })
+
+  it('uses directory junctions and rolls back previous when the Windows current swap fails', async () => {
+    const stage = await fs.mkdtemp(path.join(root, '.stage-'))
+    const previous = path.join(root, 'previous')
+    await fs.symlink('releases/build-older', previous)
+    const replaceJunction = vi.fn(async (candidate: string, pointer: string) => {
+      if (pointer === current) throw new Error('swap failed')
+      await fs.rename(candidate, pointer) // Models an atomic NTFS reparse replacement.
+    })
+    const symlink = vi.fn<typeof fs.symlink>(async (target, link) => fs.symlink(target, link))
+    const destination = path.join(releases, 'next')
+    await expect(
+      flipForkPointers(root, stage, 'win32', destination, { ...fs, symlink, replaceJunction })
+    ).rejects.toThrow('swap failed')
+    expect(await fs.readlink(current)).toBe('releases/build-original')
+    expect(path.resolve(root, await fs.readlink(previous))).toBe(path.join(releases, 'build-older'))
+    expect(replaceJunction.mock.calls.map(([, pointer]) => pointer)).toEqual([previous, current, previous])
+    expect(symlink.mock.calls.map(([, , kind]) => kind)).toEqual(['junction', 'junction', 'junction'])
+  })
+
+  it('selects the launcher and preserves argv, and defers a restart for an owned active backend', async () => {
+    const home = path.join(root, 'home')
+    const argv = ['/old/Hermes', '--sidebar-connection', 'noah-littleobelisk-com', '--profile=Some Profile']
+    const args = argv.slice(1)
+    expect(forkRestartTarget('linux', home, root, argv, () => true)).toEqual({
+      execPath: path.join(home, '.local/bin/hermes-desktop-launch'),
+      args
+    })
+    expect(forkRestartTarget('win32', home, root, argv, () => true)).toEqual({
+      execPath: path.join(current, 'Hermes.exe'),
+      args
+    })
+
+    const { app, bytes, release } = forkReleaseFixture(root, 'https://example.invalid')
+    const restart = vi.fn()
+    let busy = true
+    const updater = new ForkUpdater({
+      platform: 'linux',
+      home,
+      root,
+      argv,
+      resources: path.join(app, '../absent'),
+      feed: 'https://example.invalid/feed',
+      fetch: async url => (String(url).endsWith('/feed') ? Response.json(release) : new Response(bytes)),
+      publish: vi.fn(),
+      restartBlocked: () => busy,
+      restart
+    })
+    await updater.check()
+    await updater.act()
+    await updater.act()
+    expect(updater.status()).toEqual({ phase: 'ready_to_restart', waiting: true })
+    expect(restart).not.toHaveBeenCalled()
+    busy = false
+    await updater.resumeRestart()
+    expect(restart).toHaveBeenCalledOnce()
+    expect(restart).toHaveBeenCalledWith({ execPath: path.join(current, 'Hermes'), args })
   })
 })

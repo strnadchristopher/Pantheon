@@ -2122,6 +2122,7 @@ export function unbindTileRuntime(runtimeId: string) {
 // ---------------------------------------------------------------------------
 
 export interface SessionTileDelegate {
+  restoreDraftTile?(storedSessionId: string): Promise<void>
   /** Archive a stored session (the sidebar's archive, incl. tile cleanup). */
   archiveSession(storedSessionId: string): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */

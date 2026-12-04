@@ -21,6 +21,7 @@ import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
+import { ForkUpdateNotice } from '@/components/fork-update-status'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
@@ -964,6 +965,7 @@ export function ContribController() {
               per-turn readouts stop with it. */}
           {/* Notices registered through `registerButterbar` / `useButterbar`;
               renders nothing while none are registered. */}
+          <ForkUpdateNotice />
           <Butterbar />
           <TermsButterbar />
           {statusbarVisible && <WiredPane part="statusbar" />}

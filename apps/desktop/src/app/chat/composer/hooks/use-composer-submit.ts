@@ -161,7 +161,8 @@ export function useComposerSubmit({
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
 
-    let restoreScope = submittedScope
+    const sentDraftScope = submittedScope ?? draftScopeRef.current
+    let restoreScope = sentDraftScope
     const submittedAttachments = attachments ?? []
 
     let outgoing: OutgoingSend | undefined
@@ -188,14 +189,14 @@ export function useComposerSubmit({
     // chain must not take the words with it (see composer-outbox).
     outgoing = displayKind
       ? undefined
-      : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
+      : journalOutgoingSend(sentDraftScope, draftRetry(submissionId, text, submittedAttachments))
 
     const restore = () => {
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
 
-      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+      if (draftScopeRef.current === restoreScope) {
         loadIntoComposer(text, submittedAttachments)
       }
     }
@@ -225,10 +226,14 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (stashStillHoldsSent(restoreScope, text, submittedAttachments) ||
+          stashStillHoldsSent(sentDraftScope, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
+          if (stashStillHoldsSent(restoreScope, text, submittedAttachments)) stashAt(restoreScope, '', [])
+          if (sentDraftScope !== restoreScope && stashStillHoldsSent(sentDraftScope, text, submittedAttachments)) {
+            stashAt(sentDraftScope, '', [])
+          }
         }
       })
       .catch(rejected)

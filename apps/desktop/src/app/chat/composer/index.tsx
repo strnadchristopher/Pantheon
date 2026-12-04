@@ -11,6 +11,7 @@ import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
+import { hasNativeDrafts } from '@/store/fork-drafts'
 import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
@@ -535,7 +536,11 @@ export function ChatBar({
       return
     }
 
-    scheduleFlushEditorToDraft(event.currentTarget)
+    if (hasNativeDrafts()) {
+      flushEditorToDraft(event.currentTarget, true)
+    } else {
+      scheduleFlushEditorToDraft(event.currentTarget)
+    }
   }
 
   // Native typing/deleting mutates the DOM through Chromium's editing pipeline,

@@ -144,6 +144,7 @@ import { type AppView, SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../
 import type { SidebarNavItem } from '../../types'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 
+import { ForkDraftRows, useForkDraftRows, visibleForkSessionRows } from './fork-draft-rows'
 import { SidebarSectionAddButton } from './chrome'
 import { SidebarCronJobsSection } from './cron-jobs-section'
 import { SidebarFilterMenu } from './filter-menu'
@@ -398,7 +399,7 @@ export function ChatSidebar({
   const selectedSessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const currentView = focusedSessionIsTile ? 'chat' : routeView
-  const sessions = useStore($sessions)
+  const sessions = visibleForkSessionRows(useStore($sessions))
   const cronSessions = useStore($cronSessions)
   const cronJobs = useStore($cronJobs)
   const messagingSessions = useStore($messagingSessions)
@@ -1417,13 +1418,14 @@ export function ChatSidebar({
   // every background refresh instead of the empty state.
   const showSessionSkeletons = sessionsLoading && scopedSessions.length === 0
 
+  const forkDrafts = useForkDraftRows(searchQuery)
   const showSessionSections = hasSessionArea({
     cronJobs: showsAdvancedChrome ? cronJobs.length : 0,
     loading: showSessionSkeletons || Boolean(sessionsLoadError) || filtersActive,
     messaging: messagingGroups.length,
     profileGroups: profileGroups?.length ?? 0,
     projects: projectModel.length,
-    sessions: sortedSessions.length
+    sessions: sortedSessions.length + forkDrafts.length
   })
 
   // The sidebar's session-area mode — exposed as data-attributes so custom
@@ -1608,6 +1610,7 @@ export function ChatSidebar({
         </SidebarGroup>
 
         <SidebarStorageCorruptNotice />
+        {!showArchived && <ForkDraftRows open={onResumeSession} rows={forkDrafts} />}
 
         {showSessionSections && (
           <div className="shrink-0 px-2 pb-1 pt-1">

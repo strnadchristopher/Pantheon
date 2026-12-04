@@ -143,6 +143,9 @@ module.exports = {
     ? { afterSign: 'scripts/notarize.mjs', artifactBuildCompleted: 'scripts/notarize-dmg.mjs' }
     : {}),
   extraResources: [
+    ...['fork-build.json', 'fork-junction.exe']
+      .filter(file => fs.existsSync(path.join(__dirname, 'build', 'fork-release', file)))
+      .map(file => ({ from: `build/fork-release/${file}`, to: file })),
     {
       from: 'build/install-stamp.json',
       to: 'install-stamp.json'

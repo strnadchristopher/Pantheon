@@ -30,6 +30,7 @@ import { $pinnedSessionIds, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
 
+import { forkDraftOwner } from './fork-drafts'
 import { forgetPinSyncState } from './session-pin-sync'
 
 const SWEEP_CONCURRENCY = 4
@@ -168,7 +169,7 @@ function collectCandidates(): string[] {
     // A fresh-chat scope is no session at all, and a chat minted this run has no
     // state.db row until its first turn persists: both 404 by id, yet hold the
     // live unsent draft — never a stale reference.
-    if (isFreshDraftScope(id) || sessionCreatedThisRun(id)) {
+    if (isFreshDraftScope(id) || sessionCreatedThisRun(id) || forkDraftOwner(id)) {
       return false
     }
 
@@ -184,7 +185,7 @@ function dropDeadId(id: string): void {
   // page landed), the id is no longer dead — keep every entry.
   const covered = $sessions.get().some(row => row.id === id || row._lineage_root_id === id)
 
-  if (covered) {
+  if (covered || forkDraftOwner(id)) {
     return
   }
 

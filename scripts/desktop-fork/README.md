@@ -1,48 +1,69 @@
-# Archie frontend updates
+# Hermes Desktop fork releases
 
-Versioned sources for the local-only `archie-desktop` build. Never push this branch.
-Noah installs the reviewed build; building does not install or launch Desktop.
+Archie merges upstream `main` into `archie-desktop`. The merger uses the existing Codex
+conflict-resolution step if needed, runs the desktop typecheck and fork tests, and pushes
+the verified merge. A failed push leaves the verified local merge available for retry.
+GitHub Actions builds the Linux x64 and Windows x64 releases on pushes to that branch or
+by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256 hashes.
+GitHub keeps the latest five fork releases.
 
-The installer verifies `hermes:walglass:get` and `hermes.desktop.tiling.global.v1.`
-in the unpacked main/renderer bundles, copies the default-brand Linux unpacked app
-into an immutable release directory, then atomically changes `previous` and
-`current`. It retains old releases for rollback.
+## Enable the weekly merge on Archie
 
-The updater requires a clean `archie-desktop` branch. Its bounded fetch reads
-upstream main without changing origin. An already-contained main means no build.
-It merges, optionally resolves conflicts with ephemeral Codex, checks whitespace,
-conflict markers and typecheck, runs the fork's Vitest list (including core tiling),
-prepares Electron and packs. It reuses dependencies and installs the pinned frozen
-lock only when needed. Its build home/runtime/cache/temp directories are isolated.
-Only after packed-marker verification may it install. Failure restores tracked
-source state and install pointers. Nothing pushes.
-
-Tiling now lives in `apps/desktop/src/features/tiling/`. There is no plugin checkout,
-fetch, merge, build or deployment in this flow. The renderer ignores the retired
-`tiled-sessions` disk plugin. Legacy plugin settings/workspaces are copied once to
-`hermes.desktop.tiling.global.v1.*`; old keys remain for rollback. Shortcut action
-IDs remain `tiled-sessions.*`, preserving existing overrides. Sessions header
-controls and Settings → Sessions own tiling settings and saved workspaces.
-
-The client update action selects the local helper when present; backend update
-paths stay separate. The main process polls its run-ID-bound status and requests
-a normal quit only at `ready_to_restart`. The helper waits for that exact
-PID/start-time pair and then invokes the existing launcher. It never signals the
-app or gateway.
-
-For isolated updater verification use `--worktree`, `--state-dir`, `--upstream-url`,
-`--no-install` and `--no-restart` (both final flags required for rehearsals).
-`node --test scripts/desktop-fork/update.test.mjs` verifies frontend-only no-op and
-fetch-failure recovery without any plugin repository. `rehearse.mjs` exercises
-merges in local clones.
-
-Visual tests must never use the live display or user profile. Run under:
+Run these commands on the merger from a reviewed checkout. The source worktree used by
+the service is `~/.hermes/cache/wt-desktop-fork`. Keep it on `archie-desktop` with a clean
+working tree and configure `gh` to push to the fork as the merger account.
 
 ```sh
-env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE xvfb-run -a -s "-screen 0 1920x1920x24" <command>
+install -Dm755 scripts/desktop-fork/update ~/.local/bin/hermes-desktop-fork-update
+install -Dm644 scripts/desktop-fork/hermes-desktop-fork-weekly.service \
+  ~/.config/systemd/user/hermes-desktop-fork-weekly.service
+install -Dm644 scripts/desktop-fork/hermes-desktop-fork-weekly.timer \
+  ~/.config/systemd/user/hermes-desktop-fork-weekly.timer
+systemctl --user daemon-reload
+systemctl --user enable --now hermes-desktop-fork-weekly.timer
+systemctl --user list-timers hermes-desktop-fork-weekly.timer
 ```
 
-The `e2e/archie-polish.spec.ts` fixture passes `--ozone-platform=x11`, supplies an
-isolated HOME, HERMES_HOME and user-data directory, and writes portrait/landscape
-evidence to `~/.hermes/cache/polish-shots/`. Xvfb cannot demonstrate compositor
-blur; computed styles prove the palette, masks and surface contract.
+The timer runs at 04:00 America/Chicago each Sunday and catches a missed run the next time
+the user timer starts. Its `--release-only` mode skips local packaging and installation.
+
+## Client updates
+
+Desktop checks the fork release feed shortly after launch and every 30 minutes. **Update
+available** downloads and installs the release. **Restart to finish updating** reopens
+Desktop with the launch arguments it received. URL and cloud gateways and the canonical
+local gateway outlive Desktop. If Desktop owns the backend for a running turn, the
+restart waits for that turn to finish.
+
+Linux uses `~/.local/share/hermes-desktop-fork` and the existing launcher if present.
+Windows uses `%LOCALAPPDATA%\Hermes-Fork` with directory junctions for `current` and
+`previous` and a per-user **Hermes** Start Menu shortcut. A release-aware app can update
+from a hand-extracted Windows folder and leaves that original folder in place. A binary
+shipped before this updater needs a one-time bootstrap to a release-aware build. On Linux,
+the existing `install` script can bootstrap from an extracted Linux archive. On Windows,
+extract the first release ZIP and start `Hermes.exe` as with the original manual install.
+IdeaPad uses the same release feed as Archie. The merger helper is no longer a client
+update path.
+
+Desktop keeps its layout, per-pane active tab, last session route, sidebar state and
+transcript scroll anchors. Composer text is written under Electron's user-data directory
+before a typed edit is acknowledged. Draft rows are local to Desktop and use the normal
+session Send path.
+
+## Isolated verification
+
+`bash scripts/desktop-fork/update --test-list` prints the Vitest files shared by the
+merger and Linux CI. For an isolated merger rehearsal use `--worktree`, `--state-dir`,
+`--upstream-url` and `--release-only`. A fixture upstream only pushes when an explicit
+fixture `HERMES_DESKTOP_FORK_URL` is also set. The legacy pack rehearsal can use
+`--no-install --no-restart`.
+
+Run the archive integration test on a Linux host that permits a local TCP listener.
+
+```sh
+HERMES_FORK_UPDATE_LOOPBACK=1 pnpm --dir apps/desktop exec vitest run \
+  electron/fork-update.loopback.test.ts --maxWorkers=3
+```
+
+Visual tests use an isolated user-data directory and Xvfb. The compositor's blur is
+validated separately on a real Wayland desktop.

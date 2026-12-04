@@ -43,6 +43,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { forkDraftOwner } from '@/store/fork-drafts'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
@@ -563,13 +564,20 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // before releasing this resume attempt, then fail safe: a tile may be
         // retried by the user, but must never be deleted on an inconclusive
         // reconnect-time lookup.
-        const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
+        const probe = await probeStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
         const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
         const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
+        const draft = forkDraftOwner(storedSessionId)
+        if (probe?.status === 'gone' && current && !current.runtimeId && !identityChanged &&
+            draft?.kind === 'tile' && takeSessionDraft(storedSessionId).text.trim()) {
+          await delegate.restoreDraftTile?.(storedSessionId)
+          if (!$sessionTiles.get().some(candidate => candidate.storedSessionId === storedSessionId)) return
+        }
+
         const error = sessionTileResumeFailure(
           message,
-          Boolean(durableSession),
+          probe?.status === 'found',
           Boolean(current && !current.runtimeId),
           identityChanged
         )

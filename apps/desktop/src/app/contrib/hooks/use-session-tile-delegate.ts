@@ -15,6 +15,8 @@ import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, chatMessageText, type GatewayEventPayload, toChatMessages } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { forkDraftRoute } from '@/store/fork-draft-routing'
+import { forkDraftOwner } from '@/store/fork-drafts'
 import { noteMessageSent } from '@/store/desktop-metrics'
 import { notify } from '@/store/notifications'
 import {
@@ -190,6 +192,7 @@ function mergeTileTranscript(
 }
 
 interface SessionTileDelegateParams {
+  openNewSessionTile?: ReturnType<typeof useSessionActions>['openNewSessionTile']
   archiveSession: (storedSessionId: string) => Promise<unknown>
   branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']
   branchStoredSession: (storedSessionId: string) => Promise<unknown>
@@ -213,6 +216,7 @@ export function useSessionTileDelegate({
   branchLoadedSession,
   branchStoredSession,
   executeSlashCommand,
+  openNewSessionTile,
   removeSession,
   requestGateway,
   runtimeIdByStoredSessionIdRef,
@@ -420,6 +424,17 @@ export function useSessionTileDelegate({
             }
           }
         )
+      },
+      restoreDraftTile: async storedSessionId => {
+        const owner = forkDraftOwner(storedSessionId)
+        const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+        if (!openNewSessionTile || !owner || !tile) return
+        await openNewSessionTile(tile.dir, {
+          cwd: owner.cwd, profile: owner.profile, route: forkDraftRoute(owner) ?? undefined,
+          listed: false, replacesDraft: storedSessionId,
+          workspaceScope: { workspaceMode: tile.workspaceMode ?? 'sessions', workspaceOwnerKey: tile.workspaceOwnerKey,
+            ownerRoute: tile.ownerRoute, ownerProfile: tile.ownerProfile }
+        })
       },
       resumeTile: async (storedSessionId, options) => {
         // A retained tile can still own its runtime after the primary view drops
@@ -670,6 +685,7 @@ export function useSessionTileDelegate({
     branchLoadedSession,
     branchStoredSession,
     executeSlashCommand,
+    openNewSessionTile,
     removeSession,
     requestGateway,
     runtimeIdByStoredSessionIdRef,

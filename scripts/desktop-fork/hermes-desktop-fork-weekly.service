@@ -1,0 +1,8 @@
+[Unit]
+Description=Merge upstream Hermes Desktop and publish the fork branch
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/hermes-desktop-fork-update --role merger --release-only
+TimeoutStartSec=2h

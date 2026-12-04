@@ -479,7 +479,10 @@ export function registerLayoutResetHandler(fn: () => void): () => void {
 /** The zone the user last interacted with (clicked / focused into) — the ⌘W
  *  target when nothing is DOM-focused (activeElement is often `body` after a
  *  click lands on a non-focusable surface). Tracked by trackActiveTreeGroup. */
-export const $activeTreeGroup = atom<null | string>(null)
+export const $activeTreeGroup = modeLayout.atom<null | string>(
+  'hermes.desktop.activeTreeGroup.v1',
+  () => null
+)
 
 /** Record the interacted zone (pointerdown / focusin). Idempotent. */
 export function noteActiveTreeGroup(groupId: null | string) {

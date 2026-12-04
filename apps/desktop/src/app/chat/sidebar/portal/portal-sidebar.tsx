@@ -37,6 +37,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 import type { ChatSidebar } from '../index'
+import { ForkDraftRows, useForkDraftRows } from '../fork-draft-rows'
 import { SidebarLoadMoreRow } from '../load-more-row'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
@@ -752,6 +753,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     )
   }
 
+  const forkDrafts = useForkDraftRows(query)
+
   return (
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
       <SidebarContent className="portal-sidebar-content">
@@ -778,6 +781,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           sessions={all}
         />
         <SidebarStorageCorruptNotice />
+        {!showArchived && <ForkDraftRows open={props.onResumeSession} rows={forkDrafts} />}
         <PortalActiveFilterBar />
         {search.failed && (
           <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
@@ -786,7 +790,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         )}
         {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
         <PortalSidebarListStates
-          empty={!searching && settled}
+          empty={!searching && settled && forkDrafts.length === 0}
           error={Boolean(error)}
           filtering={filtering}
           hasMore={hasMore}

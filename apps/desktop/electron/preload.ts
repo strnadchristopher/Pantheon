@@ -756,17 +756,25 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     run: mode => ipcRenderer.invoke('hermes:uninstall:run', { mode }),
     openAppsSettings: () => ipcRenderer.invoke('hermes:uninstall:openAppsSettings')
   },
-  forkUpdate: {
-    available: () => ipcRenderer.invoke('hermes:fork-update:available'),
-    start: () => ipcRenderer.invoke('hermes:fork-update:start'),
+  forkDrafts: {
+    snapshot: () => ipcRenderer.sendSync('hermes:fork-drafts:snapshot'),
+    write: input => ipcRenderer.sendSync('hermes:fork-drafts:write', input),
+    onChanged: callback => {
+      const listener = (_event, entry) => callback(entry)
+      ipcRenderer.on('hermes:fork-drafts:changed', listener)
+      return () => ipcRenderer.removeListener('hermes:fork-drafts:changed', listener)
+    }
+  },
+  forkUpdate: process.arch === 'x64' && ['linux', 'win32'].includes(process.platform) ? {
+    act: () => ipcRenderer.invoke('hermes:fork-update:act'),
+    check: () => ipcRenderer.invoke('hermes:fork-update:check'),
     status: () => ipcRenderer.invoke('hermes:fork-update:status'),
-    openLog: () => ipcRenderer.invoke('hermes:fork-update:open-log'),
     onStatus: callback => {
       const listener = (_event, status) => callback(status)
       ipcRenderer.on('hermes:fork-update:status', listener)
       return () => ipcRenderer.removeListener('hermes:fork-update:status', listener)
     }
-  },
+  } : undefined,
   updates: {
     check: opts => ipcRenderer.invoke('hermes:updates:check', opts),
     apply: opts => ipcRenderer.invoke('hermes:updates:apply', opts),
