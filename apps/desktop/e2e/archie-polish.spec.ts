@@ -1,12 +1,26 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { _electron, expect, test } from '@playwright/test'
+import { _electron, expect, test, type Page } from '@playwright/test'
 import { coreAppEnv, createCoreSandbox, waitForInteractive, writeProviderHome } from './core/harness'
 import { resolveElectronBinary } from './electron-binary'
 import { startScriptedProvider } from './core/provider'
 
 const shots = '/home/christopher/.hermes/cache/polish-shots'
 const phase = process.env.POLISH_PHASE || 'after'
+async function expectSessionTileHeaders(page: Page) {
+  const surfaces = page.locator('[data-chat-surface]')
+  await expect(surfaces).toHaveCount(3, { timeout: 30_000 })
+  for (const surface of await surfaces.all()) {
+    const zone = surface.locator('xpath=ancestor::*[@data-tree-group][1]')
+    const header = zone.locator(':scope > [data-panel-header] [data-session-tile-header]')
+    const title = header.getByRole('button').filter({ has: page.locator('[data-slot="session-tile-title"]') })
+    await expect(title).toHaveText(/\S/)
+    await expect(header.getByRole('button', { name: 'Close', exact: true })).toHaveCount(1)
+    await expect(zone.locator(':scope > [data-panel-header]').getByRole('button')).toHaveCount(2)
+    await expect(zone.locator(':scope > [data-slot="portal-simple-panel-toggle"]')).toHaveCount(0)
+  }
+}
+
 test.setTimeout(240_000)
 test('Archie portal tiling and glass in both orientations', async () => {
   const sandbox = createCoreSandbox('archie-polish')
@@ -85,7 +99,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
     await expect(page.locator('[data-chat-surface]')).toHaveCount(3, { timeout: 30_000 })
     if (phase === 'after') {
       const tileHeaders = page.locator('[data-session-tile-header]')
-      await expect(tileHeaders).toHaveCount(2)
+      await expectSessionTileHeaders(page)
       const zone = page.locator('[data-tree-group]').filter({ has: tileHeaders }).last()
       const composer = zone.locator('[data-slot="composer-rich-input"]:visible')
       await composer.fill(titlePrompt)
@@ -94,8 +108,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
       await composer.fill(`/title ${longTitle}`)
       await composer.press('Enter')
       await expect(page.locator('[data-slot="session-tile-title"]').getByText(longTitle, { exact: true })).toBeVisible()
-      await expect(tileHeaders.getByRole('button', { name: 'Close', exact: true })).toHaveCount(2)
-      await expect(tileHeaders.getByRole('button')).toHaveCount(2)
+      await expectSessionTileHeaders(page)
     }
     const win = await app.browserWindow(page)
     if (phase === 'after') await expect(page.getByRole('group', { name: 'Session layout', exact: true })).toBeVisible()
@@ -183,6 +196,7 @@ test('Archie portal tiling and glass in both orientations', async () => {
               e.getAnimations().every(a => a.playState !== 'running')
             )
           )
+          if (layout === 'columns') await expectSessionTileHeaders(page)
           await page.screenshot({ path: `${shots}/after-${label}-${layout}.png` })
         }
         await page.getByRole('button', { name: 'Flip layout', exact: true }).click()

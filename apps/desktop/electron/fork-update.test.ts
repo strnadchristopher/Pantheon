@@ -1,3 +1,4 @@
+import { readlinkSync } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -88,19 +89,103 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
     })
     const symlink = vi.fn<typeof fs.symlink>(async (target, link) => fs.symlink(target, link))
     const destination = path.join(releases, 'next')
+    const writeShortcut = vi.fn()
     await expect(
-      flipForkPointers(root, stage, 'win32', destination, { ...fs, symlink, replaceJunction })
+      flipForkPointers(root, stage, 'win32', destination, { ...fs, symlink, replaceJunction }, writeShortcut)
     ).rejects.toThrow('swap failed')
+    expect(writeShortcut).not.toHaveBeenCalled()
     expect(await fs.readlink(current)).toBe('releases/build-original')
     expect(path.resolve(root, await fs.readlink(previous))).toBe(path.join(releases, 'build-older'))
     expect(replaceJunction.mock.calls.map(([, pointer]) => pointer)).toEqual([previous, current, previous])
     expect(symlink.mock.calls.map(([, , kind]) => kind)).toEqual(['junction', 'junction', 'junction'])
   })
 
-  it('selects the launcher and preserves argv, and defers a restart for an owned active backend', async () => {
+  it('writes the shortcut after the current flip and restores both pointers if writing fails', async () => {
+    const stage = await fs.mkdtemp(path.join(root, '.stage-'))
+    const destination = path.join(releases, 'next')
+    const previous = path.join(root, 'previous')
+    await fs.symlink('releases/build-older', previous)
+    const io = {
+      ...fs,
+      replaceJunction: fs.rename,
+      symlink: vi.fn<typeof fs.symlink>((target, link) => fs.symlink(target, link))
+    }
+    const writeShortcut = vi.fn(() => {
+      expect(readlinkSync(current)).toBe(destination)
+      throw new Error('shortcut failed')
+    })
+
+    await expect(flipForkPointers(root, stage, 'win32', destination, io, writeShortcut)).rejects.toThrow(
+      'shortcut failed'
+    )
+    expect(writeShortcut).toHaveBeenCalledOnce()
+    expect(path.resolve(root, await fs.readlink(current))).toBe(path.join(releases, 'build-original'))
+    expect(path.resolve(root, await fs.readlink(previous))).toBe(path.join(releases, 'build-older'))
+  })
+
+  it('logs an offline check quietly and reports failure of an explicit install', async () => {
+    const { release } = forkReleaseFixture(root, 'https://example.invalid')
+    const offline = new Error('offline')
+    const log = vi.fn()
+    const publish = vi.fn()
+    let online = false
+    const updater = new ForkUpdater({
+      platform: 'linux',
+      root,
+      home: root,
+      resources: path.join(root, 'absent'),
+      argv: [],
+      feed: 'https://example.invalid/feed',
+      fetch: async url => {
+        if (!online) throw offline
+        return String(url).endsWith('/feed') ? Response.json(release) : new Response('bad archive')
+      },
+      publish,
+      log,
+      restartBlocked: () => false,
+      restart: vi.fn()
+    })
+    await updater.check()
+    expect(publish.mock.calls.map(([status]) => status.phase)).toEqual(['checking', 'idle'])
+    expect(log).toHaveBeenCalledWith(offline)
+
+    online = true
+    await updater.check()
+    expect(updater.status()).toEqual({ phase: 'available' })
+    await updater.act()
+    expect(updater.status()).toMatchObject({ phase: 'error' })
+    await updater.check()
+    expect(updater.status()).toMatchObject({ phase: 'error' })
+  })
+
+  it('keeps lasting launch switches, strips one-shot arguments and defers an owned-backend restart', async () => {
     const home = path.join(root, 'home')
-    const argv = ['/old/Hermes', '--sidebar-connection', 'noah-littleobelisk-com', '--profile=Some Profile']
-    const args = argv.slice(1)
+    const argv = [
+      '/old/Hermes',
+      '--sidebar-connection',
+      'noah-littleobelisk-com',
+      '--profile=Some Profile',
+      '--no-sandbox',
+      '--ozone-platform',
+      'x11',
+      'hermes://session/one-shot',
+      'positional-file',
+      '--hermes-bundle-swap-relaunched',
+      '--hermes-sandbox-probe',
+      '--new-session',
+      '--remote-debugging-port=9222',
+      '--inspect-brk',
+      '--user-data-dir',
+      'temporary-profile',
+      '--',
+      '--positional-switch'
+    ]
+    const args = [
+      '--sidebar-connection=noah-littleobelisk-com',
+      '--profile=Some Profile',
+      '--no-sandbox',
+      '--ozone-platform=x11'
+    ]
     expect(forkRestartTarget('linux', home, root, argv, () => true)).toEqual({
       execPath: path.join(home, '.local/bin/hermes-desktop-launch'),
       args
