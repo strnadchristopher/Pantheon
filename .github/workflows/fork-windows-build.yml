@@ -1,0 +1,43 @@
+name: fork-windows-build
+on:
+  push:
+    branches: [win-build]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: pnpm
+        run: npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
+      - name: install
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm rebuild esbuild node-pty
+      - name: electron runtime
+        run: node scripts/build/electron-runtime.mjs --source "$PWD"
+      - name: build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm --dir apps/desktop run build
+      - name: package zip
+        run: pnpm --dir apps/desktop run builder --win zip --x64 --publish never
+      - name: list
+        run: find apps/desktop/release apps/desktop/build/packager -maxdepth 3 \( -name '*.zip' -o -name 'Hermes.exe' \) 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hermes-desktop-fork-win-x64
+          path: |
+            apps/desktop/release/**/*.zip
+            apps/desktop/build/packager/**/*.zip
+          if-no-files-found: error
+          retention-days: 14
