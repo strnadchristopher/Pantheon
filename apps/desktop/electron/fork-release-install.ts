@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, createReadStream, createWriteStream } from 'node:fs'
-import * as fs from 'node:fs/promises'
+import * as nodeFs from 'node:fs'
+import { createRequire as createForkFsRequire } from 'node:module'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -16,6 +16,15 @@ import {
 } from './fork-release-manifest'
 
 const exec = promisify(execFile)
+
+// Electron's patched fs treats every *.asar file as a directory, so checking,
+// renaming or deleting a release tree that contains resources/app.asar fails
+// (ENOENT "not found in …/app.asar"). Use the unpatched module inside Electron.
+const realFs: typeof nodeFs = process.versions.electron
+  ? createForkFsRequire(import.meta.url)('original-fs')
+  : nodeFs
+const fs = realFs.promises
+const { constants, createReadStream, createWriteStream } = realFs
 
 export const forkExecutable = (platform: ForkPlatform) => (platform === 'win32' ? 'Hermes.exe' : 'Hermes')
 
