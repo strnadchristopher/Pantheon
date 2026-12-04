@@ -3,6 +3,8 @@ on:
   push:
     branches: [win-build]
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -30,6 +32,8 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm --dir apps/desktop run build
       - name: package zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm --dir apps/desktop run builder --win zip --x64 --publish never
       - name: list
         run: find apps/desktop/release apps/desktop/build/packager -maxdepth 3 \( -name '*.zip' -o -name 'Hermes.exe' \) 2>/dev/null || true
