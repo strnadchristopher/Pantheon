@@ -70,6 +70,8 @@ jobs:
           unpacked=apps/desktop/release/linux-unpacked
           test -x "$unpacked/Hermes"
           test -s "$unpacked/resources/fork-build.json"
+          # Bundle-level SyntaxErrors (e.g. a duplicate banner import) pass tsc but kill the main process.
+          node --check apps/desktop/dist/electron-main.mjs
           tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
       - name: Build Windows junction helper
         if: runner.os == 'Windows'
