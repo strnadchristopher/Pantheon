@@ -1,4 +1,5 @@
 import { ForkUpdateStatusView } from '@/components/fork-update-status'
+import { hasForkUpdates } from '@/store/fork-update'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
@@ -82,7 +83,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
     void refreshDesktopVersion()
-    void refreshPrestagePreference()
+    if (!hasForkUpdates()) void refreshPrestagePreference()
 
     if (showBackend) {
       void checkBackendUpdates()
@@ -109,8 +110,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
             <SectionHeading icon={RefreshCw} title={t.settings.about.updates} />
             <div className="grid gap-3" id={settingElementId(SETTING_IDS.about.updates)}>
               <UpdateStatusCard target="client" version={version} />
-              <UpdateChannelRow />
-              <PrestageUpdatesRow />
+              {!hasForkUpdates() && <><UpdateChannelRow /><PrestageUpdatesRow /></>}
               {/* Client and remote backend updates are independent. Only the client has release notes. */}
               {showBackend && <UpdateStatusCard showReleaseNotes={false} target="backend" version={version} />}
             </div>
@@ -217,13 +217,13 @@ function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowP
     <ListRow
       action={
         <div className="flex items-center gap-2">
-          {!clientOwned && <UpdateRowAction canCheck={!separateGateway} target="client" />}
-          <Button onClick={() => openUpdateOverlayFor('client')} size="sm" variant="outline">
+          {hasForkUpdates() ? <ForkUpdateStatusView /> : !clientOwned && <UpdateRowAction canCheck={!separateGateway} target="client" />}
+          {!hasForkUpdates() && <Button onClick={() => openUpdateOverlayFor('client')} size="sm" variant="outline">
             {pages.about.whatsNew}
-          </Button>
+          </Button>}
         </div>
       }
-      description={<>{clientOwned ? lead : statusDescription(lead, view, lastChecked)}<ForkUpdateStatusView /></>}
+      description={clientOwned || hasForkUpdates() ? lead : statusDescription(lead, view, lastChecked)}
       title={u.appName}
     />
   )
@@ -259,7 +259,7 @@ function PrestageUpdatesRow(): ReactElement | null {
       await setPrestagePreference(enabled)
     } catch (error) {
       notifyError(error, t.settings.about.prestageFailed)
-      void refreshPrestagePreference()
+      if (!hasForkUpdates()) void refreshPrestagePreference()
     } finally {
       setPending(false)
     }

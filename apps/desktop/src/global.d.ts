@@ -1,4 +1,6 @@
-export interface ForkUpdateStatus { runId: string; phase: string; progress: number; error: string | null; log: string }
+import type { ForkDraftRecord } from '../electron/fork-draft-record'
+import type { ForkUpdateStatus } from '../electron/fork-update'
+
 
 import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
@@ -794,12 +796,16 @@ declare global {
       /** Restart the app in place — loads the swapped bundle when bundleSwapPending. */
       relaunchApp?: () => Promise<void>
       getRemoteDisplayReason?: () => Promise<string | null>
+      forkDrafts?: {
+        snapshot: () => ForkDraftRecord[] | null
+        write: (input: Pick<ForkDraftRecord, 'key' | 'text' | 'owner'> & { legacyAt?: number }) => ForkDraftRecord | null
+        onChanged: (callback: (entry: ForkDraftRecord) => void) => () => void
+      }
       forkUpdate?: {
-        available: () => Promise<boolean>
-        start: () => Promise<ForkUpdateStatus>
-        status: () => Promise<ForkUpdateStatus | null>
+        act: () => Promise<void>
+        check: () => Promise<void>
+        status: () => Promise<ForkUpdateStatus>
         onStatus: (callback: (status: ForkUpdateStatus) => void) => () => void
-        openLog: () => Promise<void>
       }
       updates: {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>

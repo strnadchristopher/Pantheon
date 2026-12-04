@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearSessionDraft, mainComposerScope, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { DRAFT_STASH_STORAGE_KEY } from '@/store/composer-draft-stash'
+import { $forkDraftRows } from '@/store/fork-drafts'
 
 import { TYPING_STORE_IDLE_MS } from '../composer-store-writer'
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
@@ -112,6 +113,29 @@ describe('useComposerDraft — the draft stash window starts at the keystroke', 
       vi.advanceTimersByTime(DRAFT_PERSIST_DEBOUNCE_MS - TYPING_STORE_IDLE_MS)
     })
     expect(takeSessionDraft(SCOPE).text).toBe('hello draft')
+  })
+
+  it('acknowledges each native edit and removes a fresh row cleared before the renderer debounce', () => {
+    const key = '__new__:native-keystrokes'
+    let stamp = Date.now()
+    const write = vi.fn((input: { key: string; text: string | null }) => ({ ...input, at: ++stamp }))
+    vi.stubGlobal('hermesDesktop', { forkDrafts: { write } })
+    try {
+      const { getByTestId, unmount } = render(<Harness scope={key} />)
+      const editor = getByTestId('editor')
+      editor.textContent = 'First draft'
+      act(() => { draft.syncDraftFromEditor(true) })
+      expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ key, text: 'First draft' }))
+      expect($forkDraftRows.get()).toEqual(expect.arrayContaining([expect.objectContaining({ id: key, title: 'First draft' })]))
+
+      editor.textContent = ''
+      act(() => { draft.syncDraftFromEditor(true) })
+      expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ key, text: null }))
+      expect($forkDraftRows.get().some(row => row.id === key)).toBe(false)
+      unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('stashes the latest keystroke synchronously when the window starts to close', () => {

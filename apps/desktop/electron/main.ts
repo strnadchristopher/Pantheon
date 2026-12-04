@@ -1,4 +1,5 @@
-import { ForkUpdater } from './fork-update'
+import { registerForkDrafts } from './fork-draft-ipc'
+import { forkAppPath, forkUpdatesEnabled, registerForkUpdate } from './fork-update-ipc'
 import './walglass-theme-runtime'
 
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
@@ -808,7 +809,7 @@ const DARWIN_MAJOR = IS_MAC ? Number.parseInt(os.release(), 10) || 0 : 0
 const GLASS_SUPPORTED = glassSupportedOn(process.platform, os.release())
 // Settings drops the row on Linux, so nativeOpacityFor keeps the fade off there.
 const TRANSLUCENCY_SUPPORTED = translucencySupportedOn(process.platform)
-const APP_ROOT = app.getAppPath()
+const APP_ROOT = forkAppPath(app.getAppPath())
 
 // Device-local preference: block F12 from opening DevTools.
 // Set dynamically via IPC from the renderer Settings → Advanced.
@@ -3413,6 +3414,7 @@ function emitUpdateProgress(payload) {
 }
 
 async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStatusWire> {
+  if (forkUpdatesEnabled) return { supported: false }
   // A packaged install delegates to the update owner named by its stamp.
   let strategy: UpdaterStrategy | null = null
 
@@ -3445,7 +3447,7 @@ const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdat
 const desktopMetrics: DesktopSharedMetrics = registerDesktopSharedMetrics()
 
 function resolvePackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
-  return updateOperation.resolve()
+  return forkUpdatesEnabled ? Promise.resolve(null) : updateOperation.resolve()
 }
 
 async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
@@ -4319,6 +4321,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
 async function applyUpdates(): Promise<UpdaterApplyResultWire> {
+  if (forkUpdatesEnabled) return { ok: false, error: 'fork-managed' }
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     updateInFlight = true
     let handedOff: boolean = false
@@ -6269,7 +6272,7 @@ function buildApplicationMenu() {
 
   const checkForUpdatesItem = {
     label: 'Check for Updates…',
-    click: () => sendOpenUpdatesRequested()
+    click: () => forkUpdater ? void forkUpdater.check() : sendOpenUpdatesRequested()
   }
 
   if (IS_MAC) {
@@ -16063,6 +16066,7 @@ ipcMain.on('hermes:active-work', (event, payload) => {
   }
 
   updateStreamThrottleFromActiveWork()
+  if (!work.count) void forkUpdater?.resumeRestart()
 })
 
 ipcMain.on('hermes:titlebar-theme', (_event, payload) => {
@@ -16605,21 +16609,19 @@ const terminalIpc = registerTerminalIpc({
 
 const disposeTerminalSession = terminalIpc.disposeTerminalSession
 
-const forkUpdater = new ForkUpdater({
-  platform: process.platform,
-  home: os.homedir(),
-  pid: process.pid,
-  quit: () => app.quit(),
-  publish: status => BrowserWindow.getAllWindows().forEach(window => window.webContents.send('hermes:fork-update:status', status))
+registerForkDrafts(rememberLog)
+let quittingForForkUpdate = false
+const forkUpdater = registerForkUpdate({
+  restartBlocked: () => quitStopsBackendWork() &&
+    mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0,
+  restart: target => {
+    relaunchApp(relauncher, target)
+    quittingForForkUpdate = true
+    app.once('will-quit', () => app.releaseSingleInstanceLock())
+    app.quit()
+  },
+  log: rememberLog
 })
-ipcMain.handle('hermes:fork-update:available', () => forkUpdater.available())
-ipcMain.handle('hermes:fork-update:start', () => forkUpdater.start())
-ipcMain.handle('hermes:fork-update:status', () => forkUpdater.status())
-ipcMain.handle('hermes:fork-update:open-log', async () => {
-  const log = await forkUpdater.logPath()
-  if (log) await shell.openPath(log)
-})
-app.once('will-quit', () => forkUpdater.close())
 
 ipcMain.handle(
   'hermes:updates:check',
@@ -16642,11 +16644,12 @@ ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
 )
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
+  if (forkUpdatesEnabled) return { supported: false }
   assertSourceUpdateChannel(INSTALL_STAMP)
 
   return resolveCheckoutUpdateStrategy().check({ force: true, setChannel: sourceChannelName(name) })
 })
-registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
+if (!forkUpdatesEnabled) registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
 
 function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {
   return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))
@@ -17498,7 +17501,7 @@ function quitStopsBackendWork(): boolean {
 // and the confirmation is on screen; the confirm button re-enters before-quit with
 // the latch set and falls straight through to the teardown below.
 function heldQuitForActiveWork(event: Electron.Event): boolean {
-  if (SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
+  if (quittingForForkUpdate || SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
     return false
   }
 

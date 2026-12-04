@@ -1,7 +1,8 @@
 import { onListedSubmissions } from './admitted-submissions'
-import { draftKey as scopeKey } from './composer'
+import { draftKey as scopeKey, savedDraftAt } from './composer'
 import { type ComposerDraftRetry, draftRetryTextMatches } from './composer-draft-retry'
 import { sendLanded } from './composer-outbox-landed'
+import { isNativeOutgoingKey, nativeDraftRecords, nativeOutgoingKey, writeForkDraft } from './fork-drafts'
 
 // Enter clears the composer and hands the words to an async send chain (session resume or create,
 // attachment sync, the prepared journal) before `prompt.submit` is written. Closing or reloading the
@@ -40,6 +41,31 @@ const lockName = (key: string) => `${key}:owner`
 
 const locks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks)
 
+function submissionKey(key: string): string {
+  const [, id] = JSON.parse(key.slice(PREFIX.length)) as [string, string]
+  return nativeOutgoingKey(id)
+}
+
+// Rebuild the Chromium view by submission id. Moving a send across the
+// fresh/stored boundary only updates one disk record, so a crash can't leave
+// the send stranded between the two scopes or offer it from both.
+if (typeof window !== 'undefined') {
+  for (const entry of nativeDraftRecords()) {
+    if (!isNativeOutgoingKey(entry.key)) continue
+    for (const key of Object.keys(window.localStorage).filter(key => key.startsWith(PREFIX))) {
+      try {
+        if (submissionKey(key) === entry.key) mirror(key, null)
+      } catch {
+        // The normal orphan scan removes unreadable legacy keys.
+      }
+    }
+    if (entry.text) {
+      const outgoing = JSON.parse(entry.text) as OutboxEntry
+      mirror(entryKey(outgoing.scope, outgoing.retry.id), entry.text)
+    }
+  }
+}
+
 function read(key: string): OutboxEntry | undefined {
   try {
     const entry = JSON.parse(window.localStorage.getItem(key) || 'null') as OutboxEntry | null
@@ -57,9 +83,19 @@ function read(key: string): OutboxEntry | undefined {
 }
 
 function write(key: string, entry: OutboxEntry | undefined): void {
+  const text = entry ? JSON.stringify(entry) : null
   try {
-    if (entry) {
-      window.localStorage.setItem(key, JSON.stringify(entry))
+    writeForkDraft(submissionKey(key), text)
+  } catch {
+    // A malformed legacy key has no native submission to update.
+  }
+  mirror(key, text)
+}
+
+function mirror(key: string, text: string | null): void {
+  try {
+    if (text) {
+      window.localStorage.setItem(key, text)
     } else {
       window.localStorage.removeItem(key)
     }
@@ -84,13 +120,14 @@ export interface OutgoingSend {
 
 /** Journal one send synchronously, before any await of the send chain can be cut by unload. */
 export function journalOutgoingSend(scope: string | null, retry: ComposerDraftRetry): OutgoingSend {
-  const at = Date.now()
+  const at = Math.max(Date.now(), savedDraftAt(scope) ?? 0)
   let key = entryKey(scopeKey(scope), retry.id)
   write(key, { at, scope: scopeKey(scope), retry })
   hold(key)
 
-  const release = () => {
-    write(key, undefined)
+  const release = (retire = true) => {
+    if (retire) write(key, undefined)
+    else mirror(key, null)
     const unlock = ownedHere.get(key)
     ownedHere.delete(key)
     unlock?.()
@@ -102,9 +139,10 @@ export function journalOutgoingSend(scope: string | null, retry: ComposerDraftRe
         return
       }
 
-      release()
-      key = entryKey(scopeKey(next), retry.id)
-      write(key, { at, scope: scopeKey(next), retry })
+      const nextKey = entryKey(scopeKey(next), retry.id)
+      write(nextKey, { at, scope: scopeKey(next), retry })
+      release(false)
+      key = nextKey
       hold(key)
     },
     retire: release

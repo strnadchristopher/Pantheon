@@ -14,6 +14,11 @@ test('Archie portal tiling and glass in both orientations', async () => {
   provider.scriptPrompt('glass', 'A fixture conversation about glass surfaces.', [
     { text: ['The glass surface uses the wallpaper palette. Layouts keep every conversation visible.'] }
   ])
+  const titlePrompt = 'Check the tiled session header.'
+  const titleReply = 'The session is ready for a long title.'
+  const longTitle =
+    'Workstation walkthrough with Windows window controls, wide workspaces, and weekly release readiness'
+  provider.scriptPrompt('tile-header', titlePrompt, [{ text: [titleReply] }])
   writeProviderHome(sandbox.hermesHome, provider.url)
   const paletteFile = path.join(sandbox.home, '.local/share/wal-glass/palette.json')
   fs.mkdirSync(path.dirname(paletteFile), { recursive: true })
@@ -29,11 +34,6 @@ test('Archie portal tiling and glass in both orientations', async () => {
       worst_case_body_contrast: 14
     })
   )
-  {
-    const dest = path.join(sandbox.hermesHome, 'desktop-plugins/tiled-sessions')
-    fs.mkdirSync(dest, { recursive: true })
-    fs.copyFileSync('/home/christopher/GitHub/tiled-sessions/desktop/plugin.js', path.join(dest, 'plugin.js'))
-  }
   const contribution = path.join(sandbox.hermesHome, 'desktop-plugins/polish-contribution')
   fs.mkdirSync(contribution, { recursive: true })
   fs.writeFileSync(
@@ -56,8 +56,15 @@ test('Archie portal tiling and glass in both orientations', async () => {
   fs.mkdirSync(shots, { recursive: true })
   const packaged = process.env.HERMES_E2E_PACKAGED_DIR
   const app = await _electron.launch({
-    executablePath: packaged ? path.join(packaged, 'Hermes') : resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
-    args: [...(packaged ? [] : [process.env.POLISH_APP || path.resolve('.')]), '--disable-gpu', '--no-sandbox', '--ozone-platform=x11'],
+    executablePath: packaged
+      ? path.join(packaged, 'Hermes')
+      : resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
+    args: [
+      ...(packaged ? [] : [process.env.POLISH_APP || path.resolve('.')]),
+      '--disable-gpu',
+      '--no-sandbox',
+      '--ozone-platform=x11'
+    ],
     env: coreAppEnv(sandbox)
   })
   try {
@@ -76,6 +83,20 @@ test('Archie portal tiling and glass in both orientations', async () => {
     await page.keyboard.press('Enter')
     await page.keyboard.press('Control+Alt+Enter')
     await expect(page.locator('[data-chat-surface]')).toHaveCount(3, { timeout: 30_000 })
+    if (phase === 'after') {
+      const tileHeaders = page.locator('[data-session-tile-header]')
+      await expect(tileHeaders).toHaveCount(2)
+      const zone = page.locator('[data-tree-group]').filter({ has: tileHeaders }).last()
+      const composer = zone.locator('[data-slot="composer-rich-input"]:visible')
+      await composer.fill(titlePrompt)
+      await composer.press('Enter')
+      await expect(zone.getByText(titleReply, { exact: true })).toBeVisible()
+      await composer.fill(`/title ${longTitle}`)
+      await composer.press('Enter')
+      await expect(page.locator('[data-slot="session-tile-title"]').getByText(longTitle, { exact: true })).toBeVisible()
+      await expect(tileHeaders.getByRole('button', { name: 'Close', exact: true })).toHaveCount(2)
+      await expect(tileHeaders.getByRole('button')).toHaveCount(2)
+    }
     const win = await app.browserWindow(page)
     if (phase === 'after') await expect(page.getByRole('group', { name: 'Session layout', exact: true })).toBeVisible()
     for (const [label, width, height] of [
@@ -124,6 +145,18 @@ test('Archie portal tiling and glass in both orientations', async () => {
         expect(styles.composers.every(s => s.image === 'none' && s.border === '1px' && s.shadow === 'none')).toBe(true)
         expect(styles.micOffsets.every(offset => offset === null || Math.abs(offset) < 2)).toBe(true)
         expect(styles.sidebar).toBeGreaterThanOrEqual(237)
+        const title = page.locator('[data-slot="session-tile-title"]').filter({ hasText: longTitle })
+        await expect
+          .poll(() =>
+            title.evaluate(element => {
+              const style = getComputedStyle(element)
+              return (
+                style.textOverflow === 'clip' &&
+                (element.scrollWidth <= element.clientWidth + 1 || style.maskImage.includes('linear-gradient'))
+              )
+            })
+          )
+          .toBe(true)
       }
       await page.waitForFunction(() =>
         [...document.querySelectorAll('[data-tree-group]')].every(e =>
@@ -198,12 +231,10 @@ test('Archie portal tiling and glass in both orientations', async () => {
       await page.keyboard.press('Control+n')
       await expect(surfaces).toHaveCount(before + 2, { timeout: 15_000 })
       await expect(page.locator('[data-slot="composer-rich-input"]:focus')).toHaveCount(1)
-      await page.getByRole('button', { name: /^New (?:(?:session|chat) )?tab$/ }).first().click()
-      await expect(surfaces).toHaveCount(before + 3, { timeout: 15_000 })
       await page.keyboard.press('Control+k')
       await page.locator('[cmdk-input]').fill('New chat')
       await page.keyboard.press('Enter')
-      await expect(surfaces).toHaveCount(before + 4, { timeout: 15_000 })
+      await expect(surfaces).toHaveCount(before + 3, { timeout: 15_000 })
       await expect(page.locator('[data-slot="composer-rich-input"]:focus')).toHaveCount(1)
       await page.screenshot({ path: `${shots}/after-new-chat-entrypoints-portrait.png` })
     }

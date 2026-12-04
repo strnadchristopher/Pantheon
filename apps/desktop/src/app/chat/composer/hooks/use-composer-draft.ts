@@ -12,10 +12,12 @@ import {
   adoptNewSessionDraft,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
+  draftKey,
   freshDraftScope,
   isFreshDraftScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
+  persistNativeComposerText,
   reloadPersistedDrafts,
   savedDraftAt,
   stashSessionDraft,
@@ -33,6 +35,8 @@ import {
 import { isBrowsingHistory } from '@/store/composer-input-history'
 import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedSend } from '@/store/composer-outbox'
 import { $composerPopout } from '@/store/composer-popout'
+import { hasNativeDrafts } from '@/store/fork-drafts'
+import { rememberFreshForkDraft } from '@/store/fork-draft-routing'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
 import { $portalShell } from '@/store/shell-variant'
@@ -404,8 +408,7 @@ export function useComposerDraft({
     }
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, paneVisible, target])
 
-  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    (isFreshDraftScope(a) || !a ? null : a) === (isFreshDraftScope(b) || !b ? null : b)
+  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) => draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {
@@ -517,8 +520,16 @@ export function useComposerDraft({
     paintDraft(text, false, preserveFocusedCaret)
   }
 
+  const clearingForAction = useRef(false)
   const clearDraft = useCallback(() => {
-    setComposerText('')
+    // Enter journals the text before its composer clear reaches disk. A
+    // user deleting text in the editor still commits the clear immediately.
+    clearingForAction.current = true
+    try {
+      setComposerText('')
+    } finally {
+      clearingForAction.current = false
+    }
     draftRef.current = ''
 
     if (editorRef.current) {
@@ -556,6 +567,12 @@ export function useComposerDraft({
     }
 
     const pending = pendingDraftPersistRef.current
+    const edited = text !== savedDraftRef.current.text || (pending?.scope === scope && pending.text !== text)
+    const key = draftKey(scope)
+    if (hasNativeDrafts() && edited && !clearingForAction.current) {
+      if (isFreshDraftScope(key)) rememberFreshForkDraft(key)
+      persistNativeComposerText(key, text)
+    }
 
     if (pending && pending.scope === scope && pending.text === text) {
       return

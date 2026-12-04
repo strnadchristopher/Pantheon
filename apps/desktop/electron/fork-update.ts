@@ -1,106 +1,164 @@
-import { constants } from 'node:fs'
-import { access, readFile } from 'node:fs/promises'
+import { constants, existsSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 
-export interface ForkUpdateStatus {
-  runId: string
-  phase: string
-  progress: number
-  error: string | null
-  log: string
-}
-interface ForkUpdateDependencies {
-  platform: string
+import { forkExecutable, installForkRelease, pruneForkReleases, readBuild } from './fork-release-install'
+import { type ForkPlatform, type ForkRelease, isNewerBuild, parseForkRelease } from './fork-release-manifest'
+
+const DEFAULT_FEED = 'https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json'
+const CHECK_INTERVAL_MS = 30 * 60_000
+
+export type ForkUpdateStatus =
+  | { phase: 'idle' | 'checking' | 'available' }
+  | { phase: 'downloading'; progress: number }
+  | { phase: 'ready_to_restart'; waiting: boolean }
+  | { phase: 'error'; error: string }
+
+interface ForkUpdateOptions {
+  platform: ForkPlatform
   home: string
-  pid: number
-  quit(): void
+  root: string
+  resources: string
+  argv: string[]
+  feed?: string
+  fetch?: typeof fetch
   publish(status: ForkUpdateStatus): void
-  launch?(script: string, args: string[]): Promise<void>
+  restartBlocked(): boolean
+  restart(options: { execPath: string; args: string[] }): void
+  prepareShortcut?(): void
+  log?(error: unknown): void
 }
-const TERMINAL = new Set(['done', 'verified', 'error'])
+
+export function forkRestartTarget(
+  platform: ForkPlatform,
+  home: string,
+  root: string,
+  argv: readonly string[],
+  exists = existsSync
+) {
+  const launcher = path.join(home, '.local/bin/hermes-desktop-launch')
+  return {
+    execPath:
+      platform === 'linux' && exists(launcher) ? launcher : path.join(root, 'current', forkExecutable(platform)),
+    args: argv.slice(1)
+  }
+}
 
 export class ForkUpdater {
-  private active: ForkUpdateStatus | null = null
-  private timer: ReturnType<typeof setInterval> | null = null
-  private polling = false
-  readonly directory: string
-  readonly script: string
+  private current: ForkUpdateStatus = { phase: 'idle' }
+  private release?: ForkRelease
+  private operation?: Promise<void>
+  private timer?: ReturnType<typeof setTimeout>
+  private restartRequested = false
+  private restarted = false
+  private closed = false
 
-  constructor(private readonly deps: ForkUpdateDependencies) {
-    this.directory = path.join(deps.home, '.local/share/hermes-desktop-fork')
-    this.script = path.join(deps.home, '.local/bin/hermes-desktop-fork-update')
+  constructor(private readonly options: ForkUpdateOptions) {}
+
+  status(): ForkUpdateStatus {
+    return this.current
   }
 
-  async available(): Promise<boolean> {
-    if (this.deps.platform !== 'linux') return false
-    try { await access(this.script, constants.X_OK); return true } catch { return false }
+  private set(status: ForkUpdateStatus): void {
+    this.current = status
+    this.options.publish(status)
   }
 
-  async status(): Promise<ForkUpdateStatus | null> {
-    try {
-      const data: unknown = JSON.parse(await readFile(path.join(this.directory, 'status.json'), 'utf8'))
-      if (!data || typeof data !== 'object') return this.active
-      const s = data as ForkUpdateStatus
-      if (typeof s.runId !== 'string' || typeof s.phase !== 'string' || typeof s.progress !== 'number' || typeof s.log !== 'string' || !(s.error === null || typeof s.error === 'string')) return this.active
-      // A previous run's ready flag must never quit this app.
-      if (this.active && s.runId !== this.active.runId) return this.active
-      return s
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.active
-      throw error
-    }
+  private run(operation: () => Promise<void>, error: string): Promise<void> {
+    if (this.operation) return this.operation
+    this.operation = operation()
+      .catch(cause => {
+        this.options.log?.(cause)
+        this.set({ phase: 'error', error })
+      })
+      .finally(() => {
+        this.operation = undefined
+      })
+    return this.operation
   }
 
-  async start(): Promise<ForkUpdateStatus> {
-    if (this.active && !TERMINAL.has(this.active.phase)) return this.active
-    const runId = randomUUID()
-    this.active = { runId, phase: 'queued', progress: 0, error: null, log: '' }
-    this.deps.publish(this.active)
-    const launch = this.deps.launch ?? ((script, args) => new Promise<void>((resolve, reject) => {
-      execFile('systemd-run', ['--user', '--collect', `--unit=hermes-desktop-fork-update-${runId}`, '--', script, ...args], error => error ? reject(error) : resolve())
-    }))
-    try {
-      if (!await this.available()) throw new Error('Fork frontend updater is unavailable')
-      await launch(this.script, ['--run-id', runId, '--wait-pid', String(this.deps.pid)])
-      this.timer = setInterval(() => void this.poll(), 500)
-      this.timer.unref?.()
-      return this.active
-    } catch (error) {
-      this.active = { ...this.active, phase: 'error', error: String(error) }
-      this.deps.publish(this.active)
-      throw error
-    }
+  private fetch(url: string, timeout: number) {
+    return (this.options.fetch ?? globalThis.fetch)(url, { signal: AbortSignal.timeout(timeout), cache: 'no-store' })
   }
 
-  async poll(): Promise<void> {
-    if (this.polling) return
-    this.polling = true
-    try {
-      const status = await this.status()
-      if (!status || status.runId !== this.active?.runId) return
-      this.active = status
-      this.deps.publish(status)
-      if (TERMINAL.has(status.phase) || status.phase === 'ready_to_restart') {
-        this.close()
-        if (status.phase === 'ready_to_restart') this.deps.quit()
+  check(): Promise<void> {
+    if (this.current.phase === 'ready_to_restart') return Promise.resolve()
+    return this.run(async () => {
+      const { root, resources } = this.options
+      this.release = undefined
+      this.set({ phase: 'checking' })
+      const [running, installed] = await Promise.all([
+        readBuild(resources),
+        readBuild(path.join(root, 'current/resources'))
+      ])
+      await pruneForkReleases(root, undefined, path.dirname(resources)).catch(() => {})
+      if (installed && isNewerBuild(installed.buildId, running?.buildId)) {
+        this.set({ phase: 'ready_to_restart', waiting: false })
+        return
       }
-    } catch (error) {
-      this.close()
-      if (this.active) {
-        this.active = { ...this.active, phase: 'error', error: `Cannot read update status: ${String(error)}` }
-        this.deps.publish(this.active)
+      const response = await this.fetch(this.options.feed || DEFAULT_FEED, 30_000)
+      if (!response.ok) throw new Error(`Feed returned HTTP ${response.status}`)
+      this.release = parseForkRelease(await response.json())
+      this.set({ phase: isNewerBuild(this.release.buildId, running?.buildId) ? 'available' : 'idle' })
+    }, 'Could not check for updates.')
+  }
+
+  startPolling(): void {
+    const tick = async () => {
+      await this.check()
+      if (!this.closed) this.timer = setTimeout(() => void tick(), CHECK_INTERVAL_MS)
+    }
+    if (!this.timer) this.timer = setTimeout(() => void tick(), 10_000)
+  }
+
+  close(): void {
+    this.closed = true
+    clearTimeout(this.timer)
+  }
+
+  async act(): Promise<void> {
+    if (this.current.phase === 'ready_to_restart' || (this.current.phase === 'error' && this.restartRequested)) {
+      this.restartRequested = true
+      await this.resumeRestart()
+      return
+    }
+    if (this.current.phase === 'error' && !this.release) {
+      await this.check()
+      return
+    }
+    if (this.current.phase !== 'available' && this.current.phase !== 'error') return
+    const release = this.release
+    if (!release) return
+    await this.run(async () => {
+      this.set({ phase: 'downloading', progress: 0 })
+      await installForkRelease({
+        ...this.options,
+        release,
+        fetchAsset: url => this.fetch(url, 15 * 60_000),
+        progress: progress => this.set({ phase: 'downloading', progress }),
+        runningDirectory: path.dirname(this.options.resources)
+      })
+      this.set({ phase: 'ready_to_restart', waiting: false })
+    }, 'Could not install the update.')
+  }
+
+  async resumeRestart(): Promise<void> {
+    if (!this.restartRequested || this.restarted || this.operation) return
+    if (this.options.restartBlocked()) {
+      this.set({ phase: 'ready_to_restart', waiting: true })
+      return
+    }
+    const { platform, home, root, argv } = this.options
+    await this.run(async () => {
+      const target = forkRestartTarget(platform, home, root, argv)
+      await access(target.execPath, platform === 'linux' ? constants.X_OK : constants.F_OK)
+      // A reply could have started while access was pending.
+      if (this.options.restartBlocked()) {
+        this.set({ phase: 'ready_to_restart', waiting: true })
+        return
       }
-    } finally { this.polling = false }
+      this.options.restart(target)
+      this.restarted = true
+    }, 'Could not restart Hermes.')
   }
-
-  async logPath(): Promise<string | null> {
-    const status = await this.status()
-    if (!status?.log) return null
-    const log = path.resolve(status.log)
-    return path.dirname(log) === path.join(this.directory, 'logs') && path.basename(log).startsWith('update-') ? log : null
-  }
-
-  close(): void { if (this.timer) clearInterval(this.timer); this.timer = null }
 }

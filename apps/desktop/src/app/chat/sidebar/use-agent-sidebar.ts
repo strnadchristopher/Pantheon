@@ -1,3 +1,4 @@
+import { visibleForkSessionRows } from './fork-draft-rows'
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
@@ -46,7 +47,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
   const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
-  const sessions = useStore($sessions)
+  const sessions = visibleForkSessionRows(useStore($sessions))
   const messaging = useStore($messagingSessions)
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)

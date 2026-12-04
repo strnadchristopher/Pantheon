@@ -42,6 +42,9 @@ import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, shownInMode } from '@/store/interface-mode'
+import { forkDraftRoute } from '@/store/fork-draft-routing'
+import { listedForkDraft } from '@/store/fork-drafts'
+import { focusOpenSession, openSessionTile } from '@/store/session-states'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
@@ -768,6 +771,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     branchLoadedSession,
     branchStoredSession,
     executeSlashCommand,
+    openNewSessionTile,
     removeSession,
     requestGateway,
     runtimeIdByStoredSessionIdRef,
@@ -1093,6 +1097,21 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // which made a remote session click switch to the Mac backend and fail with
   // "session not found".
   const openStoredSession = (sessionId: string, session?: SessionInfo) => {
+    const draft = !session && listedForkDraft(sessionId)
+    if (draft) {
+      setWorkspaceScope('sessions')
+      if (draft.kind === 'fresh') {
+        startFreshSessionDraft({ existingDraftKey: sessionId, workspaceTarget: draft.cwd })
+      } else {
+        const scope = { workspaceMode: 'sessions' as const, ownerRoute: forkDraftRoute(draft) ?? undefined }
+        if (!focusOpenSession(sessionId, scope)) {
+          openSessionTile(sessionId, 'center', undefined, undefined, scope)
+          focusOpenSession(sessionId, scope)
+        }
+      }
+      return
+    }
+
     const ownerRoute = sessionOwnerRouteFromRow(session)
 
     if (ownerRoute) {

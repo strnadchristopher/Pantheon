@@ -13,6 +13,8 @@ interface FadeTextProps extends Omit<ComponentProps<'span'>, 'children'> {
    * rather than a clipped ellipsis.
    */
   fadeWidth?: string
+  /** Recheck when a live label changes width inside a fixed-width container. */
+  measureContent?: boolean
 }
 
 /**
@@ -30,8 +32,16 @@ interface FadeTextProps extends Omit<ComponentProps<'span'>, 'children'> {
  * comparator so scalar-string children skip re-render entirely when the text
  * is unchanged but the parent re-rendered.
  */
-function FadeTextImpl({ children, className, fadeWidth = '3rem', style, ...rest }: FadeTextProps) {
+function FadeTextImpl({
+  children,
+  className,
+  fadeWidth = '3rem',
+  measureContent = false,
+  style,
+  ...rest
+}: FadeTextProps) {
   const ref = useRef<HTMLSpanElement>(null)
+  const contentRef = useRef<HTMLSpanElement>(null)
   const [overflowing, setOverflowing] = useState(false)
 
   const measureOverflow = useCallback((entries: readonly ResizeObserverEntry[]) => {
@@ -51,12 +61,12 @@ function FadeTextImpl({ children, className, fadeWidth = '3rem', style, ...rest 
     setOverflowing(el.scrollWidth - clientWidth > 1)
   }, [])
 
-  useResizeObserver(measureOverflow, ref)
+  useResizeObserver(measureOverflow, ref, contentRef)
 
   const maskStyle: CSSProperties = overflowing
     ? {
-        maskImage: `linear-gradient(to right, black calc(100% - ${fadeWidth}), transparent)`,
-        WebkitMaskImage: `linear-gradient(to right, black calc(100% - ${fadeWidth}), transparent)`,
+        maskImage: `linear-gradient(var(--fade-text-direction, to right), black calc(100% - ${fadeWidth}), transparent)`,
+        WebkitMaskImage: `linear-gradient(var(--fade-text-direction, to right), black calc(100% - ${fadeWidth}), transparent)`,
         ...style
       }
     : (style ?? {})
@@ -68,7 +78,13 @@ function FadeTextImpl({ children, className, fadeWidth = '3rem', style, ...rest 
       ref={ref}
       style={maskStyle}
     >
-      {children}
+      {measureContent ? (
+        <span className="inline-block w-max" ref={contentRef}>
+          {children}
+        </span>
+      ) : (
+        children
+      )}
     </span>
   )
 }
@@ -102,7 +118,7 @@ export const FadeText = memo(FadeTextImpl, (prev, next) => {
     return false
   }
 
-  if (prev.fadeWidth !== next.fadeWidth) {
+  if (prev.fadeWidth !== next.fadeWidth || prev.measureContent !== next.measureContent) {
     return false
   }
 

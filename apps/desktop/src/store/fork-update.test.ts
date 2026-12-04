@@ -1,21 +1,45 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { $forkUpdate, startForkUpdate } from './fork-update'
+import { expect, it, vi } from 'vitest'
 
-afterEach(() => { vi.unstubAllGlobals(); $forkUpdate.set(null) })
-describe('frontend update routing', () => {
-  it('uses only the fork handoff when the Linux helper is present', async () => {
-    const status = { runId: 'test', phase: 'fetch', progress: 5, error: null, log: '/log' }
-    const start = vi.fn(async () => status)
-    vi.stubGlobal('hermesDesktop', undefined)
-    window.hermesDesktop = { forkUpdate: { available: async () => true, onStatus: () => () => {}, start } } as never
-    expect(await startForkUpdate()).toBe(true)
-    expect(start).toHaveBeenCalledOnce()
-    expect($forkUpdate.get()).toEqual(status)
+import { forkUpdateAction } from '@/components/fork-update-status'
+import { forkCopy } from '@/i18n/fork-copy'
+import { applyUpdates, checkUpdates } from './updates'
+
+it('only shows actionable fork update states and preserves progress and restart copy', () => {
+  const copy = forkCopy('en')
+  expect(forkUpdateAction({ phase: 'idle' }, copy)).toBeNull()
+  expect(forkUpdateAction({ phase: 'checking' }, copy)).toBeNull()
+  expect(forkUpdateAction({ phase: 'available' }, copy)).toMatchObject({ label: 'Update available', busy: false })
+  expect(forkUpdateAction({ phase: 'downloading', progress: 42 }, copy)).toMatchObject({
+    label: 'Downloading… 42%',
+    busy: true
   })
-  it('falls through on hosts without an executable helper', async () => {
-    const start = vi.fn()
-    window.hermesDesktop = { forkUpdate: { available: async () => false, start } } as never
-    expect(await startForkUpdate()).toBe(false)
-    expect(start).not.toHaveBeenCalled()
+  expect(forkUpdateAction({ phase: 'ready_to_restart', waiting: false }, copy)?.label).toBe(
+    'Restart to finish updating'
+  )
+  expect(forkUpdateAction({ phase: 'ready_to_restart', waiting: true }, copy)?.label).toBe(
+    'Restarting after current reply…'
+  )
+  expect(forkUpdateAction({ phase: 'error', error: 'fixture' }, copy)).toMatchObject({
+    label: 'Retry',
+    error: 'Update failed.'
   })
+})
+
+it('routes client checks and actions away from the stock update bridge', async () => {
+  const check = vi.fn(async () => {})
+  const act = vi.fn(async () => {})
+  const updates = { check: vi.fn(), apply: vi.fn() }
+  vi.stubGlobal('hermesDesktop', { forkUpdate: { check, act }, updates })
+  try {
+    await checkUpdates()
+    expect(check).not.toHaveBeenCalled()
+    await checkUpdates({ force: true })
+    await applyUpdates()
+    expect(check).toHaveBeenCalledOnce()
+    expect(act).toHaveBeenCalledOnce()
+    expect(updates.check).not.toHaveBeenCalled()
+    expect(updates.apply).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

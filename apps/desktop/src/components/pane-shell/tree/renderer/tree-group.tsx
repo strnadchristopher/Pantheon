@@ -112,6 +112,7 @@ import { startPaneDrag } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
 import { usePanelTitlebar } from './panel-titlebar'
+import { SessionTileHeader } from './session-tile-header'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { paneChrome } from './track-model'
 import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
@@ -222,23 +223,24 @@ function ZoneMenu({
           )
         })()}
         <kit.Separator />
-        {renderActionItem(kit, {
-          icon: stripVisible ? 'eye-closed' : 'eye',
-          key: 'zone-tabstrip',
-          label: (
-            <>
-              {/* The hint's `ml-auto` makes the label the row's flexible part,
-                  so without this it breaks mid-phrase before the menu widens. */}
-              <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
-              {toggleHint && (
-                <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
-                  {toggleHint}
-                </span>
-              )}
-            </>
-          ),
-          onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
-        })}
+        {stripVisible !== undefined &&
+          renderActionItem(kit, {
+            icon: stripVisible ? 'eye-closed' : 'eye',
+            key: 'zone-tabstrip',
+            label: (
+              <>
+                {/* The hint's `ml-auto` makes the label the row's flexible part,
+                    so without this it breaks mid-phrase before the menu widens. */}
+                <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
+                {toggleHint && (
+                  <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
+                    {toggleHint}
+                  </span>
+                )}
+              </>
+            ),
+            onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
+          })}
         {minimizable &&
           renderActionItem(kit, {
             // Same action-direction contract as the strip button below: the
@@ -588,6 +590,14 @@ export function TreeGroup({
 
   const active = paneFor(activeId)
   const isEmpty = shown.length === 0
+  // A separate session tile needs a title and close handle. A real stack
+  // still needs its strip to switch tabs, including hidden siblings.
+  const simpleTileHeader =
+    workspaceMode === 'sessions' &&
+    !node.minimized &&
+    node.panes.length === 1 &&
+    activeId !== 'workspace' &&
+    isSessionStripPane(activeId)
   const sidebarGroup = !node.panes.some(id => id === 'workspace' || paneChrome(paneFor(id)).placement === 'main')
 
   const { compactTabs, tabStripHeight, tabsBelowControls, tabsInTitlebar, titlebarHeight } = useZoneHeaderLayout({
@@ -708,13 +718,14 @@ export function TreeGroup({
   // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
+    !isEmpty && !verticalCollapse &&
+    (simpleTileHeader || Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
 
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
-    enabled: headerVisible && !compactTabs,
+    enabled: headerVisible && !compactTabs && !simpleTileHeader,
     last: shown[shown.length - 1] === activeId,
     tabCount: shown.length
   })
@@ -787,7 +798,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
-    stripVisible,
+    stripVisible: simpleTileHeader ? undefined : stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane
   }
@@ -865,7 +876,44 @@ export function TreeGroup({
           {topEdge && !portal && (
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
           )}
-          {pageHeader && headerVisible ? (
+          {simpleTileHeader ? (
+            <ZoneMenu {...zoneMenu}>
+              <div
+                className={cn(
+                  'relative flex min-w-0 flex-1 [-webkit-app-region:no-drag]',
+                  tabsBelowControls && 'absolute inset-x-0 bottom-0'
+                )}
+                data-session-tile-header=""
+                data-zone-tabstrip={node.id}
+                ref={stripRef}
+                style={{ minHeight: tabStripHeight }}
+              >
+                <SessionTileHeader
+                  label={tabLabel(activeId)}
+                  onActivate={() => activateTab(activeId)}
+                  onClose={closeableTab(activeId) ? () => closeTab(activeId) : undefined}
+                  onDrag={event => {
+                    if (event.button !== 0) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    beginOrTapTabDrag({
+                      chrome: paneChrome(active),
+                      e: event,
+                      groupId: node.id,
+                      onTap: () => activateTab(activeId),
+                      paneId: activeId,
+                      pinned: false,
+                      strip: stripRef.current,
+                      title: tabText(activeId)
+                    })
+                  }}
+                  paneId={activeId}
+                  wrapTitle={paneChrome(active).tabWrap}
+                />
+                <StripDropCaret groupId={node.id} stripRef={stripRef} />
+              </div>
+            </ZoneMenu>
+          ) : pageHeader && headerVisible ? (
             <div
               className={cn(
                 'flex min-w-0 flex-1 items-stretch overflow-hidden',
@@ -1065,7 +1113,7 @@ export function TreeGroup({
             </ZoneMenu>
           ) : null}
           {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
-          {conversationBar && conversationHeader}
+          {!simpleTileHeader && conversationBar && conversationHeader}
           {/* Tabs sharing the titlebar band are all `no-drag` and the strip's
               list scrolls, so a crowded strip can cover every draggable pixel
               (#112964). Keep one fixed handle OUTSIDE the list. When the tabs
@@ -1084,7 +1132,7 @@ export function TreeGroup({
       )}
 
       {/* Default mode: one floating control over the stage's top-end corner, no bar. */}
-      {!conversationBar && conversationHeader}
+      {!simpleTileHeader && !conversationBar && conversationHeader}
 
       {/* Body: the zone's pane content — the active pane and bounded hot-hidden
           cache stay mounted in absolute layers; parked panes are unmounted.

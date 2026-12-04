@@ -1,15 +1,20 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, expect, it } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
+import { requestCloseSessionTile } from '@/app/chat/session-tile'
 import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
+import { $activeTreeGroup, $layoutTree, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { $sessions } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+import type { SessionInfo } from '@/types/hermes'
 
 import { usePortalZoneHeader } from './portal-conversation-header'
 
@@ -25,7 +30,13 @@ const panes = () => {
       data: { placement: 'main', newTab: () => {} },
       render: () => null
     }),
-    registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
+    registry.register({
+      area: 'panes',
+      id: 'test-tool',
+      title: 'Tool',
+      data: { placement: 'main' },
+      render: () => null
+    })
   ]
 
   return () => act(() => disposers.forEach(dispose => dispose()))
@@ -140,7 +151,11 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     act(() => setInterfaceMode('advanced'))
     rerender(
       <MemoryRouter>
-        <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
+        <TreeGroup
+          node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
       </MemoryRouter>
     )
     expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
@@ -148,5 +163,62 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
   } finally {
     disposeGroup()
     dispose()
+  }
+})
+
+it('gives a split session tile its full title and only a close action, and closes the tile without removing the session', () => {
+  const sessionId = 'tile-header-session'
+  const paneId = `session-tile:${sessionId}`
+  const title = 'Weekly release verification for Windows startup, Linux relaunch, and restored sessions'
+  const node = group([paneId], { id: 'tile-header-zone' })
+  const drag = vi.fn((onTap: () => void) => {
+    onTap()
+    return true
+  })
+  const previous = {
+    tree: $layoutTree.get(),
+    group: $activeTreeGroup.get(),
+    sessions: $sessions.get(),
+    tiles: $sessionTiles.get()
+  }
+  const dispose = registry.register({
+    area: 'panes',
+    data: { placement: 'main', newTab: () => {}, tabDrag: (_event: unknown, onTap: () => void) => drag(onTap) },
+    id: paneId,
+    render: () => null,
+    title
+  })
+  registerPaneCloser(paneId, () => requestCloseSessionTile(sessionId))
+  $layoutTree.set(node)
+  $sessions.set([{ id: sessionId, title } as SessionInfo])
+  $sessionTiles.set([{ storedSessionId: sessionId }])
+  $shellChoice.set(true)
+
+  try {
+    const { container } = renderZone(node)
+    const tileHeader = header(container)!
+    const label = within(tileHeader).getByText(title, { exact: true })
+    const close = within(tileHeader).getByRole('button', { name: /^Close$/ })
+
+    expect(within(tileHeader).getAllByRole('button')).toEqual([close])
+    expect(within(tileHeader).queryByRole('tab')).toBeNull()
+    act(() => setInterfaceMode('simple'))
+    expect(within(container).getAllByRole('button')).toEqual([close])
+    fireEvent.pointerDown(label, { button: 0, pointerType: 'mouse' })
+    expect(drag).toHaveBeenCalledOnce()
+    expect($activeTreeGroup.get()).toBe(node.id)
+    fireEvent.pointerDown(close, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(close)
+    expect(drag).toHaveBeenCalledOnce()
+    expect($sessionTiles.get()).toEqual([])
+    expect($sessions.get()).toEqual([{ id: sessionId, title }])
+  } finally {
+    cleanup()
+    registerPaneCloser(paneId)
+    dispose()
+    $layoutTree.set(previous.tree)
+    $activeTreeGroup.set(previous.group)
+    $sessions.set(previous.sessions)
+    $sessionTiles.set(previous.tiles)
   }
 })

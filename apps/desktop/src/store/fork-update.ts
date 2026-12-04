@@ -1,20 +1,37 @@
-import { atom } from 'nanostores'
-import type { ForkUpdateStatus } from '@/global'
+import { atom, onMount } from 'nanostores'
 
-export const $forkUpdate = atom<ForkUpdateStatus | null>(null)
+import type { ForkUpdateStatus } from '../../electron/fork-update'
 
-/** Called only by the client update action, before any stock runtime updater. */
-let offProgress: (() => void) | undefined
+const bridge = () => (typeof window === 'undefined' ? undefined : window.hermesDesktop?.forkUpdate)
 
-export async function startForkUpdate(): Promise<boolean> {
-  const bridge = window.hermesDesktop?.forkUpdate
-  if (!bridge || !await bridge.available()) return false
-  offProgress?.()
-  offProgress = bridge.onStatus(status => $forkUpdate.set(status))
-  try {
-    $forkUpdate.set(await bridge.start())
-  } catch (error) {
-    $forkUpdate.set({ runId: 'launch-error', phase: 'error', progress: 0, error: String(error), log: '' })
+export const hasForkUpdates = () => Boolean(bridge())
+export const $forkUpdate = atom<ForkUpdateStatus>({ phase: 'idle' })
+
+onMount($forkUpdate, () => {
+  const updater = bridge()
+  if (!updater) return
+  let received = false
+  let active = true
+  const off = updater.onStatus(status => {
+    received = true
+    $forkUpdate.set(status)
+  })
+  void updater
+    .status()
+    .then(status => {
+      if (active && !received) $forkUpdate.set(status)
+    })
+    .catch(() => {})
+  return () => {
+    active = false
+    off()
   }
-  return true
+})
+
+export function actOnForkUpdate() {
+  return bridge()?.act()
+}
+
+export function checkForkUpdate() {
+  return bridge()?.check()
 }

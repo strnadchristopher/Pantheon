@@ -21,6 +21,14 @@ import {
   writeDraftStash
 } from './composer-draft-stash'
 import { recordDislike, recordFriction } from './desktop-metrics'
+import {
+  hasNativeDrafts,
+  isNativeOutgoingKey,
+  nativeDraftRecords,
+  onNativeDraftChanged,
+  rememberForkDraftOwner,
+  writeForkDraft
+} from './fork-drafts'
 
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
@@ -280,8 +288,7 @@ export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY)
 
 export const freshDraftScope = (): string => $freshDraftKey.get()
 
-export const rotateFreshDraftKey = (): string => {
-  const key = createFreshDraftKey()
+export const rotateFreshDraftKey = (key = createFreshDraftKey()): string => {
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
 
@@ -333,6 +340,16 @@ if (typeof window !== 'undefined' && hasDraftStash()) {
     // A list another window left one write behind: rewrite it before its receipt expires.
     healLegacyMirror(SESSION_DRAFTS_STORAGE_KEY)
   }
+}
+
+// Import the old stash once per key. The native copy, including tombstones,
+// is authoritative once a key has been imported.
+for (const [key, entry] of persistedDrafts) {
+  if (isFreshDraftScope(key)) rememberForkDraftOwner(key, { kind: 'fresh' })
+  writeForkDraft(key, entry.text, entry.at)
+}
+for (const entry of nativeDraftRecords()) {
+  if (!isNativeOutgoingKey(entry.key)) persistedDrafts.set(entry.key, entry)
 }
 
 const draftsBySession = new Map<string, SessionDraft>(
@@ -447,9 +464,33 @@ function applyStoredDraft(key: string, entry: StashEntry): void {
   publishDraftTitle(key, deriveDraftTitle(entry.text ?? ''))
 }
 
+export function persistNativeComposerText(key: string, text: string): void {
+  const entry = writeForkDraft(key, text || null)
+  if (entry && newerEntry(entry, persistedDrafts.get(key))) {
+    persistedDrafts.set(key, entry)
+    applyStoredDraft(key, entry)
+  }
+}
+
+onNativeDraftChanged(entry => {
+  if (isNativeOutgoingKey(entry.key) || !newerEntry(entry, persistedDrafts.get(entry.key))) return
+  persistedDrafts.set(entry.key, entry)
+  applyStoredDraft(entry.key, entry)
+})
+
 /** Merge storage with this window's copy (plus `local`, this window's new save) and write back what storage lacks. */
 function syncPersistedDrafts(local?: { key: string; text: string | null }): void {
+  const native = local && writeForkDraft(local.key, local.text)
+  if (native) {
+    persistedDrafts.set(native.key, native)
+    // Mirror for rollback and preserve the legacy stash's own size limit.
+    writeDraftStash(compactDraftStash(persistedDrafts, MAX_PERSISTED_DRAFTS, Date.now()), SESSION_DRAFTS_STORAGE_KEY)
+    return
+  }
   const stored = readDraftStash()
+  for (const entry of nativeDraftRecords()) {
+    if (!isNativeOutgoingKey(entry.key)) stored.set(entry.key, entry)
+  }
   const merged: StashEntries = new Map()
   let rewrite = Boolean(local)
 
@@ -551,7 +592,7 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
   const previous = persistedDrafts.get(key)
 
   // Clearing a draft this window never saw saved has nothing to clear.
-  if (saved !== null || previous?.text) {
+  if (saved !== null || previous?.text || (hasNativeDrafts() && previous)) {
     syncPersistedDrafts({ key, text: saved })
   }
 

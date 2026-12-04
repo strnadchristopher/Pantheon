@@ -1809,6 +1809,10 @@ Close glyphs keep a 24px hit area, including session tabs wrapped in context men
 `PaneTab` owns its `data-slot` marker after forwarded props so composition cannot
 disable that width or the label mask.
 
+A split session tile uses a full-width header with a 24px close target.
+The session title fades at the inline end if it overflows. The header remains a
+drag handle and a stack drop target. Zones with stacked tabs keep the tab strip.
+
 Sticky user messages clip covered scrolling content, including the gap above
 them. Their wrappers stay unpainted; only the rounded user bubble owns a fill.
 Clipping follows the pinned prompt and its live height without changing layout,
