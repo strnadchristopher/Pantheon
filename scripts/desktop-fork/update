@@ -131,6 +131,11 @@ push_fork() {
     -c "credential.helper=!f() { echo username=$fork_push_user; echo password=\$(gh auth token -u $fork_push_user); }; f" \
     push "$fork_url" "HEAD:refs/heads/$fork_branch"
 }
+publish_release() {
+  [[ $upstream_overridden == false || -n ${HERMES_DESKTOP_FORK_URL:-} ]] || return 0
+  status release 96
+  "$worktree/scripts/desktop-fork/publish-release" "$(git rev-parse HEAD)"
+}
 publish_verified() {
   # Keep the verified merge on disk so the next run can retry a failed push.
   committed=true
@@ -145,6 +150,7 @@ if git merge-base --is-ancestor "$incoming" HEAD; then
   if [[ $upstream_overridden == false || -n ${HERMES_DESKTOP_FORK_URL:-} ]]; then
     remote_head=$(timeout 120 git ls-remote "$fork_url" "refs/heads/$fork_branch" | cut -f1 || true)
     [[ $remote_head == "$before" ]] || publish_verified
+    [[ $release_only == true ]] && publish_release
   fi
   status done 100
   exit 0
@@ -197,6 +203,7 @@ pnpm --dir apps/desktop exec vitest run "${fork_tests[@]}" --maxWorkers=3
 git -c core.hooksPath=/dev/null commit --no-edit
 if [[ $release_only == true ]]; then
   publish_verified
+  publish_release
   status done 100
   exit 0
 fi
