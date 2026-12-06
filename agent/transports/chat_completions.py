@@ -492,6 +492,8 @@ class ChatCompletionsTransport(ProviderTransport):
         With ``provider_profile`` every quirk comes from the profile; the legacy flag
         path below (is_kimi, is_openrouter, ...) is only reached for unregistered providers.
         """
+        from hermes_cli.fork_subscriptions import prepare_switchboard_chat_params
+        prepare_switchboard_chat_params(params)
         _profile = params.get("provider_profile")
         compat = params.get("request_compat") or resolve_request_compat(
             model=model, provider=params.get("provider_name") or "", base_url=params.get("base_url") or "",

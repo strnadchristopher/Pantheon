@@ -360,7 +360,7 @@ async def _set_command_setting(connection, ref, params):
     if (set(params) - {'session_id', 'profile', 'key', 'value', 'scope'} or not ref.session_id
             or params.get('scope', 'session') not in ('session', 'global')):
         raise AuthorityRefusal('invalid_params')
-    _authorize_write(connection, ref, params)
+    policy = _authorize_write(connection, ref, params)
     connection.authority.authorize(connection.actor, ref, 'session:control')
     value, scope = _word(params.get('value')), params.get('scope', 'session')
     from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
@@ -386,6 +386,13 @@ async def _set_command_setting(connection, ref, params):
     from gateway.run import _profile_runtime_scope
     from hermes_constants import parse_reasoning_effort
     from gateway.slash_commands_model import _REASONING_DISPLAY_TOGGLES
+    from hermes_cli.fork_subscriptions import SWITCHBOARD, SWITCHBOARD_MODES
+    from gateway.session_setting_commands import commit_reasoning_command
+    if value in SWITCHBOARD_MODES:
+        if scope != 'session' or policy is None or (policy.config().get('model') or {}).get('provider') != SWITCHBOARD:
+            raise AuthorityRefusal('invalid_params')
+        await commit_reasoning_command(connection.authority, connection.actor, ref, value, False, switchboard_mode=True)
+        return {'key': 'reasoning', 'value': value, 'scope': scope}
     if value not in _REASONING_DISPLAY_TOGGLES and value != 'reset' and parse_reasoning_effort(value) is None:
         raise AuthorityRefusal('invalid_params')
     if scope == 'global' and parse_reasoning_effort(value) is not None:
@@ -395,7 +402,6 @@ async def _set_command_setting(connection, ref, params):
         if await asyncio.to_thread(is_key_managed, 'agent.reasoning_effort'):
             raise _managed_refusal('agent.reasoning_effort')
     live, runner = connection.authority.sessions[ref.session_id], connection.authority.runner
-    from gateway.session_setting_commands import commit_reasoning_command
     await commit_reasoning_command(connection.authority, connection.actor, ref, value, scope == 'global')
 
     def apply():

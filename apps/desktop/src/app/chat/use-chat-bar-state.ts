@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { quickModelOptions } from '@/lib/chat-runtime'
+import { switchboardProvider } from '@/lib/fork-subscriptions'
 import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 
 import type { ChatBarState } from './composer/types'
@@ -62,7 +63,8 @@ export function useChatBarState({
   )
 
   const caps = currentModelCapabilities(modelOptionsQuery.data, currentProvider, currentModel)
-  const supportsReasoning = caps?.reasoning
+  const supportsReasoning = caps?.reasoning ?? (currentProvider === switchboardProvider ? false : undefined)
+  const switchboardControls = caps?.switchboard_controls ?? undefined
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
 
@@ -78,7 +80,8 @@ export function useChatBarState({
         reasoningMenuContent,
         supportsFast,
         supportsReasoning,
-        supportsUltrafast
+        supportsUltrafast,
+        switchboardControls
       },
       tools: {
         enabled: true,
@@ -98,6 +101,7 @@ export function useChatBarState({
       modelMenuContent,
       quickModels,
       reasoningMenuContent,
+      switchboardControls,
       supportsFast,
       supportsReasoning,
       supportsUltrafast

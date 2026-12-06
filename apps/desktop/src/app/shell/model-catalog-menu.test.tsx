@@ -414,7 +414,7 @@ describe('the catalog owns model curation', () => {
 // at the top, and nowhere twice.
 describe('the catalog owns favorite models', () => {
   it('keeps the two fork seats independent when favorites reload', async () => {
-    const model = 'claude-opus-5-5'
+    const model = 'claude-sonnet-5'
     const keys = [favoriteModelKey('claude-1', model), favoriteModelKey('claude-2', model)]
     getGlobalModelOptions.mockResolvedValue({
       fork_subscriptions: true,
@@ -438,6 +438,11 @@ describe('the catalog owns favorite models', () => {
     expect(screen.getByText('Local Inference (Archie)')).toBeTruthy()
     expect(screen.queryByText('Google')).toBeNull()
     expect(screen.queryByText('Add custom model…')).toBeNull()
+    for (const seat of ['claude-1', 'claude-2']) {
+      const position = seat === 'claude-1' ? 0 : 1
+      fireEvent.click(screen.getAllByText(/Sonnet 5/i)[position]!)
+      expect(select).toHaveBeenCalledWith(model, seat, undefined)
+    }
     fireEvent.click(screen.getByText('Auto'))
     expect(select).toHaveBeenCalledWith('Auto', 'fork-auto')
   })
@@ -716,6 +721,46 @@ describe('in-flight local downloads', () => {
 // editable behind it. The caret is that advertisement, and ArrowRight is the
 // way in for anyone not driving the menu with a mouse (#86966).
 describe('the per-row options submenu is discoverable', () => {
+  it('offers only the reviewed settings for the selected Switchboard alias', async () => {
+    const provider = 'fork-switchboard'
+    const setOptions = vi.fn()
+    getGlobalModelOptions.mockResolvedValue({
+      fork_subscriptions: true,
+      providers: [
+        {
+          slug: provider,
+          name: 'Local Inference (Archie)',
+          models: ['local', 'ollama/qwen3:8b'],
+          capabilities: {
+            local: {
+              fast: false,
+              reasoning: true,
+              switchboard_controls: { effort: ['auto'], thinking: ['auto', 'off'], legacy_openai_controls: false }
+            },
+            'ollama/qwen3:8b': {
+              fast: false,
+              reasoning: true,
+              switchboard_controls: {
+                effort: ['auto', 'high'],
+                thinking: ['auto', 'on'],
+                legacy_openai_controls: false
+              }
+            }
+          }
+        }
+      ]
+    })
+    renderMenu({ effort: 'medium', model: 'local', provider }, { setOptions })
+    const row = (await screen.findByText(/^local$/i)).closest('[data-slot="dropdown-menu-sub-trigger"]')!
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+
+    const off = await screen.findByRole('menuitemradio', { name: 'Off' })
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['Auto', 'Off'])
+    expect(screen.getByRole('menuitemradio', { name: 'Auto' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(off)
+    expect(setOptions).toHaveBeenCalledWith({ effort: 'none' }, { isActive: true, model: 'local', provider })
+  })
+
   it('marks each model row as opening a submenu', async () => {
     renderMenu()
 

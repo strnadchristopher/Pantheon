@@ -79,6 +79,9 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
     from persistence.authority.runtime import ChatPickParams, SessionRuntimeState, chat_pick_key, parse_mutation
     operation, payload = params['operation'], params['payload']
     parse_mutation(operation, payload)
+    from hermes_cli.fork_subscriptions import SWITCHBOARD_MODES
+    if payload.get('effort', payload.get('reasoning')) in SWITCHBOARD_MODES:
+        raise AuthorityRefusal('invalid_params')
     pick = ChatPickParams(request_id=params['request_id'], operation=operation, payload=payload,
                           expected_revision=params['expected_revision'],
                           expected_generation=params.get('expected_generation'))

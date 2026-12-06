@@ -123,10 +123,7 @@ async def prepare_model(authority, live, payload, prepared):
         frozen.setdefault('agent', {})['service_tier'] = 'normal'
     else:
         frozen['model'].pop('fork_subscription_pinned', None)
-    if 'reasoning' in payload:
-        # The level picked with the model lands in the same commit (as prepare_reasoning writes it).
-        from gateway.session_policy import pin_reasoning_effort
-        pin_reasoning_effort(frozen, payload['reasoning'], session=True)
+    await _apply_selected_reasoning(authority, old, frozen, payload, result.target_provider)
     if old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.
@@ -176,6 +173,19 @@ async def prepare_model(authority, live, payload, prepared):
     policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
                              config_secrets=secrets)
     return dict(prepared, policy=asdict(policy))
+
+
+async def _apply_selected_reasoning(authority, old, frozen, payload, provider):
+    from gateway.session_policy import pin_reasoning_effort, profile_config, unpin_reasoning
+    from hermes_cli.fork_subscriptions import SWITCHBOARD, SWITCHBOARD_MODES
+    if 'reasoning' in payload:
+        # The level picked with the model lands in the same commit as the route.
+        pin_reasoning_effort(frozen, payload['reasoning'], session=True)
+        return
+    setting = (frozen.get('agent') or {}).get('reasoning_effort')
+    if provider != SWITCHBOARD and isinstance(setting, dict) and setting.get('effort') in SWITCHBOARD_MODES:
+        profile = {} if old.ignore_user_config else await asyncio.to_thread(profile_config, authority)
+        unpin_reasoning(frozen, profile)
 
 
 def is_model_reset(payload):

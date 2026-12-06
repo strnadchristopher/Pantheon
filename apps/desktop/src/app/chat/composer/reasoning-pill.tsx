@@ -10,6 +10,7 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { switchboardEffort } from '@/lib/fork-subscriptions'
 import { ChevronDown } from '@/lib/icons'
 import { reasoningEffortClamp, reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
@@ -44,7 +45,9 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
     return null
   }
 
-  const effort = reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT
+  const effort = model.switchboardControls
+    ? switchboardEffort(model.switchboardControls, reasoningEffort)
+    : reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT
   // A clamped pick (`ultra` → `max`) keeps the pill compact ("Ultra→Max") and
   // spells out the CLI's wording in the tooltip, so Ultra is never shown as a
   // distinct wire level the route does not have (#61634).

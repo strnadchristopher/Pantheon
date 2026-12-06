@@ -50,6 +50,11 @@ def pin_reasoning_effort(config, effort, *, session=False):
     """Write an explicit session reasoning level into *config*: it wins over a per-model default
     (``reasoning_overrides``), at creation, on ``/reasoning`` and on a model pick that carries one.
     A *session* edit also records the pin."""
+    from hermes_cli.fork_subscriptions import SWITCHBOARD, SWITCHBOARD_MODES
+    if effort in SWITCHBOARD_MODES:
+        if (config.get('model') or {}).get('provider') != SWITCHBOARD:
+            _refuse('reasoning', 'Switchboard control requires a Switchboard session')
+        effort = {'enabled': True, 'effort': effort}
     config.setdefault('agent', {})['reasoning_effort'] = effort
     config['agent'].pop('reasoning_overrides', None)
     if session:
@@ -665,9 +670,14 @@ def _apply_launch_overrides(params, config):
             _refuse('max_turns', f'unreadable cap: {value!r}')
         config.setdefault('agent', {})['max_turns'] = limit
     if 'reasoning' in params:
-        if not isinstance(params['reasoning'], str) or parse_reasoning_effort(params['reasoning']) is None:
-            _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
-        pin_reasoning_effort(config, params['reasoning'])
+        from hermes_cli.fork_subscriptions import SWITCHBOARD, SWITCHBOARD_MODES, bindings
+        effort = params['reasoning']
+        if (effort in SWITCHBOARD_MODES and params.get('provider') == SWITCHBOARD
+                and params.get('source') in ('desktop', 'gui') and bindings(config).enabled):
+            return  # stage_desktop_route pins the explicit Switchboard setting with its route.
+        if not isinstance(effort, str) or parse_reasoning_effort(effort) is None:
+            _refuse('reasoning', f"not a known effort level: {effort!r}")
+        pin_reasoning_effort(config, effort)
 
 
 def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, bypass=False):

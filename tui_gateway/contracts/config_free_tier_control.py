@@ -491,6 +491,12 @@ class ModelPricing(Result):
     was_output: str | None = None
 
 
+class SwitchboardControls(Result):
+    effort: list[Literal["auto", "low", "medium", "high"]]
+    thinking: list[Literal["auto", "off", "on"]]
+    legacy_openai_controls: bool
+
+
 class ModelCapabilities(Result):
     """``hermes_cli/inventory.py::_apply_capabilities``."""
 
@@ -500,6 +506,7 @@ class ModelCapabilities(Result):
     daybreak: bool = False
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    switchboard_controls: SwitchboardControls | None = None
 
 
 class ProviderLimit(Result):
