@@ -34,9 +34,9 @@ it.each(['audio', 'video'])('leaves native %s focus with the media controls unti
   const focusin = vi.fn()
   surface.addEventListener('focusin', focusin)
 
-  // Moving directly from a blurred composer to the native controls queues
-  // composer retries before the same pointer gesture gives media focus.
-  media.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 0, clientX: 50, clientY: 61 }))
+  // Hovering plain transcript content queues composer retries before the
+  // native controls take focus.
+  surface.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 0, clientX: 50, clientY: 61 }))
   expect(globalThis.document.activeElement).toBe(editor)
   focusin.mockClear()
   media.focus()

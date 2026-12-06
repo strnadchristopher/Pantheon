@@ -14,6 +14,7 @@ const captureOwners = new Set<string>()
 const carets = new WeakMap<HTMLElement, Range>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
+let interactionSurface: string | undefined
 let keyboardNavigation = false
 let floatingLayerFocused = false
 let reconcileQueued = false
@@ -68,6 +69,15 @@ function rememberCaret(editor: EventTarget | null) {
 }
 
 const trackBlur = (event: FocusEvent) => rememberCaret(event.target)
+
+export function isComposerPointerDownWithin(boundary: Element): boolean {
+  return boundary.contains(pointerDownTarget)
+}
+
+// The pointer moves over these targets before a click can establish focus.
+const TRANSCRIPT_CONTROL =
+  'button, a[href], input, select, textarea, summary, canvas, audio[controls], video[controls], ' +
+  '[tabindex], [contenteditable], [role="button"], [role="link"]'
 
 const releasePointer = () => {
   pointerDownTarget = null
@@ -127,6 +137,7 @@ function selectSurface(id: string) {
   }
 
   if ($floatingComposerOwner.get()?.id !== id) {
+    interactionSurface = undefined
     rememberCaret(document.activeElement)
     $floatingComposerOwner.set({ id, ...surface })
   }
@@ -212,9 +223,14 @@ function trackPointer(event: PointerEvent) {
   }
 
   const id = surfaceAt(target)
+  const transcript = target.closest('[data-chat-surface]') && !target.closest('[data-composer-owner]')
 
   if (!id || !commitPointerSurface(id, event)) {
     return
+  }
+
+  if (event.type === 'pointerdown' && transcript) {
+    interactionSurface = id
   }
 
   const active = document.activeElement
@@ -224,7 +240,14 @@ function trackPointer(event: PointerEvent) {
     active.dataset.slot === 'composer-rich-input' &&
     active.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner === id
 
-  if (event.type === 'pointermove' && !isTouchInteraction(event) && !alreadyTyping && !keepsOwnFocus(active)) {
+  if (
+    event.type === 'pointermove' &&
+    interactionSurface !== id &&
+    !(transcript && target.closest(TRANSCRIPT_CONTROL)) &&
+    !isTouchInteraction(event) &&
+    !alreadyTyping &&
+    !keepsOwnFocus(active)
+  ) {
     focusSelectedComposer()
   }
 }
@@ -246,6 +269,8 @@ function trackFocus(event: FocusEvent) {
 
   floatingLayerFocused = inFloatingLayer(target)
 
+  // A transcript gesture owns focus during motion in that pane.
+  interactionSurface = undefined
   const hostId = target.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner
 
   if (hostId === $floatingComposerOwner.get()?.id) {
@@ -258,6 +283,8 @@ function trackFocus(event: FocusEvent) {
     return
   }
 
+  const pointerFocus = pointerDownTarget && target.contains(pointerDownTarget)
+
   // Navigation selects the recipient without moving the caret. Tab headers
   // must update the owning split too, while retaining their roving focus.
   if (
@@ -266,9 +293,13 @@ function trackFocus(event: FocusEvent) {
     keyboardNavigation ||
     fromFloatingLayer ||
     keepsOwnFocus(target) ||
-    (pointerDownTarget && target.contains(pointerDownTarget))
+    pointerFocus
   ) {
     flushSync(() => selectSurface(id))
+
+    if (!hostId && target.closest('[data-chat-surface]') && (pointerFocus || keyboardNavigation)) {
+      interactionSurface = id
+    }
   } else {
     // A refused redirect leaves focus where it landed: that element's focusin
     // must still reach React and other root listeners.
@@ -312,6 +343,7 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
     window.addEventListener('focusin', trackFocus, true)
     window.addEventListener('focusout', trackBlur, true)
     window.addEventListener('pointerup', releasePointer, true)
+    window.addEventListener('pointercancel', releasePointer, true)
     window.addEventListener('keydown', trackKey, true)
     window.addEventListener('keyup', trackKey, true)
   }
@@ -337,10 +369,12 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       window.removeEventListener('focusin', trackFocus, true)
       window.removeEventListener('focusout', trackBlur, true)
       window.removeEventListener('pointerup', releasePointer, true)
+      window.removeEventListener('pointercancel', releasePointer, true)
       window.removeEventListener('keydown', trackKey, true)
       window.removeEventListener('keyup', trackKey, true)
       pointer = null
       pointerDownTarget = null
+      interactionSurface = undefined
       keyboardNavigation = false
       floatingLayerFocused = false
       lastHoverSwitch = null
