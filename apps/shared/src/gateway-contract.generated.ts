@@ -834,6 +834,7 @@ export interface ModelOptionsParams {
 }
 export interface ModelOptionsResult {
   providers: ModelOptionProvider[]
+  fork_subscriptions?: boolean | null
   model?: string
   provider?: string
 }
@@ -5064,6 +5065,42 @@ export interface NousUsageBar {
   total_usd: number
   spent_usd?: number
 }
+export interface ForkSubscriptionsParams {
+  profile?: string | null
+}
+export interface ForkSubscriptionsResult {
+  enabled: boolean
+  ttl_s: number
+  accounts: ForkQuotaAccount[]
+}
+export interface ForkQuotaAccount {
+  id: string
+  label: string
+  observed_at: number | null
+  age_s: number | null
+  five_hour: ForkQuotaWindow
+  weekly: ForkQuotaWindow
+  bucket_label?: string | null
+  identity_note?: string | null
+  groups?: ForkQuotaGroup[] | null
+}
+export interface ForkQuotaWindow {
+  status: 'known' | 'unknown' | 'unsupported' | 'stale'
+  remaining_pct?: number | null
+  resets_at?: number | null
+}
+export interface ForkQuotaGroup {
+  label: string
+  five_hour: ForkQuotaWindow
+  weekly: ForkQuotaWindow
+}
+export interface ForkRuntimeUpdateResult {
+  enabled: boolean
+  running_commit?: string | null
+  running_version?: string | null
+  available?: string | null
+  commit?: string | null
+}
 export interface RollbackSessionDiffParams {
   session_id: string
   profile?: string | null
@@ -7310,6 +7347,10 @@ export interface CanonicalRpcMethods {
   'cron.status': { params: CronAdmissionParams; result: CronStatusResult }
   /** Admit one cron firing into the owning profile's durable FIFO. */
   'cron.submit': { params: CronRunParams; result: CronSubmitResult }
+  /** Fork inference release availability for the authenticated backend. */
+  'fork.runtime_update': { params: ForkSubscriptionsParams; result: ForkRuntimeUpdateResult }
+  /** Sanitized quota windows for the owning profile's fork subscriptions. */
+  'fork.subscriptions': { params: ForkSubscriptionsParams; result: ForkSubscriptionsResult }
   'groups.approve': { params: CanonicalRoomApproveParams; result: GroupsApproveResult }
   /** Read one committed attachment for a live room viewer. */
   'groups.attachment.download': { params: GroupsAttachmentDownloadParams; result: RoomAttachmentBytes }
@@ -7398,6 +7439,8 @@ export const CANONICAL_RPC_METHODS = [
   'cron.recover',
   'cron.status',
   'cron.submit',
+  'fork.runtime_update',
+  'fork.subscriptions',
   'groups.approve',
   'groups.attachment.download',
   'groups.attachment.upload',

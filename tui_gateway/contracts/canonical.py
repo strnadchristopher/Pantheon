@@ -309,6 +309,56 @@ canonical_method("session.account_usage", params=SessionAccountUsageParams, resu
                  doc="The /usage account blocks for this session's route: provider plan limits, then the Nous balance.")
 
 
+class ForkSubscriptionsParams(Params):
+    profile: str | None = None
+
+
+class ForkQuotaWindow(Result):
+    status: Literal["known", "unknown", "unsupported", "stale"]
+    remaining_pct: float | None = None
+    resets_at: float | None = None
+
+
+class ForkQuotaGroup(Result):
+    label: str
+    five_hour: ForkQuotaWindow
+    weekly: ForkQuotaWindow
+
+
+class ForkQuotaAccount(Result):
+    id: str
+    label: str
+    observed_at: float | None
+    age_s: float | None
+    five_hour: ForkQuotaWindow
+    weekly: ForkQuotaWindow
+    bucket_label: str | None = None
+    identity_note: str | None = None
+    groups: list[ForkQuotaGroup] | None = None
+
+
+class ForkSubscriptionsResult(Result):
+    enabled: bool
+    ttl_s: int
+    accounts: list[ForkQuotaAccount]
+
+
+canonical_method("fork.subscriptions", params=ForkSubscriptionsParams, result=ForkSubscriptionsResult,
+                 doc="Sanitized quota windows for the owning profile's fork subscriptions.")
+
+
+class ForkRuntimeUpdateResult(Result):
+    enabled: bool
+    running_commit: str | None = None
+    running_version: str | None = None
+    available: str | None = None
+    commit: str | None = None
+
+
+canonical_method("fork.runtime_update", params=ForkSubscriptionsParams, result=ForkRuntimeUpdateResult,
+                 doc="Fork inference release availability for the authenticated backend.")
+
+
 class RollbackSessionDiffParams(Params):
     session_id: str
     profile: str | None = None

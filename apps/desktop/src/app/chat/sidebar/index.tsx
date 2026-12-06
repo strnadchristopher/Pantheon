@@ -292,6 +292,7 @@ export function mergeSearchResults(
 
 interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
   currentView: AppView
+  runtimeNotice?: React.ReactNode
   onNavigate: (item: SidebarNavItem) => void
   onLoadMoreSessions: () => Promise<void> | void
   onRetrySessions: () => Promise<void> | void
@@ -314,6 +315,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
 
 export function ChatSidebar({
   currentView: routeView,
+  runtimeNotice,
   onNavigate,
   onLoadMoreSessions,
   onRetrySessions,
@@ -1609,6 +1611,7 @@ export function ChatSidebar({
           </SidebarGroupContent>
         </SidebarGroup>
 
+        {runtimeNotice}
         <SidebarStorageCorruptNotice />
         {!showArchived && <ForkDraftRows open={onResumeSession} rows={forkDrafts} />}
 

@@ -37,6 +37,11 @@ export function currentPickerSelection(
  *  never reach user-facing copy. */
 export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic Account',
+  'claude-1': 'Claude 1',
+  'claude-2': 'Claude 2',
+  'fork-auto': 'Auto',
+  'fork-openai': 'OpenAI',
+  'fork-switchboard': 'Local Inference (Archie)',
   'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
   'minimax-oauth': 'MiniMax',
   nous: 'Nous Portal',

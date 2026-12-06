@@ -19379,6 +19379,270 @@
         "title": "ForeignTurn",
         "type": "object"
       },
+      "ForkQuotaAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age S"
+          },
+          "five_hour": {
+            "$ref": "#/components/schemas/ForkQuotaWindow"
+          },
+          "weekly": {
+            "$ref": "#/components/schemas/ForkQuotaWindow"
+          },
+          "bucket_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bucket Label"
+          },
+          "identity_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Identity Note"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ForkQuotaGroup"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Groups"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "observed_at",
+          "age_s",
+          "five_hour",
+          "weekly"
+        ],
+        "title": "ForkQuotaAccount",
+        "type": "object"
+      },
+      "ForkQuotaGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "five_hour": {
+            "$ref": "#/components/schemas/ForkQuotaWindow"
+          },
+          "weekly": {
+            "$ref": "#/components/schemas/ForkQuotaWindow"
+          }
+        },
+        "required": [
+          "label",
+          "five_hour",
+          "weekly"
+        ],
+        "title": "ForkQuotaGroup",
+        "type": "object"
+      },
+      "ForkQuotaWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "known",
+              "unknown",
+              "unsupported",
+              "stale"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Pct"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resets At"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ForkQuotaWindow",
+        "type": "object"
+      },
+      "ForkRuntimeUpdateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "running_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Running Commit"
+          },
+          "running_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Running Version"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commit"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ForkRuntimeUpdateResult",
+        "type": "object"
+      },
+      "ForkSubscriptionsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ForkSubscriptionsParams",
+        "type": "object"
+      },
+      "ForkSubscriptionsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "ttl_s": {
+            "title": "Ttl S",
+            "type": "integer"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ForkQuotaAccount"
+            },
+            "title": "Accounts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "ttl_s",
+          "accounts"
+        ],
+        "title": "ForkSubscriptionsResult",
+        "type": "object"
+      },
       "FreeTierAckNoticeResult": {
         "additionalProperties": false,
         "properties": {
@@ -26175,6 +26439,18 @@
             "title": "Providers",
             "type": "array"
           },
+          "fork_subscriptions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fork Subscriptions"
+          },
           "model": {
             "default": "",
             "title": "Model",
@@ -31550,7 +31826,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -51594,6 +51869,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CronSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "fork.runtime_update",
+      "summary": "Fork inference release availability for the authenticated backend.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ForkSubscriptionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ForkRuntimeUpdateResult"
+        }
+      }
+    },
+    {
+      "name": "fork.subscriptions",
+      "summary": "Sanitized quota windows for the owning profile's fork subscriptions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ForkSubscriptionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ForkSubscriptionsResult"
         }
       }
     },

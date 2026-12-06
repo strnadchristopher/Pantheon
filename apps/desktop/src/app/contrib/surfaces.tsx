@@ -40,6 +40,8 @@ import {
 import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
+import { ForkRuntimeNotice } from '../shell/fork-runtime-notice'
+import { useForkSubscriptionStatus } from '../shell/fork-subscription-status'
 import {
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
@@ -140,7 +142,7 @@ export const SidebarSurface = memo(function SidebarSurface({
     setShownView(currentView)
   }
 
-  return <Sidebar currentView={covered ? shownView : currentView} {...latestActions} />
+  return <Sidebar currentView={covered ? shownView : currentView} runtimeNotice={<ForkRuntimeNotice />} {...latestActions} />
 })
 
 export const TerminalSurface = memo(function TerminalSurface() {
@@ -188,7 +190,9 @@ export const StatusbarSurface = memo(function StatusbarSurface({
 
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(gatewayState, requestStatus, gatewayScope)
   const extraLeftItems = useStatusbarContributions('left')
-  const extraRightItems = useStatusbarContributions('right')
+  const subscriptions = useForkSubscriptionStatus(activeGatewayProfile, activeConnectionId, gatewayState === 'open')
+  const rightContributions = useStatusbarContributions('right', subscriptions.enabled)
+  const extraRightItems = useMemo(() => [...subscriptions.items, ...rightContributions], [subscriptions.items, rightContributions])
 
   const { leftStatusbarItems, statusbarItems } = useStatusbarItems({
     agentsOpen,

@@ -611,9 +611,13 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     owner, else the adapter. A name for an entry that left ``base_url`` pairs its new key with the old
     endpoint on resume, so with an endpoint known the model and config fallbacks never apply."""
     adapter = _clean(provider)
+    requested = _clean(requested_provider)
+    from hermes_cli.fork_subscriptions import CLAUDE_SEATS, DIRECTSDK, OPENAI_ROUTE, SWITCHBOARD
+    if ((adapter == DIRECTSDK and requested in CLAUDE_SEATS)
+            or (adapter, requested) in (("openai-codex", OPENAI_ROUTE), ("custom", SWITCHBOARD))):
+        return requested
     if adapter.lower() != "custom":
         return adapter
-    requested = _clean(requested_provider)
     url = _route_key(base_url)
     if url and requested.lower() not in {"", "custom", "auto"}:
         entry = _get_named_custom_provider(requested, config=config, resolve_credentials=False)

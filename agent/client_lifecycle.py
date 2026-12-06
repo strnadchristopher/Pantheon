@@ -113,6 +113,17 @@ def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
     return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
 
 
+def fork_transport_headers(agent, client_kwargs: dict) -> bool:
+    """Pinned routes keep native headers and exclude ambient configured credentials."""
+    from hermes_cli.fork_subscriptions import OPENAI_ROUTE, SWITCHBOARD
+    selected = getattr(agent, "requested_provider", None)
+    if selected == SWITCHBOARD:
+        from openai import Omit
+        client_kwargs["default_headers"] = {"Authorization": Omit()}
+        return True
+    return selected == OPENAI_ROUTE
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -676,6 +687,12 @@ class ClientLifecycleMixin:
             logger.debug("%s credential refresh failed: %s", self.provider, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
+        from hermes_cli.fork_subscriptions import OPENAI_ROUTE
+        if getattr(self, "requested_provider", None) == OPENAI_ROUTE:
+            from agent.account_usage import _codex_snapshot_identity
+            principal = _codex_snapshot_identity(old_key)
+            if not principal or _codex_snapshot_identity(api_key) != principal or base_url != self.base_url:
+                return False
         if not _valid_credential_pair(api_key, base_url):
             return False
         # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
@@ -1103,6 +1120,8 @@ class ClientLifecycleMixin:
                     self._client_kwargs["default_headers"] = profile_headers
         # User overrides win over URL/profile defaults for the same route; a swap to another endpoint must not
         # inherit them.
+        if fork_transport_headers(self, self._client_kwargs):
+            return
         if apply_user_headers:
             self._apply_user_default_headers()
         # Per-provider extra_headers last so they survive swaps/rebuilds. SECURITY: may carry credentials; never log.

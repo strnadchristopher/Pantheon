@@ -1,3 +1,8 @@
+import type { ForkSubscriptionsResult } from '@hermes/shared'
+
+import { forkSubscriptionQueryKey, forkSubscriptionRoutes } from '@/lib/fork-subscriptions'
+import { queryClient } from '@/lib/query-client'
+import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -13,7 +18,10 @@ import {
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
-  getComposerModelSelection
+  getComposerModelSelection,
+  getComposerSelectionGeneration,
+  getComposerSelectionScope,
+  releaseComposerModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -74,7 +82,18 @@ export async function createGatewaySession(
     }
   }
 
-  return create(params)
+  const picked = getComposerModelSelection()
+  const scope = getComposerSelectionScope()
+  const generation = getComposerSelectionGeneration()
+  const created = await create(params)
+
+  if (typeof params.provider === 'string' && forkSubscriptionRoutes.has(params.provider) &&
+      params.provider === picked.provider && params.model === picked.model &&
+      generation === getComposerSelectionGeneration()) {
+    releaseComposerModelSelection(picked, scope)
+  }
+
+  return created
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -129,6 +148,11 @@ export async function desktopSessionCreateParams(
     await ensureGatewayProfile(profile)
   }
 
+  const subscriptions = queryClient.getQueryData<ForkSubscriptionsResult>(
+    forkSubscriptionQueryKey(capturedRoute?.connectionId ?? $activeConnectionId.get(), profile)
+  )?.enabled
+  const usePick = selection.model && (!subscriptions || forkSubscriptionRoutes.has(selection.provider))
+
   return {
     cols: 96,
     source: 'desktop',
@@ -139,7 +163,7 @@ export async function desktopSessionCreateParams(
     ...(profile ? { profile: capturedRoute?.targetProfile || profile } : {}),
     ...(includeComposerSelection
       ? {
-          ...(selection.model
+          ...(usePick
             ? { model: selection.model, ...(selection.provider ? { provider: selection.provider } : {}) }
             : {}),
           ...(selection.effort ? { reasoning_effort: selection.effort } : {}),

@@ -9,7 +9,10 @@ from persistence.core.errors import AuthorityRefusal
 
 
 def handlers(connection):
-    return {'config.get': partial(config_get, connection),
+    from gateway.session_subscriptions import quota, runtime_update
+    return {'fork.subscriptions': partial(quota, connection),
+            'fork.runtime_update': partial(runtime_update, connection),
+            'config.get': partial(config_get, connection),
             'model.options': partial(model_options, connection)}
 
 
@@ -236,6 +239,13 @@ async def model_options(connection, ref, params):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.inventory import load_picker_context, build_model_options_payload
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            from hermes_cli.config import load_config
+            from hermes_cli import fork_subscriptions
+            cfg = load_config()
+            if fork_subscriptions.bindings(cfg).enabled and params.get('explicit_only'):
+                route = policy.config(connection.authority, secrets=False).get('model') if policy else {}
+                pinned = (route or {}).get('provider')
+                return fork_subscriptions.catalog(cfg, pinned or '', model or '')
             ctx = load_picker_context()
             selected = provider
             if selected == 'custom':

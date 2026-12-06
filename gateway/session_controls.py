@@ -559,6 +559,15 @@ class AuthorityConnection:
             # retry of a creation staged without the flag keeps that frozen request.
             params.setdefault('follow_profile_config', True)
         if not ref:
+            if not hidden and 'session:create' in self.actor.capabilities:
+                from gateway.session_subscriptions import wants_auto, warm_desktop_route
+                if params.get('source') == 'gui' and wants_auto(params):
+                    from persistence.authority.bindings import local_session_id
+                    request_id = params.get('request_id')
+                    staged = isinstance(request_id, str) and store.sessions.get(
+                        local_session_id(self.authority.profile_id, self.actor.subject, request_id))
+                    if not staged:
+                        await asyncio.to_thread(warm_desktop_route, params)
             skills_prompt = None
             if 'skills' in params:
                 # Skill files are read off the owner loop, once per NEW session (a retried
@@ -572,7 +581,7 @@ class AuthorityConnection:
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+                                      desktop_local=getattr(self.transport, 'desktop_local', False), hidden=hidden)
             if isinstance(ref, dict):
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).

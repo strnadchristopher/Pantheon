@@ -98,3 +98,104 @@ hermes plugins install sagarmainkar/hermes-genui --ref 4d20b252a47b61df1e43465ce
 ```
 
 To opt out, run `hermes plugins disable hermes-genui` on the backend. Desktop also remembers its own switch under **Capabilities → Plugins → Hermes GenUI**. Start a new chat to see changes to tools and prompt instructions.
+
+## Noah subscription routing
+
+Enable the policy in the owning backend profile's `config.yaml`. Paths and
+identity digests are local values. Archie models are identified by Switchboard's
+`/v1/models` field `owned_by`. Archie serves `bonsai` and `ollama`.
+`shiva-a380` is a separate host and is excluded from this catalog.
+
+```yaml
+fork_subscriptions:
+  enabled: true
+  accounts:
+    openai:
+      identity_sha256: "<Codex principal digest>"
+    claude-1:
+      directory: "/absolute/path/to/official-claude-seat-1"
+      identity_sha256: "<Claude seat 1 identity digest>"
+    claude-2:
+      directory: "/absolute/path/to/official-claude-seat-2"
+      identity_sha256: "<Claude seat 2 identity digest>"
+    antigravity-cli: {}
+  switchboard:
+    base_url: "http://switchboard-host:port/v1"
+    engines: ["bonsai", "ollama"]
+```
+
+The Claude digest is SHA-256 of the trimmed, case-folded account identity reported
+in Claude Code's `auth status` for the selected `CLAUDE_CONFIG_DIR`. The Codex
+digest uses the same normalization of Hermes' `codex:<account_id>:<principal>`
+identity from its existing Codex OAuth resolver. The two Claude directories and
+identities must differ. The DirectSDK quota hook receives the identity-checked
+directory selector for each seat. The Antigravity opt-in runs the official
+`agy usage --json` command as the backend's OS user. Its active login supplies
+the Google account's quota. The CLI exposes no account selector in `usage --help`,
+so Hermes cannot verify that this is the intended Google account. The status bar
+uses the Gemini Models bucket for the Google row and lists the additional model
+groups separately in the tooltip. An existing `antigravity-cli` account entry
+continues to opt in.
+
+The Desktop status bar polls the authenticated `fork.subscriptions` method.
+On Noah, `hermes usage --fork-subscriptions` returns the same JSON shape for SSH
+consumers. The account IDs are `openai`, `claude-1`, `claude-2`, and
+`antigravity-cli`. Each row carries `age_s` and `five_hour` and `weekly`
+windows. The latter have status `known`, `unknown`, `unsupported`, or
+`stale`. The Antigravity row also supplies `bucket_label`, `identity_note`, and
+`groups` with individual `five_hour` and `weekly` windows. Use `remaining_pct`
+only when status is `known`. The gateway caches
+the four-row summary for 120 seconds, and the CLI reads the provider-native
+sources on demand.
+
+A new Desktop chat's Auto pick is pinned when the owner creates it. It selects
+the eligible Claude seat with the most fresh 5h quota remaining above 5%, with Opus
+5.5 medium, breaking ties in seat order. OpenAI GPT 6.2 Sol high is selected when
+both fresh Claude values are at or below 5%. With insufficient data, Auto asks
+for an explicit choice or a retry. The selected seat survives resume independently
+of the DirectSDK login pool order. The user can change a chat's selection through
+the existing model picker.
+
+## Fork agent runtime updates on Linux
+
+The Desktop sidebar reports a fork inference release against the connected
+backend's running commit. It shows version evidence and directs the operator to
+the backend host. `hermes fork-runtime check` reads the manifest and reports the
+selected CLI build, available build, and the owning profile's gateway version
+when available. The Electron application uses its own updater.
+
+```sh
+hermes fork-runtime check
+hermes fork-runtime stage <available-build>
+hermes fork-runtime activate <verified-build>
+hermes fork-runtime rollback
+hermes fork-runtime run -- --version
+```
+
+Staging verifies the release tag's full commit against the manifest, builds its
+runtime from the release lock, prebuilds the dashboard, and checks the package
+version and imports in a disposable profile. CLI activation and rollback update
+one atomic selection file used by future `fork-runtime run` invocations.
+
+For Linux systemd user services, arrange a maintenance window with both gateway
+and dashboard users. Let work finish and stop both units before applying. The
+command prompts in a terminal and refuses active units or pending jobs. It keeps
+each unit's CLI arguments, environment, including its profile, and working
+directory. It replaces each unit's launcher with its verified staged entry point
+through a systemd drop-in and checks the effective arguments after reload.
+Supported launchers include a direct `hermes` command, `python -m hermes_cli.main`,
+`python /…/hermes_cli/main.py`, and Hermes' generated inline source launcher.
+
+```sh
+hermes fork-runtime services apply <verified-build>
+systemctl --user start hermes-gateway.service hermes-dashboard.service
+hermes fork-runtime services verify
+```
+
+Verification checks both main processes against the staged build and reports
+the commit and package version. Check that the messaging gateway answers and
+that Desktop connects to the dashboard. If either service fails, use the same
+maintenance window to stop both units and run
+`hermes fork-runtime services rollback`. It restores the previous service
+definitions for an explicit start. Rehearse profile data recovery separately
+before deploying a release that changes its storage schema.

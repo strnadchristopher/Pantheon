@@ -187,12 +187,13 @@ export function ReviewPaneContent() {
  *  so `ContribRender`'s `createElement(render)` saw a different component
  *  TYPE on every statusbar re-render and remounted the whole contributed
  *  subtree — dropping any state it held (e.g. an open Dialog). See #91603. */
-export function useStatusbarContributions(side: 'left' | 'right'): StatusbarItem[] {
+export function useStatusbarContributions(side: 'left' | 'right', replaceQuota = false): StatusbarItem[] {
   const items = useContributions(`statusBar.${side}`)
 
   return useMemo(
     () =>
       items
+        .filter(item => !replaceQuota || item.id !== 'quota:statusbar')
         .map(c =>
           c.render
             ? ({
@@ -206,7 +207,7 @@ export function useStatusbarContributions(side: 'left' | 'right'): StatusbarItem
             : (c.data as StatusbarItem)
         )
         .filter(Boolean),
-    [items]
+    [items, replaceQuota]
   )
 }
 

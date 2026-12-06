@@ -118,3 +118,6 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
              "running inside a gateway cgroup, then restart gateways separately.",
     )
     update_parser.set_defaults(func=cmd_update)
+
+    from hermes_cli.fork_runtime_release import build_parser as build_fork_runtime_parser
+    build_fork_runtime_parser(subparsers)

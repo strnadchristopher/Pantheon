@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -58,6 +58,24 @@ function Host() {
 }
 
 describe('useStatusbarContributions', () => {
+  it('replaces the quota plugin display without suppressing other status items', () => {
+    const removeQuota = registry.register({ area: 'statusBar.right', id: 'quota:statusbar', data: { id: 'quota:statusbar' } })
+    const removeAgent = registry.register({ area: 'statusBar.right', id: 'quota:agents', data: { id: 'quota:agents' } })
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ replaceQuota }) => useStatusbarContributions('right', replaceQuota),
+        { initialProps: { replaceQuota: false } }
+      )
+      expect(result.current.map(item => item.id)).toEqual(['quota:statusbar', 'quota:agents'])
+      rerender({ replaceQuota: true })
+      expect(result.current.map(item => item.id)).toEqual(['quota:agents'])
+    } finally {
+      removeQuota()
+      removeAgent()
+    }
+  })
+
   it('keeps a render-contribution mounted (state intact) across an unrelated host re-render', () => {
     dispose = registry.register({ area: 'statusBar.right', id: 'stateful-chip', render: () => <StatefulChip /> })
 
