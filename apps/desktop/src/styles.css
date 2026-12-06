@@ -4338,7 +4338,7 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
 /* Keep the same contenteditable and selection as focus moves between session panes.
    A focus on Send or an attachment in a resting pane must not move the pressed
    control between pointerdown and click. ChatBar opens the writing layout when
-   the editor takes focus and keeps it while focus moves within the form. */
+   the editor takes focus and keeps it during interaction in the same pane. */
 :root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer] {
   --portal-composer-dock-floor: var(--portal-space-compact);
   --portal-composer-dock-fade: var(--portal-space-tight);

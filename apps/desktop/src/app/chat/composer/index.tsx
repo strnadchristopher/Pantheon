@@ -53,6 +53,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls, ComposerModelRow } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { isComposerPointerDownWithin } from './floating-target'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
 import { useAtCompletions } from './hooks/use-at-completions'
@@ -260,6 +261,43 @@ export function ChatBar({
     popoutPosition,
     poppedOut
   } = useComposerPopout({ composerRef })
+
+  useEffect(() => {
+    const form = composerRef.current
+
+    if (!writing || !form) {
+      return
+    }
+
+    // Transcript controls share the pane with the docked editor. Keep the
+    // writing layout while focus moves between them and fold on pane exit.
+    const boundary = form.closest<HTMLElement>('[data-chat-surface]') ?? form
+
+    const onFocusOut = (event: FocusEvent) => {
+      if (
+        !boundary.contains(event.relatedTarget as Node | null) &&
+        (event.relatedTarget || !isComposerPointerDownWithin(boundary))
+      ) {
+        setWriting(false)
+      }
+    }
+
+    const onPaneExit = (event: Event) => {
+      if (!boundary.contains(event.target as Node)) {
+        setWriting(false)
+      }
+    }
+
+    boundary.addEventListener('focusout', onFocusOut, true)
+    document.addEventListener('focusin', onPaneExit, true)
+    document.addEventListener('pointerdown', onPaneExit, true)
+
+    return () => {
+      boundary.removeEventListener('focusout', onFocusOut, true)
+      document.removeEventListener('focusin', onPaneExit, true)
+      document.removeEventListener('pointerdown', onPaneExit, true)
+    }
+  }, [poppedOut, writing])
 
   // Coordinator-owned: the draft engine reads the live queue-edit snapshot off
   // this ref (to suppress its stash while editing a queued prompt) and the queue
@@ -1368,11 +1406,6 @@ export function ChatBar({
             data-thread-scrolled-up={scrolledUp ? '' : undefined}
             data-tip-region=""
             data-tour={composerTourMarker}
-            onBlur={event => {
-              if (!event.currentTarget.contains(event.relatedTarget)) {
-                setWriting(false)
-              }
-            }}
             onDragEnter={handleDragEnter}
             onDragLeave={handleDragLeave}
             onDragOver={handleDragOver}
