@@ -52,6 +52,22 @@ session Send path.
 
 ## Isolated verification
 
+Fork release CI builds Linux x64 on Ubuntu 22.04 and compiles `node-pty` from
+source. Before uploading, it extracts the tarball, checks shipped ELF requirements
+against GLIBC 2.35 and GLIBCXX 3.4.30, and uses the archived Electron and addon to
+write to a PTY and read the shell's response.
+
+On Noah, run the same gate on the downloaded CI candidate before publishing:
+
+```bash
+sha256sum /path/to/Hermes-fork-BUILD-linux-x64.tar.gz
+bash scripts/desktop-fork/verify-linux-archive /path/to/Hermes-fork-BUILD-linux-x64.tar.gz
+```
+
+Record the commit, archive SHA-256, and gate output for the publish handoff.
+The merger's weekly `--release-only` job publishes automatically, so coordinate
+that job with the manual verification of this candidate.
+
 `bash scripts/desktop-fork/update --test-list` prints the Vitest files shared by the
 merger and Linux CI. For an isolated merger rehearsal use `--worktree`, `--state-dir`,
 `--upstream-url` and `--release-only`. A fixture upstream only pushes when an explicit

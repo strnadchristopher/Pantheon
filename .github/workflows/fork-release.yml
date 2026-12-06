@@ -25,7 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          # Match the upstream Linux x64 ABI floor (GLIBC 2.35).
+          - runner: ubuntu-22.04
             target: linux-x64
           - runner: windows-latest
             target: win32-x64
@@ -43,10 +44,27 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
       - name: Install dependencies
         run: |
           npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
           pnpm install --frozen-lockfile --ignore-scripts
+      - name: Rebuild Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          pnpm rebuild esbuild
+          # node-pty's install script removes its npm prebuilds with this flag.
+          # Staging otherwise copies both build/Release and the target prebuild.
+          npm_config_build_from_source=true pnpm rebuild node-pty
+          pty=apps/desktop/node_modules/node-pty
+          test -s "$pty/build/Release/pty.node"
+          test ! -e "$pty/prebuilds/linux-x64"
+      - name: Rebuild Windows native dependencies
+        if: runner.os == 'Windows'
+        run: |
           pnpm rebuild esbuild node-pty
       - name: Verify desktop
         if: runner.os == 'Linux'
@@ -73,6 +91,9 @@ jobs:
           # Bundle-level SyntaxErrors (e.g. a duplicate banner import) pass tsc but kill the main process.
           node --check apps/desktop/dist/electron-main.mjs
           tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
+      - name: Verify Linux archive ABI and terminal
+        if: runner.os == 'Linux'
+        run: bash scripts/desktop-fork/verify-linux-archive "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
       - name: Build Windows junction helper
         if: runner.os == 'Windows'
         shell: pwsh
