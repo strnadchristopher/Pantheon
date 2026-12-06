@@ -1,13 +1,11 @@
-import type { ForkDraftRecord } from '../electron/fork-draft-record'
-import type { ForkUpdateStatus } from '../electron/fork-update'
-
-
 import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { ForkDraftRecord } from '../electron/fork-draft-record'
+import type { ForkUpdateStatus } from '../electron/fork-update'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
@@ -1780,6 +1778,8 @@ export type DesktopBootstrapEvent =
     }
 
 export interface HermesApiRequest {
+  /** A legacy primary captured by the caller. Each send must resolve to this backend. */
+  expectedBaseUrl?: string
   path: string
   method?: string
   body?: unknown

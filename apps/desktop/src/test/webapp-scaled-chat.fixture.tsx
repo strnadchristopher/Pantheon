@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client'
 
 import { useComposerMetrics } from '@/app/chat/composer/hooks/use-composer-metrics'
 import { ScrollToBottomButton } from '@/app/chat/scroll-to-bottom-button'
-import { useStickyPromptClip } from '@/components/assistant-ui/thread/use-sticky-prompt-clip'
+import { UserMessageContainer } from '@/components/assistant-ui/thread/user-message'
 import { createBrowserZoom } from '@/lib/browser-zoom'
 import { setThreadAtBottom } from '@/store/thread-scroll'
 
@@ -42,8 +42,6 @@ const LINES = Array.from({ length: 120 }, (_, index) => index + 1)
 
 function ScaledChatStage() {
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const contentRef = useRef<HTMLDivElement | null>(null)
-  const edgeRef = useRef<HTMLDivElement | null>(null)
   const composerDockRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLFormElement | null>(null)
   const composerSurfaceRef = useRef<HTMLDivElement | null>(null)
@@ -57,7 +55,6 @@ function ScaledChatStage() {
     }
   }, [])
 
-  useStickyPromptClip({ contentRef, edgeRef, paneVisible: true, rows: 'fixture', scrollRef })
   const fit = useComposerMetrics({ composerDockRef, composerRef, composerSurfaceRef, editorRef, poppedOut: false })
 
   return (
@@ -78,25 +75,20 @@ function ScaledChatStage() {
             <div
               className="mx-auto flex min-h-full w-full max-w-(--composer-width) flex-col px-6"
               data-slot="aui_thread-content"
-              ref={contentRef}
             >
               <div className="flex min-w-0 flex-col" data-slot="aui_message-group">
                 <div className="relative flex flex-col gap-4" data-slot="aui_turn-pair">
                   <div style={{ display: 'contents' }}>
-                    <div
-                      className="sticky z-40 flex flex-col self-end"
-                      data-role="user"
-                      data-slot="aui_user-message-root"
-                    >
+                    <UserMessageContainer messageId="scaled-chat-prompt">
                       <div className="composer-human-message rounded-md px-3 py-2 text-sm text-foreground">
                         Synthetic user prompt for scaled chat verification.
                       </div>
-                    </div>
+                    </UserMessageContainer>
                   </div>
                   <div className="flex min-w-0 flex-col gap-3" data-slot="aui_response-group">
                     {LINES.map(line => (
                       <p className="text-sm text-foreground" data-testid={`reply-line-${line}`} key={line}>
-                        Synthetic response line {line}: verifying sticky clip alignment across UI scales.
+                        Synthetic response line {line}: verifying transcript alignment across UI scales.
                       </p>
                     ))}
                   </div>
@@ -105,7 +97,6 @@ function ScaledChatStage() {
               <div aria-hidden="true" className="shrink-0" style={{ height: 'var(--thread-last-message-clearance)' }} />
             </div>
           </div>
-          <div aria-hidden="true" className="hidden" data-slot="aui_sticky-prompt-edge" ref={edgeRef} />
         </div>
         <ScrollToBottomButton sessionId={SESSION_ID} />
       </div>

@@ -117,3 +117,9 @@ tests/fixtures/prompt_surface/** text eol=lf
 /tools/write_approval.py linguist-generated=true
 /toolsets.py linguist-generated=true
 # END shims
+
+# Preserve upstream GenUI distribution bytes in Windows release archives.
+plugins/hermes-genui/** text eol=lf
+plugins/hermes-genui/desktop/plugin.js linguist-generated=true
+# The pinned upstream file ends with a blank line. Keep its byte-for-byte provenance.
+plugins/hermes-genui/hooks/text_fallback.py whitespace=blank-at-eol,space-before-tab,-blank-at-eof

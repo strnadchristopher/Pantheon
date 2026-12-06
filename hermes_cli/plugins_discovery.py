@@ -22,7 +22,9 @@ from hermes_cli.plugins_manifest import (
     PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
     parse_manifest_file, portable_plugin_manifest,
 )
-from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, manifest_identity, plugin_listed
+from hermes_cli.plugin_identity import (
+    BUNDLED_OWN_DISCOVERY, fork_bundled_default, is_skipped_plugin_dir, manifest_identity, plugin_listed,
+)
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -305,6 +307,8 @@ def gate_manifest(
         return _placeholder(
             None, logging.DEBUG, "Skipping '%s' (model-provider, handled by providers/ discovery)", enabled=True)
     if manifest.source == "bundled":
+        if manifest.path and fork_bundled_default(Path(manifest.path), manifest.source):
+            return ManifestGate("load")
         # Bundled backends auto-load; selection among them is ``<category>.provider`` config.
         if manifest.kind == "backend":
             return ManifestGate("load_now")

@@ -58,7 +58,7 @@ async function setScale(page: Page, percent: number) {
   }, percent)
 }
 
-test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp UI scales', async () => {
+test('the prompt scrolls with its reply and the jump button clears the dock across UI scales', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
 
   try {
@@ -79,62 +79,22 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
         })
       })
 
-      await expect
-        .poll(
-          async () =>
-            page.evaluate(() => {
-              const dock = document.querySelector<HTMLElement>('[data-slot="composer-dock"]')!
-              const jumpButton = document.querySelector<HTMLElement>('.thread-jump-button')!
-              const prompt = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-              const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-              const reply = document.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
-              const child = reply.querySelector<HTMLElement>('[data-testid="reply-line-1"]')!
-
-              const dockRect = dock.getBoundingClientRect()
-              const jumpRect = jumpButton.getBoundingClientRect()
-              const promptRect = prompt.getBoundingClientRect()
-              const edgeRect = edge.getBoundingClientRect()
-              const replyRect = reply.getBoundingClientRect()
-              const probeX = replyRect.left + Math.min(40, replyRect.width / 2)
-              const probeY = promptRect.bottom + 10
-              const hitBelowPrompt = document.elementFromPoint(probeX, probeY)
-              // Beside the right-aligned bubble, just above the prompt's lower edge: the clip hides the reply here.
-              const hitAbovePromptEdge = document.elementFromPoint(probeX, promptRect.bottom - 4)
-
-              const childClip = getComputedStyle(child).getPropertyValue('--sticky-prompt-clip').trim()
-              const hostClip = getComputedStyle(reply).getPropertyValue('--sticky-prompt-clip').trim()
-
-              return {
-                childInheritsClip: childClip === hostClip || Number.parseFloat(childClip) !== 0,
-                edgeDelta: Math.abs(edgeRect.top - promptRect.bottom),
-                jumpGap: Math.abs(dockRect.top - jumpRect.bottom),
-                replyClippedAbovePromptEdge: !(hitAbovePromptEdge && reply.contains(hitAbovePromptEdge)),
-                replyVisibleBelowPrompt: Boolean(hitBelowPrompt && reply.contains(hitBelowPrompt))
-              }
-            }),
-          { message: `aligned at ${percent}% UI scale`, timeout: 5000 }
-        )
-        .toEqual({
-          childInheritsClip: false,
-          edgeDelta: expect.any(Number),
-          jumpGap: expect.any(Number),
-          replyClippedAbovePromptEdge: true,
-          replyVisibleBelowPrompt: true
-        })
+      const viewport = page.locator('[data-slot="aui_thread-viewport"]')
+      const prompt = viewport.getByText('Synthetic user prompt for scaled chat verification.', { exact: true })
+      await expect(prompt).toHaveCount(1)
+      await expect(prompt).not.toBeInViewport()
 
       const metrics = await page.evaluate(() => {
         const dock = document.querySelector<HTMLElement>('[data-slot="composer-dock"]')!
         const jumpButton = document.querySelector<HTMLElement>('.thread-jump-button')!
-        const prompt = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
 
-        return {
-          edgeDelta: Math.abs(edge.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
-          jumpGap: Math.abs(dock.getBoundingClientRect().top - jumpButton.getBoundingClientRect().bottom)
-        }
+        return { jumpGap: Math.abs(dock.getBoundingClientRect().top - jumpButton.getBoundingClientRect().bottom) }
       })
 
-      expect(metrics.edgeDelta).toBeLessThanOrEqual(2 * scale + 1)
+      await viewport.evaluate(el => {
+        el.scrollTop = 0
+      })
+      await expect(prompt).toBeInViewport()
       expect(metrics.jumpGap).toBeLessThanOrEqual(12 * scale)
     }
   } finally {

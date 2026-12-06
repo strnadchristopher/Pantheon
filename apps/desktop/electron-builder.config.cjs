@@ -143,6 +143,14 @@ module.exports = {
     ? { afterSign: 'scripts/notarize.mjs', artifactBuildCompleted: 'scripts/notarize-dmg.mjs' }
     : {}),
   extraResources: [
+    {
+      from: '../../plugins/hermes-genui',
+      to: 'plugins/hermes-genui',
+      filter: ['**/*', '!**/__pycache__/**', '!**/*.pyc']
+    },
+    ...(fs.existsSync(path.join(__dirname, 'build/fork-release/fork-build.json'))
+      ? [{ from: '../../scripts', to: 'fork-bootstrap/scripts', filter: ['install.sh', 'install.ps1'] }]
+      : []),
     ...['fork-build.json', 'fork-junction.exe']
       .filter(file => fs.existsSync(path.join(__dirname, 'build', 'fork-release', file)))
       .map(file => ({ from: `build/fork-release/${file}`, to: file })),

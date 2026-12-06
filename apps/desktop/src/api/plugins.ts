@@ -4,7 +4,14 @@ import type { HermesConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
-import { $apiRequestScope, getApiRequestConnection, getApiRequestProfile, hermesApi, profileScoped } from './client'
+import {
+  $apiRequestScope,
+  getApiRequestConnection,
+  getApiRequestProfile,
+  hermesApi,
+  profileScoped,
+  type ResolvedOwner
+} from './client'
 
 /** Resolve the ACTIVE backend's connection descriptor, (connectionId,
  *  profile)-scoped — mirroring how store/profile resolves $connection: a
@@ -70,21 +77,38 @@ function pluginPathSuffix(caller: string, path: string): string {
  *  plugin's API or a core route through it. Profile-aware like every desktop
  *  REST call. Broader reach (core endpoints, another namespace) is the future
  *  declared-capability seam; today the namespace IS the boundary. */
-export async function pluginRest<T>(pluginId: string, path: string, opts: PluginRestOptions = {}): Promise<T> {
+export async function pluginRest<T>(
+  pluginId: string,
+  path: string,
+  opts: PluginRestOptions = {},
+  owner?: ResolvedOwner & { expectedBaseUrl?: string }
+): Promise<T> {
   if (!window.hermesDesktop?.api) {
     throw new Error('Hermes desktop bridge unavailable')
   }
 
   const suffix = pluginPathSuffix('pluginRest', path)
 
-  return hermesApi<T>({
+  const request = {
     path: `/api/plugins/${pluginId}${suffix}`,
     method: opts.method,
     body: opts.body,
     upload: opts.upload,
-    timeoutMs: opts.timeoutMs,
-    ...profileScoped()
-  })
+    timeoutMs: opts.timeoutMs
+  }
+
+  // A bound reader owns its GET lifetime. A→B→A must issue a new GET even
+  // when the earlier visit still has one in flight for exactly this path.
+  if (owner) {
+    return window.hermesDesktop.api<T>({
+      ...request,
+      ...profileScoped(owner.profile),
+      expectedBaseUrl: owner.expectedBaseUrl,
+      ...(owner.connectionId ? { connectionId: owner.connectionId } : {})
+    })
+  }
+
+  return hermesApi<T>({ ...request, ...profileScoped() })
 }
 
 /** Refusals in a row that do not clear by themselves before the socket stops for its current

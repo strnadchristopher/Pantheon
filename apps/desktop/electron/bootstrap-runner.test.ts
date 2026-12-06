@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   buildPinArgs,
@@ -319,3 +322,55 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(result.error, 'install.sh --manifest failed: exit 3\n✗ manifest broke')
   }
 )
+
+test.skipIf(process.platform !== 'linux')('fresh fork bootstrap clones the stamped revision from its own origin', async () => {
+  const root = mkTmpHome()
+  const forkUrl = 'https://github.com/strnadchristopher/hermes-agent.git'
+  const remote = path.join(root, 'remote')
+  const home = path.join(root, 'home')
+  const activeRoot = path.join(home, 'hermes-agent')
+  const scripts = path.join(root, 'resources/fork-bootstrap/scripts')
+  const git = promisify(execFile)
+
+  try {
+    fs.mkdirSync(scripts, { recursive: true })
+    fs.mkdirSync(home)
+    await git('git', ['init', '-q', '-b', 'archie-desktop', remote])
+
+    const commit = () => git('git', ['-C', remote, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+      '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture'])
+
+    await commit()
+    const pin = (await git('git', ['-C', remote, 'rev-parse', 'HEAD'])).stdout.trim()
+    await commit()
+    // Run the production repository stage against an offline Git remote. Exclude
+    // the machine setup stages from the installer's advertised manifest.
+    const installer = fileURLToPath(new URL('../../../scripts/install.sh', import.meta.url))
+    fs.copyFileSync(installer, path.join(scripts, 'repository.sh'))
+    fs.writeFileSync(path.join(scripts, 'install.sh'), [
+      'if [ "$1" = --manifest ]; then',
+      `  echo '{"stages":[{"name":"repository"}]}'`,
+      'else',
+      '  exec bash "$(dirname "$0")/repository.sh" "$@"',
+      'fi'
+    ].join('\n'))
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('HERMES_REPO_URL', '')
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file')
+    vi.stubEnv('GIT_CONFIG_COUNT', '1')
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(remote).href}.insteadOf`)
+    vi.stubEnv('GIT_CONFIG_VALUE_0', forkUrl)
+
+    const result = await runBootstrap({
+      activeRoot, resourcesPath: path.join(root, 'resources'), hermesHome: home, logRoot: home,
+      installStamp: { commit: pin, branch: 'archie-desktop' }, gitBinary: null
+    })
+
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal((await git('git', ['-C', activeRoot, 'rev-parse', 'HEAD'])).stdout.trim(), pin)
+    assert.equal((await git('git', ['-C', activeRoot, 'config', 'remote.origin.url'])).stdout.trim(), forkUrl)
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
