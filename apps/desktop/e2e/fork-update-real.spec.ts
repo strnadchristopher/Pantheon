@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+
 import { _electron, expect, test } from '@playwright/test'
 
-import { composer, createCoreSandbox, coreAppEnv, waitForInteractive, writeProviderHome } from './core/harness'
+import { composer, coreAppEnv, createCoreSandbox, waitForInteractive, writeProviderHome } from './core/harness'
 import { startScriptedProvider } from './core/provider'
+import { CLASSIC_SHELL, seedUiPreferences } from './ui-preferences-seed'
 
 // Network test against the published GitHub release. Opt-in: FORK_REAL_FEED=1.
 const shots = process.env.FORK_SHOTS || '/home/christopher/.hermes/cache/fork-releases-run/shots'
@@ -18,6 +20,7 @@ test('a packaged older build updates from the real fork release and restarts int
   const sandbox = createCoreSandbox('fork-real-update')
   const provider = await startScriptedProvider()
   writeProviderHome(sandbox.hermesHome, provider.url)
+  seedUiPreferences(sandbox.hermesHome, CLASSIC_SHELL)
   const env = { ...coreAppEnv(sandbox), HERMES_DESKTOP_SKIP_QUIT_CONFIRM: '1' }
 
   const latest = await (await fetch(feed)).json()
@@ -85,7 +88,9 @@ test('a packaged older build updates from the real fork release and restarts int
     await new Promise(r => setTimeout(r, 500))
     try {
       pid = execFileSync('pgrep', ['-f', '-o', `^${exe}`]).toString().trim()
-    } catch {}
+    } catch {
+      // The next poll can observe the launched process.
+    }
   }
   console.log(`RESTART relaunched pid=${pid} after ${Date.now() - started}ms`)
   expect(pid).not.toBe('')
@@ -110,7 +115,9 @@ test('a packaged older build updates from the real fork release and restarts int
   } finally {
     try {
       execFileSync('pkill', ['-f', `^${root}`])
-    } catch {}
+    } catch {
+      // The fixture process may already have exited.
+    }
     await provider.close?.()
   }
 })

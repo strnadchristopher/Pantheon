@@ -3,16 +3,19 @@ import { computed } from 'nanostores'
 import { type ComponentType, createContext, use } from 'react'
 import { useNavigate } from 'react-router'
 
+import { forkUpdateAction } from '@/components/fork-update-status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { forkCopy } from '@/i18n/fork-copy'
 import { X } from '@/lib/icons'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import { $forkUpdate, actOnForkUpdate, hasForkUpdates } from '@/store/fork-update'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
@@ -61,7 +64,7 @@ interface TrayCardViewProps {
   glyph: string
   title: string
   description?: string
-  action: { label: string; run: () => void }
+  action: { label: string; run: () => void; disabled?: boolean }
   /** What the row's × does and says, for an item that has its own way out (it answers a question,
    *  say). Every other row's × clears it from the tray until it has news again. */
   clear?: { label: string; run: () => void }
@@ -88,6 +91,7 @@ export function TrayCard({ action, clear: ownClear, description, glyph, title, u
       </div>
       <Button
         className="discovery-check-in-action discovery-tray-card-action"
+        disabled={action.disabled}
         onClick={action.run}
         size="inline"
         variant="text"
@@ -121,7 +125,7 @@ const $pendingUpdate = computed(
     const status = target === 'backend' ? backend : client
     const applying = (target === 'backend' ? backendApply : clientApply).applying
 
-    if (cloudOwns[target] || applying || !status?.supported || status.error) {
+    if ((target === 'client' && hasForkUpdates()) || cloudOwns[target] || applying || !status?.supported || status.error) {
       return null
     }
 
@@ -143,11 +147,40 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
       action={{
         label: copy.action,
         run: () => {
+          const update = $pendingUpdate.get()
+          if (!update || (update.target === 'client' && hasForkUpdates())) {return}
           close()
-          startActiveUpdate($pendingUpdate.get()?.target)
+          startActiveUpdate(update.target)
         }
       }}
       description={copy.description}
+      glyph="zap"
+      title={copy.title}
+      unseen={unseen}
+    />
+  )
+}
+
+const $forkUpdateItem = computed($forkUpdate, status =>
+  hasForkUpdates() && 'buildId' in status ? { news: status.buildId } : null
+)
+
+function ForkUpdateCard({ unseen }: TrayCardProps) {
+  const { locale } = useI18n()
+  const copy = useDiscoveryCopy().updateItem
+  const status = useStore($forkUpdate)
+  const action = forkUpdateAction(status, forkCopy(locale))
+
+  if (!action) {return null}
+
+  return (
+    <TrayCard
+      action={{
+        label: status.phase === 'available' ? copy.action : action.label,
+        disabled: action.busy,
+        run: () => void actOnForkUpdate()
+      }}
+      description={action.error ?? (status.phase === 'available' ? copy.description : undefined)}
       glyph="zap"
       title={copy.title}
       unseen={unseen}
@@ -335,6 +368,7 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
   { id: 'routine-result', $state: $routineResultItem, Card: RoutineResultCard },
+  { id: 'fork-update', $state: $forkUpdateItem, Card: ForkUpdateCard, rememberWhileAbsent: true },
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
   {

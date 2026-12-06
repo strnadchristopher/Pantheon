@@ -22,6 +22,8 @@ export interface TrayItemState {
 export interface TrayItemSource {
   /** Stable and unique among items: it namespaces the seen tokens. */
   id: string
+  /** Keep the last token through a temporary gap in the source, such as an update check. */
+  rememberWhileAbsent?: boolean
   $state: ReadableAtom<null | TrayItemState>
 }
 
@@ -41,7 +43,7 @@ export interface NotificationTray<T extends TrayItemSource> {
   $listed: ReadableAtom<T[]>
   /** Listed items whose news is not seen yet, by id. */
   $unseen: ReadableAtom<ReadonlySet<string>>
-  /** Everything listed now counts as seen. Tokens of news no longer announced are dropped. */
+  /** Everything listed now counts as seen. */
   markAllSeen: () => void
   /** Takes the item out of the tray until it announces something else. */
   clear: (id: string) => void
@@ -66,6 +68,13 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
   /** What each item says now, as a token: null while it has nothing to list. */
   const announced = (states: readonly (null | TrayItemState)[], index: number) =>
     states[index] ? seenToken(items[index].id, states[index].news ?? '') : null
+
+  const remembered = (states: readonly (null | TrayItemState)[], tokens: readonly string[]) =>
+    items.flatMap(({ id, rememberWhileAbsent }, index) => {
+      if (!rememberWhileAbsent || states[index]) {return []}
+      const prefix = `[${JSON.stringify(id)},`
+      return tokens.filter(token => token.startsWith(prefix)).slice(-1)
+    })
 
   const $listed = computed([$states, $trayCleared], (states, cleared) =>
     items.filter((_, index) => {
@@ -92,7 +101,8 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     $listed,
     $unseen,
     markAllSeen: () => {
-      const tokens = currentTokens($states.get()).map(({ token }) => token)
+      const states = $states.get()
+      const tokens = [...currentTokens(states).map(({ token }) => token), ...remembered(states, $traySeen.get())]
 
       if (tokens.length !== $traySeen.get().length || tokens.some(token => !$traySeen.get().includes(token))) {
         $traySeen.set(tokens)
@@ -106,8 +116,10 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
         return
       }
 
-      // Only what is still announced is worth remembering: the rest can never match again.
-      const live = new Set(items.map((_, index) => announced(states, index)))
+      const live = new Set([
+        ...items.map((_, index) => announced(states, index)),
+        ...remembered(states, $trayCleared.get())
+      ])
 
       $trayCleared.set([...$trayCleared.get().filter(kept => live.has(kept) && kept !== token), token])
     }

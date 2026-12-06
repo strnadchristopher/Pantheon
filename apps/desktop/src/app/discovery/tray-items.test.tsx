@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
 import { $cronJobs } from '@/store/cron'
+import { $forkUpdate } from '@/store/fork-update'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $updateStatus } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
 
 import { discoveryCopy } from './discovery-copy'
@@ -53,6 +55,61 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+it('shows one unread fork update and uses only the fork action across updater states', () => {
+  const forkAct = vi.fn(async () => {})
+  const vendorApply = vi.fn()
+  vi.stubGlobal('hermesDesktop', {
+    forkUpdate: { act: forkAct, status: async () => ({ phase: 'idle' }), onStatus: () => () => {} },
+    updates: { apply: vendorApply }
+  })
+  const buildId = 'fixture-build'
+  const available = { phase: 'available', buildId } as const
+
+  try {
+    $updateStatus.set({ supported: true, updateAvailable: true, fetchedAt: 0 })
+    renderShell()
+    expect(bell().getAttribute('aria-description')).toBeNull()
+    fireEvent.click(bell())
+    expect(within(tray()).queryByRole('button', { name: copy.updateItem.action })).toBeNull()
+    fireEvent.click(bell())
+
+    act(() => $forkUpdate.set(available))
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+    const row = () => within(tray()).getByText(copy.updateItem.title).closest('article')!
+    expect(within(row()).getByText(copy.tray.newBadge)).toBeTruthy()
+    fireEvent.click(within(row()).getByRole('button', { name: copy.updateItem.action }))
+    expect(forkAct).toHaveBeenCalledOnce()
+    expect(vendorApply).not.toHaveBeenCalled()
+
+    act(() => $forkUpdate.set({ phase: 'downloading', buildId, progress: 42 }))
+    expect(within(row()).getByRole<HTMLButtonElement>('button', { name: 'Downloading… 42%' }).disabled).toBe(true)
+    act(() => $forkUpdate.set({ phase: 'error', buildId, error: 'fixture' }))
+    expect(within(row()).getByRole('button', { name: 'Retry' })).toBeTruthy()
+    act(() => $forkUpdate.set({ phase: 'ready_to_restart', buildId, waiting: false }))
+    expect(within(row()).getByRole('button', { name: 'Restart to finish updating' })).toBeTruthy()
+    expect(forkAct).toHaveBeenCalledOnce()
+
+    act(() => $forkUpdate.set({ phase: 'idle' }))
+    expect(within(tray()).queryByText(copy.updateItem.title)).toBeNull()
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    act(() => $forkUpdate.set({ ...available }))
+    expect(bell().getAttribute('aria-description')).toBeNull()
+    fireEvent.click(bell())
+    expect(within(row()).queryByText(copy.tray.newBadge)).toBeNull()
+    fireEvent.click(bell())
+    act(() => $forkUpdate.set({ ...available, buildId: 'newer-build' }))
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+  } finally {
+    cleanup()
+    $forkUpdate.set({ phase: 'idle' })
+    $updateStatus.set(null)
+    vi.unstubAllGlobals()
+  }
+})
 
 describe('the routine result in the notifications tray', () => {
   it('announces a finished, non-silent run and opens that routine, run history included', () => {
