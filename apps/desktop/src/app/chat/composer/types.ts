@@ -1,3 +1,4 @@
+import type { SwitchboardControls } from '@hermes/shared'
 import type { ReadableAtom } from 'nanostores'
 import type { ReactNode } from 'react'
 
@@ -34,6 +35,7 @@ export interface ChatBarState {
     supportsReasoning?: boolean
     supportsFast?: boolean
     supportsUltrafast?: boolean
+    switchboardControls?: SwitchboardControls
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

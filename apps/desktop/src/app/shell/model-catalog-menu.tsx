@@ -43,6 +43,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { forkSubscriptionRoutes, switchboardEffort, switchboardProvider } from '@/lib/fork-subscriptions'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
@@ -472,7 +473,13 @@ export function ModelCatalogMenu({
 
     controller.applyPreset(
       {
-        effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
+        effort: caps?.switchboard_controls
+          ? preset.effort === switchboardEffort(caps.switchboard_controls, preset.effort ?? '')
+            ? preset.effort
+            : undefined
+          : (caps?.reasoning ?? provider.slug !== switchboardProvider)
+            ? (preset.effort ?? defaultEffort)
+            : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
       { model: family.id, provider: provider.slug },
@@ -997,7 +1004,7 @@ function resolveFavoriteRows(providers: readonly ModelOptionProvider[], keys: re
   const byKey = new Map<string, FavoriteRow>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of modelFamilies(provider)) {
       byKey.set(favoriteModelKey(provider.slug, family.id), { family, provider })
     }
   }
@@ -1013,6 +1020,14 @@ function resolveFavoriteRows(providers: readonly ModelOptionProvider[], keys: re
   }
 
   return [...byProvider.values()].flat()
+}
+
+function modelFamilies(provider: ModelOptionProvider): ModelFamily[] {
+  const models = provider.models ?? []
+
+  return provider.slug === switchboardProvider
+    ? models.map(id => ({ id, fastId: null }))
+    : collapseModelFamilies(models)
 }
 
 interface ModelFamilyRowProps {
@@ -1116,12 +1131,14 @@ function ModelFamilyRow({
   // model, otherwise its remembered preset. Row label AND submenu read from
   // these so they never disagree.
   const preset = controller.presetFor(provider.slug, family.id)
-  const effEffort = isCurrent ? current.effort : (preset.effort ?? '')
+  const pickedEffort = isCurrent ? current.effort : (preset.effort ?? '')
+  const controls = caps?.switchboard_controls
+  const effEffort = controls ? switchboardEffort(controls, pickedEffort) : pickedEffort
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 
   const fastControl: FastControl =
-    controller.allowSpeed === false
+    controller.allowSpeed === false || provider.slug === switchboardProvider
       ? { kind: 'none' }
       : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
@@ -1140,7 +1157,8 @@ function ModelFamilyRow({
       ultrafast: t.shell.modelOptions.ultrafast
     }),
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
-    (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
+    (caps?.reasoning ?? provider.slug !== switchboardProvider) &&
+    (isCurrent ? !current.effortPending : Boolean(pickedEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
@@ -1261,8 +1279,9 @@ function ModelFamilyRow({
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
         provider={provider.slug}
-        reasoning={caps?.reasoning ?? true}
+        reasoning={caps?.reasoning ?? provider.slug !== switchboardProvider}
         serviceTier={effTier}
+        switchboardControls={controls ?? undefined}
         ultrafastSupported={controller.allowSpeed !== false && (caps?.ultrafast ?? false)}
       />
     </DropdownMenuSub>
@@ -1414,11 +1433,12 @@ function groupModels(
   const groups: ProviderGroup[] = []
 
   for (const provider of providers) {
-    let allFamilies = collapseModelFamilies(provider.models ?? [])
+    let allFamilies = modelFamilies(provider)
 
     // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
     // Codex choices the backend omitted. The composer still shows the current model.
     if (
+      !forkSubscriptionRoutes.has(provider.slug) &&
       (provider.slug !== 'openai-codex' || provider.is_user_defined) &&
       catalogProviderMatches(provider, current.provider) &&
       current.model &&

@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS } from '@hermes/shared'
+import { REASONING_EFFORTS, type SwitchboardControls } from '@hermes/shared'
 
 import {
   DropdownMenuItem,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
+import { switchboardAuto, switchboardEffort, switchboardOn } from '@/lib/fork-subscriptions'
 import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
@@ -103,6 +104,7 @@ interface ModelEditSubmenuProps {
   provider: string
   /** Whether this model supports reasoning effort. */
   reasoning: boolean
+  switchboardControls?: SwitchboardControls
 }
 
 export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
@@ -115,6 +117,60 @@ export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
     <DropdownMenuSubContent className="w-52 p-0" sideOffset={4}>
       <ModelOptionsContent {...props} />
     </DropdownMenuSubContent>
+  )
+}
+
+function SwitchboardOptionsContent({
+  controls,
+  effort,
+  onSetOptions
+}: {
+  controls: SwitchboardControls
+  effort: string
+  onSetOptions: ModelEditSubmenuProps['onSetOptions']
+}) {
+  const { t } = useI18n()
+  const copy = t.shell.modelOptions
+  const value = switchboardEffort(controls, effort)
+  const thinking = controls.thinking.filter(mode => mode !== 'auto')
+  const levels = controls.effort.filter(level => level !== 'auto')
+  const groups = [
+    {
+      label: copy.thinking,
+      choices: thinking.map(mode => (mode === 'off' ? ['none', t.common.off] : [switchboardOn, t.common.on]))
+    },
+    { label: copy.effort, choices: levels.map(level => [level, copy[level]]) }
+  ].filter(group => group.choices.length)
+
+  if (!groups.length) {
+    return <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
+  }
+
+  return (
+    <DropdownMenuRadioGroup onValueChange={effort => onSetOptions({ effort })} value={value}>
+      <DropdownMenuRadioItem
+        className={dropdownMenuRow}
+        onSelect={event => event.preventDefault()}
+        value={switchboardAuto}
+      >
+        Auto
+      </DropdownMenuRadioItem>
+      {groups.map(({ label, choices }) => (
+        <div key={label}>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel}>{label}</DropdownMenuLabel>
+          {choices.map(([value, label]) => (
+            <DropdownMenuRadioItem
+              className={dropdownMenuRow}
+              key={value}
+              onSelect={event => event.preventDefault()}
+              value={value}
+            >
+              {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </div>
+      ))}
+    </DropdownMenuRadioGroup>
   )
 }
 
@@ -132,10 +188,15 @@ export function ModelOptionsContent({
   isActive,
   onSelectModel,
   onSetOptions,
-  reasoning
+  reasoning,
+  switchboardControls
 }: ModelEditSubmenuProps) {
   const { t } = useI18n()
   const copy = t.shell.modelOptions
+
+  if (switchboardControls) {
+    return <SwitchboardOptionsContent controls={switchboardControls} effort={effort} onSetOptions={onSetOptions} />
+  }
 
   const effortValue = resolveReasoningEffort(effort, defaultEffort)
   const clamp = reasoningEffortClamp(effortValue, effortWire)

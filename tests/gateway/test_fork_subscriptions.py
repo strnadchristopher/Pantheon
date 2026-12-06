@@ -1,6 +1,9 @@
 """Fork subscriptions freeze their identity at the canonical session boundary."""
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,6 +13,7 @@ import httpx
 import pytest
 from openai import OpenAI
 
+from agent.credential_pool_plugin import external_process_pool_key
 from gateway.session_policy import build_policy
 from gateway.session_subscriptions import stage_desktop_route
 from gateway.session_worker_construct import route_runtime, worker_route
@@ -90,46 +94,157 @@ def test_canonical_create_and_worker_share_independent_pins(fork_config, tmp_pat
     assert not first["credential_pool"] and not second["credential_pool"]
 
 
-def test_actual_chat_request_uses_switchboard_task_header(fork_config, tmp_path, monkeypatch):
-    from agent.client_lifecycle import fork_transport_headers
-    from agent.transports.chat_completions import ChatCompletionsTransport
+def test_manual_catalog_uses_verified_seat_and_oauth_discovery(fork_config, monkeypatch):
+    base_url = "https://chatgpt.com/backend-api/codex"
+    claims = {"sub": "fixture-member", "https://api.openai.com/auth": {"chatgpt_account_id": "fixture-account"}}
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    token = f"eyJhbGciOiJSUzI1NiJ9.{encoded}.fixture"
+    accounts = fork_config["fork_subscriptions"]["accounts"]
+    accounts["openai"] = {"identity_sha256": subscriptions.identity_hash("codex:fixture-account:fixture-member")}
+    claude_models = {
+        "claude-1": ["claude-sonnet-5", "claude-opus-5-5[1m]"],
+        "claude-2": ["claude-sonnet-5", "claude-haiku-4-5"],
+    }
+
+    def auth(argv, *, env, **kwargs):
+        assert argv[-2:] == ["auth", "status"]
+        assert "ANTHROPIC_API_KEY" not in env
+        return SimpleNamespace(stdout=json.dumps({
+            "loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+            "subscriptionType": "team", "email": Path(env["CLAUDE_CONFIG_DIR"]).name,
+        }))
+
+    def discover(*, command, env, timeout):
+        assert command == [sys.executable]
+        assert external_process_pool_key(subscriptions.DIRECTSDK) == f"claude-config-dir:{env['CLAUDE_CONFIG_DIR']}"
+        assert os.environ["CLAUDE_CONFIG_DIR"] == "/ambient-claude-login"
+        return claude_models[Path(env["CLAUDE_CONFIG_DIR"]).name]
+
+    def codex_models(url, *, headers, **kwargs):
+        assert url.startswith(base_url + "/models?")
+        assert headers["Authorization"] == f"Bearer {token}"
+        assert headers["ChatGPT-Account-ID"] == "fixture-account"
+        return httpx.Response(200, json={"models": [
+            {"slug": "gpt-6.2-astra", "priority": 1, "supported_in_api": False},
+            {"slug": "gpt-6.1-sol", "priority": 2},
+            {"slug": "gpt-6.2-sol", "visibility": "hide"},
+        ]})
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/ambient-claude-login")
+    monkeypatch.setattr(subscriptions.subprocess, "run", auth)
+    profile = SimpleNamespace(process_command=sys.executable, process_args=(), fetch_models=discover,
+                              fallback_models=(subscriptions.OPUS,))
+    monkeypatch.setattr(subscriptions, "get_provider_profile", lambda name: profile)
+    monkeypatch.setattr("hermes_cli.auth.resolve_codex_runtime_credentials",
+                        lambda *, read_only: {"api_key": token, "base_url": base_url})
+    monkeypatch.setattr(httpx, "get", codex_models)
+    fork_config["fork_subscriptions"].pop("switchboard")
+    rows = {row["slug"]: row["models"] for row in subscriptions.catalog(fork_config)["providers"]}
+    assert {seat: rows[seat] for seat in claude_models} == claude_models
+    assert "gpt-6.2-astra" in rows[subscriptions.OPENAI_ROUTE]
+    assert "gpt-6.1-sol" in rows[subscriptions.OPENAI_ROUTE]
+    assert subscriptions.SOL not in rows[subscriptions.OPENAI_ROUTE]
+
+    accounts["openai"]["identity_sha256"] = subscriptions.identity_hash("different account")
+    accounts["claude-2"]["identity_sha256"] = subscriptions.identity_hash("different seat")
+    rows = {row["slug"]: row["models"] for row in subscriptions.catalog(fork_config)["providers"]}
+    assert rows[subscriptions.OPENAI_ROUTE] == rows["claude-2"] == []
+
+
+@pytest.fixture
+def switchboard_inventory(fork_config, monkeypatch):
+    def controls(thinking, effort, *, status="reviewed"):
+        return {"thinking": thinking, "effort": effort, "legacy_openai_controls": False,
+                "status": status, "future_field": "ignored"}
+
+    ornith = controls(["auto", "off"], ["auto"])
+
     def models(url, **kwargs):
         assert url.endswith("/v1/models")
         assert kwargs["headers"]["X-Inference-Task"] == "hermes.chat"
         return httpx.Response(200, request=httpx.Request("GET", url), json={"data": [
-            {"id": "bonsai/engine-model", "owned_by": "bonsai"},
-            {"id": "native-ollama-model", "owned_by": "ollama"},
+            {"id": "local", "owned_by": "bonsai", "resolved": {"backend": "bonsai", "model": "ornith"},
+             "capabilities": ornith},
+            {"id": "bonsai/ornith", "owned_by": "bonsai", "capabilities": ornith},
+            {"id": "ollama/qwen3:8b", "owned_by": "ollama",
+             "capabilities": controls(["auto", "off", "on"], ["auto", "medium", "high", "future"])},
+            {"id": "ollama/gemma3:4b", "owned_by": "ollama",
+             "capabilities": controls(["auto", "off"], ["auto", "high"], status="unknown")},
             {"id": "bonsai/unrelated", "owned_by": "shiva-a380"},
+            {"id": "bonsai/hidden", "owned_by": "bonsai", "hidden": True},
         ]})
 
-    monkeypatch.setattr(subscriptions.httpx, "get", models)
-    assert subscriptions.catalog(fork_config)["providers"][-1] == {
-        "slug": subscriptions.SWITCHBOARD, "name": "Local Inference (Archie)",
-        "models": ["bonsai/engine-model", "native-ollama-model"]}
-    params = {"source": "gui", "cwd": str(tmp_path),
-              "model": "bonsai/engine-model", "provider": subscriptions.SWITCHBOARD}
+    monkeypatch.setattr(httpx, "get", models)
+    monkeypatch.setattr(subscriptions, "get_provider_profile", lambda name: None)
+
+
+def test_switchboard_catalog_preserves_controls_for_exact_ids(fork_config, switchboard_inventory):
+    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+
+    catalog = ModelOptionsResult.model_validate(subscriptions.catalog(fork_config)).model_dump(mode="json")
+    row = catalog["providers"][-1]
+    assert row["slug"] == subscriptions.SWITCHBOARD
+    assert row["models"] == ["local", "bonsai/ornith", "ollama/qwen3:8b", "ollama/gemma3:4b"]
+    caps = row["capabilities"]
+    assert caps is not None
+    assert caps["local"] == caps["bonsai/ornith"]
+    assert caps["local"]["switchboard_controls"] == {
+        "effort": ["auto"], "thinking": ["auto", "off"], "legacy_openai_controls": False}
+    assert caps["ollama/qwen3:8b"]["switchboard_controls"]["effort"] == ["auto", "medium", "high"]
+    assert caps["ollama/gemma3:4b"]["switchboard_controls"]["effort"] == ["auto"]
+    assert not caps["ollama/gemma3:4b"]["reasoning"]
+
+
+@pytest.mark.parametrize(("model", "inherited", "picked", "expected"), [
+    ("local", "medium", None, {}),
+    ("bonsai/ornith", None, None, {}),
+    ("ollama/qwen3:8b", None, None, {}),
+    ("local", None, "none", {"thinking": "off"}),
+    ("ollama/qwen3:8b", None, "high", {"effort": "high"}),
+    ("ollama/qwen3:8b", None, "switchboard-on", {"thinking": "on"}),
+    ("ollama/qwen3:8b", "high", "switchboard-auto", {"thinking": "auto", "effort": "auto"}),
+    ("ollama/gemma3:4b", None, "high", {}),
+])
+def test_first_switchboard_request_serializes_only_supported_controls(
+    fork_config, switchboard_inventory, tmp_path, monkeypatch, model, inherited, picked, expected,
+):
+    from agent.client_lifecycle import fork_transport_headers
+    from run_agent import AIAgent
+
+    monkeypatch.setattr("agent.context_compressor.get_model_context_length", lambda *args, **kwargs: 128_000)
+    if inherited:
+        fork_config["agent"] = {"reasoning_effort": inherited}
+    params = {"source": "gui", "cwd": str(tmp_path), "model": model, "provider": subscriptions.SWITCHBOARD}
+    if picked:
+        params["reasoning"] = picked
     policy = stage_desktop_route(build_policy(params, fork_config), fork_config, params)
-    config, model = policy.effective()
-    runtime, fallback = route_runtime(policy, config, model, None)
-    request = ChatCompletionsTransport().build_kwargs(
-        model, [{"role": "user", "content": "fixture"}],
-        request_overrides=runtime["request_overrides"])
+    runtime = worker_route(policy, {"api_key": None})
     assert runtime["base_url"] == "http://127.0.0.1:6231/v1"
-    assert request["extra_headers"]["X-Inference-Task"] == "hermes.chat"
-    assert fallback is None
+    assert runtime["fallback_model"] is None
+    agent = AIAgent(model=model, **runtime, reasoning_config=policy.reasoning_config,
+                    enabled_toolsets=[], quiet_mode=True, skip_memory=True, skip_context_files=True)
+    try:
+        request = agent._build_api_kwargs([{"role": "user", "content": "fixture"}])
+    finally:
+        agent.close()
 
     def capture(outgoing):
         assert outgoing.headers["X-Inference-Task"] == "hermes.chat"
         assert "authorization" not in outgoing.headers
         assert outgoing.url.path == "/v1/chat/completions"
+        body = json.loads(outgoing.content)
+        assert body["model"] == model
+        assert {key: body[key] for key in ("effort", "thinking") if key in body} == expected
+        assert not body.keys() & {"reasoning", "reasoning_effort", "think", "thinking_config", "_switchboard_controls"}
         return httpx.Response(200, json={"id": "fixture", "choices": []})
 
     kwargs = {"base_url": runtime["base_url"], "api_key": runtime["api_key"]}
     assert fork_transport_headers(SimpleNamespace(requested_provider=subscriptions.SWITCHBOARD), kwargs)
-    with OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(capture))) as client:
+    with OpenAI(**kwargs, max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(capture))) as client:
         client.chat.completions.create(**request)
     with pytest.raises(ValueError, match="registered Archie"):
-        route_runtime(policy, config, "bonsai/unrelated", None)
+        route_runtime(policy, policy.config(), "bonsai/unrelated", None)
 
 
 def test_agy_official_usage_keeps_model_groups_separate(monkeypatch):

@@ -128,8 +128,12 @@ export function modelOptionsQueryKey(
   return ['model-options', profileKey, sessionId || 'global', ...(ownerKey ? ['owner', ownerKey] : [])] as const
 }
 
-function hasSelectableModels(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false
+function hasUsableCatalog(options: ModelOptionsResult | null | undefined): boolean {
+  // An empty fork catalog still owns its provider gate and Auto row.
+  return (
+    options?.fork_subscriptions === true ||
+    (options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false)
+  )
 }
 
 function restModelOptions(
@@ -187,7 +191,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && hasSelectableModels(gatewayOptions)) {
+    if (gatewayOptions && hasUsableCatalog(gatewayOptions)) {
       return gatewayOptions
     }
 
@@ -200,7 +204,7 @@ export async function requestModelOptions({
       try {
         const restOptions = await restModelOptions(explicitOnly, refresh, profile)
 
-        if (hasSelectableModels(restOptions)) {
+        if (hasUsableCatalog(restOptions)) {
           return {
             ...restOptions,
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),

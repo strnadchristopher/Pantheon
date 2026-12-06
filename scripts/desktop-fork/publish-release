@@ -35,8 +35,8 @@ if [[ $(head_sha) != "$sha" ]]; then
   exit 0
 fi
 
-releases=$(gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
-  jq '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
+releases=$(gh api --paginate "repos/$repo/releases?per_page=100" |
+  jq -s '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
 tags=$(jq -c 'map(.tag_name)' <<< "$releases")
 if jq -e --arg c "$sha" --arg s "-${sha:0:12}" 'any(.[]; .target_commitish == $c or (.tag_name | endswith($s)))' <<< "$releases" >/dev/null; then
   echo "A fork release already exists for $sha."

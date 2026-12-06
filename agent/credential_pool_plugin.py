@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
 
@@ -37,6 +39,18 @@ _UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
 
+_DISCOVERY_LOGIN: ContextVar[tuple[str, str] | None] = ContextVar("external_process_discovery_login", default=None)
+
+
+@contextmanager
+def external_process_discovery_login(provider: str, api_key: str):
+    """Bind a verified login for a subprocess provider's read-only discovery hooks."""
+    token = _DISCOVERY_LOGIN.set((provider, api_key))
+    try:
+        yield
+    finally:
+        _DISCOVERY_LOGIN.reset(token)
+
 
 def external_process_pool_key(provider: str) -> Optional[str]:
     """The pooled login an ``external_process`` provider's client is handed as ``api_key``, or None (read-only).
@@ -47,6 +61,8 @@ def external_process_pool_key(provider: str) -> Optional[str]:
     rows are skipped, ``least_used`` reads the saved counts) without counting or rotating it, for spawns
     core does not make (setup probes, ``/usage``). None when the pool has no usable row.
     """
+    if (login := _DISCOVERY_LOGIN.get()) and login[0] == provider:
+        return login[1]
     picked = external_process_login(provider, mode="choose", refuse=False)
     return picked.api_key.strip() if picked is not None else None
 

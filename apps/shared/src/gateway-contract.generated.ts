@@ -877,6 +877,12 @@ export interface ModelCapabilities {
   daybreak?: boolean
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  switchboard_controls?: SwitchboardControls | null
+}
+export interface SwitchboardControls {
+  effort: ('auto' | 'low' | 'medium' | 'high')[]
+  thinking: ('auto' | 'off' | 'on')[]
+  legacy_openai_controls: boolean
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {

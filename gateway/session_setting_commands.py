@@ -79,7 +79,7 @@ def _reasoning_mutation(ref, row, effort):
             'operation': 'reasoning', 'payload': {'effort': effort}}
 
 
-async def commit_reasoning_command(authority, actor, ref, value, persist_global):
+async def commit_reasoning_command(authority, actor, ref, value, persist_global, *, switchboard_mode=False):
     """``/reasoning <level>`` in either scope, or ``reset``, on a LOCAL session (``config.set`` and
     ``slash.exec``): the owner's fenced ``reasoning`` mutation, before the handler replies or writes
     config.yaml (``--global``). The level is the session's durable choice and a reset gives it back to the
@@ -94,7 +94,7 @@ async def commit_reasoning_command(authority, actor, ref, value, persist_global)
     from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
     if value == 'reset' and not persist_global:  # ``reset --global`` is the handler's named refusal
         effort = None
-    elif value != 'reset' and parse_reasoning_effort(value) is not None:
+    elif switchboard_mode or (value != 'reset' and parse_reasoning_effort(value) is not None):
         effort = value
     else:
         return

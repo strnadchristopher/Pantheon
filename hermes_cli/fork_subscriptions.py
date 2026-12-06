@@ -8,7 +8,8 @@ import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextvars import copy_context
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Event, Lock
@@ -17,8 +18,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from agent.account_usage import _codex_snapshot_identity, _fetch_codex_account_usage_read_only
+from agent.credential_pool_plugin import external_process_discovery_login
 from agent.memory_provider import spawn_context_thread
-from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+from hermes_cli.auth_codex import (
+    _codex_access_token_is_expiring,
+    resolve_codex_catalog_credentials,
+    resolve_codex_runtime_credentials,
+)
+from hermes_cli.codex_models import get_codex_model_ids
 from hermes_constants import get_hermes_home
 from hermes_platform.resolver import locate_command
 from providers import get_provider_profile
@@ -35,7 +42,11 @@ SOL = "gpt-6.2-sol"
 ROUTES = (*CLAUDE_SEATS, OPENAI_ROUTE, SWITCHBOARD)
 LABELS = dict(zip((CODEX, *CLAUDE_SEATS, ANTIGRAVITY), ("OpenAI", "Claude 1", "Claude 2", "Antigravity CLI")))
 SWITCHBOARD_HEADERS = {"X-Inference-Task": "hermes.chat"}
+SWITCHBOARD_CONTROLS = "_switchboard_controls"
 ARCHIE_ENGINES = frozenset(("bonsai", "ollama"))
+SWITCHBOARD_EFFORTS = ("auto", "low", "medium", "high")
+SWITCHBOARD_THINKING = ("auto", "off", "on")
+SWITCHBOARD_MODES = ("switchboard-auto", "switchboard-on")
 GEMINI_GROUP = "Gemini Models"
 WINDOW_NAMES = {"5h": "five_hour", "weekly": "weekly"}
 AGY_IDENTITY_NOTE = "Uses the active Antigravity CLI login. Hermes cannot verify the Google account."
@@ -63,8 +74,41 @@ class Bindings:
     engines: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class SwitchboardControls:
+    effort: tuple[str, ...] = ("auto",)
+    thinking: tuple[str, ...] = ("auto",)
+    legacy_openai_controls: bool = False
+
+    def request_body(self, reasoning: dict | None) -> dict:
+        config = reasoning or {}
+        effort = config.get("effort")
+        if config.get("enabled") is False or effort == "none":
+            return {"thinking": "off"} if "off" in self.thinking else {}
+        if effort == "switchboard-on":
+            return {"thinking": "on"} if "on" in self.thinking else {}
+        if effort == "switchboard-auto":
+            return {"thinking": "auto", "effort": "auto"}
+        return {"effort": effort} if effort in self.effort else {}
+
+
 def _mapping(value):
     return value if isinstance(value, dict) else {}
+
+
+def prepare_switchboard_chat_params(params: dict) -> None:
+    overrides = params.get("request_overrides") or {}
+    controls = overrides.get(SWITCHBOARD_CONTROLS)
+    if not isinstance(controls, dict):
+        return
+    overrides = dict(overrides)
+    overrides.pop(SWITCHBOARD_CONTROLS)
+    body = SwitchboardControls(**controls).request_body(params.get("reasoning_config"))
+    if body:
+        overrides["extra_body"] = {**(overrides.get("extra_body") or {}), **body}
+    # Only the selected model's reviewed Switchboard fields belong on this wire.
+    params.update(reasoning_config=None, supports_reasoning=False, is_kimi=False, is_tokenhub=False,
+                  request_overrides=overrides)
 
 
 def _seat(value) -> Seat | None:
@@ -128,6 +172,12 @@ def _verify_codex(binding, creds):
         raise ValueError("OpenAI subscription binding could not be verified")
 
 
+def _claude_env(seat: Seat):
+    env = {key: os.environ[key] for key in ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SystemRoot", "PATHEXT")
+           if key in os.environ}
+    return {**env, "CLAUDE_CONFIG_DIR": str(seat.directory)}
+
+
 def _claude_profile(seat: Seat):
     profile = get_provider_profile(DIRECTSDK)
     if profile is None or not profile.process_command or not seat.directory.is_dir():
@@ -135,12 +185,9 @@ def _claude_profile(seat: Seat):
     command = locate_command(profile.process_command).command
     if not command:
         raise ValueError("Claude CLI is unavailable")
-    env = {key: os.environ[key] for key in ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SystemRoot", "PATHEXT")
-           if key in os.environ}
-    env["CLAUDE_CONFIG_DIR"] = str(seat.directory)
     try:
         result = subprocess.run([*command, *(profile.process_args or ()), "auth", "status"],
-                                env=env, capture_output=True, text=True, timeout=5, check=True)
+                                env=_claude_env(seat), capture_output=True, text=True, timeout=5, check=True)
         account = _mapping(json.loads(result.stdout))
     except (OSError, subprocess.SubprocessError, ValueError):
         raise ValueError("Claude subscription identity could not be verified") from None
@@ -170,11 +217,12 @@ def pinned_runtime(provider: str, config: dict, model: str) -> dict | None:
         creds = _codex(bound, read_only=False)
         return {"provider": "openai-codex", "requested_provider": provider, "api_mode": "codex_responses",
                 "api_key": creds["api_key"], "base_url": creds["base_url"]}
-    if model not in _local_models(bound):
+    controls = _local_models(bound).get(model)
+    if controls is None:
         raise ValueError("Select a registered Archie model through Switchboard")
     return {"provider": "custom", "requested_provider": provider, "api_mode": "chat_completions",
             "base_url": bound.switchboard, "api_key": "no-key-required", "request_overrides": {
-                "extra_headers": SWITCHBOARD_HEADERS.copy()}}
+                "extra_headers": SWITCHBOARD_HEADERS.copy(), SWITCHBOARD_CONTROLS: asdict(controls)}}
 
 
 def _window(used, reset=None) -> dict:
@@ -220,7 +268,7 @@ def _agy_window(bucket):
             or not 0 <= fraction <= 1):
         return UNKNOWN.copy()
     try:
-        reset = datetime.fromisoformat(reset.replace("Z", "+00:00")) if isinstance(reset, str) else reset
+        reset = datetime.fromisoformat(reset) if isinstance(reset, str) else reset
     except ValueError:
         reset = None
     if isinstance(reset, datetime) and reset.tzinfo is None:
@@ -279,7 +327,6 @@ def _read_row(key, probe, now):
 
 
 def _collect(bound, now):
-    from contextvars import copy_context
     jobs = [(CODEX, lambda: _openai(bound, now))]
     for key, seat in zip(CLAUDE_SEATS, bound.claude):
         jobs.append((key, (lambda key=key, seat=seat: _claude(key, seat, now)) if seat else None))
@@ -363,28 +410,81 @@ def auto_pick(data: dict) -> tuple[str, str, str] | None:
     return None
 
 
-def _local_models(bound):
+def _reviewed_controls(raw) -> SwitchboardControls:
+    raw = _mapping(raw)
+    if raw.get("status") != "reviewed":
+        return SwitchboardControls()
+    effort, thinking = raw.get("effort"), raw.get("thinking")
+    return SwitchboardControls(
+        tuple(value for value in SWITCHBOARD_EFFORTS if value == "auto" or (isinstance(effort, list) and value in effort)),
+        tuple(value for value in SWITCHBOARD_THINKING if value == "auto" or (isinstance(thinking, list) and value in thinking)),
+        raw.get("legacy_openai_controls") is True,
+    )
+
+
+def _local_models(bound) -> dict[str, SwitchboardControls]:
     if not bound.switchboard or not (ARCHIE_ENGINES & set(bound.engines)):
-        return []
+        return {}
     try:
         response = httpx.get(bound.switchboard + "/models", headers=SWITCHBOARD_HEADERS, timeout=3, trust_env=False)
         response.raise_for_status()
-        return list(dict.fromkeys(item["id"] for item in response.json()["data"]
-                                  if isinstance(item, dict) and isinstance(item.get("id"), str)
-                                  and item["id"] and not item.get("hidden")
-                                  and item.get("owned_by") in bound.engines and item["owned_by"] in ARCHIE_ENGINES))
+        rows = response.json()["data"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return {}
+    models = {}
+    for item in rows if isinstance(rows, list) else ():
+        row = _mapping(item)
+        model, owner = row.get("id"), row.get("owned_by")
+        if (isinstance(model, str) and model and not row.get("hidden")
+                and owner in bound.engines and owner in ARCHIE_ENGINES):
+            models.setdefault(model, _reviewed_controls(row.get("capabilities")))
+    return models
+
+
+def _claude_models(seat: Seat | None) -> list[str]:
+    if seat is None:
         return []
+    try:
+        profile, command, selector = _claude_profile(seat)
+    except ValueError:
+        return []
+    try:
+        with external_process_discovery_login(DIRECTSDK, selector):
+            live = profile.fetch_models(command=[command, *(profile.process_args or ())], env=_claude_env(seat), timeout=8)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        live = None
+    return list(live if live else profile.fallback_models)
+
+
+def _codex_models(bound: Bindings) -> list[str]:
+    if not bound.openai_sha256:
+        return []
+    token, base_url = resolve_codex_catalog_credentials()
+    try:
+        _verify_codex(bound, {"auth_mode": "chatgpt", "api_key": token, "base_url": base_url})
+    except ValueError:
+        return []
+    if _codex_access_token_is_expiring(token, 0):
+        token = None
+    return get_codex_model_ids(access_token=token, base_url=base_url)
 
 
 def catalog(config, provider="", model=""):
     bound = bindings(config)
-    rows = [
-        (CLAUDE_SEATS[0], LABELS[CLAUDE_SEATS[0]], [OPUS]),
-        (CLAUDE_SEATS[1], LABELS[CLAUDE_SEATS[1]], [OPUS]),
-        (OPENAI_ROUTE, LABELS[CODEX], [SOL]),
-    ]
-    if models := _local_models(bound):
-        rows.append((SWITCHBOARD, "Local Inference (Archie)", models))
-    return {"fork_subscriptions": True, "providers": [{"slug": slug, "name": label, "models": models} for slug, label, models in rows],
+    if not bound.enabled:
+        return {"fork_subscriptions": False, "providers": [], "provider": provider, "model": model}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claude = [pool.submit(copy_context().run, _claude_models, seat) for seat in bound.claude]
+        codex = pool.submit(copy_context().run, _codex_models, bound)
+        local = pool.submit(copy_context().run, _local_models, bound)
+        rows = [{"slug": slug, "name": LABELS[slug], "models": future.result()}
+                for slug, future in zip(CLAUDE_SEATS, claude)]
+        rows.append({"slug": OPENAI_ROUTE, "name": LABELS[CODEX], "models": codex.result()})
+        if models := local.result():
+            rows.append({"slug": SWITCHBOARD, "name": "Local Inference (Archie)", "models": list(models),
+                         "capabilities": {model_id: {
+                             "fast": False, "reasoning": controls.effort != ("auto",) or controls.thinking != ("auto",),
+                             "switchboard_controls": asdict(controls),
+                         } for model_id, controls in models.items()}})
+    return {"fork_subscriptions": True, "providers": rows,
             "provider": provider or AUTO, "model": model or "Auto"}

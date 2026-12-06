@@ -25979,6 +25979,17 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "switchboard_controls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SwitchboardControls"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -47290,6 +47301,47 @@
           "session_id"
         ],
         "title": "SudoRequestParams",
+        "type": "object"
+      },
+      "SwitchboardControls": {
+        "additionalProperties": false,
+        "properties": {
+          "effort": {
+            "items": {
+              "enum": [
+                "auto",
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            "title": "Effort",
+            "type": "array"
+          },
+          "thinking": {
+            "items": {
+              "enum": [
+                "auto",
+                "off",
+                "on"
+              ],
+              "type": "string"
+            },
+            "title": "Thinking",
+            "type": "array"
+          },
+          "legacy_openai_controls": {
+            "title": "Legacy Openai Controls",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "effort",
+          "thinking",
+          "legacy_openai_controls"
+        ],
+        "title": "SwitchboardControls",
         "type": "object"
       },
       "SystemBatteryParams": {

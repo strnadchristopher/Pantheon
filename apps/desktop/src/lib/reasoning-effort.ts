@@ -1,11 +1,14 @@
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } from '@hermes/shared'
 
+import { switchboardAuto, switchboardOn } from '@/lib/fork-subscriptions'
 import { normalize } from '@/lib/text'
 
 /** Compact labels for chrome where space is tight (pill, picker rows). Menus
  *  and settings use the translated `shell.modelOptions` strings instead. */
 const SHORT_LABELS: Record<string, string> = {
   none: 'Off',
+  [switchboardAuto]: 'Auto',
+  [switchboardOn]: 'On',
   minimal: 'Min',
   low: 'Low',
   medium: 'Med',

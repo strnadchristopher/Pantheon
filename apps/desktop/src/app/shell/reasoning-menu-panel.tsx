@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useSessionView } from '@/app/chat/session-view'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
+import { switchboardProvider } from '@/lib/fork-subscriptions'
 import { catalogProviderMatches, currentModelCapabilities } from '@/lib/model-options'
 
 import { ModelOptionsContent, resolveFastControl } from './model-edit-submenu'
@@ -43,19 +44,19 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
       defaultEffort={defaultEffort}
       effort={controller.current.effort}
       effortWire={controller.current.effortWire}
-      fastControl={resolveFastControl(
-        currentModel || model,
-        providerModels,
-        caps?.fast ?? false,
-        controller.current.fast
-      )}
+      fastControl={
+        provider === switchboardProvider
+          ? { kind: 'none' }
+          : resolveFastControl(currentModel || model, providerModels, caps?.fast ?? false, controller.current.fast)
+      }
       isActive
       model={model}
       onSelectModel={nextModel => controller.select(nextModel, provider)}
       onSetOptions={patch => controller.setOptions(patch, row)}
       provider={provider}
-      reasoning={caps?.reasoning ?? true}
+      reasoning={caps?.reasoning ?? provider !== switchboardProvider}
       serviceTier={controller.current.serviceTier}
+      switchboardControls={caps?.switchboard_controls ?? undefined}
       ultrafastSupported={caps?.ultrafast ?? false}
     />
   )
