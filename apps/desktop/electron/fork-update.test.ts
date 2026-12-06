@@ -2,6 +2,7 @@ import { readlinkSync } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { forkReleaseFixture } from './fork-release-fixture'
@@ -36,7 +37,7 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
         patch => ({ ...release, assets: { ...release.assets, 'linux-x64': { ...linux, ...patch } } })
       )
     ])
-      expect(() => parseForkRelease(invalid)).toThrow()
+      {expect(() => parseForkRelease(invalid)).toThrow()}
     expect(isNewerBuild(release.buildId)).toBe(true)
     expect(isNewerBuild(release.buildId, release.buildId)).toBe(false)
     expect(isNewerBuild(release.buildId, release.buildId.replace('0400', '0359'))).toBe(true)
@@ -84,7 +85,7 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
     const previous = path.join(root, 'previous')
     await fs.symlink('releases/build-older', previous)
     const replaceJunction = vi.fn(async (candidate: string, pointer: string) => {
-      if (pointer === current) throw new Error('swap failed')
+      if (pointer === current) {throw new Error('swap failed')}
       await fs.rename(candidate, pointer) // Models an atomic NTFS reparse replacement.
     })
     const symlink = vi.fn<typeof fs.symlink>(async (target, link) => fs.symlink(target, link))
@@ -137,7 +138,7 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
       argv: [],
       feed: 'https://example.invalid/feed',
       fetch: async url => {
-        if (!online) throw offline
+        if (!online) {throw offline}
         return String(url).endsWith('/feed') ? Response.json(release) : new Response('bad archive')
       },
       publish,
@@ -151,7 +152,7 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
 
     online = true
     await updater.check()
-    expect(updater.status()).toEqual({ phase: 'available' })
+    expect(updater.status()).toEqual({ phase: 'available', buildId: release.buildId })
     await updater.act()
     expect(updater.status()).toMatchObject({ phase: 'error' })
     await updater.check()
@@ -212,8 +213,10 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
     })
     await updater.check()
     await updater.act()
+    await updater.resumeRestart()
+    expect(restart).not.toHaveBeenCalled()
     await updater.act()
-    expect(updater.status()).toEqual({ phase: 'ready_to_restart', waiting: true })
+    expect(updater.status()).toEqual({ phase: 'ready_to_restart', buildId: release.buildId, waiting: true })
     expect(restart).not.toHaveBeenCalled()
     busy = false
     await updater.resumeRestart()

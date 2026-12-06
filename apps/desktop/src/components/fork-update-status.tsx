@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 import { forkCopy } from '@/i18n/fork-copy'
 import { useButterbar } from '@/store/butterbar'
 import { $forkUpdate, actOnForkUpdate } from '@/store/fork-update'
+import { usePortalShell } from '@/store/shell-variant'
 
 import type { ForkUpdateStatus } from '../../electron/fork-update'
 
@@ -29,9 +30,9 @@ export function forkUpdateAction(status: ForkUpdateStatus, copy: ForkUpdateCopy)
 export function ForkUpdateStatusView({ compact = false }: { compact?: boolean }) {
   const { locale } = useI18n()
   const action = forkUpdateAction(useStore($forkUpdate), forkCopy(locale))
-  if (!action) return null
+  if (!action) {return null}
   return (
-    <div className="flex items-center gap-2" role="status" aria-live="polite">
+    <div aria-live="polite" className="flex items-center gap-2" role="status">
       {action.error && <span>{action.error}</span>}
       <Button
         disabled={action.busy}
@@ -45,11 +46,11 @@ export function ForkUpdateStatusView({ compact = false }: { compact?: boolean })
   )
 }
 
-// The main shell keeps this notice reachable even with the sidebar and
-// statusbar collapsed. Settings and the update overlay share its control.
+// Classic has no notifications tray. Settings and the update overlay share its control.
 export function ForkUpdateNotice() {
   const { phase } = useStore($forkUpdate)
-  const visible = phase !== 'idle' && phase !== 'checking'
+  const portal = usePortalShell()
+  const visible = !portal && phase !== 'idle' && phase !== 'checking'
   const item = useMemo(
     () => (visible ? { id: 'fork-update', node: <ForkUpdateStatusView compact /> } : null),
     [visible]

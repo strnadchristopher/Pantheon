@@ -2,24 +2,25 @@ import { expect, it, vi } from 'vitest'
 
 import { forkUpdateAction } from '@/components/fork-update-status'
 import { forkCopy } from '@/i18n/fork-copy'
+
 import { applyUpdates, checkUpdates } from './updates'
 
 it('only shows actionable fork update states and preserves progress and restart copy', () => {
   const copy = forkCopy('en')
   expect(forkUpdateAction({ phase: 'idle' }, copy)).toBeNull()
   expect(forkUpdateAction({ phase: 'checking' }, copy)).toBeNull()
-  expect(forkUpdateAction({ phase: 'available' }, copy)).toMatchObject({ label: 'Update available', busy: false })
-  expect(forkUpdateAction({ phase: 'downloading', progress: 42 }, copy)).toMatchObject({
+  expect(forkUpdateAction({ phase: 'available', buildId: 'fixture' }, copy)).toMatchObject({ label: 'Update available', busy: false })
+  expect(forkUpdateAction({ phase: 'downloading', buildId: 'fixture', progress: 42 }, copy)).toMatchObject({
     label: 'Downloading… 42%',
     busy: true
   })
-  expect(forkUpdateAction({ phase: 'ready_to_restart', waiting: false }, copy)?.label).toBe(
+  expect(forkUpdateAction({ phase: 'ready_to_restart', buildId: 'fixture', waiting: false }, copy)?.label).toBe(
     'Restart to finish updating'
   )
-  expect(forkUpdateAction({ phase: 'ready_to_restart', waiting: true }, copy)?.label).toBe(
+  expect(forkUpdateAction({ phase: 'ready_to_restart', buildId: 'fixture', waiting: true }, copy)?.label).toBe(
     'Restarting after current reply…'
   )
-  expect(forkUpdateAction({ phase: 'error', error: 'fixture' }, copy)).toMatchObject({
+  expect(forkUpdateAction({ phase: 'error', buildId: 'fixture', error: 'fixture' }, copy)).toMatchObject({
     label: 'Retry',
     error: 'Update failed.'
   })
