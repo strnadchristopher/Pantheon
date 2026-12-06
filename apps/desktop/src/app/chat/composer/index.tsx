@@ -1,7 +1,6 @@
-import { notifyError } from '@/store/notifications'
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -11,7 +10,6 @@ import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
-import { hasNativeDrafts } from '@/store/fork-drafts'
 import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
@@ -24,7 +22,9 @@ import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
+import { hasNativeDrafts } from '@/store/fork-drafts'
 import { $hudMode } from '@/store/hud'
+import { notifyError } from '@/store/notifications'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
@@ -80,10 +80,10 @@ import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
-import { insertPlainPaste, isPlainPasteChord } from './plain-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { enterLocked, pausedReplyControls } from './paused-reply'
+import { insertPlainPaste, isPlainPasteChord } from './plain-paste'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
@@ -179,6 +179,7 @@ export function ChatBar({
   onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
+  const [writing, setWriting] = useState(false)
   const hudMode = useStore($hudMode)
   const redesigned = usePortalShell()
   // Behaviour, not looks: the classic first run's composer rules follow the window-independent
@@ -393,7 +394,7 @@ export function ChatBar({
     return onCancel()
   }, [activeQueueSessionKeyRef, onCancel])
 
-  const { compactPill, foldVoice, minimal, stacked, singleColumn } = useComposerMetrics({
+  const { compactPill, foldVoice, minimal, stacked, singleColumn, tight } = useComposerMetrics({
     composerDockRef,
     composerRef,
     composerSurfaceRef,
@@ -571,10 +572,15 @@ export function ChatBar({
 
   const pastePlainClipboard = (editor: HTMLDivElement) => {
     const selection = window.getSelection()
+
     const range = selection?.rangeCount && editor.contains(selection.anchorNode)
       ? selection.getRangeAt(0).cloneRange() : undefined
+
     void window.hermesDesktop?.readClipboard().then(text => {
-      if (!editor.isConnected) return
+      if (!editor.isConnected) {
+        return
+      }
+
       recordUndoPoint()
       insertPlainPaste(editor, text, { range, moveCaret: document.activeElement === editor })
       scheduleFlushEditorToDraft(editor)
@@ -583,7 +589,10 @@ export function ChatBar({
 
   useEffect(() => window.hermesDesktop?.onPlainTextPaste?.(() => {
     const editor = editorRef.current
-    if (editor && document.activeElement === editor && !disabled) pastePlainClipboard(editor)
+
+    if (editor && document.activeElement === editor && !disabled) {
+      pastePlainClipboard(editor)
+    }
   }))
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -694,6 +703,7 @@ export function ChatBar({
       event.preventDefault()
       event.stopPropagation()
       pastePlainClipboard(event.currentTarget)
+
       return
     }
 
@@ -1177,6 +1187,7 @@ export function ChatBar({
     />
   )
 
+  const compactLayout = tight ? 'stacked' : 'inline'
   const inputWidthClass = composerInputWidthClass(redesigned || stacked)
 
   const input = (
@@ -1241,7 +1252,10 @@ export function ChatBar({
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onFocus={() => markActiveComposer(scope.target)}
+        onFocus={() => {
+          setWriting(true)
+          markActiveComposer(scope.target)
+        }}
         onInput={handleEditorInput}
         onKeyDown={handleEditorKeyDown}
         onKeyUp={handleEditorKeyUp}
@@ -1292,6 +1306,7 @@ export function ChatBar({
             'group/composer-dock z-30 flex flex-col',
             poppedOut ? 'fixed max-w-[calc(100vw-1.5rem)]' : 'absolute bottom-0 left-1/2 max-w-full -translate-x-1/2'
           )}
+          data-compact-composer={!hudMode && !poppedOut && !writing ? compactLayout : undefined}
           data-popped-out={poppedOut ? '' : undefined}
           data-redesigned-composer={redesigned ? '' : undefined}
           data-slot="composer-dock"
@@ -1353,6 +1368,11 @@ export function ChatBar({
             data-thread-scrolled-up={scrolledUp ? '' : undefined}
             data-tip-region=""
             data-tour={composerTourMarker}
+            onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) {
+                setWriting(false)
+              }
+            }}
             onDragEnter={handleDragEnter}
             onDragLeave={handleDragLeave}
             onDragOver={handleDragOver}

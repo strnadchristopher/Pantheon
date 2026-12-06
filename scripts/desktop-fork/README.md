@@ -67,3 +67,18 @@ HERMES_FORK_UPDATE_LOOPBACK=1 pnpm --dir apps/desktop exec vitest run \
 
 Visual tests use an isolated user-data directory and Xvfb. The compositor's blur is
 validated separately on a real Wayland desktop.
+
+## Hermes GenUI
+
+Hermes GenUI 0.4.0 draws interactive boards inside replies. A fresh fork backend discovers `plugins/hermes-genui` and Desktop registers its renderer from the application bundle. Open a new Desktop conversation and ask for a comparison table. The default Tool Search bridge supports `show_blocks`. A clean install creates no scheduled jobs and reads no mail. [Source, revision, credits and fork compatibility notes](../../plugins/hermes-genui/FORK.md)
+
+Both release archives carry the plugin, its MIT license and upstream credits under `resources/plugins/hermes-genui/`. A fresh local bootstrap uses the release's installer from `resources/fork-bootstrap/scripts/` and clones the backend at the application's fork commit. The Python process discovers plugins in its own installed checkout. Merely extracting an Electron archive does not add tools to a separately managed process.
+
+When connecting to a separately managed Hermes backend, its operator controls installation. A backend running this fork already has the plugin. For an upstream backend running 0.22.5 or later, the operator can inspect and install the reviewed revision in the intended profile using the ordinary CLI. Use the backend's profile option if necessary. Existing copies and explicit disables should be reviewed before installation.
+
+```sh
+hermes plugins show hermes-genui
+hermes plugins install sagarmainkar/hermes-genui --ref 4d20b252a47b61df1e43465ce8b0bba4ce5410af --enable
+```
+
+To opt out, run `hermes plugins disable hermes-genui` on the backend. Desktop also remembers its own switch under **Capabilities → Plugins → Hermes GenUI**. Start a new chat to see changes to tools and prompt instructions.

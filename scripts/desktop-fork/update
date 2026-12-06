@@ -8,6 +8,8 @@ fork_tests=(
   src/features/tiling/controller.test.ts
   src/features/tiling/preferences.test.ts
   src/contrib/runtime-loader.test.ts
+  electron/bootstrap-runner.test.ts
+  src/test/genui.test.tsx
   src/app/open-session.test.ts
   src/components/pane-shell/tree/plugin-layout-ops.test.ts
   src/sdk/layout.test.ts

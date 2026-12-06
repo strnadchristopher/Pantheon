@@ -532,7 +532,6 @@
        markdown block and between consecutive prose parts. Single knob; tweak
        freely. */
     --paragraph-gap: 0.7rem;
-    --sticky-human-top: 0.23rem;
     --file-tree-row-height: 1.375rem;
 
     --composer-width: 100%;
@@ -1918,35 +1917,6 @@ body.guest-pointer-lock :is(webview, iframe) {
   text-align: left;
 }
 
-[data-slot='aui_user-message-root'] {
-  --sticky-human-offset: calc(var(--sticky-human-top) + 1px);
-  top: var(--sticky-human-offset);
-}
-
-/* useStickyPromptClip writes this value on each frame during a scroll. It is
-   not inherited. A write recalculates the style of only this element.
-   Registered as <number> (CSS px), not <length>: Gecko applies root CSS zoom
-   twice to a registered <length> property. */
-@property --sticky-prompt-clip {
-  syntax: '<number>';
-  inherits: false;
-  initial-value: 0;
-}
-
-/* A pinned prompt's lower edge, on the still box beside the transcript viewport, for a skin that
-   softens the clip there (thread/redesign.css). Written when a prompt comes to rest, not per frame. */
-@property --sticky-prompt-edge {
-  syntax: '<number>';
-  inherits: false;
-  initial-value: 0;
-}
-
-/* The sticky prompt owns no field paint. Clip only the scrolling siblings
-   behind it, including the top gap, so bubble transparency still works. */
-[data-sticky-prompt-clip] {
-  clip-path: inset(calc(var(--sticky-prompt-clip) * 1px) 0 0);
-}
-
 [data-slot='aui_user-message-root'],
 [data-slot='aui_edit-composer-root'] {
   --human-msg-line-height: 1.3;
@@ -1961,7 +1931,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   line-height: var(--human-msg-line-height);
 }
 
-/* Sticky human bubbles clamp to ~2 lines with a soft bottom fade so a long
+/* Long user messages clamp to ~2 lines with a soft bottom fade so a long
    prompt doesn't dominate the viewport. The clamp lifts only in the edit
    composer; expanding on read-only :focus-within ran on mousedown (before the
    swap) and fought stick-to-bottom when parked at the bottom. */
@@ -3513,13 +3483,6 @@ button[data-slot='aui_msg-reactions'] svg {
   background: var(--dt-card) !important;
 }
 
-/* User messages ride the band like every other line. In the app each sticky
-   user row paints an OPAQUE chat-surface slab behind it (so a stuck bubble can
-   slide over scrolled text) and the bubble is solid --dt-user-bubble — inside
-   the smoked band both read as fully opaque cards that ignore every fade. The
-   slab goes unconditionally; the bubble is gone entirely at rest and returns
-   when engaged. ONE variable carries the fill so there is no specificity fight
-   between rest/engaged rules — the states just move the var. */
 [data-hud-shell] {
   /* At rest there is no bubble: unfocused, the band is bare text over someone
      else's window, and a card around your own lines is the one thing in it
@@ -3543,11 +3506,6 @@ button[data-slot='aui_msg-reactions'] svg {
 
 [data-hud-shell] [data-slot='aui_user-message-root'] {
   background: transparent !important;
-  /* Not sticky in HUD mode: the band is a short log, and a pinned bubble
-     spends a third of it on a line you already read. Static rows scroll away
-     like everything else (the app keeps its sticky behavior — this is the
-     HUD's call, not a global one). */
-  position: static !important;
 }
 
 /* User bubbles: the ONE thing in the band that paints its own opaque fill
@@ -4375,4 +4333,55 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
 .aui-error-details .aui-error-details-link:hover {
   background: none;
   color: var(--err-ink);
+}
+
+/* Keep the same contenteditable and selection as focus moves between session panes.
+   A focus on Send or an attachment in a resting pane must not move the pressed
+   control between pointerdown and click. ChatBar opens the writing layout when
+   the editor takes focus and keeps it while focus moves within the form. */
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer] {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+  --portal-composer-dock-fade: var(--portal-space-tight);
+}
+
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer] [data-slot='composer-fade'] {
+  min-height: 0;
+  padding-block: 0.375rem;
+}
+
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer]
+  [data-slot='composer-model-row']:not(:focus-within):not(:has([aria-expanded='true'])) {
+  display: none;
+}
+
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer] [data-slot='composer-rich-input'] {
+  height: 1lh;
+  min-height: 0;
+  padding-block: 0;
+  overflow-y: hidden;
+}
+
+/* Below the inline breakpoint the existing narrow-pane layout protects the
+   buttons' hit areas. Notices and attachments always keep their natural rows. */
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer='inline'] .composer-input-row {
+  grid-template: 'menu input controls' auto / auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--composer-control-gap);
+}
+
+:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer='inline'] [data-slot='composer-leading-actions'] {
+  align-self: center;
+  translate: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-chat-surface] [data-slot='composer-dock']:not([data-popped-out]) [data-slot='composer-fade'] {
+    transition-property: opacity, min-height, padding-block;
+    transition-duration: 150ms;
+  }
+
+  [data-chat-surface] [data-slot='composer-dock']:not([data-popped-out]) [data-slot='composer-rich-input'] {
+    interpolate-size: allow-keywords;
+    transition: height 150ms ease-out, min-height 150ms ease-out, padding-block 150ms ease-out;
+  }
 }

@@ -1,0 +1,13 @@
+extend = "../../ruff.toml"
+
+[lint]
+# Preserve the upstream project's broad-exception annotations. Hermes leaves BLE001
+# unselected. Ruff still reports stale suppressions for its other rule codes.
+external = ["BLE001"]
+
+[lint.extend-per-file-ignores]
+# These three upstream modules use declaration order, short regex flag names,
+# and an explicit prefix slice, respectively.
+"core/check.py" = ["RUF022"]
+"core/pages/calls.py" = ["FURB167"]
+"tools/photos/sources/common.py" = ["FURB188"]

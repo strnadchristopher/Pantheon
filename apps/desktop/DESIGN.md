@@ -485,11 +485,7 @@ centred column shared with the docked composer, as wide as the stage allows up t
 (`--portal-composer-inset`, which is also the composer's own padding, so a reply's text and the composer's text share a left edge), 30px turn gaps and 20px output gaps. User bubbles hug their text at
 the right edge up to 380px, with 6px corners, 6/10px insets and a 5% (light 2%)
 fill and no border; their time and restore actions sit beside the bubble. Base text
-is 13px at 1.6 leading before user scaling. A pinned prompt keeps 12px of clearance
-below its bubble so clipped reply lines never touch it, and reply lines dissolve over the two
-lines beneath it: a still strip at the prompt's edge repaints the stage and fades out downwards
-(`aui_sticky-prompt-edge`). Never soften that edge with a mask on the turns that scroll: it changes
-every frame and redraws each covered reply whole. Retain the current branded
+is 13px at 1.6 leading before user scaling. Retain the current branded
 body font, timestamp preference, and working message actions; enabled timestamps
 use caption ink and sit above the bubble. Collapsed tool runs, including
 single-tool runs, use the dashed [2,4] summary frame with a status dot. The stage is a
@@ -1814,10 +1810,10 @@ a 24px close target. The title activates the session with Enter or Space and fad
 at the inline end if it overflows. The header remains a drag handle and a stack
 drop target. Stacked session tabs keep their strip for switching chats.
 
-Sticky user messages clip covered scrolling content, including the gap above
-them. Their wrappers stay unpainted; only the rounded user bubble owns a fill.
-Clipping follows the pinned prompt and its live height without changing layout,
-so glass and message-bubble transparency do not reveal scrolling text.
+User messages scroll with their replies. Each docked session composer shows one writing
+line at rest, even for multiline drafts. Focusing its editor restores the writing layout
+and autosizing. Moving focus out of the composer folds it again. Reduced motion makes
+the change immediate. Attachments and session status keep their controls.
 
 ## Feedback & empty/error/loading states
 

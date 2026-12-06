@@ -163,6 +163,11 @@ BUNDLED_OWN_DISCOVERY = frozenset({
 })
 
 
+def fork_bundled_default(path: Path, source: str) -> bool:
+    """Only the reviewed copy shipped by the fork inherits its default."""
+    return source == "bundled" and path == bundled_plugins_dir() / "hermes-genui"
+
+
 def bundled_plugins_dir() -> Path:
     """Bundled ``plugins/`` dir: ``HERMES_BUNDLED_PLUGINS`` (Nix wrapper / packaged installs, read-only store
     paths) first, else the in-repo path. Stdlib only, so PM's isolated runtime resolves it too."""

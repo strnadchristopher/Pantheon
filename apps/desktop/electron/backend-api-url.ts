@@ -8,7 +8,11 @@
  * paths before any network I/O.
  */
 
-export function joinBackendApiUrl(baseUrl: string, path: unknown): string {
+export function joinBackendApiUrl(baseUrl: string, path: unknown, expectedBaseUrl?: string): string {
+  if (expectedBaseUrl !== undefined && baseUrl !== expectedBaseUrl) {
+    throw new Error('The requested Hermes backend has changed.')
+  }
+
   if (typeof path !== 'string' || path.length === 0) {
     throw new Error('Hermes API path must be a non-empty string.')
   }

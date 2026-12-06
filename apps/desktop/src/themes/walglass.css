@@ -138,12 +138,6 @@
   opacity: 1;
 }
 
-/* The pinned prompt already clips the reply at its edge. Repainting opaque
-   artwork there produces a dark band on glass, even when artwork is None. */
-:root[data-shell='portal'][data-archie-glass] [data-slot='aui_sticky-prompt-edge'] {
-  display: none;
-}
-
 :root[data-shell='portal'][data-archie-glass] [data-slot='aui_thread-content'] {
   --portal-conversation-fill: color-mix(in srgb, var(--theme-sidebar-seed) 88%, var(--theme-foreground));
   --dt-user-bubble: var(--portal-conversation-fill);

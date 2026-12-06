@@ -22,9 +22,6 @@
   --portal-conversation-dash: var(--portal-raw-ink-10);
   --portal-conversation-done: color-mix(in srgb, var(--portal-raw-green) 50%, transparent);
   --dt-user-bubble: var(--portal-conversation-fill);
-  /* The stage header overlays the top row (app/chat/stage.css): the first turn
-     starts below it and a pinned prompt sticks under it. */
-  --sticky-human-top: var(--portal-stage-header-height);
   max-width: var(--portal-conversation-column);
   padding-inline: var(--portal-conversation-inset);
   padding-top: var(--portal-stage-header-height);
@@ -82,45 +79,9 @@
 
 /* ── Prompt (491:40653) ────────────────────────────────────────────────── */
 
-/* A pinned prompt clips the reply scrolling under it down to its own box, so
-   that box keeps a clearance below the bubble: cut lines stop short of the
-   bubble instead of butting against it. The turn gap absorbs it at rest. */
 :root[data-shell='portal'] [data-slot='aui_user-message-root'] {
   --human-msg-line-height: 1.6;
   padding-block: var(--portal-conversation-prompt-clearance);
-}
-
-/* The hard clip at a pinned prompt's edge (styles.css) cuts the reply line under it in half. Soften
-   it: hidden through the prompt's box by that clip, then easing back to full ink over two reply
-   lines (the transcript's 14/1.6), so the line straddling the edge is all but gone and the next one
-   is faded.
-
-   Nothing that scrolls is touched. A still strip sits at the edge the clip hook publishes, repaints
-   the stage (portal-artwork.css, as the composer's floor does) and fades itself out downwards, so
-   the lines passing beneath it dissolve. It is drawn once and moves only when another prompt comes
-   to rest. The fade used to be a mask on each covered turn whose gradient moved on every scroll
-   frame, which redrew the whole reply per frame: four times the raster work of the clip alone over
-   the same scroll of a long chat, and why the redesign scrolled worse than classic. */
-:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
-  position: absolute;
-  top: calc(var(--sticky-prompt-edge) * 1px);
-  right: var(--portal-scrollbar-size);
-  left: 0;
-  display: block;
-  height: 2.8rem;
-  opacity: 0;
-  mask-image: linear-gradient(
-    to bottom,
-    var(--portal-raw-black),
-    color-mix(in srgb, var(--portal-raw-black) 80%, transparent) 50%,
-    transparent
-  );
-  pointer-events: none;
-  transition: opacity var(--portal-motion-fast) var(--portal-ease);
-}
-
-:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'][data-sticky-prompt-edge] {
-  opacity: 1;
 }
 
 /* A prompt hugs its text at the far edge (491:40653): Figma's 380 in its 640 column, and the same

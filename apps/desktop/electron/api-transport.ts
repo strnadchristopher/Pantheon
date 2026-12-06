@@ -63,6 +63,7 @@ function jsonAgentFor(protocol, freshSocket = false) {
 
 /** Per-call options of main.ts's fetchJsonForBackend. */
 interface BackendFetchOptions {
+  expectedBaseUrl?: string
   body?: unknown
   freshSocket?: boolean
   method?: string

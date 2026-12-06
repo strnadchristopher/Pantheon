@@ -18,6 +18,7 @@ from typing import Any, NoReturn, Optional
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugin_identity import fork_bundled_default
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -865,6 +866,8 @@ def _default_on(dir_path, source: str) -> bool:
     opening it as one is WinError 123 on Windows and aborts the whole plugin list.
     """
     path = Path(dir_path)
+    if fork_bundled_default(path, source):
+        return True
     if not path.is_dir():
         return False
     if source != "bundled":

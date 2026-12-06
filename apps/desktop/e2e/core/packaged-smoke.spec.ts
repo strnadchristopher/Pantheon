@@ -36,14 +36,17 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
 import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test'
 
 import {
+  composer,
   coreAppEnv,
   createCoreSandbox,
   currentSessionId,
   DESKTOP_ROOT,
+  persistedTranscript,
   recordWebSockets,
   sandboxProcesses,
   send,
@@ -540,6 +543,135 @@ test('packaged binary boots against a scripted provider and completes a first ch
       }
     }
 
+    await provider.close()
+    sandbox.cleanup()
+  }
+})
+
+test('packaged Hermes GenUI renders a board drawn by the backend and remembers a renderer opt-out', async () => {
+  const build = packagedBuildOrSkip()
+  const provider = await startScriptedProvider()
+  const sandbox = createCoreSandbox('packaged-genui')
+  const text = `Reviewed board ${nonce} from the packaged client`
+  const reply = `${A(1)} Here is your board.`
+  const prompt = `${U(1)} draw a board`
+  writeProviderHome(sandbox.hermesHome, provider.url)
+  const env = coreAppEnv(sandbox, { HERMES_DISABLE_LAZY_INSTALLS: '1' })
+  let app: ElectronApplication | undefined
+
+  try {
+    const launched = await launchPackaged(build, env, sandbox.root)
+    app = launched.app
+    const page = launched.page
+    // Subscribe before the document opens its gateway socket, even on a warm boot.
+    const ws = recordWebSockets(page)
+    await page.reload()
+    await waitForInteractive(app, page)
+    await installDuplicateSampler(page)
+    provider.script(U(1), [
+      { toolCalls: [{ name: 'tool_call', args: { name: 'show_blocks', arguments: {
+        blocks: [{ type: 'callout', tone: 'tip', text }]
+      } } }] },
+      { text: [reply] }
+    ])
+    // A fresh Portal install lands on the welcome page, not an open chat.
+    await page.keyboard.press('Control+n')
+    const box = composer(page)
+    await box.fill(prompt)
+    await box.press('Enter')
+    const submissions = () => ws.sent.filter(f => f.method === 'prompt.submit' && f.params?.text?.includes(prompt))
+    const completions = () => ws.events.filter(e => e.type === 'message.complete' && e.payload?.text?.includes(reply))
+    await expect.poll(() => submissions().length, { message: 'one prompt.submit from a single Enter' }).toBe(1)
+    await expect.poll(() => completions().length, { message: 'gateway finished the synthetic board turn' }).toBe(1)
+    const sessionId = storedSessionForMarker(sandbox, 'default', U(1))
+
+    if (!sessionId) {
+      throw new Error('Completed GenUI turn has no stored user row')
+    }
+
+    const boardDir = path.join(sandbox.hermesHome, 'plugin-data/hermes-genui/blocks')
+    const board = page.locator('.hb-callout').getByText(text, { exact: true })
+    const assistant = page.locator('[data-slot="aui_assistant-message-root"]')
+    const visibleReply = assistant.getByText(reply, { exact: true })
+
+    const assertTurn = async (phase: string, enabled: boolean) => {
+      // Wait for history hydration on reload, including with the renderer disabled.
+      await expect.poll(() => visibleReply.count()).toBeGreaterThan(0)
+
+      if (enabled) {
+        await expect.poll(() => board.count()).toBeGreaterThan(0)
+      }
+
+      const boards = fs.readdirSync(boardDir).filter(file => /^[a-f0-9]{8}\.json$/.test(file))
+      const rows = await persistedTranscript(page, sessionId)
+      const db = new DatabaseSync(path.join(sandbox.hermesHome, 'state.db'), { readOnly: true })
+      let stored
+
+      try {
+        // Search the whole isolated DB so an accidental second session cannot escape the check.
+        stored = db.prepare(`SELECT session_id, role, content FROM messages
+          WHERE active = 1 AND ((role = 'assistant' AND instr(content, ?)) OR (role = 'user' AND instr(content, ?)))
+          ORDER BY id`).all(reply, prompt)
+      } finally {
+        db.close()
+      }
+
+      const counts = {
+        submissions: submissions().map(f => f.params.submission_id),
+        provider: provider.completions.filter(c => c.marker === U(1))
+          .map(c => ({ step: c.step, tools: c.toolCalls, text: c.sentText, finished: c.finished })),
+        tools: ws.events.filter(e => e.type === 'tool.complete' && e.sessionId === completions()[0].sessionId)
+          .map(e => ({ name: e.payload.name, id: e.payload.tool_id })),
+        completions: completions().map(e => e.payload.text),
+        boards,
+        stored,
+        historyUsers: rows.filter(r => r.role === 'user').map(r => r.content),
+        historyReplies: rows.filter(r => r.role === 'assistant' && r.content.includes(reply)).map(r => r.content),
+        visibleReplies: (await assistant.allInnerTexts()).join('\n').split(reply).length - 1,
+        callouts: await board.count()
+      }
+
+      await test.info().attach(`genui-${phase}`, { body: JSON.stringify(counts, null, 2), contentType: 'application/json' })
+      expect(boards).toHaveLength(1)
+      const final = `${reply}\n\n::blocks{id="${boards[0].slice(0, -5)}"}`
+      expect(counts.submissions).toHaveLength(1)
+      expect(counts.provider).toEqual([
+        { step: 0, tools: ['tool_call'], text: '', finished: true },
+        { step: 1, tools: [], text: reply, finished: true }
+      ])
+      expect(counts.completions).toEqual([final])
+      expect(stored).toEqual([
+        { session_id: sessionId, role: 'user', content: prompt },
+        { session_id: sessionId, role: 'assistant', content: final }
+      ])
+      expect(counts.historyUsers).toEqual([prompt])
+      expect(counts.historyReplies).toEqual([final])
+      expect(counts.visibleReplies).toBe(1)
+      await expect(visibleReply).toBeVisible()
+      expect(counts.callouts).toBe(enabled ? 1 : 0)
+
+      if (enabled) {
+        await expect(board).toBeVisible()
+      } else {
+        await expect(page.locator('.hb-callout')).toHaveCount(0)
+      }
+    }
+
+    await assertTurn('live', true)
+    expect(await page.evaluate(() => (window as any).__coreSampler.violations)).toEqual([])
+    await page.reload()
+    await waitForInteractive(app, page)
+    await assertTurn('reloaded', true)
+    await page.evaluate(() => {
+      const key = 'hermes.desktop.pluginDecisions.v2'
+      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) || '{}'), 'hermes-genui': false }))
+    })
+    await page.reload()
+    await waitForInteractive(app, page)
+    await assertTurn('disabled', false)
+    await expect(page.locator('#hermes-genui-css')).toHaveCount(0)
+  } finally {
+    await app?.close().catch(() => undefined)
     await provider.close()
     sandbox.cleanup()
   }

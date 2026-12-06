@@ -3,7 +3,6 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import {
   type ComponentProps,
-  type CSSProperties,
   type FC,
   memo,
   type ReactNode,
@@ -50,7 +49,6 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
-import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 
@@ -72,10 +70,8 @@ export type MessageGroup = { id: string; weight: number } & (
 // dozen one-line summaries, so a session spent the whole page in two or three
 // turns and offered "Show earlier" over a screen and a half of transcript.
 //
-// "Show earlier" prepends another page; whole turns stay intact so the sticky
-// human bubble never loses its turn. This is the long-session perf lever WITHOUT
-// a virtualizer — pure rendering, never touches scrollTop, so it can't fight
-// use-stick-to-bottom (the single scroll owner).
+// "Show earlier" prepends whole turns. Paging never touches scrollTop, which
+// belongs to use-stick-to-bottom.
 //
 // 600 units ≈ 10-20 agentic turns on measured real sessions (a tool-heavy turn
 // prices at 30-90, a plain exchange at 5-10), and a whole session of ordinary
@@ -277,9 +273,7 @@ interface ThreadMessageListProps {
   scrollProfile?: string
 }
 
-// Group each user message with the assistant turn(s) that follow it so the
-// human bubble can `position: sticky` against the scroller across its whole
-// turn (see StickyHumanMessageContainer in thread.tsx).
+// Group each user message with the assistant turn(s) that follow it for rendering and paging.
 export function buildGroups(signature: string): MessageGroup[] {
   if (!signature) {
     return []
@@ -474,9 +468,7 @@ interface TurnRowProps {
 // records a remembered size only while the declaration is present, so a row
 // that gained it together with content-visibility (leaving the live tail
 // off screen) dropped to the 37.5rem placeholder, and the height change
-// clamped scrollTop into a scroll-up that stopped the follow. Sticky human
-// bubbles are unaffected — their turn is rendered whenever any part of it
-// intersects the viewport.
+// clamped scrollTop into a scroll-up that stopped the follow.
 //
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
@@ -558,7 +550,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // escape on user scroll-up, re-lock at bottom. Snap instantly, not spring — a
   // spring can't tell live-token growth from a session-switch bulk relayout, and
   // chasing the latter reads as the view scrolling to random spots before
-  // settling. Its refs hang off our own DOM so the sticky human bubbles survive.
+  // settling.
   const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
     initial: 'instant',
     resize: 'instant',
@@ -781,13 +773,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // hide the titlebar tool cluster + session header, but the OS traffic lights
   // still sit in the top-left, so reserve the titlebar gap above the transcript.
   const secondaryWindow = isSecondaryWindow()
-  // NB: CSS calc() requires whitespace around the +/- operator. This string is
-  // assigned verbatim to the --sticky-human-top inline style below (it does not
-  // go through Tailwind, which would auto-space it), so the spaces are load-
-  // bearing — without them the declaration is invalid, gets dropped, and the
-  // sticky user bubble falls back to its ~4px default and slides under the OS
-  // traffic lights.
-  const secondaryTitlebarGap = 'calc(var(--titlebar-height) + 0.75rem)'
 
   const threadContentTopPad = secondaryWindow
     ? 'pt-[calc(var(--titlebar-height)+0.75rem)]'
@@ -866,7 +851,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     scrollRef.current?.removeAttribute('data-editing')
   }, [scrollRef])
 
-  // Inline edit grows a sticky bubble. Escape before focus/layout so the
+  // Inline edit grows the user bubble. Escape before focus/layout so the
   // resize-follow can't snap scrollTop; native anchoring holds the viewport.
   const beginEditHold = useCallback(() => {
     const el = scrollRef.current
@@ -1616,19 +1601,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   }, [visibleGroups, components, rowKeySignature, structuralSignature, tailStart])
 
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
-  const promptEdgeRef = useRef<HTMLDivElement>(null)
-  useStickyPromptClip({ contentRef, edgeRef: promptEdgeRef, scrollRef, paneVisible, rows })
   useWheelScrollHoverRest({ contentRef, scrollRef, paneVisible })
 
   return (
     <div
       className="relative min-h-0 max-w-full overflow-hidden contain-[layout_paint]"
-      style={
-        {
-          height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
-          ...(secondaryWindow ? { '--sticky-human-top': secondaryTitlebarGap } : {})
-        } as CSSProperties
-      }
+      style={{ height: clampToComposer ? 'var(--thread-viewport-height)' : '100%' }}
     >
       {secondaryWindow && <SecondaryTitlebarStrip />}
       <div
@@ -1674,7 +1652,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           )}
         </div>
       </div>
-      <div aria-hidden="true" className="hidden" data-slot="aui_sticky-prompt-edge" ref={promptEdgeRef} />
     </div>
   )
 }

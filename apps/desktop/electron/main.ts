@@ -1,9 +1,9 @@
-import { registerForkDrafts } from './fork-draft-ipc'
-import { forkAppPath, forkUpdatesEnabled, registerForkUpdate } from './fork-update-ipc'
 import './walglass-theme-runtime'
 
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { registerForkDrafts } from './fork-draft-ipc'
+import { forkAppPath, forkUpdatesEnabled, registerForkUpdate } from './fork-update-ipc'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
@@ -3414,7 +3414,10 @@ function emitUpdateProgress(payload) {
 }
 
 async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStatusWire> {
-  if (forkUpdatesEnabled) return { supported: false }
+  if (forkUpdatesEnabled) {
+    return { supported: false }
+  }
+
   // A packaged install delegates to the update owner named by its stamp.
   let strategy: UpdaterStrategy | null = null
 
@@ -4321,7 +4324,10 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
 async function applyUpdates(): Promise<UpdaterApplyResultWire> {
-  if (forkUpdatesEnabled) return { ok: false, error: 'fork-managed' }
+  if (forkUpdatesEnabled) {
+    return { ok: false, error: 'fork-managed' }
+  }
+
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     updateInFlight = true
     let handedOff: boolean = false
@@ -5077,6 +5083,7 @@ async function ensureRuntime(
     bootstrapRepairAttempt = 0
 
     const bootstrapResult = await runBootstrap({
+      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
       installStamp: backend.installStamp,
       activeRoot: backend.activeRoot,
       sourceRepoRoot: SOURCE_REPO_ROOT,
@@ -14658,7 +14665,7 @@ async function fetchJsonForBackend(
   path,
   opts: BackendFetchOptions = {}
 ) {
-  const url = joinBackendApiUrl(descriptor.baseUrl, path)
+  const url = joinBackendApiUrl(descriptor.baseUrl, path, opts.expectedBaseUrl)
 
   // A native grant names one profile and the gateway refuses `all`: assemble the unified
   // session lists, project tree and PR scan from one read per profile, each carrying that
@@ -15591,6 +15598,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     // gateway grant per attempt, and the OAuth bearer→cookie fallback that
     // survives refresh failures and login races (requestWithOauthFallback).
     const send = current => fetchJsonForBackend(current, apiRoute.requestPath, {
+      expectedBaseUrl: request?.expectedBaseUrl,
       method: request?.method,
       body: request?.body,
       upload: request?.upload,
@@ -16066,7 +16074,10 @@ ipcMain.on('hermes:active-work', (event, payload) => {
   }
 
   updateStreamThrottleFromActiveWork()
-  if (!work.count) void forkUpdater?.resumeRestart()
+
+  if (!work.count) {
+    void forkUpdater?.resumeRestart()
+  }
 })
 
 ipcMain.on('hermes:titlebar-theme', (_event, payload) => {
@@ -16611,6 +16622,7 @@ const disposeTerminalSession = terminalIpc.disposeTerminalSession
 
 registerForkDrafts(rememberLog)
 let quittingForForkUpdate = false
+
 const forkUpdater = registerForkUpdate({
   restartBlocked: () => quitStopsBackendWork() &&
     mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0,
@@ -16644,12 +16656,18 @@ ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
 )
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
-  if (forkUpdatesEnabled) return { supported: false }
+  if (forkUpdatesEnabled) {
+    return { supported: false }
+  }
+
   assertSourceUpdateChannel(INSTALL_STAMP)
 
   return resolveCheckoutUpdateStrategy().check({ force: true, setChannel: sourceChannelName(name) })
 })
-if (!forkUpdatesEnabled) registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
+
+if (!forkUpdatesEnabled) {
+  registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
+}
 
 function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {
   return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))
