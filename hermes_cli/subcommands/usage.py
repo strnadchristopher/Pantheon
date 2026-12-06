@@ -51,6 +51,12 @@ def _usage_failure(provider: str, failures: list[BaseException]) -> str:
 
 def cmd_usage(args: argparse.Namespace) -> int:
     """Print the configured (or ``--provider``) account's usage windows; exit 1 when nothing could be fetched."""
+    if getattr(args, "fork_subscriptions", False):
+        from hermes_cli.config import load_config
+        from hermes_cli.fork_subscriptions import summary
+        print(json.dumps(summary(load_config(), refresh=True)))
+        return 0
+
     from agent.account_usage import fetch_account_usage, render_account_usage_lines
     from hermes_cli.runtime_provider import resolve_requested_provider
 
@@ -84,4 +90,6 @@ def build_usage_parser(subparsers) -> None:
         "--provider", default=None, help="Provider to query (default: the configured model provider)")
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of the human-readable block")
+    usage_parser.add_argument(
+        "--fork-subscriptions", action="store_true", help="Print the fork's sanitized subscription summary as JSON")
     usage_parser.set_defaults(func=cmd_usage)

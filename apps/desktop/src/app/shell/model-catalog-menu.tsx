@@ -303,7 +303,7 @@ export function ModelCatalogMenu({
   // Every local-models read in this menu sits behind the --local launch
   // flag: no status polling, no download rows, and the llamacpp provider
   // group hides even when models are staged (the flag is strict).
-  const localModelsEnabled = $localModelsEnabled.get()
+  const localModelsEnabled = $localModelsEnabled.get() && !modelOptions.data?.fork_subscriptions
 
   // Live load state for the managed local server: which model is loading
   // into memory right now, with a REAL percent (per-tensor callback relayed
@@ -328,16 +328,17 @@ export function ModelCatalogMenu({
   const error = queryErrorMessage(modelOptions.error)
 
   const providers = modelOptions.data?.providers
+  const subscriptions = modelOptions.data?.fork_subscriptions === true
 
   // The catalog carries MoA presets as a virtual `moa` provider row. Keep it
   // out of the main groups so presets never show up twice.
   const moaPresets = useMemo(
-    () => (includeMoa ? (providers?.find(p => p.slug.toLowerCase() === 'moa')?.models ?? []) : []),
-    [providers, includeMoa]
+    () => (includeMoa && !subscriptions ? (providers?.find(p => p.slug.toLowerCase() === 'moa')?.models ?? []) : []),
+    [providers, includeMoa, subscriptions]
   )
 
   const pickerProviders = useMemo(
-    () =>
+    () => subscriptions ? (providers ?? []) :
       withCustomModels(
         providers?.filter(
           provider =>
@@ -348,7 +349,7 @@ export function ModelCatalogMenu({
         ) ?? [],
         customModels
       ),
-    [providers, localModelsEnabled, customModels]
+    [providers, localModelsEnabled, customModels, subscriptions]
   )
 
   const current = controller.current
@@ -390,7 +391,7 @@ export function ModelCatalogMenu({
   // Favorites that mix providers name each provider once, as a quiet label
   // over its rows (two labs can serve the same model name). With one provider
   // the label would only repeat the section.
-  const favoritesSpanProviders = new Set(favoriteRows.map(row => row.provider.slug)).size > 1
+  const favoritesSpanProviders = subscriptions || new Set(favoriteRows.map(row => row.provider.slug)).size > 1
 
   const groups = useMemo(
     () =>
@@ -398,10 +399,10 @@ export function ModelCatalogMenu({
         pickerProviders,
         search,
         { model: current.model, provider: current.provider },
-        shownKeys,
+        subscriptions ? new Set(pickerProviders.flatMap(provider => (provider.models ?? []).map(model => modelVisibilityKey(provider.slug, model)))) : shownKeys,
         q ? null : favoriteSet
       ),
-    [pickerProviders, search, current.model, current.provider, shownKeys, q, favoriteSet]
+    [pickerProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, subscriptions]
   )
 
   // Presets are searchable rows like everything else — an unfiltered preset
@@ -426,7 +427,8 @@ export function ModelCatalogMenu({
   // the query still matches catalog rows the section stays out of the way
   // unless the user asked for it via "Add custom model…".
   const customSlug =
-    slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
+    !subscriptions && (slugEntry || (!hasList && shownMoaPresets.length === 0))
+      ? customModelCandidate(search, pickerProviders) : null
 
   const customProviders = useMemo(
     () =>
@@ -712,7 +714,7 @@ export function ModelCatalogMenu({
 
   return (
     <>
-      {header}
+      {subscriptions ? null : header}
       <DropdownMenuSearch
         aria-label={copy.search}
         onKeyDown={event => {
@@ -777,6 +779,11 @@ export function ModelCatalogMenu({
         </DropdownMenuItem>
       ) : hasList ? (
         <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
+          {subscriptions && !sessionId && !q ? (
+            <DropdownMenuItem onSelect={() => void controller.select('Auto', 'fork-auto')}>
+              Auto
+            </DropdownMenuItem>
+          ) : null}
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
@@ -936,6 +943,7 @@ export function ModelCatalogMenu({
           host footer's group rather than opening a second one, so a host that
           contributes rows (the composer's Refresh Models) keeps the single
           trailing block it has always rendered. */}
+      {!subscriptions ? <>
       <DropdownMenuSeparator className="mx-0" />
       {footer}
       <DropdownMenuItem
@@ -959,6 +967,7 @@ export function ModelCatalogMenu({
         <Codicon name="settings-gear" size="0.75rem" />
         {copy.editModels}
       </DropdownMenuItem>
+      </> : null}
     </>
   )
 }

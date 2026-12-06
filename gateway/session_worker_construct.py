@@ -25,7 +25,8 @@ def _fallback_chain(authority, policy):
     """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
     profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
     takes its frozen explicit snapshot (never the profile); safe mode carries none."""
-    if policy.safe_mode:
+    from gateway.session_subscriptions import is_pinned
+    if policy.safe_mode or is_pinned(policy.config(authority, secrets=False)):
         return None
     if policy.ignore_user_config:
         from hermes_cli.fallback_config import get_fallback_chain
@@ -162,6 +163,9 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     )
     from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
+    from hermes_cli.fork_subscriptions import pinned_runtime
+    if runtime := pinned_runtime(provider, frozen, model):
+        return runtime, None
     launch_url = json.loads(policy.request_json).get('base_url')
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
@@ -212,6 +216,10 @@ def worker_route(policy, construct):
     runtime, fallback_entry = route_runtime(policy, frozen, model, construct['api_key'])
     if fallback_entry is not None:
         return {}
+    from hermes_cli.fork_subscriptions import ROUTES
+    if runtime.get('requested_provider') in ROUTES:
+        from gateway.run import _runtime_agent_kwargs
+        return {**_runtime_agent_kwargs(runtime), 'fallback_model': None}
     api_mode = runtime.get('api_mode')
     # A built-in provider's chat_completions is the resolver's default unless model.api_mode set it: None
     # leaves the agent's model-aware upgrade (GPT-5 on OpenRouter to Responses). A custom route's mode

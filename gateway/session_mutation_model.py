@@ -67,8 +67,20 @@ async def prepare_model(authority, live, payload, prepared):
     resolution = config if old.follows_profile else await asyncio.to_thread(
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
+    from hermes_cli.fork_subscriptions import ROUTES
+    from gateway.session_subscriptions import switch_result
+    fork_provider = payload.get('provider') in ROUTES
+    if fork_provider and not old.ignore_user_config:
+        from gateway.session_policy import profile_config
+        latest = await asyncio.to_thread(profile_config, authority)
+        resolution = {**resolution, 'fork_subscriptions': latest.get('fork_subscriptions')}
+
+
     def switch(**kwargs):
-        result = switch_model(**kwargs)
+        if fork_provider:
+            result = switch_result(payload['model'], payload['provider'], resolution, current.provider)
+        else:
+            result = switch_model(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
@@ -105,6 +117,12 @@ async def prepare_model(authority, live, payload, prepared):
     # and the endpoint-bound credential fields (inline key, key_env/api_key_env) drop on a route change.
     # Off-loop: the context-pin check can do cold-start disk I/O.
     frozen['model'] = await asyncio.to_thread(apply_model_selection, frozen.get('model'), result)
+    if fork_provider:
+        frozen['model']['fork_subscription_pinned'] = True
+        frozen['fork_subscriptions'] = resolution['fork_subscriptions']
+        frozen.setdefault('agent', {})['service_tier'] = 'normal'
+    else:
+        frozen['model'].pop('fork_subscription_pinned', None)
     if 'reasoning' in payload:
         # The level picked with the model lands in the same commit (as prepare_reasoning writes it).
         from gateway.session_policy import pin_reasoning_effort

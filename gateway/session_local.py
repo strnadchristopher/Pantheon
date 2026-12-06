@@ -304,7 +304,7 @@ def staged_creation_follows(authority, actor, request_id):
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+                        client_local=False, desktop_local=False, hidden=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
@@ -329,7 +329,9 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
-            params = resolve_launch_route(params, config)
+            from hermes_cli.fork_subscriptions import AUTO, ROUTES
+            if params.get('provider') not in (*ROUTES, AUTO):
+                params = resolve_launch_route(params, config)
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
                               client_local=client_local)
@@ -386,6 +388,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if not hidden and trusted_policy is None and not any(params.get(name) is True for name in BYPASS_FIELDS):
+        from gateway.session_subscriptions import stage_desktop_route
+        with profile_env_scope():
+            policy = stage_desktop_route(policy, config, params)
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that

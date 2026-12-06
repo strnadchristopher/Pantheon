@@ -13,6 +13,7 @@ import {
 } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { forkSubscriptionRoutes } from '@/lib/fork-subscriptions'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
@@ -26,7 +27,7 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $currentModelSource, $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -100,8 +101,11 @@ export function useModelMenuController({
       requestModelOptions({ gateway, profile, request: requestGateway, sessionId: activeSessionId })
   })
 
+  const composerSource = useStore($currentModelSource)
+  const autoDraft = modelOptions.data?.fork_subscriptions && !activeSessionId && !storedSessionId &&
+    (composerSource !== 'manual' || !forkSubscriptionRoutes.has(currentProvider))
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
-    { model: currentModel, provider: currentProvider },
+    autoDraft ? { model: 'Auto', provider: 'fork-auto' } : { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
 
@@ -176,7 +180,7 @@ export function useModelMenuController({
 
     setModelPreset(row.provider, row.model, patch)
 
-    if (touchesPrimary) {
+    if (touchesPrimary && (!activeSessionId || !forkSubscriptionRoutes.has(row.provider))) {
       markComposerSelectionManual()
     }
 

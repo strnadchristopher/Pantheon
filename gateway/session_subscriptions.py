@@ -1,0 +1,96 @@
+"""Subscription policy for the fork Desktop's authenticated canonical sessions."""
+import asyncio
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from gateway.session_policy import pin_reasoning_effort
+from hermes_cli import fork_subscriptions as subscriptions
+from persistence.core.errors import AuthorityRefusal
+
+
+def is_pinned(config):
+    return (config.get("model") or {}).get("provider") in subscriptions.ROUTES
+
+
+def wants_auto(params):
+    provider = params.get("provider")
+    return provider == subscriptions.AUTO or (not provider and not params.get("model"))
+
+
+def warm_desktop_route(params):
+    from gateway.session_local import load_profile_config, profile_env_scope
+    from gateway.session_policy import BYPASS_FIELDS
+    if (params.get("source") in ("desktop", "gui") and wants_auto(params)
+            and not any(params.get(name) is True for name in BYPASS_FIELDS)):
+        with profile_env_scope():
+            subscriptions.summary(load_profile_config(), wait=True)
+
+
+def stage_desktop_route(policy, config, params):
+    """Pin Auto once, on creation, while keeping the client's idempotency request intact."""
+    bound = subscriptions.bindings(config)
+    if not bound.enabled or params.get("source") not in ("desktop", "gui"):
+        return policy
+    provider = params.get("provider")
+    if provider in subscriptions.ROUTES and params.get("model"):
+        model = params["model"]
+        effort = params.get("reasoning")
+    elif wants_auto(params):
+        pick = subscriptions.auto_pick(subscriptions.summary(config))
+        if pick is None:
+            raise AuthorityRefusal("subscription_quota_unknown", detail=(
+                "Auto needs fresh Claude quota. Select a subscription explicitly or retry once usage is available."))
+        provider, model, effort = pick
+    else:
+        raise AuthorityRefusal("model_resolution_failed", detail="Choose a fork subscription or Local Inference")
+    if any(key in params for key in ("api_key", "base_url")):
+        raise AuthorityRefusal("invalid_params", detail="Subscription routes use the owner's account binding")
+    frozen = policy.config()
+    frozen["model"] = {"provider": provider, "default": model, "fork_subscription_pinned": True}
+    frozen["fork_subscriptions"] = config["fork_subscriptions"]
+    frozen.setdefault("agent", {})["service_tier"] = "normal"
+    if effort:
+        pin_reasoning_effort(frozen, effort, session=True)
+    return replace(policy, model=model, config_json=json.dumps(frozen))
+
+
+def switch_result(model, provider, config, current_provider):
+    from hermes_cli.model_switch import ModelSwitchResult
+    if not subscriptions.bindings(config).enabled or provider not in subscriptions.ROUTES:
+        return ModelSwitchResult(success=False)
+    try:
+        runtime = subscriptions.pinned_runtime(provider, config, model)
+    except (RuntimeError, ValueError):
+        return ModelSwitchResult(success=False)
+    return ModelSwitchResult(success=True, new_model=model, target_provider=provider,
+                             provider_changed=provider != current_provider, api_mode=runtime["api_mode"])
+
+
+async def quota(connection, ref, params):
+    from gateway.session_config import _authorize
+    _authorize(connection, ref, params)
+
+    def read():
+        from gateway.run import _profile_runtime_scope
+        from hermes_cli.config import load_config
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            return subscriptions.summary(load_config())
+
+    return await asyncio.to_thread(read)
+
+
+async def runtime_update(connection, ref, params):
+    from gateway.session_config import _authorize
+    _authorize(connection, ref, params)
+
+    def read():
+        from gateway.run import _profile_runtime_scope
+        from hermes_cli.config import load_config
+        from hermes_cli.fork_runtime_release import inference_status
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            if not subscriptions.bindings(load_config()).enabled:
+                return {"enabled": False}
+            return inference_status()
+
+    return await asyncio.to_thread(read)

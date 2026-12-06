@@ -209,7 +209,7 @@ class LocalSessionPolicy:
             pinned = {'platform_toolsets', 'disabled_toolsets'} if 'toolsets' in request else set()
             chosen = session_pinned(config, 'reasoning', 'reasoning' in request)
             pinned |= {'reasoning_effort', 'reasoning_overrides'} if chosen else set()
-            pinned |= {'service_tier'} if 'service_tier' in request else set()
+            pinned |= {'service_tier'} if 'service_tier' in request or frozen.get('fork_subscription_pinned') else set()
             for key in self.followed_sections:
                 if key in pinned:
                     continue
@@ -217,7 +217,9 @@ class LocalSessionPolicy:
                     config[key] = live[key]
                 else:
                     config.pop(key, None)
-            if held:
+            if frozen.get('fork_subscription_pinned'):
+                config['model'] = frozen
+            elif held:
                 config['model'] = _held_pick(frozen, config.get('model') or {})
             else:
                 from gateway.run import _resolve_gateway_model

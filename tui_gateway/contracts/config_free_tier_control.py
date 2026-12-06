@@ -597,6 +597,7 @@ class ModelOptionProvider(OpenModel):
 
 class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
+    fork_subscriptions: bool | None = None
     model: str = ""
     provider: str = ""
 

@@ -413,6 +413,35 @@ describe('the catalog owns model curation', () => {
 // it". That promise is what decides where a favorite paints — its own section
 // at the top, and nowhere twice.
 describe('the catalog owns favorite models', () => {
+  it('keeps the two fork seats independent when favorites reload', async () => {
+    const model = 'claude-opus-5-5'
+    const keys = [favoriteModelKey('claude-1', model), favoriteModelKey('claude-2', model)]
+    getGlobalModelOptions.mockResolvedValue({
+      fork_subscriptions: true,
+      providers: [
+        { models: [model], name: 'Claude 1', slug: 'claude-1' },
+        { models: [model], name: 'Claude 2', slug: 'claude-2' },
+        { models: ['bonsai/model', 'ollama/model'], name: 'Local Inference (Archie)', slug: 'fork-switchboard' }
+      ]
+    })
+    toggleFavoriteModel('claude-1', model)
+    toggleFavoriteModel('claude-2', model)
+    $favoriteModels.set([])
+    const { storedStringArray } = await import('@/lib/storage')
+    $favoriteModels.set(storedStringArray('hermes.desktop.favorite-models'))
+    const select = renderMenu()
+
+    await screen.findByText('Favorites')
+    expect($favoriteModels.get()).toEqual(keys)
+    expect(screen.getByText('Claude 1')).toBeTruthy()
+    expect(screen.getByText('Claude 2')).toBeTruthy()
+    expect(screen.getByText('Local Inference (Archie)')).toBeTruthy()
+    expect(screen.queryByText('Google')).toBeNull()
+    expect(screen.queryByText('Add custom model…')).toBeNull()
+    fireEvent.click(screen.getByText('Auto'))
+    expect(select).toHaveBeenCalledWith('Auto', 'fork-auto')
+  })
+
   it('lifts a favorite into the Favorites section above the provider groups', async () => {
     toggleFavoriteModel('google', 'gemini-2.5-flash')
 

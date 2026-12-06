@@ -1,4 +1,5 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
+import { forkSubscriptionRoutes } from '@/lib/fork-subscriptions'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { notifyError } from '@/store/notifications'
 import {
@@ -12,6 +13,7 @@ import {
   pinLegacyNewChatProfile
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { getComposerModelSelection, getComposerSelectionScope, releaseComposerModelSelection } from '@/store/session'
 import {
   isPeerInstanceWindow,
   isProfilePinnedWindow,
@@ -47,6 +49,12 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 }
 
 export function prepareDefaultNewSession(): void {
+  const picked = getComposerModelSelection()
+
+  if (forkSubscriptionRoutes.has(picked.provider)) {
+    releaseComposerModelSelection(picked, getComposerSelectionScope())
+  }
+
   invalidateNewChatIntent()
   const target = defaultNewSessionTarget()
 

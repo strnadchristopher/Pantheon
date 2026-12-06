@@ -7,6 +7,10 @@ import type { ChatBarState } from '@/app/chat/composer/types'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { registry } from '@/contrib/registry'
+import { forkSubscriptionQueryKey } from '@/lib/fork-subscriptions'
+import { queryClient } from '@/lib/query-client'
+import { $activeConnectionId } from '@/store/connections'
+import { $activeGatewayProfile } from '@/store/profile'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import {
   $activeSessionId,
@@ -41,6 +45,27 @@ afterEach(() => {
 // #62055: a manual composer pick is sticky and silently overrides the
 // Settings → Model default for every NEW chat. The pill must say so.
 describe('ModelPill pinned-override badge', () => {
+  it('shows Auto on a fresh fork draft and keeps a resumed session model', () => {
+    const key = forkSubscriptionQueryKey($activeConnectionId.get(), $activeGatewayProfile.get())
+
+    queryClient.setQueryData(key, { enabled: true, ttl_s: 120, accounts: [] })
+
+    try {
+      const { unmount } = render(<ModelPill disabled={false} model={modelState()} />)
+
+      expect(screen.getByText('Auto')).toBeTruthy()
+      unmount()
+
+      $activeSessionId.set('resumed')
+
+      render(<ModelPill disabled={false} model={modelState()} />)
+
+      expect(screen.queryByText('Auto')).toBeNull()
+    } finally {
+      queryClient.removeQueries({ queryKey: key })
+    }
+  })
+
   it('shows the pin dot on a draft running a manual pick', () => {
     setCurrentModel('deepseek/deepseek-v4-flash')
     setCurrentModelSource('manual')

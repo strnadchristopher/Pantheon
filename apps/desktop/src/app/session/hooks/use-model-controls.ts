@@ -1,3 +1,4 @@
+import { forkSubscriptionRoutes } from '@/lib/fork-subscriptions'
 import type { ModelOptionsResult } from '@hermes/shared'
 import { type QueryClient } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
@@ -449,7 +450,10 @@ export function useModelControls({
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
 
       const paintSelection = () => {
-        if (touchesPrimary) {
+        if (touchesPrimary && liveSessionId && forkSubscriptionRoutes.has(selection.provider)) {
+          setCurrentModelTransient(selection.model)
+          setCurrentProviderTransient(selection.provider)
+        } else if (touchesPrimary) {
           setCurrentModel(selection.model)
           setCurrentProvider(selection.provider)
           markComposerSelectionManual()

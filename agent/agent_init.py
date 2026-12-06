@@ -838,6 +838,9 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
 def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     """Mutate ``client_kwargs`` (== ``agent._client_kwargs``) with header/TLS policy, in order:
     OpenRouter Claude beta header → model.default_headers → custom-provider TLS/extra_headers."""
+    from agent.client_lifecycle import fork_transport_headers
+    if fork_transport_headers(agent, client_kwargs):
+        return
     # Fine-grained tool streaming for Claude on OpenRouter: without the beta header
     # Anthropic buffers the whole tool call and OpenRouter's proxy times out.
     from agent.anthropic_adapter import _TOOL_STREAMING_BETA
