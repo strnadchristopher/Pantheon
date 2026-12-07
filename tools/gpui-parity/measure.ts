@@ -105,8 +105,13 @@ export async function capture(
     const anchors = Object.fromEntries(await serialObserve(regions, cdp))
     const options = { animations: 'disabled', caret: 'hide', omitBackground: true, scale: 'css', timeout: 10_000 } as const
     if (exposed) assert(await exposed(), `${name}: surface covered before capture`)
-    const image = await page.screenshot(options)
-    const nextImage = await page.screenshot(options)
+    let image = await page.screenshot(options)
+    let nextImage = await page.screenshot(options)
+    const deadline = Date.now() + 8_000
+    while (!image.equals(nextImage) && Date.now() < deadline) {
+      image = nextImage
+      nextImage = await page.screenshot(options)
+    }
     if (!image.equals(nextImage)) {
       const diagnosticDir = path.join(output, '_rejected')
       fs.mkdirSync(diagnosticDir, { recursive: true })
