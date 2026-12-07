@@ -575,6 +575,8 @@ export function ChatBar({
       return
     }
 
+    setWriting(Boolean(event.currentTarget.textContent))
+
     if (hasNativeDrafts()) {
       flushEditorToDraft(event.currentTarget, true)
     } else {
@@ -620,6 +622,8 @@ export function ChatBar({
       }
 
       recordUndoPoint()
+
+      if (text && document.activeElement === editor) {setWriting(true)}
       insertPlainPaste(editor, text, { range, moveCaret: document.activeElement === editor })
       scheduleFlushEditorToDraft(editor)
     }).catch(error => notifyError(error, 'Could not paste clipboard text'))
@@ -677,6 +681,8 @@ export function ChatBar({
     }
 
     event.preventDefault()
+
+    setWriting(true)
 
     // Pasting exactly one link while composer text is selected turns that text
     // into a markdown link instead of replacing it — the behavior every rich
@@ -1269,6 +1275,7 @@ export function ChatBar({
         }}
         onCompositionEnd={event => {
           composingRef.current = false
+          setWriting(Boolean(event.currentTarget.textContent))
 
           // The input events fired *during* composition were skipped (they
           // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -1291,7 +1298,6 @@ export function ChatBar({
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
         onFocus={() => {
-          setWriting(true)
           markActiveComposer(scope.target)
         }}
         onInput={handleEditorInput}
