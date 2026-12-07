@@ -375,6 +375,11 @@ class Window:
             if before == observe() and first_pixels == second_pixels:
                 output = self.runner.output
                 shutil.copyfile(temporary, output / f"{scene}.png")
+                # The live probe carries syntax colors for the draft journey.
+                # The shared frame contract describes only geometry and rendered text.
+                for anchor in before.values():
+                    if anchor["text"] is not None:
+                        anchor["text"].pop("syntaxColors", None)
                 (output / f"{scene}.json").write_text(json.dumps({
                     "viewport": self.viewport, "anchors": before, "checks": checks
                 }, ensure_ascii=False) + "\n", encoding="utf-8")
