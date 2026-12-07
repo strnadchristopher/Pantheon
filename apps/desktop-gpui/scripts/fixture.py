@@ -173,6 +173,25 @@ class Fixture:
             return {"session_id": sid, "unread": not self.read}
         raise ValueError("unsupported_request")
 
+    def http_get(self, route, params):
+        if route == "/api/profiles/sessions":
+            sessions = [{"id": sid, "title": row["title"]}
+                        for sid, row in reversed(self.sessions.items()) if row["messages"]]
+            offset, limit = params["offset"], params["limit"]
+            return {"sessions": sessions[offset:offset + limit], "errors": []}
+        if route == "/api/sessions/{session_id}/messages":
+            session = self.sessions.get(params["session_id"])
+            if session is None:
+                raise ValueError("session not found")
+            offset, limit = params["offset"], params["limit"]
+            messages = session["messages"][offset:offset + limit]
+            return {"messages": messages, "pagination": {
+                "limit": limit, "offset": offset, "order": params["order"], "returned": len(messages),
+            }}
+        if route == "/api/cron/jobs":
+            return []
+        raise ValueError("unsupported_request")
+
     def submit(self, sid, p):
         key = (sid, p["input_id"])
         if key in self.inputs:
@@ -255,11 +274,14 @@ def main():
     write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
     for line in sys.stdin.buffer:
         request = json.loads(line)
-        if "method" not in request:
-            continue
         reply = {"jsonrpc": "2.0", "id": request["id"]}
         try:
-            reply["result"] = fixture.request(request["method"], request["params"])
+            if "http_get" in request:
+                reply["result"] = fixture.http_get(request["http_get"], request["params"])
+            elif "method" in request:
+                reply["result"] = fixture.request(request["method"], request["params"])
+            else:
+                continue
         except ValueError as error:
             reply["error"] = {"code": 4001, "message": str(error)}
         write(reply)

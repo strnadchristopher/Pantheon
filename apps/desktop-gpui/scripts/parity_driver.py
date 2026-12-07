@@ -836,8 +836,11 @@ def tray(runner):
             item = json.loads(registered.read_text(encoding="utf-8"))
             w.ids.request_close(w.window)
             hidden = eventually(lambda: not w.ids.mapped(w.window), bool, "close did not hide the real window")
-            command("dbus-send", "--session", "--print-reply", "--reply-timeout=3000",
-                    "--dest=" + item["destination"], item["path"], "org.kde.StatusNotifierItem.Activate", "int32:0", "int32:0")
+            activated = subprocess.run(
+                ["dbus-send", "--session", "--print-reply", "--reply-timeout=3000",
+                 "--dest=" + item["destination"], item["path"], "org.kde.StatusNotifierItem.Activate",
+                 "int32:0", "int32:0"], capture_output=True, text=True, timeout=5)
+            require(activated.returncode == 0, f"StatusNotifierItem.Activate: {activated.stderr.strip()}")
             visible = eventually(lambda: w.ids.mapped(w.window), bool, "StatusNotifierItem activation did not map window")
             restored = w.state(draft=runner.content["draft"], session=before["state"]["session"])
             w.capture("tray-restored", {"trayRegistered": bool(item["destination"] and item["path"]),
