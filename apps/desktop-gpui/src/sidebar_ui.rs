@@ -24,7 +24,11 @@ impl Workspace {
         let chat_count = (!self.listing && self.cursor.is_none() && !self.rows.is_empty())
             .then_some(self.rows.len());
         let default_agent = matches!(profile, "Local" | "default" | "hermes");
-        sidebar_surface(width, self.stage_height + px(48.), palette.dark, true)
+        (if self.archie.is_some() {
+            div().relative().overflow_hidden().bg(palette.panel)
+        } else {
+            sidebar_surface(width, self.stage_height + px(48.), palette.dark, true)
+        })
             .flex()
             .flex_col()
             .id("sessions-sidebar")

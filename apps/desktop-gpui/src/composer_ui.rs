@@ -71,6 +71,9 @@ impl Workspace {
             .bg(palette.composer);
         fill.style().corner_radii.top_left = Some(px(9.).into());
         fill.style().corner_radii.top_right = Some(px(9.).into());
+        if self.archie.is_some() {
+            fill = fill.bottom_0().rounded(px(9.)).border_1().border_color(palette.line);
+        }
         column()
             .relative()
             .w_full()
@@ -235,7 +238,7 @@ impl Workspace {
                             })
                             .children(self.effort_chip(tile, palette, cx)),
                     )
-                    .child(
+                    .when(self.archie.is_none(), |card| card.child(
                         div()
                             .absolute()
                             .bottom_0()
@@ -254,7 +257,7 @@ impl Workspace {
                                 linear_color_stop(gpui::rgb(0xaa1515), 0.),
                                 linear_color_stop(gpui::rgb(0xddd61c), 1.),
                             ))),
-                    )
+                    ))
                     .child(
                         div()
                             .w_full()

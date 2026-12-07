@@ -165,7 +165,12 @@ impl Workspace {
             f32::from(size.height),
             sidebar,
             self.status_open,
-        )
+        );
+        if self.archie.is_some() && shell.rail > 0. {
+            shell.stage_width += shell.rail - ARCHIE_RAIL;
+            shell.rail = ARCHIE_RAIL;
+        }
+        shell
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,7 +222,7 @@ impl Workspace {
         frame.style().align_items = Some(AlignItems::Stretch);
         layout
             .when(shell.rail > 0., |layout| {
-                layout.child(self.rail(palette, cx))
+                layout.child(self.rail(palette, shell.rail, cx))
             })
             .child(
                 frame
@@ -245,13 +250,6 @@ impl Workspace {
                     })
                     .child(self.stage(palette, size, cx))
                     .when(docked, |frame| frame.child(self.sidebar_sash(cx)))
-                    .when_some(
-                        match self.overlay {
-                            Some(Overlay::Page(page)) => Some(page),
-                            _ => None,
-                        },
-                        |frame, page| frame.child(self.page_overlay(page, palette, cx)),
-                    )
                     .when(self.sheet && !docked, |frame| {
                         frame
                             .child(
@@ -273,7 +271,7 @@ impl Workspace {
                                     .bottom_0()
                                     .occlude()
                                     .when(width < px(COMPACT), |sheet| {
-                                        sheet.child(self.rail(palette, cx).h_full())
+                                        sheet.child(self.rail(palette, RAIL, cx).h_full())
                                     })
                                     .child(self.sidebar(palette, sheet_panel, cx).h_full()),
                             )
@@ -306,7 +304,7 @@ impl Workspace {
             }))
     }
 
-    fn rail(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
         let welcome = self.boot == Boot::Welcome;
         let rail_color = palette.ink.opacity(0.6);
         let icon_button = |id: &'static str,
@@ -350,7 +348,7 @@ impl Workspace {
             (Page::Routines, "clock", "◷", Some(Place::Routines)),
         ];
         column()
-            .w(px(RAIL))
+            .w(px(width))
             .flex_none()
             .items_center()
             .gap(px(8.))
@@ -440,7 +438,7 @@ impl Workspace {
             )
     }
 
-    fn session_rows(
+    pub(crate) fn session_rows(
         &self,
         history: bool,
         palette: Palette,
@@ -554,7 +552,7 @@ impl Workspace {
         rows
     }
 
-    fn stage(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn stage(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let tile = self.tile();
         let tiled = self.tabs.len() > 1;
         column()
@@ -562,7 +560,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .flex_1()
-            .bg(if self.boot == Boot::Welcome || tile.messages.is_empty() {
+            .bg(if !self.classic && self.archie.is_none() && (self.boot == Boot::Welcome || tile.messages.is_empty()) {
                 crate::theme::portal_paint(landing::stage_veil(palette.dark))
             } else {
                 palette.stage
@@ -765,6 +763,9 @@ impl Workspace {
         if self.tabs.len() == 1 && self.sidebar_docked(width) {
             let key = tile.key;
             return row()
+        if self.classic {
+            return self.classic_band(tile, palette, cx);
+        }
                 .h(px(landing::CHAT_BAR_HEIGHT))
                 .flex_none()
                 .px(px(8.))
@@ -1043,7 +1044,9 @@ impl Workspace {
 
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.composer_compact(tile, cx);
-        let (fade, floor) = landing::conversation_dock_insets(compact, self.tight_composer);
+        let (fade, floor) = if self.classic { (0., 10.) } else {
+            landing::conversation_dock_insets(compact, self.tight_composer)
+        };
         column()
             .min_h_0()
             .flex_1()
@@ -1140,7 +1143,11 @@ impl Workspace {
                             .when(tile.key == self.active, |dock| {
                                 dock.children(probe::region(&self.probe, "composer", None))
                             })
-                            .child(self.composer(tile, palette, false, cx)),
+                            .child(if self.classic {
+                                self.classic_composer(tile, palette, cx)
+                            } else {
+                                self.composer(tile, palette, false, cx)
+                            }),
                     ),
             )
     }
@@ -1157,6 +1164,7 @@ impl Workspace {
             Overlay::Appearance => "appearance", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning", Overlay::UsageDetails => "usage-details",
+            "archieGlass": self.archie.is_some(),
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "overlayFocused": self.overlay.is_some_and(|mode| {
@@ -1174,7 +1182,7 @@ impl Workspace {
             "usageSend": self.chrome.metrics.as_ref().map(|value| value.send),
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
-            "tabs": self.tabs.len(), "dark": dark, "portal": true, "pageLoaded": match self.overlay {
+            "tabs": self.tabs.len(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.overlay {
                 Some(Overlay::Page(page)) => matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()),
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
@@ -1203,7 +1211,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn page_overlay(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn page_overlay(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let close = button("close-page", "×", palette)
             .track_focus(&self.close_focus)
             .relative()
@@ -1229,9 +1237,13 @@ impl Workspace {
             .child(
                 row()
                     .flex_none()
-                    .h(px(40.))
+                    .h(px(if self.classic { 40. } else { 58. }))
                     .justify_end()
-                    .px(px(12.))
+                    .pr(px(if self.classic || cfg!(target_os = "macos") {
+                        14.
+                    } else {
+                        landing::CAPTION_RESERVE + 6.
+                    }))
                     .child(close),
             )
             .child(
@@ -1481,6 +1493,8 @@ impl Workspace {
 
     fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut options = vec![div().p(px(8.)).child("Theme").into_any_element()];
+        options.extend(self.archie_theme_rows(palette, cx));
+        options.push(self.classic_setting(palette, cx));
         for (label, mode) in [
             ("System", Theme::System),
             ("Light", Theme::Light),
@@ -1594,6 +1608,7 @@ fn render_message(
                 .rounded(px(6.))
                 .text_size(px(landing::CHAT_TEXT))
                 .line_height(px(landing::CHAT_LINE))
+                .when(palette.classic, |bubble| bubble.w_full().max_w_full())
                 .child(text),
         ),
         "assistant" => {
@@ -1687,10 +1702,12 @@ impl Render for Workspace {
         let palette = Palette::new(self.theme, window.appearance());
         let size = window.viewport_size();
         let width = size.width;
-        let status_available = width >= px(COMPACT) && size.height > px(480.);
-        if self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
+        let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
+        if !self.classic && self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
         {
             self.overlay = None;
+        let palette = if self.classic { palette.classic() } else { palette };
+        let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
             self.focus_on_landing = true;
         }
         self.stage_height = px(self.shell_geometry(size).stage_height);
@@ -1744,6 +1761,8 @@ impl Render for Workspace {
             } else {
                 "Ask Hermes"
             };
+            } else if self.classic {
+                "Start with a goal"
             let compact = tile.messages.is_empty()
                 && !tile.running
                 && tile.sending.is_none()
@@ -1878,6 +1897,8 @@ impl Render for Workspace {
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {
                         view.child(
+            } else if self.classic {
+                self.classic_workspace(palette, size, cx).into_any_element()
                             row()
                                 .absolute()
                                 .bottom(px(12.))
@@ -1935,6 +1956,13 @@ impl Render for Workspace {
                         root.child(self.chrome_menu(mode, palette, size, cx))
                     } else {
                         root.child(self.overlay(mode, palette, cx))
+            .when(!self.classic, |root| {
+                if let Some(Overlay::Page(page)) = self.overlay {
+                    root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
+                } else {
+                    root
+                }
+            })
                     }
                 },
             )

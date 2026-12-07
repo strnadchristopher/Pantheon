@@ -720,6 +720,18 @@ impl Workspace {
                         .child("Help improve your experience by")
                         .child(
                             row().gap(px(4.)).child("sharing Hermes usage.").child(
+    pub fn classic_usage_strip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        self.usage_offer_waiting().then(|| {
+            row().px(px(8.)).gap(px(8.)).justify_between()
+                .child(muted("Share usage stats? Counts only. Never your messages or files.", palette))
+                .child(row().gap(px(8.))
+                    .child(self.usage_actions(MetricsOrigin::Card, palette, cx))
+                    .child(button("classic-usage-details", "Details", palette)
+                        .h(px(20.))
+                        .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::UsageDetails, window, cx)))))
+        })
+    }
+
                                 button("usage-details", "Details", palette)
                                     .relative()
                                     .track_focus(&self.usage_details_focus)
