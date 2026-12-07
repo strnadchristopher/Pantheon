@@ -460,6 +460,9 @@ async function threeTiles(ref: Reference) {
   const { page } = ref
   await ready(ref)
   await submit(ref)
+  await expect(chat(page)).toHaveCount(1)
+  await page.keyboard.press('Control+Alt+Enter')
+  await expect(chat(page)).toHaveCount(2)
   await page.keyboard.press('Control+Alt+Enter')
   await expect(chat(page)).toHaveCount(3, { timeout: 30_000 })
   for (const tile of await chat(page).all()) {
