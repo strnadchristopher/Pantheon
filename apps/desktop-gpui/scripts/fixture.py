@@ -1,0 +1,270 @@
+"""Synthetic canonical RPC script with process-local state and no sockets.
+
+The GUI starts one child on demand. EOF closes it. This module has no imports
+from Hermes. The observation mode reads only the supplied synthetic fixture
+content and stream gate.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+PROFILE = "synthetic-profile"
+EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+INSTANCE = "synthetic-owner"
+SEED = "fixture-seed"
+
+
+def write(frame):
+    print(json.dumps(frame, separators=(",", ":")), flush=True)
+
+
+class Fixture:
+    def __init__(self, first_run):
+        content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
+        self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
+        self.guide = first_run and not self.parity
+        self.approval_mode = "off" if self.parity else "smart"
+        self.metrics = {"decided": False, "enabled": False, "send": False}
+        self.sessions = {} if first_run or self.parity else {SEED: {
+            "title": "Release checklist",
+            "messages": [
+                {"role": "user", "content": "What is left for the release?"},
+                {"role": "assistant", "content": "Confirm the changelog and review the build artifacts."},
+            ],
+            "running": False, "seq": 0, "generation": 0, "prompts": [],
+        }}
+        self.subscriptions = set()
+        self.inputs = {}
+        self.creates = {}
+        self.read = False
+        self.desktop = False
+        self.held = None
+        self.next_row_id = 1
+
+    def append_message(self, sid, role, text):
+        row_id = self.next_row_id
+        self.next_row_id += 1
+        self.sessions[sid]["messages"].append({"role": role, "text": text, "row_id": row_id})
+        return row_id
+
+    def finish_reply(self, sid, text, status, final_row_id):
+        self.sessions[sid]["running"] = False
+        payload = {"text": text, "status": status}
+        if final_row_id is not None:
+            payload["persisted_turn"] = {"row_ids": [final_row_id], "complete": False,
+                                         "final_assistant_row_id": final_row_id}
+        self.event(sid, "message.complete", payload)
+
+    def snapshot(self, sid):
+        row = self.sessions[sid]
+        self.subscriptions.add(sid)
+        return {"session_id": sid, "stored_session_id": sid, "messages": row["messages"],
+                "display_messages": row["messages"], "running": row["running"],
+                "authority_epoch": 1, "replay_epoch": sid, "last_sequence": row["seq"],
+                "subscription_id": sid + "-subscription", "execution_generation": row["generation"],
+                "revision": row.get("revision", 0),
+                "pending": [], "prompts": row["prompts"],
+                "info": {"profile_id": PROFILE, "profile_name": "default",
+                         "title": row["title"], "model": "mock-model", "cwd": "/synthetic/home",
+                         "reasoning_effort": row.get("effort", "medium")}}
+
+    def event(self, sid, kind, payload):
+        row = self.sessions[sid]
+        row["seq"] += 1
+        if sid in self.subscriptions:
+            write({"jsonrpc": "2.0", "method": "event", "params": {
+                "type": kind, "session_id": sid, "payload": payload, "seq": row["seq"],
+                "replay_epoch": sid, "authority_epoch": 1, "execution_generation": row["generation"],
+            }})
+
+    def complete(self, sid, text, status="complete"):
+        final_row_id = None
+        if text:
+            final_row_id = self.append_message(sid, "assistant", text)
+            for offset, part in ((0, text[:9]), (9, text[9:])):
+                self.event(sid, "message.delta", {"text": part, "offset": offset})
+        self.finish_reply(sid, text, status, final_row_id)
+
+    def request(self, method, p):
+        sid = p.get("session_id")
+        if method == "client.capabilities":
+            self.desktop = p == {"desktop_local": True}
+            return {}
+        if method == "runtime.describe":
+            return {"instance_id": INSTANCE, "profile_id": PROFILE,
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": {"sources": ["gui"], "parameters": ["source", "request_id", "client", "reasoning"]}}
+        if method == "plugins.list":
+            return {"plugins": []}
+        if method == "profiles.list":
+            return {"profiles": [{"name": "default", "path": PROFILE, "display_name": "Hermes", "model": "mock-model"}]}
+        if method == "setup.status":
+            return {"provider_configured": True}
+        if method == "config.get" and self.desktop:
+            if p == {"key": "approvals.mode"}:
+                return {"value": self.approval_mode}
+            if p == {"key": "reasoning"}:
+                return {"value": "medium"}
+        if method == "config.set" and self.desktop and p.get("key") == "approvals.mode":
+            mode = p.get("value")
+            if set(p) != {"key", "value"} or mode not in {"manual", "smart", "off"}:
+                raise ValueError("invalid params")
+            self.approval_mode = mode
+            return {"key": "approvals.mode", "value": mode}
+        if method == "shared_metrics.status" and self.desktop and not p:
+            return self.metrics
+        if method == "shared_metrics.set" and self.desktop:
+            if set(p) != {"enabled", "send", "first_run"} or not all(type(value) is bool for value in p.values()):
+                raise ValueError("invalid params")
+            self.metrics = {"enabled": p["enabled"], "send": p["enabled"] and p["send"], "decided": True}
+            return self.metrics
+        if method == "onboarding.state":
+            return {"run": self.guide, "eligible": self.desktop}
+        if method == "onboarding.set_run" and p == {"sessionless": True, "run": False}:
+            self.guide = False
+            return {"run": False, "eligible": self.desktop}
+        if method == "session.list" and p.get("scope") == "stored":
+            query = p.get("query", "").casefold()
+            return {"sessions": [{"session_id": key, "title": row["title"], "running": row["running"]}
+                                 for key, row in reversed(self.sessions.items()) if row["messages"] and (query in key.casefold()
+                                                        or query in row["title"].casefold())],
+                    "scope": "stored"}
+        if method == "session.create" and self.desktop and p.get("source") == "gui":
+            effort = p.get("reasoning", "medium")
+            if effort not in EFFORTS:
+                raise ValueError("invalid params")
+            if p["request_id"] in self.creates:
+                return self.snapshot(self.creates[p["request_id"]])
+            sid = f"fixture-chat-{len(self.sessions) + 1}"
+            self.creates[p["request_id"]] = sid
+            self.sessions[sid] = {"title": "New chat", "messages": [], "running": False,
+                                  "seq": 0, "generation": 0, "prompts": [], "effort": effort}
+            return self.snapshot(sid)
+        if method == "session.mutate" and self.desktop and sid in self.sessions and p.get("operation") == "reasoning":
+            row = self.sessions[sid]
+            effort = p.get("payload", {}).get("effort")
+            revision = row.get("revision", 0)
+            if row["running"] or (p.get("expected_revision"), p.get("expected_generation")) != (revision, row["generation"]):
+                raise ValueError("stale reasoning edit")
+            if effort not in EFFORTS:
+                raise ValueError("invalid params")
+            row.update(effort=effort, revision=revision + 1)
+            return {"session_id": sid, "operation": "reasoning", "effort": effort,
+                    "revision": row["revision"], "execution_generation": row["generation"]}
+        if method == "session.resume" and sid in self.sessions:
+            return self.snapshot(sid)
+        if method == "session.detach":
+            self.subscriptions.discard(sid)
+            return {"detached": True}
+        if method == "prompt.submit" and sid in self.subscriptions:
+            return self.submit(sid, p)
+        if method in ("session.interrupt", "approval.respond", "clarify.respond"):
+            return self.control(method, sid, p)
+        if method == "inbox.list":
+            items = [] if SEED not in self.sessions else [{
+                "session_id": SEED, "job_name": "Release review", "unread": not self.read,
+                "preview": "The synthetic release checklist is ready.",
+            }]
+            return {"items": items, "unread_count": 0 if self.read else len(items)}
+        if method == "inbox.read" and sid == SEED and sid in self.sessions:
+            self.read = p["read"]
+            return {"session_id": sid, "unread": not self.read}
+        raise ValueError("unsupported_request")
+
+    def submit(self, sid, p):
+        key = (sid, p["input_id"])
+        if key in self.inputs:
+            return self.inputs[key]
+        row = self.sessions[sid]
+        if row["running"] or not p["text"].strip():
+            raise ValueError("session_busy")
+        row["generation"] += 1
+        row["running"] = True
+        text = p["text"]
+        self.append_message(sid, "user", text)
+        if len(row["messages"]) == 1:
+            row["title"] = text if self.parity else text[:60]
+        receipt = {"status": "started", "authority_epoch": 1,
+                   "execution_generation": row["generation"],
+                   "ref": {"profile_id": PROFILE, "session_id": sid}}
+        self.inputs[key] = receipt
+        self.event(sid, "message.start", {"text": text})
+        if self.parity and text == self.parity["prompt"]:
+            partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
+            self.event(sid, "message.delta", {"text": partial, "offset": 0})
+            self.held = sid, partial, f"\n\n{tail}\n\n```sh\n{code}\n```"
+        elif text.casefold() == "fixture approval":
+            prompt = {"kind": "approval", "prompt_id": p["input_id"],
+                      "command": "Render synthetic release notes", "choices": ["once", "deny"],
+                      "execution_generation": row["generation"]}
+            row["prompts"].append(prompt)
+            self.event(sid, "approval.request", prompt)
+        elif text.casefold() == "fixture clarify":
+            prompt = {"kind": "clarify", "prompt_id": p["input_id"],
+                      "question": "Which synthetic target?", "choices": ["Draft", "Preview"],
+                      "execution_generation": row["generation"]}
+            row["prompts"].append(prompt)
+            self.event(sid, "clarify.request", prompt)
+        elif text.casefold() != "fixture hold":
+            self.complete(sid, f"Fixture reply: {text}")
+        return receipt
+
+    def release_stream(self):
+        if self.held is None:
+            return
+        sid, partial, rest = self.held
+        self.held = None
+        gate = os.environ.get("HERMES_GPUI_STREAM_GATE")
+        if gate:
+            deadline = time.monotonic() + 30
+            while not Path(gate).is_file() and time.monotonic() < deadline:
+                time.sleep(0.03)
+            if not Path(gate).is_file():
+                raise TimeoutError("fixture stream gate was not released")
+        text = partial + rest
+        self.event(sid, "message.delta", {"text": rest, "offset": len(partial.encode("utf-16-le")) // 2})
+        final_row_id = self.append_message(sid, "assistant", text)
+        self.finish_reply(sid, text, "complete", final_row_id)
+
+    def control(self, method, sid, p):
+        if sid not in self.subscriptions:
+            raise ValueError("permission_denied")
+        row = self.sessions[sid]
+        if p["execution_generation"] != row["generation"]:
+            raise ValueError("stale_generation")
+        if method == "session.interrupt":
+            row["prompts"].clear()
+            self.complete(sid, "", "interrupted")
+            return {"execution_state": "idle"}
+        prompt = next((item for item in row["prompts"] if item["prompt_id"] == p["prompt_id"]), None)
+        if prompt is None or method != prompt["kind"] + ".respond":
+            raise ValueError("invalid_params")
+        value = p["choice" if prompt["kind"] == "approval" else "answer"]
+        if value not in prompt["choices"]:
+            raise ValueError("invalid_params")
+        row["prompts"].remove(prompt)
+        self.event(sid, prompt["kind"] + ".settled", {"prompt_id": prompt["prompt_id"]})
+        self.complete(sid, f"Fixture response recorded: {value}")
+        return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
+
+
+def main():
+    fixture = Fixture(sys.argv[1:] == ["--first-run"])
+    write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
+    for line in sys.stdin.buffer:
+        request = json.loads(line)
+        if "method" not in request:
+            continue
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        try:
+            reply["result"] = fixture.request(request["method"], request["params"])
+        except ValueError as error:
+            reply["error"] = {"code": 4001, "message": str(error)}
+        write(reply)
+        fixture.release_stream()
+
+
+if __name__ == "__main__":
+    main()

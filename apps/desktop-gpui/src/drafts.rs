@@ -1,0 +1,214 @@
+//! Private, profile-scoped native text drafts. The runtime owns session history.
+use crate::tiling::Layout;
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TileDraft {
+    pub key: u64,
+    pub create_id: String,
+    pub stored: Option<String>,
+    pub title: String,
+    pub text: String,
+    pub expanded: bool,
+    #[serde(default)]
+    pub reasoning: Option<crate::wire::Effort>,
+    pub unsettled: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWorkspace {
+    pub name: String,
+    pub sessions: Vec<String>,
+    pub layout: Layout,
+    pub flipped: bool,
+    pub master_ratio: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageOffer {
+    #[default]
+    Card,
+    Tray,
+    Cleared,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub active: u64,
+    pub tiles: Vec<TileDraft>,
+    #[serde(default)]
+    pub parked: Vec<TileDraft>,
+    pub layout: Layout,
+    pub flipped: bool,
+    pub sidebar_width: f32,
+    #[serde(default = "ratio")]
+    pub master_ratio: f32,
+    #[serde(default)]
+    pub workspaces: Vec<SavedWorkspace>,
+    #[serde(default)]
+    pub welcome_seen: bool,
+    #[serde(default)]
+    pub usage_offer: UsageOffer,
+}
+
+fn ratio() -> f32 {
+    0.55
+}
+
+#[derive(Serialize, Deserialize)]
+struct Document {
+    version: u8,
+    profile: String,
+    state: State,
+}
+
+pub struct Store {
+    path: PathBuf,
+    profile: String,
+    last: Option<State>,
+}
+
+impl Store {
+    pub fn new(directory: &Path, profile: &str) -> Self {
+        // Deterministic file name. The full authority identity is independently checked before restore.
+        let key = profile.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        Self {
+            path: directory.join(format!("workspace-{key:016x}.json")),
+            profile: profile.to_owned(),
+            last: None,
+        }
+    }
+
+    pub fn load(&mut self) -> io::Result<Option<State>> {
+        let file = match fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(MAX_FILE + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_FILE {
+            return Err(io::Error::other("native workspace exceeds the size limit"));
+        }
+        let document: Document = serde_json::from_slice(&data).map_err(io::Error::other)?;
+        if document.version != 1 || document.profile != self.profile {
+            return Err(io::Error::other("native workspace scope mismatch"));
+        }
+        self.last = Some(document.state.clone());
+        Ok(Some(document.state))
+    }
+
+    pub fn save(&mut self, state: State) -> io::Result<()> {
+        if self.last.as_ref() == Some(&state) {
+            return Ok(());
+        }
+        let document = Document {
+            version: 1,
+            profile: self.profile.clone(),
+            state,
+        };
+        let bytes = serde_json::to_vec(&document).map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(io::Error::other("native workspace exceeds the size limit"));
+        }
+        let directory = self.path.parent().expect("workspace directory");
+        fs::create_dir_all(directory)?;
+        let serial = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let temp = directory.join(format!(".draft-{}-{serial}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = (|| {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temp, &self.path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result?;
+        self.last = Some(document.state);
+        Ok(())
+    }
+}
+
+pub fn app_directory() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+    }
+    .filter(|path| path.is_absolute())
+    .map(|path| path.join("hermes-desktop-gpui"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_draft_is_reopened_only_in_its_scope() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "hermes-gpui-drafts-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+        let mut store = Store::new(&dir, "profile-test-a");
+        let state = State {
+            active: 2,
+            parked: vec![TileDraft {
+                key: 3,
+                text: "closed draft".into(),
+                reasoning: Some(crate::wire::Effort::High),
+                ..TileDraft::default()
+            }],
+            tiles: vec![TileDraft {
+                key: 2,
+                stored: Some("session-test".into()),
+                text: "draft α\nsecond line".into(),
+                ..TileDraft::default()
+            }],
+            layout: Layout::Master,
+            flipped: true,
+            sidebar_width: 340.,
+            master_ratio: 0.55,
+            workspaces: vec![],
+            welcome_seen: true,
+            usage_offer: UsageOffer::Tray,
+        };
+        store.save(state.clone()).unwrap();
+        assert_eq!(
+            Store::new(&dir, "profile-test-a").load().unwrap(),
+            Some(state)
+        );
+        assert_eq!(Store::new(&dir, "profile-test-b").load().unwrap(), None);
+        let mut wrong_identity = Store::new(&dir, "profile-test-b");
+        wrong_identity.path = store.path.clone();
+        assert!(wrong_identity.load().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "randomSeed": 65190541,
+  "prompt": "U1-parity Plan a small workstation layout and show the typography samples.",
+  "partial": "Parity stream starts here.",
+  "tail": "A compact workstation should keep the current conversation visible while menus, controls, diagnostics, and secondary panels move around it. Proportional text wraps at natural word boundaries, while narrow columns keep enough horizontal room for commands and labels.",
+  "code": "printf '%s\\n' 'parity fixture'",
+  "draft": "Synthetic draft\nSecond draft line",
+  "error": "Synthetic parity startup failure",
+  "errorDetail": "The private fixture gateway did not start.",
+  "palette": {"background":"#181515","surface":"#292525","foreground":"#f5f6f8","accent":"#a8a8a8","selection_text":"#06090a","selection_contrast":8,"worst_case_body_contrast":14}
+}

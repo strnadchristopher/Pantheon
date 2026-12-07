@@ -1,0 +1,156 @@
+//! Test-only render measurements. No screenshot pixels or interaction verdicts are produced here.
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+};
+
+pub fn rect(bounds: Bounds<Pixels>) -> [i64; 4] {
+    [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(|value| units(value))
+}
+pub fn units(value: Pixels) -> i64 {
+    (f32::from(value) * 64.).round() as i64
+}
+
+#[derive(Clone)]
+pub struct Probe {
+    path: PathBuf,
+    reply: Rc<(String, String)>,
+    anchors: Rc<RefCell<BTreeMap<String, Value>>>,
+}
+
+pub struct Control {
+    pub role: &'static str,
+    pub name: String,
+    pub focus: FocusHandle,
+    pub disabled: bool,
+}
+
+impl Control {
+    pub fn report(&self, window: &Window) -> Value {
+        json!({"role": self.role, "name": self.name,
+            "focused": self.focus.is_focused(window) && window.is_window_active(),
+            "disabled": self.disabled})
+    }
+}
+
+impl Probe {
+    pub fn new(path: PathBuf, content: &std::path::Path) -> std::io::Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct Content {
+            partial: String,
+            tail: String,
+        }
+        let content: Content =
+            serde_json::from_slice(&std::fs::read(content)?).map_err(std::io::Error::other)?;
+        Ok(Self {
+            path,
+            reply: Rc::new((content.partial, content.tail)),
+            anchors: Default::default(),
+        })
+    }
+
+    pub fn reply_target(&self, text: &str) -> bool {
+        text == self.reply.0 || text == self.reply.1
+    }
+
+    pub fn begin(&self) {
+        self.anchors.borrow_mut().clear();
+    }
+
+    pub fn record(
+        &self,
+        key: String,
+        bounds: Bounds<Pixels>,
+        ax: Option<Value>,
+        text: Option<Value>,
+    ) {
+        if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            self.anchors
+                .borrow_mut()
+                .insert(key, json!({"rect": rect(bounds), "ax": ax, "text": text}));
+        }
+    }
+
+    pub fn region(&self, key: impl Into<String>, control: Option<Control>) -> Canvas<()> {
+        let probe = self.clone();
+        let key = key.into();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                probe.record(
+                    key,
+                    bounds,
+                    control.map(|control| control.report(window)),
+                    None,
+                );
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub fn publish(&self, state: Value, window: &Window) {
+        let viewport = window.viewport_size();
+        let frame = json!({"state": state, "viewport": [f32::from(viewport.width).round() as u32,
+            f32::from(viewport.height).round() as u32], "anchors": *self.anchors.borrow()});
+        let temp = self.path.with_extension("next");
+        if std::fs::write(&temp, frame.to_string()).is_ok() {
+            let _ = std::fs::rename(temp, &self.path);
+        }
+    }
+}
+
+pub fn region(
+    probe: &Option<Probe>,
+    key: impl Into<String>,
+    control: Option<Control>,
+) -> Option<AnyElement> {
+    probe
+        .as_ref()
+        .map(|probe| probe.region(key, control).into_any_element())
+}
+
+pub fn shaped_text(
+    text: &str,
+    lines: impl Iterator<Item = (Point<Pixels>, WrappedLine)>,
+    line_height: Pixels,
+    font_size: Pixels,
+    cx: &App,
+) -> Option<Value> {
+    let mut fonts = BTreeSet::new();
+    let mut rects = Vec::new();
+    for (pos, line) in lines {
+        let runs = line.runs();
+        let last = line
+            .position_for_index(line.len(), line_height)
+            .unwrap_or_default();
+        let breaks = line.wrap_boundaries().iter().filter_map(|boundary| {
+            runs.get(boundary.run_ix)?
+                .glyphs
+                .get(boundary.glyph_ix)
+                .map(|glyph| glyph.index)
+        });
+        for run in runs {
+            let font = cx.text_system().get_font_for_id(run.font_id)?;
+            fonts.insert(font.family.to_string());
+        }
+        let mut y = pos.y;
+        for index in breaks {
+            let end = line.position_for_index(index.saturating_sub(1), line_height)?;
+            rects.push(rect(Bounds::new(point(pos.x, y), size(end.x, line_height))));
+            y += line_height;
+        }
+        rects.push(rect(Bounds::new(
+            point(pos.x, y),
+            size(last.x, line_height),
+        )));
+    }
+    if fonts.is_empty() || rects.is_empty() {
+        return None;
+    }
+    Some(json!({"value": text, "fonts": fonts, "size": units(font_size), "lineRects": rects}))
+}
