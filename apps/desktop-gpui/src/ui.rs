@@ -1358,7 +1358,7 @@ impl Workspace {
                 ))
                 .occlude()
                 .min_h_0()
-                .w(px(520.))
+                .w(px(if mode == Overlay::Palette { 544. } else { 520. }))
                 .max_w_full()
                 .max_h(relative(0.86))
                 .bg(palette.elevated)
@@ -1375,15 +1375,13 @@ impl Workspace {
                             button("close-overlay", "×", palette)
                                 .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
                         ),
-                )
+                ))
                 .when(mode == Overlay::Palette, |card| {
                     card.child(
                         div()
-                            .mx(px(20.))
-                            .mb(px(10.))
-                            .p(px(8.))
-                            .bg(palette.composer)
-                            .rounded(px(6.))
+                            .ml(px(36.))
+                            .mr(px(12.))
+                            .mt(px(2.))
                             .child(self.palette_input.clone()),
                     )
                 })
@@ -1402,7 +1400,7 @@ impl Workspace {
                             )),
                     )
                 })
-                .child(
+                .when(mode != Overlay::Palette, |card| card.child(
                     column()
                         .id("overlay-content")
                         .min_h_0()
@@ -1431,9 +1429,13 @@ impl Workspace {
             .flex()
             .p(px(16.))
             .when(mode == Overlay::Tray, |frame| {
+                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).pb(px(0.)))
                 frame.items_end().justify_start().pl(px(RAIL))
             })
-            .when(mode != Overlay::Tray, |frame| {
+            .when(mode == Overlay::Palette, |frame| {
+                frame.items_start().justify_center().pt(px(12.))
+            })
+            .when(!matches!(mode, Overlay::Tray | Overlay::Palette), |frame| {
                 frame.items_center().justify_center()
             })
             .child(
