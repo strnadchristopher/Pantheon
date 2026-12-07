@@ -271,6 +271,11 @@ class Fixture:
 
 def main():
     fixture = Fixture(sys.argv[1:] == ["--first-run"])
+    failure_gate = os.environ.get("HERMES_GPUI_STARTUP_FAILURE")
+    if fixture.parity and failure_gate and Path(failure_gate).is_file():
+        write({"bridge": "fixture_startup_error",
+               "reason": f"{fixture.parity['error']}\n{fixture.parity['errorDetail']}"})
+        return
     write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
     for line in sys.stdin.buffer:
         request = json.loads(line)

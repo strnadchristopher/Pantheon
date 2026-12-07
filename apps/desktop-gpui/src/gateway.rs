@@ -95,6 +95,7 @@ impl Gateway {
             }
         });
         let (incoming, receive) = async_channel::bounded(256);
+        let fixture = matches!(launch.mode, Mode::Fixture { .. });
         thread::spawn(move || {
             let mut output = BufReader::new(output);
             let mut line = Vec::new();
@@ -111,7 +112,7 @@ impl Gateway {
                     }
                     _ => {}
                 }
-                match decode(&line) {
+                match decode(&line, fixture) {
                     Ok(Some(Incoming::Disconnected(reason))) => break reason,
                     Ok(Some(frame)) => {
                         if incoming.send_blocking(frame).is_err() {
@@ -194,7 +195,7 @@ fn reason_code(value: &Value) -> Option<&str> {
     })
 }
 
-fn decode(line: &[u8]) -> serde_json::Result<Option<Incoming>> {
+fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
     let value: Value = serde_json::from_slice(line)?;
     let frame: Frame = serde_json::from_value(value.clone())?;
     match frame.bridge.as_deref() {
@@ -202,6 +203,9 @@ fn decode(line: &[u8]) -> serde_json::Result<Option<Incoming>> {
             return serde_json::from_value(value)
                 .map(Incoming::Connected)
                 .map(Some);
+        }
+        Some("fixture_startup_error") if fixture => {
+            return Ok(frame.reason.map(Incoming::Disconnected));
         }
         Some("error") => {
             return Ok(Some(Incoming::Disconnected(

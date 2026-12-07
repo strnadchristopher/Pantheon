@@ -1,3 +1,4 @@
+mod boot_recovery;
 mod composer_ui;
 mod discovery;
 mod editor;

@@ -190,7 +190,7 @@ def apply_rect(anchor):
 
 
 class Window:
-    def __init__(self, runner, first=False, gate=False, private=None):
+    def __init__(self, runner, first=False, gate=False, private=None, boot_error=False):
         self.runner = runner
         self.ids = runner.x11
         self.private = private or Path(tempfile.mkdtemp(prefix="gpui-window-", dir=runner.private))
@@ -199,6 +199,10 @@ class Window:
         self.observe.unlink(missing_ok=True)
         env = {**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC", "HERMES_GPUI_PARITY_FIXTURE": "1",
                "HERMES_GPUI_STREAM_GATE": str(self.gate) if gate else ""}
+        self.failure_gate = self.private / "startup-failure"
+        if boot_error:
+            self.failure_gate.touch()
+            env["HERMES_GPUI_STARTUP_FAILURE"] = str(self.failure_gate)
         # XTest and geometry use this runner's X11 server, including under Gamescope.
         env.pop("WAYLAND_DISPLAY", None)
         self.proc = subprocess.Popen([
@@ -817,6 +821,19 @@ def draft_restore(runner):
         restored.state(draft=runner.content["draft"] + " tail")
 
 
+def boot_error(runner):
+    with Window(runner, boot_error=True) as w:
+        w.state(boot="offline")
+        w.click("boot-details")
+        expected = runner.content["error"] + "\n" + runner.content["errorDetail"]
+        revealed = w.state(bootDetails=expected)
+        w.capture("boot-error", {"fixtureError": revealed["state"]["bootDetails"] == expected,
+                                 "retryAccessible": observed_button(revealed, "retry", "Retry")})
+        w.failure_gate.unlink()
+        w.click("retry")
+        w.ready()
+
+
 def tray(runner):
     require("--tray-helper" in runner.extra, "pass --tray-helper to exercise Linux tray activation")
     helper = Path(runner.extra[runner.extra.index("--tray-helper") + 1])
@@ -895,6 +912,7 @@ def run_scenarios(runner):
         runner.run(theme, "dark")
         runner.run(theme, "light")
         runner.run(draft_restore)
+        runner.run(boot_error)
         runner.run(tray)
     return set(runner.contract["scenes"])
 

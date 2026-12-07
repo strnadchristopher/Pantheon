@@ -1,0 +1,162 @@
+use crate::{
+    probe::{self, Control},
+    theme::Palette,
+    ui::{button, column, muted, row},
+    workspace::Workspace,
+};
+use gpui::{prelude::*, *};
+
+pub struct BootRecovery {
+    pub visible: bool,
+    pub expanded: bool,
+    needs_focus: bool,
+    dialog: FocusHandle,
+    close: FocusHandle,
+    details: FocusHandle,
+    retry: FocusHandle,
+}
+
+impl BootRecovery {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            visible: false,
+            expanded: false,
+            needs_focus: false,
+            dialog: cx.focus_handle(),
+            close: cx.focus_handle(),
+            details: cx.focus_handle(),
+            retry: cx.focus_handle(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.visible = false;
+        self.expanded = false;
+        self.needs_focus = false;
+    }
+
+    pub fn open(&mut self) {
+        self.reset();
+        self.visible = true;
+        self.needs_focus = true;
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, fallback: &FocusHandle, cx: &mut App) {
+        self.reset();
+        fallback.focus(window);
+        cx.refresh_windows();
+    }
+}
+
+impl Workspace {
+    pub fn boot_recovery_panel(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let title = "Hermes couldn't start";
+        let reason = self
+            .banner
+            .as_deref()
+            .unwrap_or("Gateway connection failed");
+        let details = reason.contains('\n');
+        if std::mem::take(&mut self.boot_recovery.needs_focus) {
+            let first = self.boot_recovery.close.clone();
+            window.on_next_frame(move |window, _| first.focus(window));
+            window.request_animation_frame();
+        }
+
+        let action = |id: &'static str, label: &'static str, focus: &FocusHandle| {
+            button(id, label, palette)
+                .track_focus(focus)
+                .relative()
+                .children(probe::region(
+                    &self.probe,
+                    id,
+                    Some(Control {
+                        role: "button",
+                        name: if id == "boot-close" {
+                            "Close".into()
+                        } else {
+                            label.into()
+                        },
+                        focus: focus.clone(),
+                        disabled: false,
+                    }),
+                ))
+        };
+        let close = action("boot-close", "×", &self.boot_recovery.close).on_click(
+            cx.listener(|app, _, window, cx| app.boot_recovery.dismiss(window, &app.focus, cx)),
+        );
+        let retry = action("retry", "Retry", &self.boot_recovery.retry)
+            .bg(palette.brand)
+            .text_color(palette.on_brand)
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.focus.focus(window);
+                app.connect(cx);
+            }));
+        let toggle = action("boot-details", "Details", &self.boot_recovery.details).on_click(
+            cx.listener(|app, _, _, cx| {
+                app.boot_recovery.expanded = !app.boot_recovery.expanded;
+                cx.notify();
+            }),
+        );
+
+        column()
+            .id("boot-error")
+            .size_full()
+            .relative()
+            .track_focus(&self.boot_recovery.dialog)
+            .bg(palette.stage)
+            .items_center()
+            .justify_center()
+            .px(px(24.))
+            .children(probe::region(&self.probe, "error", Some(Control {
+                role: "dialog", name: title.into(),
+                focus: self.boot_recovery.dialog.clone(), disabled: false,
+            })))
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if !matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    return;
+                }
+                if app.boot_recovery.close.is_focused(window) {
+                    app.boot_recovery.dismiss(window, &app.focus, cx);
+                } else if app.boot_recovery.details.is_focused(window) {
+                    app.boot_recovery.expanded = !app.boot_recovery.expanded;
+                    cx.notify();
+                } else if app.boot_recovery.retry.is_focused(window) {
+                    app.focus.focus(window);
+                    app.connect(cx);
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+            }))
+            .child(column()
+                .w_full()
+                .max_w(px(640.))
+                .p(px(20.))
+                .gap(px(14.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(palette.line)
+                .bg(palette.bubble)
+                .child(row().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child(title)).child(close))
+                .child(muted("Hermes' background service didn't come up. Try one of the recovery steps below. Nothing here deletes your chats or settings.", palette))
+                .child(column()
+                    .gap(px(5.))
+                    .items_start()
+                    .p(px(12.))
+                    .border_1()
+                    .border_color(palette.error.opacity(0.30))
+                    .rounded(px(12.))
+                    .child(div().text_color(palette.error).text_size(px(12.)).child(reason.lines().next().unwrap_or("").to_owned()))
+                    .when(details, |body| body.child(toggle))
+                    .when(details && self.boot_recovery.expanded, |body| {
+                        body.child(div().id("boot-output").max_h(px(128.)).overflow_y_scroll()
+                            .font_family("JetBrains Mono").text_size(px(11.)).child(reason.to_owned()))
+                    }))
+                .child(row().child(retry)))
+    }
+}
