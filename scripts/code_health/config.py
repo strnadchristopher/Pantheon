@@ -37,8 +37,7 @@ METRIC_FIX = {
     " move an existing function or class into a topic module there (moved code keeps its cap)."
     " A root or `acp_adapter/` module's new package joins pyproject's `packages.find` include, or"
     " the wheel drops it. A test file splits into `tests/<area>/<stem>/test_<topic>.py` files"
-    " (with `__init__.py`). Flat siblings, tools and facades: root AGENTS.md § Packages and"
-    " Python shape",
+    " (with `__init__.py`).",
     "MEASURE": "the file must parse and measure (a file that cannot be measured cannot be"
     " judged); fix the syntax, or report the measurer bug",
 }
@@ -190,6 +189,11 @@ RULES: tuple[Rule, ...] = (
          " as an argument, or keep the helper in the package that owns the knowledge. A real"
          " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
          include=("utils/*",)),
+    Rule("HX019", "new utils facade re-export", "import the helper from its subject module;"
+         " keep utils/__init__.py exports for existing callers and published plugin API only.",
+         "ast", include=("utils/__init__.py",)),
+    Rule("HX020", "PEP 695 type statement or type parameters", "Use Python 3.11-compatible"
+         " typing.TypeAlias, TypeVar, and Generic declarations.", "ast", exclude=()),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}

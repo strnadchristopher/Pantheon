@@ -1,7 +1,7 @@
 """Guards that scan every lane's files run once on every pull request.
 
-The /tmp-literal, Bash-shebang and AGENTS.md-size guards read catalog YAML, docs, TypeScript and
-frontend AGENTS.md files as well as Python. Gated on detect's `python` lane, a PR that changed only
+These guards read catalog YAML, dependency metadata, docs, TypeScript and frontend AGENTS.md
+files as well as Python. Gated on detect's `python` lane, a PR that changed only
 such files skipped them and main's push was the first run to report the finding (#152338 put a
 literal /tmp in plugin-catalog/memtomem.yaml that way). Here the real classifier's lanes for a
 one-file diff are replayed through ci.yaml and the workflows it calls.
@@ -19,7 +19,9 @@ from tests.ci.test_update_ci_routing import _REPO, _ci_run, _real_classifier
 _TREE_GUARDS = {
     "no-tmp": "scripts/check_no_tmp_literals.py",
     "shebangs": "scripts/check_bash_shebangs.py",
-    "agents-md": "scripts/ci/check_agents_md_size.py",
+    "agents-md": "scripts/ci/agent_text_inventory.py",
+    "development-filenames": "scripts/ci/check_development_filenames.py",
+    "release-age-exemptions": "scripts/ci/check_release_age_exemptions.py",
 }
 _DIFFS = (
     "plugin-catalog/memtomem.yaml",
