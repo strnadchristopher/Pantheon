@@ -140,6 +140,8 @@ impl Gateway {
         let id = self.next_id;
         let frame = if M::HTTP_GET {
             json!({ "http_get": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_POST {
+            json!({ "http_post": M::NAME, "id": id, "params": params })
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };

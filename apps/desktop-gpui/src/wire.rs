@@ -6,6 +6,7 @@ use serde_json::Value;
 pub trait Method: Serialize {
     const NAME: &'static str;
     const HTTP_GET: bool = false;
+    const HTTP_POST: bool = false;
     type Reply: DeserializeOwned;
 }
 

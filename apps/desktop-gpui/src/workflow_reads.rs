@@ -276,3 +276,18 @@ impl Routine {
         (self.name.filter(|name| !name.trim().is_empty()).unwrap_or(self.id), detail)
     }
 }
+
+#[derive(Serialize)]
+pub struct CreateRoutine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub schedule: String,
+    pub prompt: String,
+    pub deliver: &'static str,
+}
+
+impl Method for CreateRoutine {
+    const NAME: &'static str = "/api/cron/jobs";
+    const HTTP_POST: bool = true;
+    type Reply = Routine;
+}

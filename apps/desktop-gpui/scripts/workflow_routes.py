@@ -1,4 +1,5 @@
-"""The read-only HTTP requests supported by the private GPUI pipe."""
+"""The scoped HTTP requests supported by the private GPUI pipe."""
+import json
 from urllib.parse import quote, urlencode
 
 
@@ -11,6 +12,14 @@ def workflow_path(frame, profile):
     elif route not in ("/api/profiles/sessions", "/api/cron/jobs"):
         raise ValueError("unsupported_request")
     return f"{route}?{urlencode({**params, 'profile': profile})}"
+
+
+def workflow_request(frame, profile):
+    if "http_get" in frame:
+        return "GET", workflow_path(frame, profile), None
+    if frame.get("http_post") != "/api/cron/jobs":
+        raise ValueError("unsupported_request")
+    return "POST", "/api/cron/jobs?" + urlencode({"profile": profile}), json.dumps(frame["params"]).encode()
 
 
 def workflow_reply(request_id, *, result=None, error=None, code=-32603):

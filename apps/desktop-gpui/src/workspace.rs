@@ -1,3 +1,5 @@
+#[path = "management_ui.rs"]
+mod management;
 #[path = "chrome_controls.rs"]
 mod chrome;
 #[path = "workspace_state.rs"]
@@ -197,7 +199,7 @@ impl Tile {
 
 enum Operation {
     Capabilities,
-    Page(crate::pages::Page),
+    Manage(u64, management::Request),
     Workflow(u64, WorkflowRead),
     Describe,
     Setup,
@@ -227,6 +229,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     pub models: model_picker::Picker,
     pub library: crate::library_ui::Library,
+    pub management: management::Management,
     pub boot: Boot,
     pub boot_recovery: crate::boot_recovery::BootRecovery,
     pub opened_chat: bool,
@@ -329,6 +332,7 @@ impl Workspace {
             chrome: Default::default(),
             models: model_picker::Picker::new(cx),
             library: crate::library_ui::Library::new(cx),
+            management: management::Management::new(cx),
             boot: Boot::Connecting,
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
             opened_chat: false,
@@ -549,6 +553,10 @@ impl Workspace {
                             Some(Operation::Workflow(revision, read)) => {
                                 this.finish_workflow(revision, read, Reply::Refused("Gateway read timed out".into()), cx);
                             }
+                            Some(Operation::Manage(revision, request)) => {
+                                this.finish_management(revision, request,
+                                    Reply::Refused("Gateway operation timed out".into()), cx);
+                            }
                             Some(Operation::ReadForkQuotas) => this.models.quotas.clear(),
                             Some(Operation::ReadModelCatalog) => this.models.catalog = Some(Err("Model catalog did not answer".into())),
                             Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
@@ -561,7 +569,7 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::Workflow(..)) {
+                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..)) {
                     self.banner = Some(reason);
                 }
                 false
@@ -618,56 +626,7 @@ impl Workspace {
                 }
                 self.call(Operation::Describe, Describe {}, cx);
             }
-            Operation::Page(page) => {
-                use crate::pages::Page;
-                let result = match page {
-                    Page::Capabilities => reply.decode::<Plugins>().map(|result| {
-                        result
-                            .plugins
-                            .into_iter()
-                            .map(|plugin| {
-                                (
-                                    plugin.name,
-                                    format!(
-                                        "{} · {}",
-                                        plugin.version,
-                                        if plugin.enabled {
-                                            "Enabled"
-                                        } else {
-                                            "Disabled"
-                                        }
-                                    ),
-                                )
-                            })
-                            .collect()
-                    }),
-                    Page::Agents => reply.decode::<Profiles>().map(|result| {
-                        result
-                            .profiles
-                            .into_iter()
-                            .map(|profile| {
-                                (
-                                    profile.display_name.unwrap_or(profile.name),
-                                    profile.model.unwrap_or_default(),
-                                )
-                            })
-                            .collect()
-                    }),
-                    Page::Connections => reply.decode::<SetupStatus>().map(|result| {
-                        vec![(
-                            "This computer".into(),
-                            if result.provider_configured {
-                                "Connected · Provider configured"
-                            } else {
-                                "Connected · Setup required"
-                            }
-                            .into(),
-                        )]
-                    }),
-                    Page::Library | Page::Routines => return,
-                };
-                self.page_data.0.insert(page, result.map(Into::into));
-            }
+            Operation::Manage(revision, request) => self.finish_management(revision, request, reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::Setup => match reply.decode::<SetupStatus>() {
@@ -1706,22 +1665,10 @@ impl Workspace {
     pub(crate) fn load_page(&mut self, page: crate::pages::Page, cx: &mut Context<Self>) {
         use crate::pages::Page;
         self.page_data.0.remove(&page);
-        let requested = match page {
-            Page::Capabilities => self.call(Operation::Page(page), Plugins {}, cx),
-            Page::Connections => self.call(Operation::Page(page), SetupStatus {}, cx),
-            Page::Agents => self.call(
-                Operation::Page(page),
-                Profiles {
-                    include_sessions: false,
-                },
-                cx,
-            ),
-            Page::Library | Page::Routines => self.start_workflow(page, cx),
-        };
-        if !requested {
-            self.page_data
-                .0
-                .insert(page, Err("Gateway unavailable".into()));
+        if page != Page::Library {
+            self.open_management(page, cx);
+        } else if !self.start_workflow(page, cx) {
+            self.page_data.0.insert(page, Err("Gateway unavailable".into()));
         }
     }
 

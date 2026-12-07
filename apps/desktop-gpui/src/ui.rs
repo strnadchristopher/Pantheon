@@ -1170,6 +1170,7 @@ impl Workspace {
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
+            "management": self.management_observation(cx),
             "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
             "overlayFocused": self.overlay.is_some_and(|mode| {
                 if mode.is_chrome_menu() {
@@ -1187,7 +1188,10 @@ impl Workspace {
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.overlay {
-                Some(Overlay::Page(page)) => matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()),
+                Some(Overlay::Page(Page::Library | Page::Routines)) => self.overlay.is_some_and(|overlay| {
+                    matches!(overlay, Overlay::Page(page) if matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()))
+                }),
+                Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
     }
@@ -1254,45 +1258,10 @@ impl Workspace {
                     .child(close),
             )
             .when(page == Page::Library, |overlay| overlay.child(self.library_page(palette, cx)))
-            .when(page != Page::Library, |overlay| overlay.child(
-                column()
-                    .id("page-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .items_center()
-                    .child(
-                        column()
-                            .w_full()
-                            .max_w(px(980.))
-                            .px(px(20.))
-                            .pt(px(30.))
-                            .gap(px(20.))
-                            .child(heading(page.title(), 40.))
-                            .child(if matches!(page, Page::Library | Page::Routines) {
-                                self.workflow_body(page, palette, cx)
-                            } else { match self.page_data.0.get(&page) {
-                                None => muted("Loading…", palette),
-                                Some(Err(message)) => muted(message.clone(), palette),
-                                Some(Ok(content)) if content.rows.is_empty() => muted(page.empty(), palette),
-                                Some(Ok(content)) => {
-                                    column().children(content.rows.iter().map(|(title, detail)| {
-                                        row()
-                                            .min_h(px(40.))
-                                            .justify_between()
-                                            .gap(px(12.))
-                                            .border_b_1()
-                                            .border_color(palette.line)
-                                            .child(div().child(title.clone()))
-                                            .child(muted(detail.clone(), palette))
-                                    }))
-                                }
-                            }}),
-                    ),
-            ))
+            .when(page != Page::Library, |overlay| overlay.child(self.management_page(page, palette, cx)))
     }
 
-    fn workflow_body(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn workflow_body(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
         let retry = || {
             button("page-retry", "Retry", palette).on_click(cx.listener(move |app, _, window, cx| {
                 app.overlay_focus.focus(window);

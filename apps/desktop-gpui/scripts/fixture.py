@@ -42,6 +42,10 @@ class Fixture:
         self.desktop = False
         self.held = None
         self.next_row_id = 1
+        self.routines = []
+        self.connections = {}
+        self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
+                                     "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
 
     def append_message(self, sid, role, text):
         row_id = self.next_row_id
@@ -111,7 +115,34 @@ class Fixture:
         if method == "plugins.list":
             return {"plugins": []}
         if method == "profiles.list":
-            return {"profiles": [{"name": "default", "path": PROFILE, "display_name": "Hermes", "model": "mock-model"}]}
+            return {"profiles": list(self.profiles.values())}
+        if method == "profiles.describe":
+            return self.profiles[p["name"]]
+        if method == "profiles.create":
+            if p["name"] in self.profiles:
+                raise ValueError("Profile already exists")
+            self.profiles[p["name"]] = {**p, "model": "mock-model"}
+            return {"ok": True}
+        if method == "profiles.configure":
+            self.profiles[p["name"]].update(p)
+            return {"ok": True}
+        if method == "plugins.manage":
+            return {"plugins": []}
+        if method == "skills.manage":
+            return {"skills": {"Productivity": ["calendar", "notes"], "Development": ["code-review"]}}
+        if method == "mcp.servers.list":
+            return {"servers": list(self.connections.values())}
+        if method == "mcp.catalog":
+            return {"servers": [{"name": "parity-files", "description": "Synthetic file inventory",
+                                 "installed": "parity-files" in self.connections, "requires": []}]}
+        if method == "mcp.servers.add":
+            name = p["name"]
+            self.connections[name] = {"name": name, "enabled": True, "transport": "http", **p.get("config", {"url": "https://example.invalid/mcp"})}
+            return {"ok": True}
+        if method == "mcp.servers.remove":
+            del self.connections[p["name"]]
+            return {"ok": True}
+
         if method == "setup.status":
             return {"provider_configured": True}
         if method == "config.get" and self.desktop:
@@ -204,8 +235,16 @@ class Fixture:
                 "limit": limit, "offset": offset, "order": params["order"], "returned": len(messages),
             }}
         if route == "/api/cron/jobs":
-            return []
+            return self.routines
         raise ValueError("unsupported_request")
+
+    def http_post(self, route, params):
+        if route != "/api/cron/jobs":
+            raise ValueError("unsupported_request")
+        routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,
+                   "schedule_display": params["schedule"], **params}
+        self.routines.append(routine)
+        return routine
 
     def submit(self, sid, p):
         key = (sid, p["input_id"])
@@ -289,12 +328,14 @@ def connected():
 
 
 def dispatch(fixture, request):
-    if "http_get" not in request and "method" not in request:
+    if not {"http_get", "http_post", "method"} & request.keys():
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     try:
         if "http_get" in request:
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
+        elif "http_post" in request:
+            reply["result"] = fixture.http_post(request["http_post"], request["params"])
         else:
             reply["result"] = fixture.request(request["method"], request["params"])
     except ValueError as error:
