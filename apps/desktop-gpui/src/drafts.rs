@@ -21,6 +21,8 @@ pub struct TileDraft {
     pub expanded: bool,
     #[serde(default)]
     pub reasoning: Option<crate::wire::Effort>,
+    #[serde(default)]
+    pub model: Option<crate::model_catalog::ModelChoice>,
     pub unsettled: Option<String>,
 }
 

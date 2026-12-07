@@ -160,7 +160,7 @@ impl Workspace {
         } else {
             0.
         };
-        landing::shell_geometry(
+        let mut shell = landing::shell_geometry(
             f32::from(size.width),
             f32::from(size.height),
             sidebar,
@@ -375,6 +375,7 @@ impl Workspace {
                     self.overlay == Some(Overlay::Page(page)),
                     place.is_some_and(|place| self.welcome_rail_spot(place)),
                 )
+                .track_focus(&self.page_nav_focus[page.index()])
                 .children(probe::region(
                     &self.probe,
                     format!("nav-{}", page.id()),
@@ -382,6 +383,7 @@ impl Workspace {
                 ))
                 .on_click(
                     cx.listener(move |app, _, window, cx| {
+                        app.page_nav_focus[page.index()].focus(window);
                         app.show(Overlay::Page(page), window, cx)
                     }),
                 )
@@ -654,7 +656,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = tile.key;
-        let has_thread = !tile.messages.is_empty() || tile.running || tile.sending.is_some();
+        let has_thread = tile.has_thread();
         let body = column()
             .relative()
             .flex_1()
@@ -677,6 +679,7 @@ impl Workspace {
             });
         column()
             .id(("chat-surface", key))
+            .track_focus(&tile.pane_focus)
             .relative()
             .flex_1()
             .min_h_0()
@@ -760,12 +763,12 @@ impl Workspace {
 
     fn band(&self, palette: Palette, width: Pixels, cx: &mut Context<Self>) -> Div {
         let tile = self.tile();
-        if self.tabs.len() == 1 && self.sidebar_docked(width) {
-            let key = tile.key;
-            return row()
         if self.classic {
             return self.classic_band(tile, palette, cx);
         }
+        if self.tabs.len() == 1 && self.sidebar_docked(width) {
+            let key = tile.key;
+            return row()
                 .h(px(landing::CHAT_BAR_HEIGHT))
                 .flex_none()
                 .px(px(8.))
@@ -904,11 +907,7 @@ impl Workspace {
                         .when(self.fullscreen.is_some(), |b| b.bg(palette.selected))
                         .on_click(cx.listener(|app, _, _, cx| app.fullscreen_tile(cx))),
                 )
-                .child(
-                    button("workspaces", "⋯", palette).on_click(
-                        cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx)),
-                    ),
-                )
+                .child(self.tiling_menu_button(palette, cx))
             })
             .child(
                 button("new-tile", "+", palette)
@@ -926,10 +925,10 @@ impl Workspace {
             Boot::Welcome => unreachable!("rendered by the discovery surface"),
             Boot::Setup => (
                 "Set up Hermes",
-            Boot::Reconnecting => unreachable!("rendered by the existing chat"),
                 "Choose a model provider with hermes setup, then check again.",
             ),
             Boot::Ready => unreachable!("rendered by the chat stage"),
+            Boot::Reconnecting => unreachable!("rendered by the existing chat"),
         };
         column()
             .flex_1()
@@ -1044,6 +1043,7 @@ impl Workspace {
 
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.composer_compact(tile, cx);
+        let pane_focus = tile.pane_focus.clone();
         let (fade, floor) = if self.classic { (0., 10.) } else {
             landing::conversation_dock_insets(compact, self.tight_composer)
         };
@@ -1061,10 +1061,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|app, _, window, cx| {
-                            app.focus.focus(window);
-                            cx.notify();
-                        }),
+                        move |_, window, _| pane_focus.focus(window),
                     )
                     .items_center()
                     .px(px(16.))
@@ -1162,11 +1159,15 @@ impl Workspace {
         }, "overlay": self.overlay.map(|overlay| match overlay {
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
             Overlay::Appearance => "appearance", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::TilingMenu => "tiling-menu",
+            Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning", Overlay::UsageDetails => "usage-details",
-            "archieGlass": self.archie.is_some(),
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+            "archieGlass": self.archie.is_some(),
+            "libraryCollection": self.library.collection(),
+            "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
             "overlayFocused": self.overlay.is_some_and(|mode| {
                 if mode.is_chrome_menu() {
                     self.chrome_menu_has_focus(window)
@@ -1188,7 +1189,7 @@ impl Workspace {
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
     }
 
-    fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+    pub(crate) fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.layout = layout;
         self.fullscreen = None;
         self.schedule_save(cx);
@@ -1215,6 +1216,9 @@ impl Workspace {
         let close = button("close-page", "×", palette)
             .track_focus(&self.close_focus)
             .relative()
+            .w(px(30.))
+            .px_0()
+            .justify_center()
             .children(probe::region(
                 &self.probe,
                 "close",
@@ -1246,7 +1250,8 @@ impl Workspace {
                     }))
                     .child(close),
             )
-            .child(
+            .when(page == Page::Library, |overlay| overlay.child(self.library_page(palette, cx)))
+            .when(page != Page::Library, |overlay| overlay.child(
                 column()
                     .id("page-body")
                     .flex_1()
@@ -1281,7 +1286,7 @@ impl Workspace {
                                 }
                             }}),
                     ),
-            )
+            ))
     }
 
     fn workflow_body(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -1336,7 +1341,7 @@ impl Workspace {
                                 cx.listener(move |app, _, window, cx| {
                                     app.restore_saved_layout(index, window, cx)
                                 }),
-                            ),
+                            ).relative().children(probe::region(&self.probe, format!("restore-workspace-{index}"), None)),
                         )
                         .into_any_element()
                 }),
@@ -1356,7 +1361,7 @@ impl Workspace {
             Overlay::Appearance => "Settings / Appearance",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
-            Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning => unreachable!(),
+            Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
             Overlay::UsageDetails => "Help improve Hermes",
             Overlay::Page(page) => page.title(),
         };
@@ -1384,7 +1389,7 @@ impl Workspace {
                 .border_color(palette.line)
                 .rounded(px(8.))
                 .shadow_lg()
-                .child(
+                .when(mode != Overlay::Palette, |card| card.child(
                     row()
                         .justify_between()
                         .p(px(20.))
@@ -1418,13 +1423,14 @@ impl Workspace {
                             )),
                     )
                 })
-                .when(mode != Overlay::Palette, |card| card.child(
+                .child(
                     column()
                         .id("overlay-content")
                         .min_h_0()
                         .overflow_y_scroll()
                         .px(px(20.))
                         .pb(px(20.))
+                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).pb(px(0.)))
                         .gap(px(4.))
                         .children(match mode {
                             Overlay::Palette => self.palette_rows(palette, cx),
@@ -1436,6 +1442,8 @@ impl Workspace {
                             Overlay::Approval
                             | Overlay::FooterApproval
                             | Overlay::Reasoning
+                            | Overlay::TilingMenu
+                            | Overlay::ModelPicker
                             | Overlay::Page(_) => Vec::new(),
                         }),
                 );
@@ -1447,7 +1455,6 @@ impl Workspace {
             .flex()
             .p(px(16.))
             .when(mode == Overlay::Tray, |frame| {
-                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).pb(px(0.)))
                 frame.items_end().justify_start().pl(px(RAIL))
             })
             .when(mode == Overlay::Palette, |frame| {
@@ -1602,13 +1609,13 @@ fn render_message(
         "user" => row().justify_end().py(px(landing::PROMPT_CLEARANCE)).child(
             div()
                 .max_w(relative(0.60))
+                .when(palette.classic, |bubble| bubble.w_full().max_w_full())
                 .px(px(10.))
                 .py(px(6.))
                 .bg(palette.bubble)
                 .rounded(px(6.))
                 .text_size(px(landing::CHAT_TEXT))
                 .line_height(px(landing::CHAT_LINE))
-                .when(palette.classic, |bubble| bubble.w_full().max_w_full())
                 .child(text),
         ),
         "assistant" => {
@@ -1700,14 +1707,14 @@ fn render_message(
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::new(self.theme, window.appearance());
+        let palette = if self.classic { palette.classic() } else { palette };
+        let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
         let size = window.viewport_size();
         let width = size.width;
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
         if !self.classic && self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
         {
             self.overlay = None;
-        let palette = if self.classic { palette.classic() } else { palette };
-        let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
             self.focus_on_landing = true;
         }
         self.stage_height = px(self.shell_geometry(size).stage_height);
@@ -1747,11 +1754,16 @@ impl Render for Workspace {
         if let Some(probe) = &self.probe {
             probe.begin();
         }
+        for tile in &mut self.tabs {
+            tile.pane_focused = tile.pane_focus.contains_focused(window, cx);
+        }
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
             let hint = if self.boot == Boot::Reconnecting {
                 "Reconnecting to Hermes…"
+            } else if self.classic {
+                "Start with a goal"
             } else if self.newcomer && tile.stored.is_none() {
                 if self.rows.is_empty() {
                     landing::FIRST_PLACEHOLDER
@@ -1761,13 +1773,7 @@ impl Render for Workspace {
             } else {
                 "Ask Hermes"
             };
-            } else if self.classic {
-                "Start with a goal"
-            let compact = tile.messages.is_empty()
-                && !tile.running
-                && tile.sending.is_none()
-                && tile.draft.read(cx).text.is_empty()
-                && !tile.draft.read(cx).expanded;
+            let compact = self.composer_compact(tile, cx);
             if tile.draft.read(cx).placeholder != hint
                 || tile.draft.read(cx).compact_landing != compact
             {
@@ -1850,7 +1856,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.overlay == Some(Overlay::Palette) {
+                if a.overlay == Some(Overlay::ModelPicker) {
+                    a.choose_first_model(w, cx);
+                } else if a.overlay == Some(Overlay::Palette) {
                     let query = a.palette_input.read(cx).text.trim().to_lowercase();
                     if let Some((_, route)) = palette_pages()
                         .into_iter()
@@ -1890,6 +1898,8 @@ impl Render for Workspace {
             }))
             .child(if self.boot_recovery.visible {
                 self.boot_recovery_panel(palette, window, cx).into_any_element()
+            } else if self.classic {
+                self.classic_workspace(palette, size, cx).into_any_element()
             } else {
                 self.workspace(palette, size, cx).into_any_element()
             })
@@ -1897,13 +1907,12 @@ impl Render for Workspace {
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {
                         view.child(
-            } else if self.classic {
-                self.classic_workspace(palette, size, cx).into_any_element()
                             row()
                                 .absolute()
                                 .bottom(px(12.))
                                 .right(px(35.))
                                 .gap(px(9.))
+                                .children(self.fork_quota_row(palette))
                                 .children(self.session_cwd_chip(self.tile(), palette).map(|chip| {
                                     chip.h(px(20.))
                                         .px(px(4.))
@@ -1948,6 +1957,13 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .when(!self.classic, |root| {
+                if let Some(Overlay::Page(page)) = self.overlay {
+                    root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
+                } else {
+                    root
+                }
+            })
             .when_some(
                 self.overlay
                     .filter(|mode| !matches!(mode, Overlay::Page(_))),
@@ -1956,13 +1972,6 @@ impl Render for Workspace {
                         root.child(self.chrome_menu(mode, palette, size, cx))
                     } else {
                         root.child(self.overlay(mode, palette, cx))
-            .when(!self.classic, |root| {
-                if let Some(Overlay::Page(page)) = self.overlay {
-                    root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
-                } else {
-                    root
-                }
-            })
                     }
                 },
             )

@@ -4,6 +4,8 @@ mod chrome;
 mod state;
 #[path = "workflow_pages.rs"]
 mod workflow;
+#[path = "model_picker.rs"]
+mod model_picker;
 
 use crate::editor::Editor;
 use workflow::WorkflowRead;
@@ -33,6 +35,8 @@ pub enum Overlay {
     Reasoning,
     UsageDetails,
     Workspaces,
+    TilingMenu,
+    ModelPicker,
     Page(crate::pages::Page),
 }
 
@@ -40,7 +44,7 @@ impl Overlay {
     pub fn is_chrome_menu(self) -> bool {
         matches!(
             self,
-            Self::Approval | Self::FooterApproval | Self::Reasoning
+            Self::Approval | Self::FooterApproval | Self::Reasoning | Self::TilingMenu | Self::ModelPicker
         )
     }
 }
@@ -58,14 +62,16 @@ pub enum Boot {
     Setup,
     Welcome,
     Ready,
+    Reconnecting,
     Offline,
 }
 
 pub struct Tile {
-    Reconnecting,
     pub key: u64,
     pub title: String,
     pub draft: Entity<Editor>,
+    pub pane_focus: FocusHandle,
+    pub pane_focused: bool,
     pub effort_focus: FocusHandle,
     pub stop_focus: FocusHandle,
     pub send_focus: FocusHandle,
@@ -89,6 +95,7 @@ pub struct Tile {
     pub interrupting: bool,
     pub answering: Option<String>,
     pub draft_effort: Option<Effort>,
+    pub draft_model: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     pub editing_effort: bool,
     create_id: String,
     creating: Option<String>,
@@ -105,11 +112,17 @@ pub struct Recovery {
 }
 
 impl Tile {
+    pub fn has_thread(&self) -> bool {
+        !self.messages.is_empty() || self.running || self.sending.is_some()
+    }
+
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
         Self {
             key,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
+            pane_focus: cx.focus_handle(),
+            pane_focused: false,
             effort_focus: cx.focus_handle(),
             stop_focus: cx.focus_handle(),
             send_focus: cx.focus_handle(),
@@ -133,6 +146,7 @@ impl Tile {
             interrupting: false,
             answering: None,
             draft_effort: None,
+            draft_model: None,
             editing_effort: false,
             create_id: Uuid::new_v4().to_string(),
             creating: None,
@@ -140,6 +154,7 @@ impl Tile {
     }
 
     fn install(&mut self, mut snapshot: Snapshot) {
+        self.draft_model = None;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
@@ -192,6 +207,8 @@ enum Operation {
     ReadEffort,
     WriteEffort { tile: u64, session: String },
     ReadMetrics,
+    ReadModelCatalog,
+    ReadForkQuotas,
     WriteMetrics(chrome::MetricsOrigin),
     List(bool),
     History { append: bool, revision: u64 },
@@ -208,8 +225,12 @@ enum Operation {
 pub struct Workspace {
     pub launch: Launch,
     pub chrome: chrome::Controls,
+    pub models: model_picker::Picker,
+    pub library: crate::library_ui::Library,
     pub boot: Boot,
     pub boot_recovery: crate::boot_recovery::BootRecovery,
+    pub opened_chat: bool,
+    reconnect_attempts: u8,
     pub banner: Option<String>,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -218,6 +239,8 @@ pub struct Workspace {
     pub sheet: bool,
     pub overlay: Option<Overlay>,
     pub theme: Theme,
+    pub archie: Option<crate::theme::ArchieColors>,
+    pub classic: bool,
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     footer_approval_focus: FocusHandle,
@@ -225,12 +248,12 @@ pub struct Workspace {
     chrome_choice_focus: [FocusHandle; 7],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub new_chat_focus: FocusHandle,
-    pub opened_chat: bool,
-    reconnect_attempts: u8,
     pub notifications_focus: FocusHandle,
+    pub tiling_menu_focus: FocusHandle,
     pub usage_details_focus: FocusHandle,
     pub usage_card_focus: FocusHandle,
     pub close_focus: FocusHandle,
+    pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
@@ -239,8 +262,6 @@ pub struct Workspace {
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
     save_task: Option<Task<()>>,
-    pub archie: Option<crate::theme::ArchieColors>,
-    pub classic: bool,
     pub layout: hermes_desktop_gpui::tiling::Layout,
     pub flipped: bool,
     pub fullscreen: Option<u64>,
@@ -306,8 +327,12 @@ impl Workspace {
         let mut app = Self {
             launch,
             chrome: Default::default(),
+            models: model_picker::Picker::new(cx),
+            library: crate::library_ui::Library::new(cx),
             boot: Boot::Connecting,
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
+            opened_chat: false,
+            reconnect_attempts: 0,
             banner: None,
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -320,6 +345,8 @@ impl Workspace {
             } else {
                 Theme::System
             },
+            archie: None,
+            classic: false,
             focus: cx.focus_handle(),
             overlay_focus: cx.focus_handle(),
             footer_approval_focus: cx.focus_handle(),
@@ -328,11 +355,11 @@ impl Workspace {
             chrome_menu_anchor: Rc::default(),
             new_chat_focus: cx.focus_handle(),
             notifications_focus: cx.focus_handle(),
-            opened_chat: false,
-            reconnect_attempts: 0,
+            tiling_menu_focus: cx.focus_handle(),
             usage_details_focus: cx.focus_handle(),
             usage_card_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
+            page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
@@ -345,8 +372,6 @@ impl Workspace {
             state_dir,
             state_store: None,
             save_task: None,
-            archie: None,
-            classic: false,
             layout: Default::default(),
             flipped: false,
             fullscreen: None,
@@ -403,6 +428,11 @@ impl Workspace {
     }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.reconnect_attempts = 0;
+        self.dial(cx);
+    }
+
+    fn dial(&mut self, cx: &mut Context<Self>) {
         self.connection += 1;
         let generation = self.connection;
         self.gateway = None;
@@ -410,6 +440,7 @@ impl Workspace {
         self.held.clear();
         self.configured = false;
         self.chrome.reset_connection();
+        self.models.reset();
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
@@ -426,11 +457,6 @@ impl Workspace {
                                 return false;
                             }
                             app.frame(frame, cx);
-        self.reconnect_attempts = 0;
-        self.dial(cx);
-    }
-
-    fn dial(&mut self, cx: &mut Context<Self>) {
                             cx.notify();
                             app.connection == generation
                         });
@@ -461,6 +487,7 @@ impl Workspace {
         self.boot = Boot::Offline;
         self.banner = Some(reason);
         self.chrome.reset_connection();
+        self.models.reset();
         for tile in &mut self.tabs {
             if let Some(sent) = tile.sending.take() {
                 tile.recovery = Some(Recovery {
@@ -478,6 +505,27 @@ impl Workspace {
             tile.editing_effort = false;
             tile.prompts.clear();
         }
+    }
+
+    fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.disconnected(reason);
+        if !self.opened_chat || self.reconnect_attempts >= 5 {
+            return;
+        }
+        let delay = Duration::from_millis(350 << self.reconnect_attempts);
+        self.reconnect_attempts += 1;
+        self.boot = Boot::Reconnecting;
+        self.banner = None;
+        let connection = self.connection;
+        let timer = cx.background_executor().timer(delay);
+        cx.spawn(async move |app, cx| {
+            timer.await;
+            let _ = app.update(cx, |app, cx| {
+                if app.connection == connection {
+                    app.dial(cx);
+                }
+            });
+        }).detach();
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
@@ -501,31 +549,12 @@ impl Workspace {
                             Some(Operation::Workflow(revision, read)) => {
                                 this.finish_workflow(revision, read, Reply::Refused("Gateway read timed out".into()), cx);
                             }
+                            Some(Operation::ReadForkQuotas) => this.models.quotas.clear(),
+                            Some(Operation::ReadModelCatalog) => this.models.catalog = Some(Err("Model catalog did not answer".into())),
                             Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
                             None => return,
                         }
                         cx.notify();
-    fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.disconnected(reason);
-        if !self.opened_chat || self.reconnect_attempts >= 5 {
-            return;
-        }
-        let delay = Duration::from_millis(350 << self.reconnect_attempts);
-        self.reconnect_attempts += 1;
-        self.boot = Boot::Reconnecting;
-        self.banner = None;
-        let connection = self.connection;
-        let timer = cx.background_executor().timer(delay);
-        cx.spawn(async move |app, cx| {
-            timer.await;
-            let _ = app.update(cx, |app, cx| {
-                if app.connection == connection {
-                    app.dial(cx);
-                }
-            });
-        }).detach();
-    }
-
                     });
                 })
                 .detach();
@@ -698,6 +727,11 @@ impl Workspace {
                 self.effort_written(tile, &session, reply, cx)
             }
             Operation::ReadMetrics => self.chrome.metrics = reply.decode::<ReadMetrics>().ok(),
+            Operation::ReadModelCatalog => self.models.catalog = Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>()),
+            Operation::ReadForkQuotas => {
+                self.models.quotas = reply.decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
+                    .ok().filter(|quota| quota.enabled).map(|quota| quota.accounts).unwrap_or_default();
+            }
             Operation::WriteMetrics(origin) => self.metrics_written(origin, reply),
             Operation::List(append) => {
                 self.listing = false;
@@ -1148,12 +1182,15 @@ impl Workspace {
             self.discovery_step = Default::default();
         } else {
             self.boot = Boot::Ready;
+            self.opened_chat = true;
+            self.reconnect_attempts = 0;
             self.resume_active(cx);
         }
     }
 
     pub fn close_welcome(&mut self, cx: &mut Context<Self>) {
         self.boot = Boot::Ready;
+        self.opened_chat = true;
         self.welcome_seen = true;
         self.welcome_place = None;
         self.focus_on_landing = self.overlay.is_none();
@@ -1180,15 +1217,12 @@ impl Workspace {
     }
 
     pub fn search_history(&mut self, append: bool, cx: &mut Context<Self>) {
-            self.opened_chat = true;
-            self.reconnect_attempts = 0;
         if self.runtime.is_none() {
             return;
         }
         let query = if append {
             self.history_query.clone()
         } else {
-        self.opened_chat = true;
             let editor = self.search.read(cx);
             if editor.is_composing() {
                 return;
@@ -1449,6 +1483,7 @@ impl Workspace {
             && !tile.refreshing
             && !tile.editing_effort
             && !self.chrome.saving_approval
+            && (tile.draft_model.is_none() || self.model_choice_supported())
             && (tile.draft_effort.is_none()
                 || self
                     .runtime
@@ -1717,6 +1752,7 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|runtime| runtime.session_create.allows("reasoning"))
         });
+        let model = tile.draft_model.clone().filter(|_| self.model_choice_supported());
         if self.call(
             Operation::Create(key),
             Create {
@@ -1724,6 +1760,7 @@ impl Workspace {
                 request_id,
                 client,
                 reasoning,
+                model,
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -1788,6 +1825,7 @@ impl Workspace {
             let opener = self.return_focus.take();
             match overlay {
                 Overlay::FooterApproval => self.footer_approval_focus.focus(window),
+                Overlay::ModelPicker => self.models.trigger.focus(window),
                 Overlay::Approval | Overlay::Reasoning if self.boot == Boot::Ready => {
                     self.focus_draft(window, cx);
                 }
