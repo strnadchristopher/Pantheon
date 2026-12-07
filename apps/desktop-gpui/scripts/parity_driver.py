@@ -112,17 +112,18 @@ class X11:
         return None
 
     def resize(self, window, width, height):
-        root, _ = self.client_geometry(window)
-        require(root[0] >= width and root[1] >= height, "runner output cannot fit the requested viewport")
-        x = min(16, root[0] - width)
-        y = min(16, root[1] - height)
-        self.lib.XMoveResizeWindow(self.display, window, x, y, width, height)
-        self.lib.XRaiseWindow(self.display, window)
-        self.lib.XSync(self.display, 0)
         # A client can already have a title and PID before the WM maps it.
         eventually(lambda: command("xwininfo", "-id", hex(window)),
                    lambda info: "Map State: IsViewable" in info,
                    "cannot focus fixture: X11 window did not become viewable")
+        root, _ = self.client_geometry(window)
+        require(root[0] >= width and root[1] >= height, "runner output cannot fit the requested viewport")
+        # Gamescope presents a smaller base plane centered in the output.
+        # Keep the X11 client origin at that same position for XTest and capture.
+        x = (root[0] - width) // 2
+        y = (root[1] - height) // 2
+        self.lib.XMoveResizeWindow(self.display, window, x, y, width, height)
+        self.lib.XRaiseWindow(self.display, window)
         self.lib.XSetInputFocus(self.display, window, 2, 0)
         self.lib.XSync(self.display, 0)
 
@@ -155,6 +156,14 @@ class X11:
     def move(self, x, y):
         self.xtest.XTestFakeMotionEvent(self.display, -1, x, y, 0)
         self.lib.XFlush(self.display)
+
+    def move_in_client(self, window, x, y):
+        # Gamescope's XWayland libei path already translates absolute motion
+        # from the focused client into the centered output.
+        if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"):
+            self.move(x, y)
+        else:
+            self.move(*self.point(window, x, y))
 
     def button(self, down):
         self.xtest.XTestFakeButtonEvent(self.display, 1, down, 0)
@@ -190,7 +199,8 @@ def apply_rect(anchor):
 
 
 class Window:
-    def __init__(self, runner, first=False, gate=False, private=None, boot_error=False):
+    def __init__(self, runner, first=False, gate=False, private=None, boot_error=False,
+                 socket_port=None, archie_palette=None, fork_quota=False):
         self.runner = runner
         self.ids = runner.x11
         self.private = private or Path(tempfile.mkdtemp(prefix="gpui-window-", dir=runner.private))
@@ -203,6 +213,16 @@ class Window:
         if boot_error:
             self.failure_gate.touch()
             env["HERMES_GPUI_STARTUP_FAILURE"] = str(self.failure_gate)
+        if socket_port is not None:
+            env["HERMES_GPUI_FIXTURE_SOCKET_PORT"] = socket_port
+        if fork_quota:
+            env["HERMES_GPUI_FIXTURE_QUOTA"] = "1"
+        if archie_palette is not None:
+            home = self.private / "home"
+            palette = home / ".local/share/wal-glass/palette.json"
+            palette.parent.mkdir(parents=True)
+            palette.write_text(json.dumps(archie_palette))
+            env["HOME"] = str(home)
         # XTest and geometry use this runner's X11 server, including under Gamescope.
         env.pop("WAYLAND_DISPLAY", None)
         self.proc = subprocess.Popen([
@@ -269,7 +289,7 @@ class Window:
             x, y = left + from_edge[0], top + from_edge[1]
         else:
             x, y = (left + right) / 2, (top + bottom) / 2
-        self.ids.move(*self.ids.point(self.window, round(x), round(y)))
+        self.ids.move_in_client(self.window, round(x), round(y))
         self.ids.button(True)
         self.ids.button(False)
 
@@ -376,7 +396,8 @@ class Runner:
         try:
             case(self, *args)
         except (Unavailable, CaptureError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-            self.errors.append(f"{case.__name__}: {error}")
+            detail = "/".join(map(str, (case.__name__, *args)))
+            self.errors.append(f"{detail}: {error}")
 
 
 def observed_button(frame, id_, name):
@@ -743,7 +764,13 @@ def layouts(runner):
         w.capture("layout-fullscreen", {"fullscreenChangedGeometry": area(tile_boxes(large)[0]) >
                                         max(map(area, tile_boxes(before)))})
         w.click("fullscreen")
-        w.state(fullscreen=None)
+        restored = w.state(fullscreen=None)
+        require(tile_boxes(restored) == tile_boxes(before), "leaving fullscreen did not restore the tiles")
+
+
+def layout_portrait(runner):
+    with Window(runner) as w:
+        three_tiles(w)
         w.resize("portrait")
         w.click("layout-columns")
         portrait = w.state(layout="columns")
@@ -751,25 +778,47 @@ def layouts(runner):
         stacked = len(boxes) == 3 and all(abs(a[0] - b[0]) < 2 and b[1] >= a[3] - 1 for a,b in zip(boxes,boxes[1:]))
         w.capture("layout-portrait", {"selected": portrait["state"]["layout"] == "columns",
                                       "threeVisibleTiles": len(boxes) == 3, "stacked": stacked})
-        w.resize("wide")
+
+
+def layout_sidebar(runner):
+    with Window(runner) as w:
+        three_tiles(w)
         w.click("layout-grid")
         grid = w.state(layout="grid")
         sash = apply_rect(grid["anchors"]["sidebar-sash"])
-        x, y = w.ids.point(w.window, round((sash[0]+sash[2])/2), round(sash[1]+150))
-        w.ids.move(x, y)
+        x, y = round((sash[0]+sash[2])/2), round(sash[1]+150)
+        w.ids.move_in_client(w.window, x, y)
         w.ids.button(True)
         for offset in range(8, 41, 8):
-            w.ids.move(x + offset, y)
+            w.ids.move_in_client(w.window, x + offset, y)
             time.sleep(0.035)
         w.ids.button(False)
         resized = w.wait(lambda f: apply_rect(f["anchors"]["sidebar"])[2] > apply_rect(grid["anchors"]["sidebar"])[2] + 20,
                          "sidebar sash did not grow")
         w.capture("layout-sidebar-resized", {"sidebarGrew": apply_rect(resized["anchors"]["sidebar"])[2] > apply_rect(grid["anchors"]["sidebar"])[2] + 20,
                                               "threeVisibleTiles": len(tile_boxes(resized)) == 3})
-        w.ids.key("s", "Control_L", "Alt_L")
+
+
+def layout_workspaces(runner):
+    with Window(runner) as w:
+        three_tiles(w)
+        w.click("tiling-menu-trigger")
+        opened = w.state(overlay="tiling-menu")
+        order = ("tiling-save", "tiling-workspaces", "tiling-retile")
+        anchors = [apply_rect(opened["anchors"][name]) for name in order]
+        require(all(first[3] <= second[1] for first, second in zip(anchors, anchors[1:])),
+                "tiling menu entries did not paint in Electron order")
+        w.ids.key("Escape")
+        w.wait(lambda f: overlay_closed_at(f, "tiling-menu-trigger"),
+               "Escape did not return focus to Workspaces and tiling settings")
+        w.click("tiling-menu-trigger")
+        w.click("tiling-save")
+        w.state(overlay=None)
         w.ids.key("o", "Control_L", "Alt_L")
         workspaces = w.state(overlay="workspaces")
         w.capture("layout-workspaces", {"keyboardOpened": workspaces["state"]["overlay"] == "workspaces"})
+        w.ids.key("Escape")
+        w.state(overlay=None)
 
 
 def resize(runner):
@@ -787,7 +836,7 @@ def resize(runner):
 
 
 def theme(runner, mode):
-    with Window(runner) as w:
+    with Window(runner, archie_palette=runner.content["palette"] if mode == "archie" else None) as w:
         w.ready()
         w.ids.key("comma", "Control_L")
         w.state(overlay="appearance")
@@ -796,6 +845,16 @@ def theme(runner, mode):
         w.state(overlay=None)
         w.submit()
         w.settled()
+        if mode == "archie":
+            frame = w.state(archieGlass=True)
+            w.capture("theme-archie", {"portalShell": frame["state"]["portal"],
+                                       "archieGlass": frame["state"]["archieGlass"]})
+            return
+        if mode == "classic":
+            frame = w.state(portal=False)
+            w.capture("theme-classic", {"classicShell": not frame["state"]["portal"]
+                                        and "rail" not in frame["anchors"]})
+            return
         frame = w.state(dark=mode == "dark")
         w.capture(f"theme-portal-{mode}", {"portalShell": frame["state"]["portal"],
                                           mode: frame["state"]["dark"] == (mode == "dark")})
@@ -832,6 +891,72 @@ def boot_error(runner):
         w.failure_gate.unlink()
         w.click("retry")
         w.ready()
+
+
+def reconnect(runner):
+    directory = Path(tempfile.mkdtemp(prefix="reconnect-", dir=runner.private))
+    python = runner.extra[runner.extra.index("--python") + 1] if "--python" in runner.extra else sys.executable
+    server = subprocess.Popen([python, "-B", str(Path(__file__).with_name("fixture_socket.py")), str(directory)])
+    try:
+        port_file = directory / "port"
+        eventually(lambda: port_file.exists() or server.poll() is not None, bool,
+                   "loopback fixture WebSocket did not bind")
+        require(server.poll() is None, f"loopback fixture WebSocket exited with {server.returncode}")
+        with Window(runner, socket_port=port_file.read_text()) as w:
+            w.ready()
+            w.submit()
+            session = w.settled()["state"]["session"]
+            w.click("draft")
+            draft = runner.content["draft"]
+            w.ids.type_ascii(draft)
+            w.state(draft=draft)
+            (directory / "drop").touch()
+            for marker in ("dropped", "dial-held"):
+                eventually((directory / marker).exists, bool, f"WebSocket fixture did not report {marker}")
+            waiting = w.wait(lambda f: f["state"]["boot"] == "reconnecting"
+                             and f["anchors"].get("send", {}).get("ax", {}).get("disabled") is True,
+                             "reconnecting did not keep the composer with Send disabled")
+            w.capture("reconnecting", {"socketDropped": (directory / "dropped").exists(),
+                                       "dialHeld": not (directory / "connected-2").exists(),
+                                       "draftPreserved": waiting["state"]["draft"] == draft,
+                                       "sendDisabled": waiting["anchors"]["send"]["ax"]["disabled"]})
+            (directory / "release").touch()
+            settled = w.wait(lambda f: f["state"]["boot"] == "ready" and len(w.replies(f)) == 1
+                             and observed_button(f, "send", "Send"),
+                             "replacement WebSocket did not restore the chat and enable Send")
+            w.capture("reconnected", {"newSocket": (directory / "connected-2").exists(),
+                                      "sameChat": settled["state"]["session"] == session,
+                                      "draftPreserved": settled["state"]["draft"] == draft,
+                                      "sendEnabled": observed_button(settled, "send", "Send")})
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+def fork_quota(runner):
+    with Window(runner, fork_quota=True) as w:
+        w.ready()
+        labels = ["OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"]
+        quota = w.wait(lambda f: [row[0] for row in f["state"]["quotaRows"]] == labels
+                       and f["state"]["quotaRows"][-1][1] == "82% / 37%" and "quota" in f["anchors"],
+                       "fork quota rows did not paint with the fixture values")
+        w.click("model-pill")
+        picker = w.wait(lambda f: f["state"]["overlay"] == "model-picker"
+                        and focused(f, "modelPicker") and "model-option-Mock Model" in f["anchors"],
+                        "model pill did not open and focus the catalog search")
+        w.capture("fork-quota", {"scriptedQuota": "quota" in quota["anchors"],
+                                  "pickerOpened": focused(picker, "modelPicker")})
+        w.ids.key("Escape")
+        w.wait(lambda f: overlay_closed_at(f, "model-pill"), "Escape did not refocus the model pill")
+        w.click("model-pill")
+        w.wait(lambda f: focused(f, "modelPicker"), "reopened model search lost focus")
+        w.ids.type_ascii("Second Model")
+        w.wait(lambda f: "model-option-Second Model" in f["anchors"]
+               and "model-option-Mock Model" not in f["anchors"], "model search did not filter its rows")
+        w.ids.key("Return")
+        w.state(overlay=None)
+        w.submit()
+        w.state(sessionModel="second-model")
 
 
 def tray(runner):
@@ -908,11 +1033,18 @@ def run_scenarios(runner):
         for page in ("capabilities", "connections", "library", "routines", "agents"):
             runner.run(overlay, page)
         runner.run(layouts)
+        runner.run(layout_portrait)
+        runner.run(layout_sidebar)
+        runner.run(layout_workspaces)
         runner.run(resize)
         runner.run(theme, "dark")
         runner.run(theme, "light")
+        runner.run(theme, "archie")
+        runner.run(theme, "classic")
         runner.run(draft_restore)
         runner.run(boot_error)
+        runner.run(reconnect)
+        runner.run(fork_quota)
         runner.run(tray)
     return set(runner.contract["scenes"])
 
