@@ -2,7 +2,7 @@ use crate::{
     probe::{self, Control},
     theme::{CONTENT_PAD, Palette},
     ui::{button, column, muted, row},
-    workspace::{Tile, Workspace},
+    workspace::{Boot, Tile, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{landing, wire::PromptKind};
@@ -106,7 +106,8 @@ impl Workspace {
                 )
             })
             .when(
-                tile.stored.is_some() && tile.session.is_none() && !tile.refreshing,
+                self.boot != Boot::Reconnecting
+                    && tile.stored.is_some() && tile.session.is_none() && !tile.refreshing,
                 |view| {
                     view.child(
                         button("retry-session", "Reopen chat", palette)
@@ -260,7 +261,7 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .when(!compact, |lane| lane.flex_col())
+                            .when(!compact, |lane| lane.flex_col().flex_1())
                             .gap(px(if compact { 4. } else { landing::COMPOSER_GAP }))
                             .when(compact, |lane| {
                                 lane.child(div().flex_none().w(px(24.)).child(crate::theme::icon(
@@ -284,6 +285,7 @@ impl Workspace {
                                     .when(!compact, |footer| {
                                         footer
                                             .h(px(landing::COMPOSER_ROW))
+                                            .mt_auto()
                                             .child(crate::theme::icon(
                                                 "plus",
                                                 "+",
@@ -324,6 +326,10 @@ impl Workspace {
                                             }),
                                         ))
                                         .h(px(26.))
+                                        .px(px(4.))
+                                        .gap(px(5.))
+                                        .text_size(px(12.))
+                                        .child(div().size(px(10.)).rounded(px(2.)).bg(palette.ink))
                                         .on_click(
                                             cx.listener(move |app, _, _, cx| {
                                                 app.activate_tile(key, cx);

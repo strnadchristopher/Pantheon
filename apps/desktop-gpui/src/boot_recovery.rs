@@ -5,6 +5,9 @@ use crate::{
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
+use std::{path::PathBuf, process::Command};
+
+const DESKTOP_DOCS: &str = "https://hermes-agent.nousresearch.com/docs/user-guide/desktop";
 
 pub struct BootRecovery {
     pub visible: bool,
@@ -49,6 +52,36 @@ impl BootRecovery {
 }
 
 impl Workspace {
+    fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
+        let python = self.launch.python.clone();
+        let task = cx.background_spawn(async move {
+            let output = Command::new(python)
+                .args(["-I", "-B", "-c", "from hermes_constants import get_hermes_home; print(get_hermes_home())"])
+                .output().map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err("Could not locate the Hermes profile".to_string());
+            }
+            let home = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            Ok(home.join(if logs { "logs" } else { "config.yaml" }))
+        });
+        cx.spawn(async move |app, cx| {
+            let result = task.await;
+            let _ = app.update(cx, |app, cx| match result {
+                Ok(path) if path.exists() => {
+                    if logs { cx.reveal_path(&path); } else { cx.open_with_system(&path); }
+                }
+                Ok(path) => {
+                    app.banner = Some(format!("{} does not exist yet", path.display()));
+                    cx.notify();
+                }
+                Err(error) => {
+                    app.banner = Some(error);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     pub fn boot_recovery_panel(
         &mut self,
         palette: Palette,
@@ -96,7 +129,7 @@ impl Workspace {
                 app.focus.focus(window);
                 app.connect(cx);
             }));
-        let toggle = action("boot-details", "Details", &self.boot_recovery.details).on_click(
+        let toggle = action("boot-details", "Details", &self.boot_recovery.details).h(px(20.)).px_0().text_size(px(12.)).on_click(
             cx.listener(|app, _, _, cx| {
                 app.boot_recovery.expanded = !app.boot_recovery.expanded;
                 cx.notify();
@@ -136,7 +169,9 @@ impl Workspace {
             .child(column()
                 .w_full()
                 .max_w(px(640.))
-                .p(px(20.))
+                .px(px(20.))
+                .pt(px(12.))
+                .pb(px(20.))
                 .gap(px(14.))
                 .rounded(px(12.))
                 .border_1()
@@ -157,6 +192,14 @@ impl Workspace {
                         body.child(div().id("boot-output").max_h(px(128.)).overflow_y_scroll()
                             .font_family("JetBrains Mono").text_size(px(11.)).child(reason.to_owned()))
                     }))
-                .child(row().child(retry)))
+                .child(row().gap(px(8.)).flex_wrap()
+                    .child(retry)
+                    .child(button("repair-guide", "Repair install", palette)
+                        .on_click(|_, _, cx| cx.open_url(DESKTOP_DOCS)))
+                    .child(button("machine-settings", "Machine settings", palette)
+                        .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(false, cx))))
+                    .child(button("open-logs", "Open logs", palette)
+                        .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))))
+                .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(px(12.))))
     }
 }
