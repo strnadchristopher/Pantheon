@@ -14,6 +14,8 @@ interface Options {
   restoreMainWindow: () => void
   isQuittingForHandoff: () => boolean
   log: (message: string) => void
+  /** Fork: ignore the device preference and always keep the tray (close hides). */
+  alwaysOn?: boolean
 }
 
 /** Device-local native preference; renderer windows only cache its status. */
@@ -299,10 +301,10 @@ export function createMinimizeToTray(options: Options) {
   }
 
   async function start() {
-    let on = false
+    let on = options.alwaysOn === true
 
     try {
-      on = JSON.parse(fs.readFileSync(options.preferencesPath, 'utf8')).enabled === true
+      on ||= JSON.parse(fs.readFileSync(options.preferencesPath, 'utf8')).enabled === true
     } catch {
       // Missing or malformed preference preserves ordinary minimize/close.
     }
@@ -317,6 +319,10 @@ export function createMinimizeToTray(options: Options) {
   }
 
   function setEnabled(on: boolean): Promise<MinimizeToTrayStatus> {
+    if (options.alwaysOn) {
+      on = true
+    }
+
     // Serialize writes from peer windows so an older native apply cannot win.
     const operation = pending.then(async () => {
       fs.mkdirSync(path.dirname(options.preferencesPath), { recursive: true })

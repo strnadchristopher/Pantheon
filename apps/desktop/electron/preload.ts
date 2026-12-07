@@ -453,16 +453,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:keep-awake-offer', listener)
   },
-  minimizeToTray: {
-    get: () => ipcRenderer.invoke('hermes:minimize-to-tray:get'),
-    set: on => ipcRenderer.invoke('hermes:minimize-to-tray:set', on),
-    onChanged: callback => {
-      const listener = (_event, status) => callback(status)
-      ipcRenderer.on('hermes:minimize-to-tray:changed', listener)
-
-      return () => ipcRenderer.removeListener('hermes:minimize-to-tray:changed', listener)
-    }
-  },
+  // Fork: the tray is always on (main.ts alwaysOn), so no minimizeToTray bridge;
+  // without it the settings toggle and its search entry stay hidden.
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
   onF12Shortcut: callback => {
