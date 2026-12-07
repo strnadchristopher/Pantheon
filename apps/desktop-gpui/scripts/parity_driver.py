@@ -86,6 +86,8 @@ class X11:
             (self.lib, "XStringToKeysym", w, [c.c_char_p]),
             (self.lib, "XKeysymToKeycode", c.c_ubyte, [d, w]),
             (self.lib, "XTranslateCoordinates", i, [d, w, w, i, i, c.POINTER(i), c.POINTER(i), c.POINTER(w)]),
+            (self.lib, "XQueryPointer", i, [d, w, c.POINTER(w), c.POINTER(w),
+                                           c.POINTER(i), c.POINTER(i), c.POINTER(i), c.POINTER(i), c.POINTER(u)]),
             (self.xtest, "XTestFakeKeyEvent", i, [d, u, i, w]),
             (self.xtest, "XTestFakeButtonEvent", i, [d, u, i, w]),
             (self.xtest, "XTestFakeMotionEvent", i, [d, i, i, i, w]),
@@ -158,12 +160,31 @@ class X11:
         self.lib.XFlush(self.display)
 
     def move_in_client(self, window, x, y):
+        root_position = self.point(window, x, y)
+        at_target = lambda point: abs(point[0] - x) <= 1 and abs(point[1] - y) <= 1
         # Gamescope's XWayland libei path already translates absolute motion
-        # from the focused client into the centered output.
-        if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"):
+        # from the focused client into the centered output. Its direct XTest
+        # path uses root coordinates until the emulated pointer is assigned.
+        if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY") and root_position != (x, y):
             self.move(x, y)
-        else:
-            self.move(*self.point(window, x, y))
+            try:
+                eventually(lambda: self.pointer_in_client(window), at_target,
+                           "client-relative XTest motion did not arrive", seconds=0.3)
+                return
+            except Unavailable:
+                pass
+        self.move(*root_position)
+        eventually(lambda: self.pointer_in_client(window), at_target,
+                   f"XTest pointer did not reach client coordinates {x}, {y}", seconds=2)
+
+    def pointer_in_client(self, window):
+        root, child = c.c_ulong(), c.c_ulong()
+        root_x, root_y, x, y = (c.c_int() for _ in range(4))
+        state = c.c_uint()
+        if self.lib.XQueryPointer(self.display, window, c.byref(root), c.byref(child),
+                                  c.byref(root_x), c.byref(root_y), c.byref(x), c.byref(y), c.byref(state)):
+            return x.value, y.value
+        return None
 
     def button(self, down):
         self.xtest.XTestFakeButtonEvent(self.display, 1, down, 0)
@@ -296,12 +317,15 @@ class Window:
     def ready(self):
         return self.state(boot="ready", overlay=None)
 
-    def submit(self):
+    def submit(self, keyboard=False):
         self.wait(lambda frame: frame["state"]["overlay"] is None,
                   "an overlay still covers the composer before the draft click")
-        self.click("draft")
+        if keyboard:
+            self.ids.key("l", "Control_L")
+        else:
+            self.click("draft")
         self.wait(lambda frame: overlay_closed_at(frame, "draft", "textbox"),
-                  "the draft click did not focus the uncovered editor")
+                  "the composer input did not focus the uncovered editor")
         self.ids.type_ascii(self.runner.content["prompt"])
         self.state(draft=self.runner.content["prompt"])
         self.ids.key("Return")
@@ -705,6 +729,11 @@ def overlay(runner, page):
         w.click("nav-" + page)
         opened = w.wait(lambda f: f["state"]["overlay"] == page and f["state"]["pageLoaded"]
                         and observed_button(f, "close", "Close"), "page contents or close unavailable")
+        if page == "library":
+            w.click("library-Images")
+            w.state(libraryCollection="Images")
+            w.click("library-All")
+            opened = w.state(libraryCollection="All")
         box = apply_rect(opened["anchors"]["page"])
         close = apply_rect(opened["anchors"]["close"])
         inside = box[0] <= close[0] < close[2] <= box[2] and box[1] <= close[1] < close[3] <= box[3]
@@ -736,8 +765,12 @@ def three_tiles(w):
     w.settled()
     before = w.state(tabs=1)
     for _ in range(2):
+        previous_session = before["state"]["session"]
+        count = before["state"]["tabs"] + 1
         w.ids.key("Return", "Control_L", "Alt_L")
-        before = w.state(tabs=before["state"]["tabs"] + 1)
+        before = w.wait(lambda f: f["state"]["tabs"] == count and f["state"]["session"]
+                        and f["state"]["session"] != previous_session,
+                        "new-tile shortcut did not create and activate a new session")
     return w.wait(lambda f: len(tile_boxes(f)) == 3, "three panes did not paint")
 
 
@@ -819,6 +852,11 @@ def layout_workspaces(runner):
         w.capture("layout-workspaces", {"keyboardOpened": workspaces["state"]["overlay"] == "workspaces"})
         w.ids.key("Escape")
         w.state(overlay=None)
+        w.click("layout-columns")
+        w.state(layout="columns")
+        w.ids.key("o", "Control_L", "Alt_L")
+        w.click("restore-workspace-0")
+        w.state(layout="grid", tabs=3, overlay=None)
 
 
 def resize(runner):
@@ -954,7 +992,8 @@ def fork_quota(runner):
         w.wait(lambda f: "model-option-Second Model" in f["anchors"]
                and "model-option-Mock Model" not in f["anchors"], "model search did not filter its rows")
         w.ids.key("Return")
-        w.state(overlay=None)
+        w.wait(lambda f: overlay_closed_at(f, "draft", "textbox"),
+               "choosing a model did not dismiss the picker and return focus to the draft")
         w.submit()
         w.state(sessionModel="second-model")
 
@@ -969,9 +1008,10 @@ def tray(runner):
         require(watcher.stdout.readline().strip() == b"READY", "private tray watcher did not start")
         with Window(runner) as w:
             w.ready()
-            w.submit()
+            w.submit(keyboard=True)
             w.settled()
-            w.click("draft")
+            w.ids.key("l", "Control_L")
+            w.wait(lambda frame: focused(frame, "draft"), "Compose did not focus the tray draft")
             w.ids.type_ascii(runner.content["draft"])
             before = w.state(draft=runner.content["draft"])
             eventually(registered.is_file, bool, "no private StatusNotifierItem registration")
