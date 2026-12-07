@@ -1,0 +1,428 @@
+//! View-specific projections of apps/shared/src/gateway-contract.generated.ts.
+//! The connection ticket owns profile scope. Session calls never send a foreign selector.
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+pub trait Method: Serialize {
+    const NAME: &'static str;
+    const HTTP_GET: bool = false;
+    type Reply: DeserializeOwned;
+}
+
+macro_rules! method {
+    ($name:ident, $method:literal, $reply:ty, {$($fields:tt)*}) => {
+        #[derive(Debug, Serialize)]
+        pub struct $name { $($fields)* }
+        impl Method for $name {
+            const NAME: &'static str = $method;
+            type Reply = $reply;
+        }
+    };
+}
+
+method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
+method!(Describe, "runtime.describe", Runtime, {});
+method!(SetupStatus, "setup.status", Readiness, {});
+method!(ReadApprovalMode, "config.get", ApprovalSetting, { pub key: ApprovalKey });
+method!(SetApprovalMode, "config.set", ApprovalSetting, {
+    pub key: ApprovalKey,
+    pub value: ApprovalMode,
+});
+method!(ReadReasoning, "config.get", ReasoningSetting, { pub key: ReasoningKey });
+method!(SetReasoning, "session.mutate", ReasoningReceipt, {
+    pub session_id: String,
+    pub request_id: String,
+    pub operation: ReasoningKey,
+    pub expected_revision: u64,
+    pub expected_generation: u64,
+    pub payload: ReasoningChange,
+});
+method!(ReadMetrics, "shared_metrics.status", MetricsConsent, {});
+method!(SetMetrics, "shared_metrics.set", MetricsConsent, {
+    pub enabled: bool,
+    pub send: bool,
+    pub first_run: bool,
+});
+method!(Onboarding, "onboarding.state", Guide, { pub sessionless: bool });
+method!(FinishGuide, "onboarding.set_run", Guide, { pub sessionless: bool, pub run: bool });
+method!(List, "session.list", SessionPage, {
+    pub scope: &'static str,
+    pub limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+});
+method!(Create, "session.create", Snapshot, {
+    pub source: &'static str,
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Effort>,
+});
+method!(Resume, "session.resume", Snapshot, {
+    pub session_id: String,
+    pub display_projection: bool,
+});
+method!(Detach, "session.detach", Value, { pub session_id: String, pub subscription_id: String });
+method!(Submit, "prompt.submit", SubmitReply, {
+    pub session_id: String,
+    pub input_id: String,
+    pub text: String,
+});
+method!(Interrupt, "session.interrupt", InterruptReply, {
+    pub session_id: String,
+    pub execution_generation: u64,
+});
+method!(Approve, "approval.respond", PromptAnswer, {
+    pub session_id: String,
+    pub execution_generation: u64,
+    pub prompt_id: String,
+    pub choice: String,
+});
+method!(Clarify, "clarify.respond", PromptAnswer, {
+    pub session_id: String,
+    pub execution_generation: u64,
+    pub prompt_id: String,
+    pub answer: String,
+});
+method!(Inbox, "inbox.list", InboxPage, { pub limit: u32 });
+method!(ReadInbox, "inbox.read", ReadReceipt, { pub session_id: String, pub read: bool });
+
+#[derive(Debug, Serialize)]
+pub struct ClientIdentity {
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Runtime {
+    pub instance_id: String,
+    pub profile_id: String,
+    pub capabilities: Vec<String>,
+    pub session_create: CreationPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreationPolicy {
+    pub sources: Vec<String>,
+    pub parameters: Vec<String>,
+}
+
+impl CreationPolicy {
+    pub fn gui(&self) -> bool {
+        self.sources.iter().any(|source| source == "gui")
+            && ["source", "request_id"].iter().all(|key| self.allows(key))
+    }
+
+    pub fn allows(&self, parameter: &str) -> bool {
+        self.parameters.iter().any(|key| key == parameter)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Readiness {
+    pub provider_configured: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub enum ApprovalKey {
+    #[serde(rename = "approvals.mode")]
+    Mode,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    Manual,
+    Smart,
+    Off,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApprovalSetting {
+    pub value: ApprovalMode,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningKey {
+    Reasoning,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    #[serde(alias = "false", alias = "disabled")]
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    #[serde(alias = "ultra")]
+    Max,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReasoningSetting {
+    pub value: Effort,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReasoningChange {
+    pub effort: Effort,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReasoningReceipt {
+    pub session_id: String,
+    pub revision: u64,
+    pub execution_generation: u64,
+    pub effort: Effort,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MetricsConsent {
+    pub enabled: bool,
+    pub send: bool,
+    pub decided: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Guide {
+    pub run: bool,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionPage {
+    pub sessions: Vec<SessionRow>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionRow {
+    pub session_id: String,
+    pub title: String,
+    pub running: bool,
+    pub resolved_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Snapshot {
+    pub session_id: String,
+    pub stored_session_id: String,
+    pub messages: Vec<Message>,
+    pub display_messages: Option<Vec<Message>>,
+    pub running: bool,
+    pub authority_epoch: u64,
+    pub replay_epoch: String,
+    pub last_sequence: u64,
+    pub subscription_id: String,
+    pub execution_generation: u64,
+    pub revision: Option<u64>,
+    pub pending: Vec<PendingAdmission>,
+    pub prompts: Vec<PendingPrompt>,
+    pub info: SessionInfo,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionInfo {
+    pub profile_id: Option<String>,
+    pub profile_name: Option<String>,
+    pub model: Option<String>,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Message {
+    pub row_id: Option<u64>,
+    #[serde(skip)]
+    pub duration_s: Option<u64>,
+    pub role: String,
+    pub text: Option<String>,
+    pub content: Option<Value>,
+    pub name: Option<String>,
+    pub display_kind: Option<String>,
+}
+
+impl Message {
+    pub fn text(&self) -> String {
+        if let Some(text) = &self.text {
+            return text.clone();
+        }
+        match &self.content {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|part| {
+                    part.as_str()
+                        .or_else(|| part.get("text")?.as_str())
+                        .or_else(|| {
+                            part.get("type")?
+                                .as_str()
+                                .filter(|kind| kind.contains("image"))
+                                .map(|_| "[image]")
+                        })
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn plain(role: &str, text: String) -> Self {
+        Self {
+            row_id: None,
+            duration_s: None,
+            role: role.into(),
+            text: Some(text),
+            content: None,
+            name: None,
+            display_kind: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PendingAdmission {
+    pub input_id: String,
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PendingPrompt {
+    pub kind: PromptKind,
+    pub prompt_id: String,
+    pub execution_generation: u64,
+    pub choices: Vec<String>,
+    pub command: Option<String>,
+    pub edit: Option<Value>,
+    pub description: Option<String>,
+    pub question: Option<String>,
+    #[serde(default)]
+    pub multi_select: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptKind {
+    Approval,
+    Clarify,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum SubmitReply {
+    Admission(Admission),
+    VoiceStopped { voice_stopped: bool },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Admission {
+    pub status: String,
+    pub authority_epoch: u64,
+    pub execution_generation: Option<u64>,
+    #[serde(rename = "ref")]
+    pub target: SessionRef,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionRef {
+    pub profile_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InterruptReply {
+    pub execution_state: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PromptAnswer {
+    pub prompt_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InboxPage {
+    pub items: Vec<InboxItem>,
+    pub unread_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InboxItem {
+    pub session_id: String,
+    pub job_name: String,
+    pub preview: String,
+    pub unread: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReadReceipt {
+    pub session_id: String,
+    pub unread: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Identity {
+    pub instance_id: String,
+    pub profile_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Event {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub payload: Value,
+    pub seq: Option<u64>,
+    pub replay_epoch: Option<String>,
+    pub authority_epoch: Option<u64>,
+    pub execution_generation: Option<u64>,
+}
+
+impl Event {
+    pub fn generation(&self) -> Option<u64> {
+        self.execution_generation
+            .or_else(|| self.payload.get("execution_generation")?.as_u64())
+    }
+
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.payload.get(key)?.as_str()
+    }
+}
+
+method!(Plugins, "plugins.list", PluginPage, {});
+method!(Profiles, "profiles.list", ProfilePage, { pub include_sessions: bool });
+
+#[derive(Debug, Deserialize)]
+pub struct PluginPage {
+    pub plugins: Vec<PluginRow>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PluginRow {
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProfilePage {
+    pub profiles: Vec<ProfileRow>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProfileRow {
+    pub name: String,
+    pub path: Option<String>,
+    pub display_name: Option<String>,
+    pub model: Option<String>,
+}

@@ -1,0 +1,1756 @@
+#[path = "chrome_controls.rs"]
+mod chrome;
+#[path = "workspace_state.rs"]
+mod state;
+#[path = "workflow_pages.rs"]
+mod workflow;
+
+use crate::editor::Editor;
+use workflow::WorkflowRead;
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::wire::List;
+use hermes_desktop_gpui::{
+    gateway::{Gateway, Incoming, Launch, Mode, Reply},
+    transcript::{TurnClock, retain_elapsed},
+    wire::*,
+};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    Palette,
+    History,
+    Appearance,
+    Tray,
+    Approval,
+    FooterApproval,
+    Reasoning,
+    UsageDetails,
+    Workspaces,
+    Page(crate::pages::Page),
+}
+
+impl Overlay {
+    pub fn is_chrome_menu(self) -> bool {
+        matches!(
+            self,
+            Self::Approval | Self::FooterApproval | Self::Reasoning
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Boot {
+    Connecting,
+    Setup,
+    Welcome,
+    Ready,
+    Offline,
+}
+
+pub struct Tile {
+    pub key: u64,
+    pub title: String,
+    pub draft: Entity<Editor>,
+    pub effort_focus: FocusHandle,
+    pub stop_focus: FocusHandle,
+    pub send_focus: FocusHandle,
+    pub clarify: Entity<Editor>,
+    pub scroll: ScrollHandle,
+    pub session: Option<Snapshot>,
+    pub messages: Vec<Message>,
+    pub stream: String,
+    pub running: bool,
+    turn_clock: TurnClock,
+    pub refreshing: bool,
+    pub pending: Vec<PendingAdmission>,
+    pub prompts: Vec<PendingPrompt>,
+    pub sending: Option<Sent>,
+    pub recovery: Option<Recovery>,
+    pub notice: Option<String>,
+    pub stored: Option<String>,
+    pub generation: u64,
+    pub sequence: u64,
+    pub tool: Option<String>,
+    pub interrupting: bool,
+    pub answering: Option<String>,
+    pub draft_effort: Option<Effort>,
+    pub editing_effort: bool,
+    create_id: String,
+    creating: Option<String>,
+}
+
+pub struct Sent {
+    pub text: String,
+    sequence: u64,
+    completed: bool,
+}
+pub struct Recovery {
+    pub text: String,
+    pub uncertain: bool,
+}
+
+impl Tile {
+    fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            key,
+            title: "New chat".into(),
+            draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
+            effort_focus: cx.focus_handle(),
+            stop_focus: cx.focus_handle(),
+            send_focus: cx.focus_handle(),
+            clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
+            scroll: ScrollHandle::new(),
+            session: None,
+            messages: Vec::new(),
+            stream: String::new(),
+            running: false,
+            turn_clock: TurnClock::default(),
+            refreshing: false,
+            pending: Vec::new(),
+            prompts: Vec::new(),
+            sending: None,
+            recovery: None,
+            notice: None,
+            stored: None,
+            generation: 0,
+            sequence: 0,
+            tool: None,
+            interrupting: false,
+            answering: None,
+            draft_effort: None,
+            editing_effort: false,
+            create_id: Uuid::new_v4().to_string(),
+            creating: None,
+        }
+    }
+
+    fn install(&mut self, mut snapshot: Snapshot) {
+        let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
+        self.stored = Some(snapshot.stored_session_id.clone());
+        self.title = snapshot
+            .info
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| self.title.clone());
+        let mut messages = snapshot
+            .display_messages
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
+        if same_session {
+            retain_elapsed(&self.messages, &mut messages);
+        }
+        self.messages = messages;
+        self.turn_clock = TurnClock::default();
+        self.stream.clear();
+        self.tool = None;
+        self.running = snapshot.running;
+        self.generation = snapshot.execution_generation;
+        self.sequence = snapshot.last_sequence;
+        self.pending = std::mem::take(&mut snapshot.pending);
+        self.prompts = std::mem::take(&mut snapshot.prompts);
+        self.session = Some(snapshot);
+        self.draft_effort = None;
+        self.refreshing = false;
+    }
+
+    pub fn submission_completed(&self) -> bool {
+        self.sending.as_ref().is_some_and(|sent| sent.completed)
+    }
+
+    fn follow(&self) {
+        if self.scroll.max_offset().height + self.scroll.offset().y < px(80.) {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+}
+
+enum Operation {
+    Capabilities,
+    Page(crate::pages::Page),
+    Workflow(u64, WorkflowRead),
+    Describe,
+    Setup,
+    LandingProfile,
+    ReadApproval,
+    WriteApproval,
+    ReadEffort,
+    WriteEffort { tile: u64, session: String },
+    ReadMetrics,
+    WriteMetrics(chrome::MetricsOrigin),
+    List(bool),
+    History { append: bool, revision: u64 },
+    Inbox,
+    Read,
+    Create(u64),
+    Resume(u64),
+    Submit(u64),
+    Interrupt(u64),
+    Answer(u64, PromptKind),
+    Detach,
+}
+
+pub struct Workspace {
+    pub launch: Launch,
+    pub chrome: chrome::Controls,
+    pub boot: Boot,
+    pub banner: Option<String>,
+    pub tabs: Vec<Tile>,
+    pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
+    pub active: u64,
+    pub sidebar: bool,
+    pub sheet: bool,
+    pub overlay: Option<Overlay>,
+    pub theme: Theme,
+    pub focus: FocusHandle,
+    pub overlay_focus: FocusHandle,
+    footer_approval_focus: FocusHandle,
+    composer_approval_focus: FocusHandle,
+    chrome_choice_focus: [FocusHandle; 7],
+    chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub new_chat_focus: FocusHandle,
+    pub notifications_focus: FocusHandle,
+    pub usage_details_focus: FocusHandle,
+    pub usage_card_focus: FocusHandle,
+    pub close_focus: FocusHandle,
+    pub rows: Vec<SessionRow>,
+    pub cursor: Option<String>,
+    pub search: Entity<Editor>,
+    pub palette_input: Entity<Editor>,
+    return_focus: Option<FocusHandle>,
+    state_dir: Option<std::path::PathBuf>,
+    state_store: Option<hermes_desktop_gpui::drafts::Store>,
+    save_task: Option<Task<()>>,
+    pub layout: hermes_desktop_gpui::tiling::Layout,
+    pub flipped: bool,
+    pub fullscreen: Option<u64>,
+    pub portrait: bool,
+    pub master_ratio: f32,
+    pub sidebar_width: f32,
+    pub sash: Option<(Pixels, f32)>,
+    pub master_drag: Option<(hermes_desktop_gpui::tiling::Axis, Pixels, f32, f32)>,
+    pub workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
+    pub page_data: crate::pages::PageData,
+    workflow_revision: u64,
+    pub probe: Option<crate::probe::Probe>,
+    pub portal_icons: bool,
+    pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
+    pub discovery_step: crate::discovery::Step,
+    pub discovery_focus: FocusHandle,
+    pub welcome_place: Option<hermes_desktop_gpui::landing::Place>,
+    pub(super) welcome_seen: bool,
+    pub newcomer: bool,
+    pub focus_on_landing: bool,
+    pub landing_model: Option<String>,
+    pub stage_height: Pixels,
+    pub status_open: bool,
+    pub landing_focus: bool,
+    pub tight_composer: bool,
+    pub history_rows: Vec<SessionRow>,
+    pub history_cursor: Option<String>,
+    pub history_loading: bool,
+    pub history_error: Option<String>,
+    history_query: String,
+    history_revision: u64,
+    pub inbox: Vec<InboxItem>,
+    pub unread: usize,
+    pub inbox_error: Option<String>,
+    pub inbox_loading: bool,
+    pub listing: bool,
+    pub configured: bool,
+    pub identity: Option<Identity>,
+    gateway: Option<Gateway>,
+    runtime: Option<Runtime>,
+    connection: u64,
+    next_tile: u64,
+    requests: BTreeMap<u64, Operation>,
+    held: VecDeque<Event>,
+    pub route_back: Vec<u64>,
+    pub route_forward: Vec<u64>,
+}
+
+impl Workspace {
+    pub fn new(
+        launch: Launch,
+        state_dir: Option<std::path::PathBuf>,
+        probe: Option<crate::probe::Probe>,
+        portal_icons: bool,
+        highlight_worker: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let highlighting = highlight_worker.map(|worker| {
+            let model = cx.new(|cx| crate::highlighting::Highlighting::new(worker, cx));
+            cx.observe(&model, |_, _, cx| cx.notify()).detach();
+            model
+        });
+        let mut app = Self {
+            launch,
+            chrome: Default::default(),
+            boot: Boot::Connecting,
+            banner: None,
+            tabs: vec![Tile::new(1, cx)],
+            parked_drafts: Vec::new(),
+            active: 1,
+            sidebar: true,
+            sheet: false,
+            overlay: None,
+            theme: if probe.is_some() {
+                Theme::Dark
+            } else {
+                Theme::System
+            },
+            focus: cx.focus_handle(),
+            overlay_focus: cx.focus_handle(),
+            footer_approval_focus: cx.focus_handle(),
+            composer_approval_focus: cx.focus_handle(),
+            chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
+            chrome_menu_anchor: Rc::default(),
+            new_chat_focus: cx.focus_handle(),
+            notifications_focus: cx.focus_handle(),
+            usage_details_focus: cx.focus_handle(),
+            usage_card_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle(),
+            rows: Vec::new(),
+            cursor: None,
+            search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
+            palette_input: cx.new(|cx| Editor::new(cx, "Search commands", true)),
+            return_focus: None,
+            state_dir,
+            state_store: None,
+            save_task: None,
+            layout: Default::default(),
+            flipped: false,
+            fullscreen: None,
+            portrait: false,
+            master_ratio: 0.55,
+            sidebar_width: crate::theme::SIDEBAR,
+            sash: None,
+            master_drag: None,
+            workspaces: Vec::new(),
+            page_data: Default::default(),
+            workflow_revision: 0,
+            probe,
+            portal_icons,
+            highlighting,
+            discovery_step: Default::default(),
+            discovery_focus: cx.focus_handle(),
+            welcome_place: None,
+            welcome_seen: false,
+            newcomer: false,
+            focus_on_landing: false,
+            landing_model: None,
+            stage_height: px(0.),
+            status_open: true,
+            landing_focus: false,
+            tight_composer: false,
+            history_rows: Vec::new(),
+            history_cursor: None,
+            history_loading: false,
+            history_error: None,
+            history_query: String::new(),
+            history_revision: 0,
+            inbox: Vec::new(),
+            unread: 0,
+            inbox_error: None,
+            inbox_loading: false,
+            listing: false,
+            configured: false,
+            identity: None,
+            gateway: None,
+            runtime: None,
+            connection: 0,
+            next_tile: 1,
+            requests: BTreeMap::new(),
+            held: VecDeque::new(),
+            route_back: Vec::new(),
+            route_forward: Vec::new(),
+        };
+        let draft = app.tabs[0].draft.clone();
+        Self::watch_draft(&draft, cx);
+        let palette = app.palette_input.clone();
+        cx.observe(&palette, |_, _, cx| cx.notify()).detach();
+        app.connect(cx);
+        app
+    }
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.connection += 1;
+        let generation = self.connection;
+        self.gateway = None;
+        self.requests.clear();
+        self.held.clear();
+        self.configured = false;
+        self.chrome.reset_connection();
+        self.inbox_loading = false;
+        self.listing = false;
+        self.history_loading = false;
+        self.boot = Boot::Connecting;
+        self.banner = None;
+        match Gateway::launch(&self.launch) {
+            Ok((gateway, frames)) => {
+                self.gateway = Some(gateway);
+                cx.spawn(async move |app, cx| {
+                    while let Ok(frame) = frames.recv().await {
+                        let result = app.update(cx, |app, cx| {
+                            if app.connection != generation {
+                                return false;
+                            }
+                            app.frame(frame, cx);
+                            cx.notify();
+                            app.connection == generation
+                        });
+                        if !matches!(result, Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(reason) => self.disconnected(reason),
+        }
+        cx.notify();
+    }
+
+    fn disconnected(&mut self, reason: String) {
+        self.connection += 1;
+        self.gateway = None;
+        self.runtime = None;
+        self.requests.clear();
+        self.held.clear();
+        self.inbox_loading = false;
+        self.listing = false;
+        self.history_loading = false;
+        self.boot = Boot::Offline;
+        self.banner = Some(reason);
+        self.chrome.reset_connection();
+        for tile in &mut self.tabs {
+            if let Some(sent) = tile.sending.take() {
+                tile.recovery = Some(Recovery {
+                    text: sent.text,
+                    uncertain: true,
+                });
+            }
+            tile.creating = None;
+            tile.session = None;
+            tile.refreshing = false;
+            tile.running = false;
+            tile.turn_clock = TurnClock::default();
+            tile.interrupting = false;
+            tile.answering = None;
+            tile.editing_effort = false;
+            tile.prompts.clear();
+        }
+    }
+
+    fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
+        let result = self
+            .gateway
+            .as_mut()
+            .ok_or_else(|| "Gateway disconnected".to_string())
+            .and_then(|gateway| gateway.request(params));
+        match result {
+            Ok(id) => {
+                self.requests.insert(id, operation);
+                let generation = self.connection;
+                let timeout = cx.background_executor().timer(Duration::from_secs(35));
+                cx.spawn(async move |app, cx| {
+                    timeout.await;
+                    let _ = app.update(cx, |this, cx| {
+                        if this.connection != generation {
+                            return;
+                        }
+                        match this.requests.remove(&id) {
+                            Some(Operation::Workflow(revision, read)) => {
+                                this.finish_workflow(revision, read, Reply::Refused("Gateway read timed out".into()), cx);
+                            }
+                            Some(_) => this.disconnected(format!("Gateway did not answer {}", M::NAME)),
+                            None => return,
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                true
+            }
+            Err(reason) => {
+                if !matches!(operation, Operation::Workflow(..)) {
+                    self.banner = Some(reason);
+                }
+                false
+            }
+        }
+    }
+
+    fn frame(&mut self, frame: Incoming, cx: &mut Context<Self>) {
+        match frame {
+            Incoming::Connected(identity) => {
+                if self
+                    .identity
+                    .as_ref()
+                    .is_some_and(|old| old.profile_id != identity.profile_id)
+                {
+                    self.disconnected("The selected profile changed. Open a new native window to switch profiles.".into());
+                    return;
+                }
+                self.identity = Some(identity);
+                self.call(
+                    Operation::Capabilities,
+                    Capabilities {
+                        desktop_local: true,
+                    },
+                    cx,
+                );
+            }
+            Incoming::Reply { id, reply } => {
+                if let Some(operation) = self.requests.remove(&id) {
+                    self.response(operation, reply, cx);
+                }
+            }
+            Incoming::Event(event, received_at) => self.event(event, Some(received_at), cx),
+            Incoming::ServerRequest { id, method } => {
+                if let Some(gateway) = &self.gateway {
+                    let _ = gateway.unsupported_request(&id);
+                }
+                if matches!(method.as_str(), "sudo" | "secret" | "clarify") {
+                    self.banner = Some(
+                        "This request needs a supported Hermes client for the same session.".into(),
+                    );
+                }
+            }
+            Incoming::Disconnected(reason) => self.disconnected(reason),
+        }
+    }
+
+    fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
+        match operation {
+            Operation::Capabilities => {
+                if let Err(reason) = reply.decode::<Capabilities>() {
+                    self.disconnected(reason);
+                    return;
+                }
+                self.call(Operation::Describe, Describe {}, cx);
+            }
+            Operation::Page(page) => {
+                use crate::pages::Page;
+                let result = match page {
+                    Page::Capabilities => reply.decode::<Plugins>().map(|result| {
+                        result
+                            .plugins
+                            .into_iter()
+                            .map(|plugin| {
+                                (
+                                    plugin.name,
+                                    format!(
+                                        "{} · {}",
+                                        plugin.version,
+                                        if plugin.enabled {
+                                            "Enabled"
+                                        } else {
+                                            "Disabled"
+                                        }
+                                    ),
+                                )
+                            })
+                            .collect()
+                    }),
+                    Page::Agents => reply.decode::<Profiles>().map(|result| {
+                        result
+                            .profiles
+                            .into_iter()
+                            .map(|profile| {
+                                (
+                                    profile.display_name.unwrap_or(profile.name),
+                                    profile.model.unwrap_or_default(),
+                                )
+                            })
+                            .collect()
+                    }),
+                    Page::Connections => reply.decode::<SetupStatus>().map(|result| {
+                        vec![(
+                            "This computer".into(),
+                            if result.provider_configured {
+                                "Connected · Provider configured"
+                            } else {
+                                "Connected · Setup required"
+                            }
+                            .into(),
+                        )]
+                    }),
+                    Page::Library | Page::Routines => return,
+                };
+                self.page_data.0.insert(page, result.map(Into::into));
+            }
+            Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
+            Operation::Describe => self.describe(reply, cx),
+            Operation::Setup => match reply.decode::<SetupStatus>() {
+                Ok(status) => {
+                    self.configured = status.provider_configured;
+                    if !self.configured {
+                        self.boot = Boot::Setup;
+                    }
+                    self.call(
+                        Operation::LandingProfile,
+                        Profiles {
+                            include_sessions: false,
+                        },
+                        cx,
+                    );
+                    self.refresh_list(false, cx);
+                    self.refresh_inbox(cx);
+                    if self.configured {
+                        self.load_chrome_controls(cx);
+                    }
+                }
+                Err(reason) => self.disconnected(reason),
+            },
+            Operation::LandingProfile => {
+                if let Ok(profiles) = reply.decode::<Profiles>() {
+                    let profile = self
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.profile_id.as_str());
+                    self.landing_model = profiles
+                        .profiles
+                        .into_iter()
+                        .find(|row| profile.is_some() && row.path.as_deref() == profile)
+                        .and_then(|row| row.model);
+                }
+            }
+            Operation::ReadApproval => {
+                self.chrome.approval = reply
+                    .decode::<ReadApprovalMode>()
+                    .ok()
+                    .map(|setting| setting.value)
+            }
+            Operation::WriteApproval => {
+                self.chrome.saving_approval = false;
+                match reply.decode::<SetApprovalMode>() {
+                    Ok(setting) => self.chrome.approval = Some(setting.value),
+                    Err(reason) => self.banner = Some(reason),
+                }
+            }
+            Operation::ReadEffort => {
+                self.chrome.default_effort = reply
+                    .decode::<ReadReasoning>()
+                    .ok()
+                    .map(|setting| setting.value)
+            }
+            Operation::WriteEffort { tile, session } => {
+                self.effort_written(tile, &session, reply, cx)
+            }
+            Operation::ReadMetrics => self.chrome.metrics = reply.decode::<ReadMetrics>().ok(),
+            Operation::WriteMetrics(origin) => self.metrics_written(origin, reply),
+            Operation::List(append) => {
+                self.listing = false;
+                let result = reply.decode::<List>();
+                if self.boot == Boot::Connecting && self.configured && !append {
+                    let fresh = result.as_ref().is_ok_and(|page| page.sessions.is_empty());
+                    self.finish_startup(fresh, cx);
+                }
+                match result {
+                    Ok(mut page) => {
+                        if !append {
+                            self.rows.clear();
+                        }
+                        page.sessions.retain(|row| {
+                            !self
+                                .rows
+                                .iter()
+                                .any(|existing| existing.session_id == row.session_id)
+                        });
+                        self.rows.extend(page.sessions);
+                        self.cursor = page.next_cursor;
+                    }
+                    Err(reason) => self.banner = Some(reason),
+                }
+            }
+            Operation::History { append, revision } => {
+                if self.history_revision != revision {
+                    return;
+                }
+                self.history_loading = false;
+                match reply.decode::<List>() {
+                    Ok(mut page) => {
+                        if !append {
+                            self.history_rows.clear();
+                        }
+                        page.sessions.retain(|row| {
+                            !self
+                                .history_rows
+                                .iter()
+                                .any(|existing| existing.session_id == row.session_id)
+                        });
+                        self.history_rows.extend(page.sessions);
+                        self.history_cursor = page.next_cursor;
+                    }
+                    Err(reason) => self.history_error = Some(reason),
+                }
+            }
+            Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
+            Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
+            Operation::Submit(key) => self.submitted(key, reply, cx),
+            Operation::Interrupt(key) => {
+                if let Some(tile) = self.tile_mut(key) {
+                    tile.interrupting = false;
+                    match reply.decode::<Interrupt>() {
+                        Ok(_) => {}
+                        Err(reason) => tile.notice = Some(reason),
+                    }
+                }
+            }
+            Operation::Answer(key, kind) => {
+                if let Some(tile) = self.tile_mut(key) {
+                    tile.answering = None;
+                    let answer = match kind {
+                        PromptKind::Approval => reply.decode::<Approve>(),
+                        PromptKind::Clarify => reply.decode::<Clarify>(),
+                    };
+                    match answer {
+                        Ok(answer) => {
+                            tile.prompts
+                                .retain(|prompt| prompt.prompt_id != answer.prompt_id);
+                            tile.clarify
+                                .update(cx, |editor, cx| editor.set_text(String::new(), cx));
+                        }
+                        Err(reason) => tile.notice = Some(reason),
+                    }
+                }
+            }
+            Operation::Inbox => {
+                self.inbox_loading = false;
+                match reply.decode::<Inbox>() {
+                    Ok(page) => {
+                        self.inbox = page.items;
+                        self.unread = page.unread_count;
+                        self.inbox_error = None;
+                    }
+                    Err(reason) => self.inbox_error = Some(reason),
+                }
+            }
+            Operation::Read => match reply.decode::<ReadInbox>() {
+                Ok(ack) => {
+                    if let Some(item) = self
+                        .inbox
+                        .iter_mut()
+                        .find(|item| item.session_id == ack.session_id)
+                    {
+                        if item.unread && !ack.unread {
+                            self.unread = self.unread.saturating_sub(1);
+                        }
+                        item.unread = ack.unread;
+                    }
+                }
+                Err(reason) => self.inbox_error = Some(reason),
+            },
+            Operation::Detach => {}
+        }
+    }
+
+    fn describe(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        match reply.decode::<Describe>() {
+            Ok(runtime)
+                if self.identity.as_ref().is_some_and(|id| {
+                    id.instance_id == runtime.instance_id && id.profile_id == runtime.profile_id
+                }) =>
+            {
+                if !runtime.session_create.gui()
+                    || !runtime
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == "durable-admission-v1")
+                {
+                    self.disconnected(
+                        "This gateway does not advertise the canonical GUI session policy.".into(),
+                    );
+                    return;
+                }
+                self.restore_workspace_state(cx);
+                self.runtime = Some(runtime);
+                self.call(Operation::Setup, SetupStatus {}, cx);
+            }
+            Ok(_) => self.disconnected("Gateway identity changed during attachment".into()),
+            Err(reason) => self.disconnected(reason),
+        }
+    }
+
+    fn snapshot(
+        &mut self,
+        key: u64,
+        result: Result<Snapshot, String>,
+        created: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(reason) => {
+                if let Some(tile) = self.tile_mut(key) {
+                    tile.refreshing = false;
+                    tile.creating = None;
+                    tile.notice = Some(reason);
+                }
+                return;
+            }
+        };
+        if let Some(profile) = &snapshot.info.profile_id
+            && self
+                .identity
+                .as_ref()
+                .is_none_or(|identity| &identity.profile_id != profile)
+        {
+            self.disconnected("Gateway returned a session outside the attached profile".into());
+            return;
+        }
+        let sid = snapshot.session_id.clone();
+        if let Some(tile) = self.tile_mut(key) {
+            let first = tile.session.is_none();
+            tile.install(snapshot);
+            if first {
+                tile.scroll.scroll_to_bottom();
+            }
+        } else {
+            self.call(
+                Operation::Detach,
+                Detach {
+                    session_id: sid,
+                    subscription_id: snapshot.subscription_id,
+                },
+                cx,
+            );
+            return;
+        }
+        self.schedule_save(cx);
+        let held = std::mem::take(&mut self.held);
+        for event in held {
+            if event.session_id.as_deref() == Some(&sid) {
+                self.event(event, None, cx);
+            } else {
+                self.held.push_back(event);
+            }
+        }
+        if let Some(text) = self.tile_mut(key).and_then(|tile| tile.creating.take())
+            && created
+            && self.boot == Boot::Ready
+        {
+            self.submit_text(key, text, cx);
+        }
+        if !self.tabs.iter().any(|tile| tile.refreshing) {
+            self.held.clear();
+        }
+    }
+
+    fn submitted(&mut self, key: u64, reply: Reply, cx: &mut Context<Self>) {
+        self.schedule_save(cx);
+        let refused = reply.declined_before_admission();
+        let owner = self
+            .identity
+            .as_ref()
+            .map(|identity| identity.profile_id.clone());
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(sent) = tile.sending.take() else {
+            return;
+        };
+        let result = reply.decode::<Submit>();
+        match result {
+            Ok(SubmitReply::Admission(ack))
+                if tile.session.as_ref().is_some_and(|snapshot| {
+                    ack.target.profile_id == owner.as_deref().unwrap_or_default()
+                        && ack.target.session_id == snapshot.session_id
+                        && ack.authority_epoch == snapshot.authority_epoch
+                        && matches!(
+                            ack.status.as_str(),
+                            "started" | "queued" | "terminal" | "unknown"
+                        )
+                }) =>
+            {
+                // The terminal event can beat its admission receipt.
+                if !sent.completed {
+                    tile.messages.push(Message::plain("user", sent.text));
+                }
+                if tile.sequence <= sent.sequence {
+                    tile.running = ack.status == "started";
+                    if let Some(generation) = ack.execution_generation {
+                        tile.generation = generation;
+                    }
+                }
+                tile.follow();
+                if sent.completed {
+                    self.resume(key, cx);
+                }
+            }
+            Ok(SubmitReply::VoiceStopped {
+                voice_stopped: true,
+            }) => {
+                tile.notice = Some("The voice turn stopped".into());
+            }
+            other => {
+                tile.notice = Some(if refused {
+                    other.err().unwrap_or_else(|| "Request refused".into())
+                } else {
+                    "Submission outcome is unknown. Check the conversation before sending again."
+                        .into()
+                });
+                tile.recovery = Some(Recovery {
+                    text: sent.text,
+                    uncertain: !refused,
+                });
+            }
+        }
+    }
+
+    fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        let Some(sid) = event.session_id.as_deref() else {
+            return;
+        };
+        let Some(key) = self
+            .tabs
+            .iter()
+            .find(|tile| {
+                tile.session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id == sid)
+            })
+            .map(|tile| tile.key)
+        else {
+            if self.tabs.iter().any(|tile| tile.refreshing) {
+                self.hold(event);
+            }
+            return;
+        };
+        let tile = self.tile_mut(key).expect("located tile");
+        if tile.refreshing {
+            self.hold(event);
+            return;
+        }
+        let session = tile.session.as_ref().expect("attached session");
+        if event.kind == "session.replay_gap"
+            || event.kind == "session.reclaimed"
+            || event
+                .replay_epoch
+                .as_ref()
+                .is_some_and(|epoch| epoch != &session.replay_epoch)
+            || event
+                .authority_epoch
+                .is_some_and(|epoch| epoch != session.authority_epoch)
+        {
+            self.resume(key, cx);
+            return;
+        }
+        if let Some(seq) = event.seq.filter(|_| event.replay_epoch.is_some()) {
+            if seq <= tile.sequence {
+                return;
+            }
+            if seq != tile.sequence + 1 {
+                self.resume(key, cx);
+                return;
+            }
+            tile.sequence = seq;
+        }
+        let event_generation = event.generation();
+        if let Some(generation) = event_generation {
+            if generation < tile.generation {
+                return;
+            }
+            if generation > tile.generation {
+                tile.generation = generation;
+                tile.turn_clock = TurnClock::default();
+                tile.stream.clear();
+                tile.prompts.clear();
+                tile.tool = None;
+            }
+        }
+        // Only events fenced to an execution can contribute a live elapsed time.
+        let observation = event_generation.zip(observed_at);
+        match event.kind.as_str() {
+            "message.start" => {
+                tile.running = true;
+                tile.turn_clock.start(observation);
+            }
+            "message.delta" => {
+                if let Some(text) = event.text("text") {
+                    let offset = event.payload["offset"]
+                        .as_u64()
+                        .unwrap_or(tile.stream.encode_utf16().count() as u64);
+                    if offset == tile.stream.encode_utf16().count() as u64 {
+                        tile.stream.push_str(text);
+                    }
+                    tile.follow();
+                }
+            }
+            "message.interim" => {
+                if let Some(text) = event.text("text") {
+                    tile.messages
+                        .push(Message::plain("assistant", text.to_owned()));
+                }
+                tile.stream.clear();
+            }
+            "message.complete" => {
+                let completed = event.text("status") == Some("complete")
+                    && event.payload["paused"].as_bool() != Some(true)
+                    && !tile.interrupting;
+                let duration = tile.turn_clock.finish(observation, completed);
+                tile.running = false;
+                tile.tool = None;
+                tile.prompts.clear();
+                tile.interrupting = false;
+                // Keep the user row ahead of a completion that arrived before admission receipt.
+                if let Some(sent) = &mut tile.sending
+                    && !sent.completed
+                {
+                    tile.messages
+                        .push(Message::plain("user", sent.text.clone()));
+                    sent.completed = true;
+                }
+                let text = event
+                    .text("text")
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(&tile.stream);
+                if !text.is_empty() {
+                    let mut message = Message::plain("assistant", text.to_owned());
+                    message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
+                        .as_u64()
+                        .filter(|&id| id > 0);
+                    message.duration_s = duration;
+                    tile.messages.push(message);
+                }
+                tile.stream.clear();
+                if event.text("status") == Some("error") {
+                    tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
+                }
+                tile.follow();
+                // The owner may emit the final text before the submission response.
+                // Process its already-committed display snapshot after that reply.
+                if tile.sending.is_none() {
+                    self.resume(key, cx);
+                }
+                self.refresh_list(false, cx);
+            }
+            "session.info" => {
+                if let Some(running) = event.payload["running"].as_bool() {
+                    tile.running = running;
+                }
+                if let Ok(pending) = serde_json::from_value(event.payload["pending"].clone()) {
+                    tile.pending = pending;
+                }
+            }
+            "session.title" => {
+                if let Some(title) = event.text("title") {
+                    tile.title = title.to_owned();
+                }
+            }
+            "tool.start" => {
+                tile.tool = event
+                    .text("tool")
+                    .or_else(|| event.text("name"))
+                    .map(str::to_owned);
+            }
+            "tool.complete" => tile.tool = None,
+            "approval.request" | "clarify.request" => {
+                if let Ok(prompt) = serde_json::from_value::<PendingPrompt>(event.payload) {
+                    tile.prompts
+                        .retain(|other| other.prompt_id != prompt.prompt_id);
+                    tile.prompts.push(prompt);
+                }
+            }
+            "approval.settled" | "clarify.settled" => {
+                if let Some(prompt_id) = event.text("prompt_id") {
+                    tile.prompts.retain(|prompt| prompt.prompt_id != prompt_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn hold(&mut self, event: Event) {
+        if self.held.len() < 256 {
+            self.held.push_back(event);
+        } else {
+            self.disconnected("Gateway replay exceeded this viewer's buffer. Reconnect to recover the transcript.".into());
+        }
+    }
+
+    pub fn tile(&self) -> &Tile {
+        self.tabs
+            .iter()
+            .find(|tile| tile.key == self.active)
+            .expect("active tile")
+    }
+
+    fn tile_mut(&mut self, key: u64) -> Option<&mut Tile> {
+        self.tabs.iter_mut().find(|tile| tile.key == key)
+    }
+
+    fn finish_startup(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let discovery_fixture = !matches!(self.launch.mode, Mode::Fixture { first_run: false });
+        if fresh && discovery_fixture && !self.welcome_seen {
+            self.boot = Boot::Welcome;
+            self.newcomer = true;
+            self.discovery_step = Default::default();
+        } else {
+            self.boot = Boot::Ready;
+            self.resume_active(cx);
+        }
+    }
+
+    pub fn close_welcome(&mut self, cx: &mut Context<Self>) {
+        self.boot = Boot::Ready;
+        self.welcome_seen = true;
+        self.welcome_place = None;
+        self.focus_on_landing = self.overlay.is_none();
+        self.resume_active(cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_list(&mut self, append: bool, cx: &mut Context<Self>) {
+        if self.listing {
+            return;
+        }
+        let cursor = if append { self.cursor.clone() } else { None };
+        self.listing = self.call(
+            Operation::List(append),
+            List {
+                scope: "stored",
+                limit: 80,
+                cursor,
+                query: None,
+            },
+            cx,
+        );
+    }
+
+    pub fn search_history(&mut self, append: bool, cx: &mut Context<Self>) {
+        if self.runtime.is_none() {
+            return;
+        }
+        let query = if append {
+            self.history_query.clone()
+        } else {
+            let editor = self.search.read(cx);
+            if editor.is_composing() {
+                return;
+            }
+            editor.text.trim().chars().take(200).collect()
+        };
+        if self.history_loading && query == self.history_query {
+            return;
+        }
+        self.history_error = None;
+        self.history_query = query.clone();
+        self.history_revision += 1;
+        if !append {
+            self.history_cursor = None;
+            self.history_rows.clear();
+        }
+        self.history_loading = self.call(
+            Operation::History {
+                append,
+                revision: self.history_revision,
+            },
+            List {
+                scope: "stored",
+                limit: 80,
+                cursor: self.history_cursor.clone(),
+                query: (!query.is_empty()).then_some(query),
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
+        if self.inbox_loading || self.runtime.is_none() {
+            return;
+        }
+        self.inbox_error = None;
+        self.inbox_loading = self.call(Operation::Inbox, Inbox { limit: 30 }, cx);
+    }
+
+    pub fn read_inbox(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.call(
+            Operation::Read,
+            ReadInbox {
+                session_id,
+                read: true,
+            },
+            cx,
+        );
+    }
+
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+            return;
+        }
+        self.next_tile += 1;
+        let key = self.next_tile;
+        let tile = Tile::new(key, cx);
+        Self::watch_draft(&tile.draft, cx);
+        self.tabs.push(tile);
+        self.schedule_save(cx);
+        self.select(key, window, cx);
+        self.focus_draft(window, cx);
+    }
+
+    pub fn select(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            self.route_back.push(self.active);
+            self.route_forward.clear();
+            self.active = key;
+        }
+        self.overlay = None;
+        self.return_focus = None;
+        self.sheet = false;
+        self.schedule_save(cx);
+        self.focus.focus(window);
+        self.resume_active(cx);
+        cx.notify();
+    }
+
+    pub fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            self.dismiss(window, cx);
+            return;
+        }
+        let (from, to) = if forward {
+            (&mut self.route_forward, &mut self.route_back)
+        } else {
+            (&mut self.route_back, &mut self.route_forward)
+        };
+        if let Some(key) = from.pop() {
+            to.push(self.active);
+            self.active = key;
+            self.schedule_save(cx);
+            self.focus.focus(window);
+            self.resume_active(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn open_stored(
+        &mut self,
+        id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        let key = self
+            .tabs
+            .iter()
+            .find(|tile| tile.stored.as_deref() == Some(id.as_str()))
+            .map(|tile| tile.key)
+            .unwrap_or_else(|| {
+                self.next_tile += 1;
+                if let Some(index) = self
+                    .parked_drafts
+                    .iter()
+                    .position(|draft| draft.stored.as_deref() == Some(&id))
+                {
+                    let saved = self.parked_drafts.remove(index);
+                    let key = saved.key;
+                    self.tabs.push(Self::restore_tile(saved, cx));
+                    return key;
+                }
+                let mut tile = Tile::new(self.next_tile, cx);
+                tile.title = title;
+                tile.stored = Some(id);
+                Self::watch_draft(&tile.draft, cx);
+                self.tabs.push(tile);
+                self.next_tile
+            });
+        self.select(key, window, cx);
+    }
+
+    pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+            return;
+        }
+        if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
+            let saved = self.parked_drafts.remove(index);
+            self.tabs.push(Self::restore_tile(saved, cx));
+            self.select(key, window, cx);
+            self.focus_draft(window, cx);
+        }
+    }
+
+    pub fn close_tile(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
+            return;
+        };
+        let tile = &mut self.tabs[index];
+        if tile.sending.is_some() || tile.refreshing {
+            tile.notice = Some("Wait for the chat request before closing this tile".into());
+            cx.notify();
+            return;
+        }
+        let tile = self.tabs.remove(index);
+        if tile.recovery.is_some() || !tile.draft.read(cx).text.is_empty() {
+            let saved = Self::draft_values(&tile, cx);
+            if self.parked_drafts.len() >= 32 {
+                self.tabs.insert(index, tile);
+                self.tabs[index].notice =
+                    Some("Open or clear a saved draft before closing this tile".into());
+                cx.notify();
+                return;
+            }
+            self.parked_drafts.push(saved);
+        }
+        if let Some(snapshot) = tile.session {
+            self.call(
+                Operation::Detach,
+                Detach {
+                    session_id: snapshot.session_id,
+                    subscription_id: snapshot.subscription_id,
+                },
+                cx,
+            );
+        }
+        if self.fullscreen == Some(key) {
+            self.fullscreen = None;
+        }
+        self.schedule_save(cx);
+        self.route_back.retain(|id| *id != key);
+        self.route_forward.retain(|id| *id != key);
+        if key == self.active {
+            if self.tabs.is_empty() {
+                self.next_tile += 1;
+                let tile = Tile::new(self.next_tile, cx);
+                Self::watch_draft(&tile.draft, cx);
+                self.tabs.push(tile);
+            }
+            self.active = self.tabs[index.saturating_sub(1).min(self.tabs.len() - 1)].key;
+            self.resume_active(cx);
+            self.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn resume_active(&mut self, cx: &mut Context<Self>) {
+        if self.boot == Boot::Ready && self.tile().session.is_none() {
+            self.resume(self.active, cx);
+        }
+    }
+
+    fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile.refreshing {
+            return;
+        }
+        let Some(session_id) = tile.stored.clone() else {
+            return;
+        };
+        tile.turn_clock = TurnClock::default();
+        let accepted = self.call(
+            Operation::Resume(key),
+            Resume {
+                session_id,
+                display_projection: true,
+            },
+            cx,
+        );
+        if let Some(tile) = self.tile_mut(key) {
+            tile.refreshing = accepted;
+        }
+    }
+
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.resume_active(cx);
+        cx.notify();
+    }
+
+    pub fn click_send(&mut self, cx: &mut Context<Self>) {
+        if self.can_send() {
+            self.send_tile(self.active, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn send_clarification(&mut self, prompt_id: String, cx: &mut Context<Self>) {
+        let editor = self.tile().clarify.read(cx);
+        if !editor.is_composing() && !editor.text.trim().is_empty() {
+            self.answer(prompt_id, editor.text.clone(), cx);
+        }
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.can_send_tile(self.tile())
+    }
+
+    pub fn can_send_tile(&self, tile: &Tile) -> bool {
+        self.boot == Boot::Ready
+            && self.overlay.is_none()
+            && !tile.refreshing
+            && !tile.editing_effort
+            && !self.chrome.saving_approval
+            && (tile.draft_effort.is_none()
+                || self
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|owner| owner.session_create.allows("reasoning")))
+            && !tile.running
+            && tile.sending.is_none()
+            && tile.recovery.is_none()
+            && (tile.session.is_some() || tile.stored.is_none())
+    }
+
+    pub fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::History) && self.search.read(cx).focus.is_focused(window) {
+            self.search_history(false, cx);
+            return;
+        }
+        if self.overlay.is_some() {
+            return;
+        }
+        if let Some(focused) = self
+            .tabs
+            .iter()
+            .find(|tile| {
+                tile.draft.read(cx).focus.is_focused(window)
+                    || tile.clarify.read(cx).focus.is_focused(window)
+            })
+            .map(|tile| tile.key)
+        {
+            self.activate_tile(focused, cx);
+        }
+        if self.tile().clarify.read(cx).focus.is_focused(window) {
+            let tile = self.tile();
+            let answer = tile.clarify.read(cx);
+            if !answer.is_composing()
+                && !answer.text.trim().is_empty()
+                && let Some(prompt) = tile
+                    .prompts
+                    .iter()
+                    .find(|p| p.kind == PromptKind::Clarify && p.choices.is_empty())
+            {
+                self.answer(prompt.prompt_id.clone(), answer.text.clone(), cx);
+            }
+        } else if self.can_send() {
+            self.send_tile(self.active, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_tile(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return;
+        };
+        let draft = tile.draft.read(cx);
+        if draft.is_composing()
+            || draft.text.trim().is_empty()
+            || tile.running
+            || tile.sending.is_some()
+            || tile.recovery.is_some()
+            || tile.refreshing
+        {
+            return;
+        }
+        let text = draft.text.clone();
+        if tile.session.is_some() {
+            self.submit_text(key, text, cx);
+        } else if tile.stored.is_none() {
+            self.create_tile(key, Some(text), cx);
+        }
+    }
+
+    fn submit_text(&mut self, key: u64, text: String, cx: &mut Context<Self>) {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return;
+        };
+        let Some(session) = &tile.session else {
+            return;
+        };
+        let sequence = tile.sequence;
+        let session_id = session.session_id.clone();
+        if self.call(
+            Operation::Submit(key),
+            Submit {
+                session_id,
+                input_id: Uuid::new_v4().to_string(),
+                text: text.clone(),
+            },
+            cx,
+        ) && let Some(tile) = self.tile_mut(key)
+        {
+            tile.draft.update(cx, |editor, cx| {
+                if editor.text == text && !editor.is_composing() {
+                    editor.set_text(String::new(), cx);
+                }
+            });
+            tile.sending = Some(Sent {
+                text,
+                sequence,
+                completed: false,
+            });
+            tile.notice = None;
+            tile.scroll.scroll_to_bottom();
+        }
+    }
+
+    pub fn restore_text(&mut self, cx: &mut Context<Self>) {
+        let key = self.active;
+        let tile = self.tile_mut(key).expect("active tile");
+        if let Some(recovery) = tile.recovery.take() {
+            tile.draft.update(cx, |editor, cx| {
+                let mut text = recovery.text;
+                if !editor.text.is_empty() {
+                    text.push_str("\n\n");
+                    text.push_str(&editor.text);
+                }
+                editor.set_text(text, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn copy_uncertain(&mut self, cx: &mut Context<Self>) {
+        let key = self.active;
+        let tile = self.tile_mut(key).expect("active tile");
+        if let Some(recovery) = tile.recovery.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(recovery.text));
+        }
+        cx.notify();
+    }
+
+    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        let key = self.active;
+        let tile = self.tile();
+        if !tile.running || tile.refreshing || tile.interrupting {
+            return;
+        }
+        let Some(session) = &tile.session else {
+            return;
+        };
+        let control = Interrupt {
+            session_id: session.session_id.clone(),
+            execution_generation: tile.generation,
+        };
+        let accepted = self.call(Operation::Interrupt(key), control, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.interrupting = accepted;
+        }
+        cx.notify();
+    }
+
+    pub fn answer(&mut self, prompt_id: String, value: String, cx: &mut Context<Self>) {
+        let key = self.active;
+        let tile = self.tile();
+        if tile.refreshing || tile.answering.is_some() {
+            return;
+        }
+        let Some(session_id) = tile
+            .session
+            .as_ref()
+            .map(|session| session.session_id.clone())
+        else {
+            return;
+        };
+        let Some(prompt) = tile.prompts.iter().find(|prompt| {
+            prompt.prompt_id == prompt_id
+                && prompt.execution_generation == tile.generation
+                && prompt.multi_select != Some(true)
+                && prompt.edit.is_none()
+                && (prompt.choices.contains(&value)
+                    || (prompt.choices.is_empty() && prompt.kind == PromptKind::Clarify))
+        }) else {
+            return;
+        };
+        let execution_generation = prompt.execution_generation;
+        let operation = Operation::Answer(key, prompt.kind);
+        let accepted = match prompt.kind {
+            PromptKind::Approval => self.call(
+                operation,
+                Approve {
+                    session_id,
+                    execution_generation,
+                    prompt_id: prompt_id.clone(),
+                    choice: value,
+                },
+                cx,
+            ),
+            PromptKind::Clarify => self.call(
+                operation,
+                Clarify {
+                    session_id,
+                    execution_generation,
+                    prompt_id: prompt_id.clone(),
+                    answer: value,
+                },
+                cx,
+            ),
+        };
+        if accepted && let Some(tile) = self.tile_mut(key) {
+            tile.answering = Some(prompt_id);
+        }
+        cx.notify();
+    }
+
+    pub fn focus_draft(&self, window: &mut Window, cx: &App) {
+        let draft = &self.tile().draft;
+        draft.read(cx).focus.focus(window);
+    }
+
+    pub fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready || self.overlay.is_some() {
+            return;
+        }
+        self.tile().draft.update(cx, |editor, cx| {
+            editor.expanded = !editor.expanded;
+            cx.notify();
+        });
+        self.focus_draft(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn load_page(&mut self, page: crate::pages::Page, cx: &mut Context<Self>) {
+        use crate::pages::Page;
+        self.page_data.0.remove(&page);
+        let requested = match page {
+            Page::Capabilities => self.call(Operation::Page(page), Plugins {}, cx),
+            Page::Connections => self.call(Operation::Page(page), SetupStatus {}, cx),
+            Page::Agents => self.call(
+                Operation::Page(page),
+                Profiles {
+                    include_sessions: false,
+                },
+                cx,
+            ),
+            Page::Library | Page::Routines => self.start_workflow(page, cx),
+        };
+        if !requested {
+            self.page_data
+                .0
+                .insert(page, Err("Gateway unavailable".into()));
+        }
+    }
+
+    pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.active;
+        self.new_chat(window, cx);
+        if self.active == last {
+            return;
+        }
+        self.create_tile(self.active, None, cx);
+    }
+
+    fn create_tile(&mut self, key: u64, text: Option<String>, cx: &mut Context<Self>) {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return;
+        };
+        let request_id = tile.create_id.clone();
+        let client = self
+            .runtime
+            .as_ref()
+            .filter(|runtime| runtime.session_create.allows("client"))
+            .map(|_| ClientIdentity {
+                name: "hermes-desktop-gpui",
+                version: env!("CARGO_PKG_VERSION"),
+            });
+        let reasoning = tile.draft_effort.filter(|_| {
+            self.runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.session_create.allows("reasoning"))
+        });
+        if self.call(
+            Operation::Create(key),
+            Create {
+                source: "gui",
+                request_id,
+                client,
+                reasoning,
+            },
+            cx,
+        ) && let Some(tile) = self.tile_mut(key)
+        {
+            tile.refreshing = true;
+            tile.creating = text;
+        }
+    }
+
+    pub fn activate_tile(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.active != key {
+            self.route_back.push(self.active);
+            self.route_forward.clear();
+            self.active = key;
+            self.resume_active(cx);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn show(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot == Boot::Welcome {
+            self.close_welcome(cx);
+        }
+        self.focus_on_landing = false;
+        if self.overlay == Some(overlay) {
+            self.dismiss(window, cx);
+            return;
+        }
+        if self.overlay.is_none() {
+            self.return_focus = window.focused(cx);
+        }
+        self.overlay = Some(overlay);
+        self.sheet = false;
+        self.overlay_focus.focus(window);
+        match overlay {
+            Overlay::Tray => self.refresh_inbox(cx),
+            Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
+            Overlay::Page(page) => self.load_page(page, cx),
+            Overlay::History => {
+                self.search_history(false, cx);
+                self.search.read(cx).focus.focus(window);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn set_notification_return_focus(&mut self) {
+        self.return_focus = Some(self.notifications_focus.clone());
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot == Boot::Welcome && self.overlay.is_none() {
+            self.close_welcome(cx);
+            return;
+        }
+        if let Some(overlay) = self.overlay.take() {
+            let local_focus = self.overlay_focus.is_focused(window)
+                || self.overlay_focus.contains_focused(window, cx)
+                || window.focused(cx).is_none();
+            let opener = self.return_focus.take();
+            match overlay {
+                Overlay::FooterApproval => self.footer_approval_focus.focus(window),
+                Overlay::Approval | Overlay::Reasoning if self.boot == Boot::Ready => {
+                    self.focus_draft(window, cx);
+                }
+                _ if local_focus => opener.as_ref().unwrap_or(&self.focus).focus(window),
+                _ => {}
+            }
+        } else if std::mem::take(&mut self.sheet) {
+            self.focus.focus(window);
+        } else if self.tile().draft.read(cx).expanded {
+            self.toggle_expanded(window, cx);
+        }
+        cx.notify();
+    }
+}
