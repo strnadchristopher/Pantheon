@@ -60,6 +60,8 @@ method!(Create, "session.create", Snapshot, {
     pub client: Option<ClientIdentity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Effort>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::model_catalog::ModelChoice>,
 });
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,

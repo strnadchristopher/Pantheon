@@ -86,6 +86,7 @@ fn effort_label(effort: Effort) -> &'static str {
 
 impl Workspace {
     pub(super) fn load_chrome_controls(&mut self, cx: &mut Context<Self>) {
+        self.read_fork_quotas(cx);
         self.call(
             Operation::ReadApproval,
             ReadApprovalMode {
@@ -387,7 +388,7 @@ impl Workspace {
         )
     }
 
-    fn show_chrome_menu(
+    pub(super) fn show_chrome_menu(
         &mut self,
         mode: Overlay,
         event: &ClickEvent,
@@ -408,7 +409,7 @@ impl Workspace {
                 .any(|focus| focus.is_focused(window))
     }
 
-    fn chrome_menu_trigger(&self, mode: Overlay) -> Option<Canvas<()>> {
+    pub(super) fn chrome_menu_trigger(&self, mode: Overlay) -> Option<Canvas<()>> {
         (self.overlay == Some(mode)).then(|| {
             let anchor = self.chrome_menu_anchor.clone();
             canvas(
@@ -420,6 +421,51 @@ impl Workspace {
         })
     }
 
+    pub fn tiling_menu_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("tiling-menu-trigger", "⋯", palette)
+            .relative()
+            .size(px(28.))
+            .px(px(0.))
+            .justify_center()
+            .track_focus(&self.tiling_menu_focus)
+            .children(probe::region(&self.probe, "tiling-menu-trigger", Some(probe::Control {
+                role: "button",
+                name: "Workspaces and tiling settings".into(),
+                focus: self.tiling_menu_focus.clone(),
+                disabled: false,
+            })))
+            .children(self.chrome_menu_trigger(Overlay::TilingMenu))
+            .on_click(cx.listener(|app, event, window, cx| {
+                app.show_chrome_menu(Overlay::TilingMenu, event, window, cx);
+                if app.overlay == Some(Overlay::TilingMenu) {
+                    app.return_focus = Some(app.tiling_menu_focus.clone());
+                }
+            }))
+    }
+
+    fn tiling_menu_rows(&self, palette: Palette, cx: &mut Context<Self>) -> [AnyElement; 3] {
+        ["Save workspace", "Workspaces and settings…", "Re-tile"].map(|label| {
+            let (index, id) = match label {
+                "Save workspace" => (0, "tiling-save"),
+                "Re-tile" => (2, "tiling-retile"),
+                _ => (1, "tiling-workspaces"),
+            };
+            self.menu_choice(index, id.into(), label, false, palette)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    match index {
+                        0 => app.save_workspace(cx),
+                        1 => {
+                            app.show(Overlay::Workspaces, window, cx);
+                            return;
+                        }
+                        _ => app.set_tile_layout(app.layout, cx),
+                    }
+                    app.dismiss(window, cx);
+                }))
+                .into_any_element()
+        })
+    }
+
     pub fn chrome_menu(
         &self,
         mode: Overlay,
@@ -428,8 +474,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let reasoning = mode == Overlay::Reasoning;
+        let tiling = mode == Overlay::TilingMenu;
+        let models = mode == Overlay::ModelPicker;
         let padding = px(landing::DROPDOWN_PADDING);
-        let width = px(if reasoning { 208. } else { 288. });
+        let width = px(if models { 352. } else if reasoning || tiling { 208. } else { 288. });
         let menu = column()
             .id("chrome-menu")
             .track_focus(&self.overlay_focus)
@@ -444,6 +492,9 @@ impl Workspace {
             .rounded(px(8.))
             .shadow_lg()
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, _| {
+                if models {
+                    return;
+                }
                 let choices = if reasoning {
                     EFFORT_CHOICES.len()
                 } else {
@@ -465,7 +516,9 @@ impl Workspace {
                 menu.child(muted("Effort", palette).px(px(9.)).py(px(4.)))
                     .children(self.effort_rows(palette, cx))
             })
-            .when(!reasoning, |menu| {
+            .when(tiling, |menu| menu.p(px(4.)).children(self.tiling_menu_rows(palette, cx)))
+            .when(models, |menu| menu.p(px(8.)).child(self.model_picker_contents(palette, cx)))
+            .when(!reasoning && !tiling && !models, |menu| {
                 menu.p(px(4.)).children(self.approval_rows(palette, cx))
             });
 
@@ -494,13 +547,16 @@ impl Workspace {
                         let anchor = anchor.take()?;
                         let mut menu = menu.into_any_element();
                         let size = menu.layout_as_root(AvailableSpace::min_size(), window, cx);
-                        let (x, y) = landing::dropdown_origin(
+                        let (x, mut y) = landing::dropdown_origin(
                             (viewport.width.into(), viewport.height.into()),
                             [anchor.left(), anchor.top(), anchor.right(), anchor.bottom()]
                                 .map(f32::from),
                             (size.width.into(), size.height.into()),
-                            mode != Overlay::Approval,
+                            mode != Overlay::Approval && !tiling,
                         );
+                        if tiling && anchor.bottom() + size.height + px(12.) <= viewport.height {
+                            y = f32::from(anchor.bottom() + px(4.));
+                        }
                         let origin = point(px(x), px(y));
                         menu.prepaint_at(origin, window, cx);
                         Some((menu, Bounds::new(origin, size)))
@@ -664,6 +720,18 @@ impl Workspace {
         Some(control.into_any_element())
     }
 
+    pub fn classic_usage_strip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        self.usage_offer_waiting().then(|| {
+            row().px(px(8.)).gap(px(8.)).justify_between()
+                .child(muted("Share usage stats? Counts only. Never your messages or files.", palette))
+                .child(row().gap(px(8.))
+                    .child(self.usage_actions(MetricsOrigin::Card, palette, cx))
+                    .child(button("classic-usage-details", "Details", palette)
+                        .h(px(20.))
+                        .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::UsageDetails, window, cx)))))
+        })
+    }
+
     pub fn usage_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.usage_offer_waiting() || self.chrome.usage_offer != UsageOffer::Card {
             return None;
@@ -720,18 +788,6 @@ impl Workspace {
                         .child("Help improve your experience by")
                         .child(
                             row().gap(px(4.)).child("sharing Hermes usage.").child(
-    pub fn classic_usage_strip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        self.usage_offer_waiting().then(|| {
-            row().px(px(8.)).gap(px(8.)).justify_between()
-                .child(muted("Share usage stats? Counts only. Never your messages or files.", palette))
-                .child(row().gap(px(8.))
-                    .child(self.usage_actions(MetricsOrigin::Card, palette, cx))
-                    .child(button("classic-usage-details", "Details", palette)
-                        .h(px(20.))
-                        .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::UsageDetails, window, cx)))))
-        })
-    }
-
                                 button("usage-details", "Details", palette)
                                     .relative()
                                     .track_focus(&self.usage_details_focus)

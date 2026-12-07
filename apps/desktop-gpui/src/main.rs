@@ -4,6 +4,7 @@ mod composer_ui;
 mod discovery;
 mod editor;
 mod highlighting;
+mod library_ui;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 mod pages;

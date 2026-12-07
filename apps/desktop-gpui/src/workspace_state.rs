@@ -82,6 +82,7 @@ impl Workspace {
         tile.title = saved.title;
         tile.stored = saved.stored;
         tile.draft_effort = saved.reasoning;
+        tile.draft_model = saved.model;
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
         }
@@ -149,6 +150,7 @@ impl Workspace {
             text: editor.text.clone(),
             expanded: editor.expanded,
             reasoning: tile.draft_effort,
+            model: tile.draft_model.clone(),
             unsettled,
         }
     }
@@ -159,8 +161,17 @@ impl Workspace {
             .iter()
             .filter_map(|tile| tile.stored.clone())
             .collect::<Vec<_>>();
+        if sessions.is_empty() {
+            return;
+        }
+        let mut name = "Workspace".to_string();
+        let mut suffix = 2;
+        while self.workspaces.iter().any(|saved| saved.name == name) {
+            name = format!("Workspace {suffix}");
+            suffix += 1;
+        }
         self.workspaces.push(SavedWorkspace {
-            name: format!("Workspace {}", self.workspaces.len() + 1),
+            name,
             sessions,
             layout: self.layout,
             flipped: self.flipped,

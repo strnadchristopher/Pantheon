@@ -27,6 +27,9 @@ impl Page {
             Self::Agents => "agents",
         }
     }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|page| *page == self).expect("known page")
+    }
     pub fn title(self) -> &'static str {
         match self {
             Self::Capabilities => "Capabilities",

@@ -557,6 +557,7 @@ mod tests {
                 request_id: "controls-create".into(),
                 client: None,
                 reasoning: Some(Effort::High),
+                model: None,
             },
         )
         .0
@@ -669,6 +670,7 @@ mod tests {
                     version: "0.1.0",
                 }),
                 reasoning: None,
+                model: None,
             },
         )
         .0

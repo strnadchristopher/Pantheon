@@ -305,8 +305,6 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|app, _, _, cx| app.fullscreen_tile(cx))),
             )
-            .child(icon_button("workspaces", "⋯").on_click(
-                cx.listener(|app, _, window, cx| app.show(Overlay::Workspaces, window, cx)),
-            ))
+            .child(self.tiling_menu_button(palette, cx))
     }
 }

@@ -40,6 +40,7 @@ impl Workspace {
     pub(crate) fn composer_compact(&self, tile: &Tile, cx: &App) -> bool {
         let editor = tile.draft.read(cx);
         !editor.expanded && editor.text.is_empty()
+            && !(tile.has_thread() && tile.pane_focused)
     }
 
     pub(crate) fn composer(
@@ -61,6 +62,7 @@ impl Workspace {
             .session
             .as_ref()
             .and_then(|session| session.info.model.clone())
+            .or_else(|| tile.draft_model.as_ref().map(|choice| choice.model.clone()))
             .or_else(|| self.landing_model.clone());
         let compact_landing = compact && landing;
         // The spectrum edge blends with the stage below the opaque card.
@@ -69,11 +71,11 @@ impl Workspace {
             .inset_0()
             .bottom(px(landing::COMPOSER_EDGE))
             .bg(palette.composer);
-        fill.style().corner_radii.top_left = Some(px(9.).into());
-        fill.style().corner_radii.top_right = Some(px(9.).into());
         if self.archie.is_some() {
             fill = fill.bottom_0().rounded(px(9.)).border_1().border_color(palette.line);
         }
+        fill.style().corner_radii.top_left = Some(px(9.).into());
+        fill.style().corner_radii.top_right = Some(px(9.).into());
         column()
             .relative()
             .w_full()
@@ -222,19 +224,7 @@ impl Workspace {
                             })
                             .child(div().min_w_0().flex_1())
                             .when_some(model.clone(), |header, model| {
-                                header
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .child(landing::model_label(&model)),
-                                    )
-                                    .child(crate::theme::icon(
-                                        "chevron-down",
-                                        "⌄",
-                                        palette.ink.opacity(0.64),
-                                        12.,
-                                        self.portal_icons,
-                                    ))
+                                header.child(self.model_pill(tile, model, palette, cx))
                             })
                             .children(self.effort_chip(tile, palette, cx)),
                     )
