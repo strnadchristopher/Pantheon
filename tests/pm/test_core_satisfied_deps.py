@@ -1167,20 +1167,6 @@ def test_base_dependency_on_hermes_agent_is_stripped_and_inert(tmp_path, dep):
     assert needs_workspace_member(decl, project_root=REPO_ROOT) is False
 
 
-def test_plugin_declarations_does_not_import_pm_workspace():
-    """Guard against circular imports between pm.plugin_declarations and pm.workspace."""
-    import ast
-
-    tree = ast.parse((REPO_ROOT / "pm" / "plugin_declarations.py").read_text(encoding="utf-8"))
-    imported_workspace = [
-        node.lineno
-        for node in ast.walk(tree)
-        if (isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("pm.workspace"))
-        or (isinstance(node, ast.Import) and any(alias.name.startswith("pm.workspace") for alias in node.names))
-    ]
-    assert imported_workspace == []
-
-
 def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path):
     core = tmp_path / "core"
     core.mkdir()

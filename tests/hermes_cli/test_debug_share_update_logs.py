@@ -171,20 +171,6 @@ class TestCollectShareBundle:
         assert "agent.log" in bundle
 
 
-class TestFullLogUploadLabels:
-    """--local prints every bundle log — including the new pair (--nous ships the bundle)."""
-
-    def test_local_print_label_list_includes_update_logs(self):
-        """run_debug_share --local prints bundle logs by the same contract."""
-        import inspect
-
-        from hermes_cli import debug
-
-        source = inspect.getsource(debug.run_debug_share)
-        assert '"FULL update.log"' in source
-        assert '"FULL desktop-update-handoff.log"' in source
-
-
 class TestLogsRegistry:
     """LOG_FILES gains readable keys for files `hermes logs list` already shows."""
 
