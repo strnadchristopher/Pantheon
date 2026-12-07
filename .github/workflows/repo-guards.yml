@@ -132,11 +132,19 @@ jobs:
         run: python3 scripts/check_bash_shebangs.py
 
       # Every AGENTS.md from the git root down to the working directory loads as one
-      # project-context block (30,720 chars on a 128k window); chains are capped at 30k.
+      # project-context block; enforce byte budgets for each file and keep the chain cap.
       # Local: `python scripts/check --only agents-md`.
-      - name: Keep every AGENTS.md under its truncation cap
+      - name: Inventory agent guidance and enforce AGENTS.md budgets
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/check_agents_md_size.py
+        run: python3 scripts/ci/agent_text_inventory.py
+
+      - name: Check development filenames and memory provider placement
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check --only development-filenames --base HEAD^1
+
+      - name: Reserve release-age exemptions for the CA trust store
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check --only release-age-exemptions
 
       # Any binary over 500 KiB added or modified, or any new file over 500 KiB: every blob a
       # merge adds stays in every clone forever. Exact-path exceptions live in
