@@ -364,7 +364,7 @@ for (const [label, id] of pages) {
   })
 }
 
-journey(['plugin-block', 'plugin-page', 'plugin-workspace'], 'disk plugin transcript directive, page and contributed palette command', async () => {
+journey(['plugin-block'], 'disk plugin transcript directive', async () => {
   await withReference({ plugin: true }, async ref => {
     const { page } = ref
     await ready(ref)
@@ -380,6 +380,14 @@ journey(['plugin-block', 'plugin-page', 'plugin-workspace'], 'disk plugin transc
     await capture(page, 'plugin-block', {
       chat: region(chat(page)), composer: region(dock(page)), block: region(block), blockAction: region(action, { ax: true })
     }, { pluginMounted: true, buttonAccessible: true, activatedByEnter: true, focusStayed: true })
+  })
+})
+
+journey(['plugin-page'], 'disk plugin contributed page', async () => {
+  await withReference({ plugin: true }, async ref => {
+    const { page } = ref
+    await ready(ref)
+    await submit(ref)
     await page.getByRole('button', { name: 'Probe page', exact: true }).first().click()
     await expect(page.getByTestId('probe-route')).toBeVisible()
     await assertCloseClear(page)
@@ -387,6 +395,15 @@ journey(['plugin-block', 'plugin-page', 'plugin-workspace'], 'disk plugin transc
       ...pageRegions(page), pluginContent: region(page.getByTestId('probe-route'))
     }, { pluginMounted: true, closeClear: true })
     await close(page).click()
+    await expect(overlay(page)).toHaveCount(0)
+  })
+})
+
+journey(['plugin-workspace'], 'disk plugin contributed palette command', async () => {
+  await withReference({ plugin: true }, async ref => {
+    const { page } = ref
+    await ready(ref)
+    await submit(ref)
     await page.keyboard.press('Control+k')
     await page.locator('[cmdk-input]:visible').fill('Probe: open workspace')
     await page.keyboard.press('Enter')
@@ -551,15 +568,20 @@ journey(['layout-flipped', 'layout-fullscreen'], 'flip, fullscreen and restore t
   })
 })
 
-journey(['layout-sidebar-resized', 'layout-workspaces'], 'sidebar sash and keyboard workspace picker', async () => {
+journey(['layout-sidebar-resized'], 'drag the sidebar sash', async () => {
   await withReference({}, async ref => {
     const { page } = ref
     await threeTiles(ref)
     await selectLayout(page, 'grid')
     const sidebarWidth = () => sidebar(page).evaluate(node => node.getBoundingClientRect().width)
     const before = await sidebarWidth()
-    const sash = page.getByRole('separator').filter({ visible: true }).first()
-    const box = await sash.boundingBox()
+    const sidebarBox = await sidebar(page).boundingBox()
+    assert(sidebarBox, 'sidebar is missing')
+    const separators = await page.getByRole('separator').filter({ visible: true }).all()
+    const boxes = await Promise.all(separators.map(separator => separator.boundingBox()))
+    const seam = sidebarBox.x + sidebarBox.width
+    const box = boxes.find(box => box && box.height > box.width && box.x <= seam + 8 &&
+      box.x + box.width >= seam - 8)
     assert(box, 'sidebar separator missing')
     const x = box.x + box.width / 2
     const y = box.y + Math.min(150, box.height / 2)
@@ -571,6 +593,14 @@ journey(['layout-sidebar-resized', 'layout-workspaces'], 'sidebar sash and keybo
     await expect(chat(page)).toHaveCount(3)
     await parkPointer(page)
     await capture(page, 'layout-sidebar-resized', tiles(page), { sidebarGrew: true, threeVisibleTiles: true })
+  })
+})
+
+journey(['layout-workspaces'], 'save a workspace and open the picker by keyboard', async () => {
+  await withReference({}, async ref => {
+    const { page } = ref
+    await threeTiles(ref)
+    await selectLayout(page, 'grid')
     await page.getByRole('button', { name: 'Workspaces and tiling settings', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Save workspace', exact: true }).click()
     await page.keyboard.press('Control+Alt+o')
