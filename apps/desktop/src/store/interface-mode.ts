@@ -123,6 +123,7 @@ export function toggleSimpleMode() {
 /** What a policy may look at when its answer depends on the install. */
 export interface ModeContext {
   connectionCount: number
+  forkSubscriptions: boolean
   /** A signed-out free-tier user with no setup in progress: the statusbar's
    *  Sign in chip is their standing way to sign in. */
   freeTierSignInOpen: boolean
@@ -158,8 +159,7 @@ const SIMPLE_POLICY: PolicyTable = {
   fileBrowserOpen: false,
   // Inline diffs are the review pane's job; the changed-files summary stays.
   hideCodeDiffs: true,
-  // The redesign's status bar rests collapsed; its toggle stays in the corner.
-  portalStatusBarOpen: false,
+  portalStatusBarOpen: context => context.forkSubscriptions,
   // Without the statusbar, multi-gateway installs still need the rail even
   // when the active gateway has only one profile.
   profileRailVisible: context => context.profileCount > 1 || context.connectionCount > 1,
@@ -170,7 +170,7 @@ const SIMPLE_POLICY: PolicyTable = {
   sidebarRowMeta: ['preview', 'updated'],
   // The bar carries the free tier's Sign in chip, the one standing way in to a
   // sign-in, and onboarding's account progress. It rests hidden otherwise.
-  statusbarVisible: context => context.freeTierSignInOpen || context.onboardingOpen,
+  statusbarVisible: context => context.forkSubscriptions || context.freeTierSignInOpen || context.onboardingOpen,
   terminalOpen: false,
   // Product summaries; the technical payload view is the instrumentation itself.
   toolViewMode: 'product'
@@ -191,6 +191,7 @@ const shadows = (key: ModePolicyKey, mode: InterfaceMode) => key in POLICY[mode]
 // dragging the session graph in.
 export const $modeContext = atom<ModeContext>({
   connectionCount: 1,
+  forkSubscriptions: false,
   freeTierSignInOpen: false,
   onboardingOpen: false,
   profileCount: 1

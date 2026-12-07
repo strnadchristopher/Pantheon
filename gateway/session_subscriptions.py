@@ -75,7 +75,7 @@ async def quota(connection, ref, params):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
-            return subscriptions.summary(load_config())
+            return subscriptions.summary(load_config(), wait=True)
 
     return await asyncio.to_thread(read)
 

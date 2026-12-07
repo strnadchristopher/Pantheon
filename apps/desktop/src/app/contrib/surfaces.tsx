@@ -40,8 +40,6 @@ import {
 import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
-import { ForkRuntimeNotice } from '../shell/fork-runtime-notice'
-import { useForkSubscriptionStatus } from '../shell/fork-subscription-status'
 import {
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
@@ -53,6 +51,8 @@ import {
   sessionRoute
 } from '../routes'
 import { backupSettingsHrefForLegacy } from '../settings/backup-palette'
+import { ForkRuntimeNotice } from '../shell/fork-runtime-notice'
+import { useForkSubscriptionStatus } from '../shell/fork-subscription-status'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStatusbarItems } from '../shell/hooks/use-statusbar-items'
 import { ModelMenuPanel } from '../shell/model-menu-panel'
@@ -93,6 +93,7 @@ function CapabilitiesWorkspacePage({
   if (portal && (tab === 'connectors' || tab === 'messaging')) {
     return <Navigate replace to={`${CONNECTIONS_ROUTE}${search}${hash}`} />
   }
+
   return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} surface={surface} />
 }
 
@@ -120,6 +121,7 @@ function ConnectionsWorkspacePage({ setStatusbarItemGroup }: { setStatusbarItemG
 
   return <ConnectionsView setStatusbarItemGroup={setStatusbarItemGroup} />
 }
+
 export const SidebarSurface = memo(function SidebarSurface({
   actions,
   currentView
@@ -190,7 +192,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
 
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(gatewayState, requestStatus, gatewayScope)
   const extraLeftItems = useStatusbarContributions('left')
-  const subscriptions = useForkSubscriptionStatus(activeGatewayProfile, activeConnectionId, gatewayState === 'open')
+  const subscriptions = useForkSubscriptionStatus()
   const rightContributions = useStatusbarContributions('right', subscriptions.enabled)
   const extraRightItems = useMemo(() => [...subscriptions.items, ...rightContributions], [subscriptions.items, rightContributions])
 

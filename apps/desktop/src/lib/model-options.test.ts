@@ -178,6 +178,14 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('lets the bound gateway name its own profile on draft catalog reads', async () => {
+    const request = vi.fn(() => Promise.resolve({ model: 'Auto', provider: 'fork-auto', providers: [] }))
+
+    await requestModelOptions({ profile: 'default', request: request as never })
+
+    expect(request).toHaveBeenCalledWith('model.options', { explicit_only: true })
+  })
+
   it('keeps an empty owner-routed catalog instead of replacing it from ambient REST', async () => {
     const ownerPayload = { model: 'berry-local', provider: 'hermes-local', providers: [] }
 

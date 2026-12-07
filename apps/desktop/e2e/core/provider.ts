@@ -56,6 +56,7 @@ export interface RecordedCompletion {
   finished: boolean
   /** The client (the backend) hung up before the stream ended, e.g. an interrupt/steer. */
   aborted: boolean
+  authorizationPresent: boolean
   body: any
 }
 
@@ -123,7 +124,9 @@ function chunk(model: string, delta: Record<string, unknown>, finish: null | str
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 
-export function startScriptedProvider(): Promise<ScriptedProvider> {
+export function startScriptedProvider(
+  models = [{ id: 'mock-model', object: 'model', created: 0, owned_by: 'core' }]
+): Promise<ScriptedProvider> {
   const scripts = new Map<string, Step[]>()
   const promptScripts: { label: string; needle: string; steps: Step[] }[] = []
   const completions: RecordedCompletion[] = []
@@ -256,9 +259,7 @@ export function startScriptedProvider(): Promise<ScriptedProvider> {
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url?.startsWith('/v1/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(
-        JSON.stringify({ object: 'list', data: [{ id: 'mock-model', object: 'model', created: 0, owned_by: 'core' }] })
-      )
+      res.end(JSON.stringify({ object: 'list', data: models }))
 
       return
     }
@@ -302,6 +303,7 @@ export function startScriptedProvider(): Promise<ScriptedProvider> {
         toolCalls: [],
         finished: false,
         aborted: false,
+        authorizationPresent: req.headers.authorization !== undefined,
         body
       }
 

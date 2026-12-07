@@ -226,11 +226,28 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(restoreScope, text, submittedAttachments) ||
-          stashStillHoldsSent(sentDraftScope, text, submittedAttachments)) {
+        } else if (
+          stashStillHoldsSent(restoreScope, text, submittedAttachments) ||
+          stashStillHoldsSent(sentDraftScope, text, submittedAttachments)
+        ) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          if (stashStillHoldsSent(restoreScope, text, submittedAttachments)) stashAt(restoreScope, '', [])
+          // A fresh-session handoff can hydrate the still-journaled sent draft
+          // before acceptance clears its stash. Clear that matching live copy
+          // too; never replace a different follow-up or another session's draft.
+          if (
+            draftScopeRef.current === restoreScope &&
+            draftRef.current === text &&
+            scope.attachments.$attachments
+              .get()
+              .every(attachment => submittedAttachments.some(sent => sameOccurrence(sent, attachment))) &&
+            stashStillHoldsSent(restoreScope, text, submittedAttachments)
+          ) {
+            clearDraft()
+          }
+
+          if (stashStillHoldsSent(restoreScope, text, submittedAttachments)) {stashAt(restoreScope, '', [])}
+
           if (sentDraftScope !== restoreScope && stashStillHoldsSent(sentDraftScope, text, submittedAttachments)) {
             stashAt(sentDraftScope, '', [])
           }

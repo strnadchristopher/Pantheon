@@ -35,7 +35,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const queryClient = useQueryClient()
   const view = useSessionView()
   const modelSource = useStore($currentModelSource)
-  const { activeSessionId, controller } = useModelMenuController(props)
+  const { activeSessionId, controller, waitingForSession } = useModelMenuController(props)
   // Same condition as the pill's pin dot: a draft whose next session.create
   // ships the manual pick instead of the Settings default (#107410).
   const pinnedDraft = view.kind === 'primary' && !activeSessionId && modelSource === 'manual'
@@ -74,6 +74,10 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
     }
   }
 
+  if (waitingForSession) {
+    return <DropdownMenuItem disabled>{t.composer.placeholderReconnecting}</DropdownMenuItem>
+  }
+
   return (
     <ModelCatalogMenu
       controller={controller}
@@ -108,6 +112,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
       profile={profile}
       request={requestGateway}
       sessionId={activeSessionId}
+      showModelManagement={false}
     />
   )
 }

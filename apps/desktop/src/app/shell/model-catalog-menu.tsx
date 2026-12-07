@@ -211,6 +211,7 @@ interface ModelCatalogMenuProps {
    *  key on model changes — a surface bound to a session must pass it or its
    *  menu goes stale. Detached surfaces (per-task overrides) omit it. */
   sessionId?: null | string
+  showModelManagement?: boolean
 }
 
 interface ProviderGroup {
@@ -264,7 +265,8 @@ export function ModelCatalogMenu({
   ownerConnectionId,
   profile = 'default',
   request,
-  sessionId = null
+  sessionId = null,
+  showModelManagement = true
 }: ModelCatalogMenuProps): ReactElement {
   const { t } = useI18n()
   const copy = t.shell.modelMenu
@@ -327,6 +329,7 @@ export function ModelCatalogMenu({
   const downloads = useDownloadRows(owner, localModelsEnabled)
 
   const error = queryErrorMessage(modelOptions.error)
+  const catalogReady = modelOptions.data !== undefined
 
   const providers = modelOptions.data?.providers
   const subscriptions = modelOptions.data?.fork_subscriptions === true
@@ -721,7 +724,7 @@ export function ModelCatalogMenu({
 
   return (
     <>
-      {subscriptions ? null : header}
+      {catalogReady && !subscriptions ? header : null}
       <DropdownMenuSearch
         aria-label={copy.search}
         onKeyDown={event => {
@@ -772,9 +775,16 @@ export function ModelCatalogMenu({
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
-      ) : error ? (
-        <DropdownMenuItem className={dropdownMenuRow} disabled>
-          {error}
+      ) : error && !catalogReady ? (
+        <DropdownMenuItem
+          className={dropdownMenuRow}
+          onSelect={event => {
+            event.preventDefault()
+            void modelOptions.refetch()
+          }}
+          title={error}
+        >
+          {copy.refreshModels}
         </DropdownMenuItem>
       ) : groups.length === 0 &&
         favoriteRows.length === 0 &&
@@ -950,31 +960,35 @@ export function ModelCatalogMenu({
           host footer's group rather than opening a second one, so a host that
           contributes rows (the composer's Refresh Models) keeps the single
           trailing block it has always rendered. */}
-      {!subscriptions ? <>
-      <DropdownMenuSeparator className="mx-0" />
-      {footer}
-      <DropdownMenuItem
-        className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)', slugEntry && 'text-foreground')}
-        onSelect={event => {
-          event.preventDefault()
-          setSearch('')
-          setKbOverride(null)
-          setSlugEntry(true)
-          // Radix hands focus back to the row after onSelect; refocus after.
-          window.setTimeout(() => searchRef.current?.focus(), 0)
-        }}
-      >
-        <Codicon name="add" size="0.75rem" />
-        {copyPicker.addCustomModelAction}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
-        onSelect={() => setModelVisibilityOpen(true)}
-      >
-        <Codicon name="settings-gear" size="0.75rem" />
-        {copy.editModels}
-      </DropdownMenuItem>
-      </> : null}
+      {catalogReady && !subscriptions ? (
+        <>
+          <DropdownMenuSeparator className="mx-0" />
+          {footer}
+          <DropdownMenuItem
+            className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)', slugEntry && 'text-foreground')}
+            onSelect={event => {
+              event.preventDefault()
+              setSearch('')
+              setKbOverride(null)
+              setSlugEntry(true)
+              // Radix hands focus back to the row after onSelect; refocus after.
+              window.setTimeout(() => searchRef.current?.focus(), 0)
+            }}
+          >
+            <Codicon name="add" size="0.75rem" />
+            {copyPicker.addCustomModelAction}
+          </DropdownMenuItem>
+          {showModelManagement && (
+            <DropdownMenuItem
+              className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
+              onSelect={() => setModelVisibilityOpen(true)}
+            >
+              <Codicon name="settings-gear" size="0.75rem" />
+              {copy.editModels}
+            </DropdownMenuItem>
+          )}
+        </>
+      ) : null}
     </>
   )
 }
