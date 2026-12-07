@@ -576,12 +576,17 @@ impl Workspace {
                         .text_color(palette.error),
                 )
             })
-            .child(match self.boot {
-                Boot::Ready if tiled => self.tile_area(palette, size, cx).into_any_element(),
-                Boot::Ready => self
+            .when(self.opened_chat && self.boot == Boot::Offline, |stage| {
+                stage.child(button("reconnect", "Reconnect now", palette)
+                    .on_click(cx.listener(|app, _, _, cx| app.connect(cx))))
+            })
+            .child(match (self.opened_chat, self.boot) {
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled =>
+                    self.tile_area(palette, size, cx).into_any_element(),
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
                     .chat_surface(tile, palette, None, false, cx)
                     .into_any_element(),
-                Boot::Welcome => self.welcome_surface(palette, cx).into_any_element(),
+                (_, Boot::Welcome) => self.welcome_surface(palette, cx).into_any_element(),
                 _ => self.startup(palette, cx).into_any_element(),
             })
     }
@@ -920,6 +925,7 @@ impl Workspace {
             Boot::Welcome => unreachable!("rendered by the discovery surface"),
             Boot::Setup => (
                 "Set up Hermes",
+            Boot::Reconnecting => unreachable!("rendered by the existing chat"),
                 "Choose a model provider with hermes setup, then check again.",
             ),
             Boot::Ready => unreachable!("rendered by the chat stage"),
@@ -1145,7 +1151,7 @@ impl Workspace {
         let selection = editor.selection();
         json!({"boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
-            Boot::Ready => "ready", Boot::Offline => "offline",
+            Boot::Ready => "ready", Boot::Reconnecting => "reconnecting", Boot::Offline => "offline",
         }, "overlay": self.overlay.map(|overlay| match overlay {
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
             Overlay::Appearance => "appearance", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
@@ -1727,7 +1733,9 @@ impl Render for Workspace {
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let hint = if self.newcomer && tile.stored.is_none() {
+            let hint = if self.boot == Boot::Reconnecting {
+                "Reconnecting to Hermes…"
+            } else if self.newcomer && tile.stored.is_none() {
                 if self.rows.is_empty() {
                     landing::FIRST_PLACEHOLDER
                 } else {
