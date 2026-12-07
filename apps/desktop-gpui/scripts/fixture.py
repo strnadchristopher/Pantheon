@@ -67,7 +67,7 @@ class Fixture:
                 "revision": row.get("revision", 0),
                 "pending": [], "prompts": row["prompts"],
                 "info": {"profile_id": PROFILE, "profile_name": "default",
-                         "title": row["title"], "model": "mock-model", "cwd": "/synthetic/home",
+                         "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
                          "reasoning_effort": row.get("effort", "medium")}}
 
     def event(self, sid, kind, payload):
@@ -95,7 +95,19 @@ class Fixture:
         if method == "runtime.describe":
             return {"instance_id": INSTANCE, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1"],
-                    "session_create": {"sources": ["gui"], "parameters": ["source", "request_id", "client", "reasoning"]}}
+                    "session_create": {"sources": ["gui"], "parameters": [
+                        "source", "request_id", "client", "reasoning", "model", "provider"]}}
+        if method == "fork.subscriptions":
+            enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
+            accounts = []
+            if enabled:
+                for label in ("OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
+                    status = "known" if label == "Antigravity CLI" else "unknown"
+                    accounts.append({"label": label, "five_hour": {"status": status, "remaining_pct": 82},
+                                     "weekly": {"status": status, "remaining_pct": 37}})
+            return {"enabled": enabled, "accounts": accounts}
+        if method == "model.options":
+            return {"providers": [{"slug": "mock", "name": "Mock", "models": ["mock-model", "second-model"]}]}
         if method == "plugins.list":
             return {"plugins": []}
         if method == "profiles.list":
@@ -137,10 +149,13 @@ class Fixture:
                 raise ValueError("invalid params")
             if p["request_id"] in self.creates:
                 return self.snapshot(self.creates[p["request_id"]])
+            model = p.get("model", "mock-model")
+            if model not in ("mock-model", "second-model") or p.get("provider", "mock") != "mock":
+                raise ValueError("invalid params")
             sid = f"fixture-chat-{len(self.sessions) + 1}"
             self.creates[p["request_id"]] = sid
             self.sessions[sid] = {"title": "New chat", "messages": [], "running": False,
-                                  "seq": 0, "generation": 0, "prompts": [], "effort": effort}
+                                  "seq": 0, "generation": 0, "prompts": [], "effort": effort, "model": model}
             return self.snapshot(sid)
         if method == "session.mutate" and self.desktop and sid in self.sessions and p.get("operation") == "reasoning":
             row = self.sessions[sid]
@@ -269,6 +284,45 @@ class Fixture:
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
 
 
+def connected():
+    write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
+
+
+def dispatch(fixture, request):
+    if "http_get" not in request and "method" not in request:
+        return
+    reply = {"jsonrpc": "2.0", "id": request["id"]}
+    try:
+        if "http_get" in request:
+            reply["result"] = fixture.http_get(request["http_get"], request["params"])
+        else:
+            reply["result"] = fixture.request(request["method"], request["params"])
+    except ValueError as error:
+        reply["error"] = {"code": 4001, "message": str(error)}
+    write(reply)
+    fixture.release_stream()
+
+
+def socket_bridge(port):
+    import threading
+    from websockets.exceptions import ConnectionClosed
+    from websockets.sync.client import connect
+
+    with connect(f"ws://127.0.0.1:{port}/api/ws", proxy=None, open_timeout=12) as socket:
+        def forward():
+            try:
+                for line in sys.stdin:
+                    socket.send(line)
+            except ConnectionClosed:
+                return
+            socket.close()
+
+        connected()
+        threading.Thread(target=forward, daemon=True).start()
+        for frame in socket:
+            write(json.loads(frame))
+
+
 def main():
     fixture = Fixture(sys.argv[1:] == ["--first-run"])
     failure_gate = os.environ.get("HERMES_GPUI_STARTUP_FAILURE")
@@ -276,21 +330,12 @@ def main():
         write({"bridge": "fixture_startup_error",
                "reason": f"{fixture.parity['error']}\n{fixture.parity['errorDetail']}"})
         return
-    write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
+    if fixture.parity and (port := os.environ.get("HERMES_GPUI_FIXTURE_SOCKET_PORT")):
+        socket_bridge(int(port))
+        return
+    connected()
     for line in sys.stdin.buffer:
-        request = json.loads(line)
-        reply = {"jsonrpc": "2.0", "id": request["id"]}
-        try:
-            if "http_get" in request:
-                reply["result"] = fixture.http_get(request["http_get"], request["params"])
-            elif "method" in request:
-                reply["result"] = fixture.request(request["method"], request["params"])
-            else:
-                continue
-        except ValueError as error:
-            reply["error"] = {"code": 4001, "message": str(error)}
-        write(reply)
-        fixture.release_stream()
+        dispatch(fixture, json.loads(line))
 
 
 if __name__ == "__main__":
