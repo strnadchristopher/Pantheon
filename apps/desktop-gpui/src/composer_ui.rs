@@ -261,7 +261,7 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .when(!compact, |lane| lane.flex_col().flex_1())
+                            .when(!compact, |lane| lane.flex_col())
                             .gap(px(if compact { 4. } else { landing::COMPOSER_GAP }))
                             .when(compact, |lane| {
                                 lane.child(div().flex_none().w(px(24.)).child(crate::theme::icon(
@@ -276,7 +276,11 @@ impl Workspace {
                                 div()
                                     .min_w_0()
                                     .when(compact, |editor| editor.flex_1())
-                                    .child(tile.draft.clone()),
+                                    .child(tile.draft.clone())
+                                    .when(tile.running && !compact && !tile.draft.read(cx).expanded
+                                        && tile.draft.read(cx).text.is_empty(), |editor| {
+                                            editor.child(div().h(px(24.)))
+                                        }),
                             )
                             .child(
                                 row()
@@ -285,7 +289,6 @@ impl Workspace {
                                     .when(!compact, |footer| {
                                         footer
                                             .h(px(landing::COMPOSER_ROW))
-                                            .mt_auto()
                                             .child(crate::theme::icon(
                                                 "plus",
                                                 "+",
