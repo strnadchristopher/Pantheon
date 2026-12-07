@@ -11722,7 +11722,10 @@ const minimizeToTray = createMinimizeToTray({
   restoreMainWindow: () =>
     ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow }),
   isQuittingForHandoff: () => isQuittingForHandoff,
-  log: rememberLog
+  log: rememberLog,
+  // Fork: always run with a tray icon; closing the main window hides it there.
+  // Without a tray host the window still closes normally.
+  alwaysOn: true
 })
 
 function focusWindow(win) {

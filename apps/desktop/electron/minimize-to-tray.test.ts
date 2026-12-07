@@ -119,7 +119,7 @@ beforeEach(() => {
 })
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }))
 
-function setup() {
+function setup(alwaysOn = false) {
   const main = new Window()
   const peer = new Window()
   native.windows.push(main, peer)
@@ -130,7 +130,8 @@ function setup() {
     getIconPath: () => 'icon.png',
     restoreMainWindow: () => main.showInactive(),
     isQuittingForHandoff: () => handoff,
-    log: vi.fn()
+    log: vi.fn(),
+    alwaysOn
   })
 
   controller.registerWindow(main as unknown as BrowserWindow, { closeToTray: true })
@@ -161,6 +162,30 @@ function restorePlatform() {
     Object.defineProperty(process, 'platform', originalPlatform)
   }
 }
+
+test('fork alwaysOn shows the tray and closes to it even with a saved off preference', async () => {
+  fs.writeFileSync(path.join(home, 'minimize-to-tray.json'), JSON.stringify({ enabled: false }))
+  const { controller, main } = setup(true)
+  expect(await controller.start()).toEqual({ enabled: true, available: true })
+  expect(native.trays).toHaveLength(1)
+  expect(main.close().preventDefault).toHaveBeenCalledOnce()
+  expect(main.destroyed).toBe(false)
+  expect(main.visible).toBe(false)
+  expect(await controller.setEnabled(false)).toEqual({ enabled: true, available: true })
+  native.trays[0].menu[0].click()
+  expect(main.visible).toBe(true)
+  controller.beginQuit()
+  main.close()
+  expect(main.destroyed).toBe(true)
+})
+
+test('fork alwaysOn without a tray keeps ordinary close', async () => {
+  native.fail = true
+  const { controller, main } = setup(true)
+  expect(await controller.start()).toEqual({ enabled: true, available: false })
+  main.close()
+  expect(main.destroyed).toBe(true)
+})
 
 test('tray hide defers past the minimize dispatch (#119252)', async () => {
   const { controller, main } = setup()
