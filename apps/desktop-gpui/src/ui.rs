@@ -1083,6 +1083,7 @@ impl Workspace {
                                                 .then_some(self.probe.as_ref())
                                                 .flatten(),
                                             self.highlighting.as_ref().map(|model| (model, &**cx)),
+                                            tile.running,
                                         )
                                     }),
                             )
@@ -1097,6 +1098,7 @@ impl Workspace {
                                         palette,
                                         None,
                                         None,
+                                        tile.running,
                                     ))
                                 },
                             )
@@ -1108,9 +1110,10 @@ impl Workspace {
                                         .then_some(self.probe.as_ref())
                                         .flatten(),
                                     None,
+                                    true,
                                 ))
                             })
-                            .when(tile.running, |thread| {
+                            .when(tile.running && (tile.stream.is_empty() || tile.tool.is_some()), |thread| {
                                 thread.child(
                                     muted(
                                         tile.tool
@@ -1600,13 +1603,14 @@ fn render_message(
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    running: bool,
 ) -> Div {
     let text = message.text();
     if text.is_empty() {
         return div();
     }
     match message.role.as_str() {
-        "user" => row().justify_end().py(px(landing::PROMPT_CLEARANCE)).child(
+        "user" => row().justify_end().py(px(if running { 1. } else { landing::PROMPT_CLEARANCE })).child(
             div()
                 .max_w(relative(0.60))
                 .when(palette.classic, |bubble| bubble.w_full().max_w_full())
