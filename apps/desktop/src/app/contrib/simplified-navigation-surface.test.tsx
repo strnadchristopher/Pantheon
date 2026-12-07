@@ -66,9 +66,9 @@ it('keeps global navigation while the sidebar is closed, and picking Chats from 
   mount()
   act(() => setSidebarOpen(false))
   expect(screen.getByRole('navigation', { name: 'Hermes' })).toBeTruthy()
-  // A destination with no panel leaves the folded sidebar alone.
+  // A page opens as an overlay over the chat and leaves the folded sidebar alone.
   fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-  expect($routeCollapsedPanes.get().has('sessions')).toBe(true)
+  expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
   expect($sidebarOpen.get()).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
   expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
@@ -105,7 +105,7 @@ it('restores classic page visibility when v2 is disabled while preserving explic
   expect($hiddenTreePanes.get().has('sessions')).toBe(true)
 })
 
-it('shows sessions for a focused chat tile even with a global page in the workspace', () => {
+it('keeps the chat layout under a page overlay', () => {
   $layoutTree.set(
     split('row', [
       group(['workspace'], { id: 'workspace-group' }),
@@ -113,10 +113,9 @@ it('shows sessions for a focused chat tile even with a global page in the worksp
     ])
   )
   noteActiveTreeGroup('workspace-group')
-  mount('/capabilities')
-  expect($routeCollapsedPanes.get().has('sessions')).toBe(true)
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+  expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
   act(() => noteActiveTreeGroup('chat-group'))
   expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
-  act(() => noteActiveTreeGroup('workspace-group'))
-  expect($routeCollapsedPanes.get().has('sessions')).toBe(true)
 })

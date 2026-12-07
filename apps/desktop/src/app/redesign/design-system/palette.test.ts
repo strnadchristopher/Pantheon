@@ -43,14 +43,14 @@ describe('the ⌘K "Design system" row', () => {
     expect(row()?.label).toBe('Designsystem')
   })
 
-  it('opens the page as a workspace page', () => {
+  it('opens the page as an overlay', () => {
     $shellChoice.set(true)
     uninstall = installDesignSystemPaletteRow()
 
     row()?.run()
 
     expect($routeRequest.get()?.path).toBe(DESIGN_SYSTEM_ROUTE)
-    expect($workspaceIsPage.get()).toBe(true)
+    expect($workspaceIsPage.get()).toBe(false)
     expect(appViewForPath(DESIGN_SYSTEM_ROUTE)).toBe('design-system')
   })
 })

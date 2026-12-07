@@ -17,6 +17,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { ChatRoutesSurface } from './surfaces'
 import type { WiringActions } from './types'
+import { WorkspacePageOverlay } from './workspace-page-overlay'
 
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
 vi.mock('@/store/gateway', () => ({ $gateway: atom<unknown>(null) }))
@@ -48,6 +49,9 @@ vi.mock('./latest-actions', () => ({ latestChatActions: () => ({}), latestSideba
 vi.mock('./panes', () => ({ setStatusbarItemGroup: vi.fn(), useStatusbarContributions: () => [] }))
 vi.mock('../shell/model-menu-panel', () => ({ ModelMenuPanel: () => null }))
 vi.mock('../shell/reasoning-menu-panel', () => ({ ReasoningMenuPanel: () => null }))
+vi.mock('../overlays/overlay-view', () => ({
+  OverlayView: ({ children }: { children: React.ReactNode }) => <div data-testid="page-overlay">{children}</div>
+}))
 
 // These routes are the classic shell's; the redesign has its own surface tests.
 beforeEach(() => $shellChoice.set(false))
@@ -64,6 +68,7 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
     render(
       <MemoryRouter initialEntries={['/late-plugin']}>
         <ChatRoutesSurface actions={actions} />
+        <WorkspacePageOverlay onClose={() => {}} />
       </MemoryRouter>
     )
 
@@ -82,7 +87,7 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
     })
 
     // The late registration must reach the route table and win over the
-    // `:sessionId` dynamic route.
+    // `:sessionId` dynamic route; the page opens in the overlay, not the workspace pane.
     expect(screen.getByTestId('late-page')).toBeTruthy()
     expect(screen.queryByTestId('chat-view')).toBeNull()
 

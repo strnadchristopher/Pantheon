@@ -181,23 +181,13 @@ describe('no page shows the chat tool panel (redesign)', () => {
     act(() => $layoutTree.set(chatWithTools()))
   })
 
-  it('takes the tools off screen on a page without closing or unmounting them, and brings them back on the chat', () => {
+  it('keeps the tools in place while a page overlay covers the chat', () => {
     act(() => $fileBrowserOpen.set(true))
     mount('/')
-    expect([...$routeCollapsedPanes.get()].filter(id => id !== 'sessions')).toEqual([])
-
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    expect($routeCollapsedPanes.get()).toEqual(new Set(['sessions', 'files', 'terminal', 'preview-tile:web']))
-    // Not the user's hide: nothing is unmounted and the chat's choice stands.
+    expect([...$routeCollapsedPanes.get()].filter(id => id !== 'sessions')).toEqual([])
     expect($hiddenTreePanes.get().size).toBe(0)
     expect($fileBrowserOpen.get()).toBe(true)
-
-    // A tool that joins while the page is up (an agent's Browser tab) stays off screen too.
-    act(() => $layoutTree.set(chatWithTools(['preview-tile:late'])))
-    expect($routeCollapsedPanes.get().has('preview-tile:late')).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
-    expect($routeCollapsedPanes.get()).toEqual(new Set())
   })
 
   it('leaves classic pages alone', () => {

@@ -91,11 +91,12 @@ it('switches writing layout per editor and submits the intact multiline draft fr
     editors[1].focus()
     editors[0].focus()
   })
-  expect(compact()).toEqual([true, true])
+  // A draft keeps the full layout after focus leaves its editor.
+  expect(compact()).toEqual([false, false])
   expect(editors[0].textContent).toBe('First line 0\nSecond line 0')
   const send = editors[1].closest('form')!.querySelector<HTMLButtonElement>('button[type="submit"]')!
   act(() => send.focus())
-  expect(compact()).toEqual([true, true])
+  expect(compact()).toEqual([false, false])
   await act(async () => fireEvent.click(send))
   expect(submit).toHaveBeenCalledExactlyOnceWith(
     'First line 1\nSecond line 1',
@@ -113,8 +114,8 @@ it('preserves compact and writing layouts during transcript interaction in the s
   const { container, getByRole } = render(
     <MemoryRouter>
       <I18nProvider configClient={null} initialLocale="en">
-        <Session attachments={createComposerAttachmentScope()} id="main" onContinue={onContinue} submit={submit} />
-        <Session attachments={createComposerAttachmentScope()} id="tile:second" submit={submit} />
+        <Session attachments={createComposerAttachmentScope()} id="transcript-main" onContinue={onContinue} submit={submit} />
+        <Session attachments={createComposerAttachmentScope()} id="tile:transcript-second" submit={submit} />
       </I18nProvider>
     </MemoryRouter>
   )
@@ -131,6 +132,8 @@ it('preserves compact and writing layouts during transcript interaction in the s
   await act(async () => {
     editor.textContent = 'a'
     fireEvent.input(editor)
+    // The draft reaches composer state on the next frame's coalesced flush.
+    await new Promise(resolve => setTimeout(resolve, 50))
   })
   expect(layout()).toBeNull()
   // jsdom does not perform the default focus step of a pointer click.
@@ -148,12 +151,77 @@ it('preserves compact and writing layouts during transcript interaction in the s
   expect(field).toHaveProperty('value', 'Reply')
   expect(layout()).toBeNull()
 
+  // Leaving the pane keeps a drafted composer full size; the empty one stays compact.
+  act(() => otherEditor.focus())
+  expect(layout()).toBeNull()
+  expect(otherEditor.closest('[data-slot="composer-dock"]')!.hasAttribute('data-compact-composer')).toBe(true)
+
+  // Once the draft is emptied, losing focus folds it again.
+  act(() => editor.focus())
+  await act(async () => {
+    editor.textContent = ''
+    fireEvent.input(editor)
+    await new Promise(resolve => setTimeout(resolve, 50))
+  })
   act(() => otherEditor.focus())
   const compact = layout()
   expect(compact).not.toBeNull()
-  expect(otherEditor.closest('[data-slot="composer-dock"]')!.hasAttribute('data-compact-composer')).toBe(true)
 
   act(() => field.focus())
   expect(document.activeElement).toBe(field)
   expect(layout()).toBe(compact)
+})
+
+it('puts the caret at the end of the draft when a click refocuses the composer', async () => {
+  const submit = vi.fn<ChatBarProps['onSubmit']>(() => true)
+
+  const { container, getByRole } = render(
+    <MemoryRouter>
+      <I18nProvider configClient={null} initialLocale="en">
+        <Session attachments={createComposerAttachmentScope()} id="caret-main" onContinue={() => {}} submit={submit} />
+      </I18nProvider>
+    </MemoryRouter>
+  )
+
+  const editor = container.querySelector<HTMLElement>('[data-slot="composer-rich-input"]')!
+  const button = getByRole('button', { name: 'Continue' })
+
+  await act(async () => {
+    editor.focus()
+    editor.textContent = 'Half written thought'
+    fireEvent.input(editor)
+  })
+  act(() => button.focus())
+
+  const caretAt = (offset: number) => {
+    const range = document.createRange()
+    range.setStart(editor.firstChild!, offset)
+    range.collapse(true)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+  }
+
+  const caret = () => {
+    const selection = window.getSelection()!
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.setEnd(selection.anchorNode!, selection.anchorOffset)
+
+    return range.toString().length
+  }
+
+  // A click from outside: pointerdown, the browser focuses and drops the caret where it hit.
+  fireEvent.pointerDown(editor)
+  act(() => {
+    editor.focus()
+    caretAt(4)
+  })
+  fireEvent.pointerUp(editor)
+  expect(caret()).toBe('Half written thought'.length)
+
+  // A click while already focused places the caret normally.
+  fireEvent.pointerDown(editor)
+  caretAt(4)
+  fireEvent.pointerUp(editor)
+  expect(caret()).toBe(4)
 })

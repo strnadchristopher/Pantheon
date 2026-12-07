@@ -26,27 +26,29 @@ function renderSettings(onClose: () => void) {
   )
 }
 
-const closeButton = () => screen.queryByRole('button', { name: 'Close settings' })
-
-it('omits the stray floating close button in the redesign while keeping Escape', () => {
+// Fork: every overlay has a visible top-right close button, the redesign included.
+it('shows one close button in the redesign while keeping Escape', () => {
   $shellChoice.set(true)
   const close = vi.fn()
   renderSettings(close)
 
   expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
-  expect(closeButton()).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Close settings' })).toHaveLength(1)
 
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(close).toHaveBeenCalledOnce()
 })
 
-it('omits the stray close button in the redesigned browser host too', () => {
+it('shows one close button in the redesigned browser host too', () => {
   $shellChoice.set(true)
   document.documentElement.dataset.hermesDesktopHost = 'browser'
-  renderSettings(vi.fn())
+  const close = vi.fn()
+  renderSettings(close)
 
-  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
-  expect(closeButton()).toBeNull()
+  const buttons = screen.getAllByRole('button', { name: 'Close settings' })
+  expect(buttons).toHaveLength(1)
+  fireEvent.click(buttons[0])
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it('keeps classic’s one close button', () => {

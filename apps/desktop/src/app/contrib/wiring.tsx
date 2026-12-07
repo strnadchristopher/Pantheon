@@ -195,7 +195,12 @@ import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
-import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
+import {
+  ChatRoutesSurface,
+  SidebarSurface,
+  StatusbarSurface,
+  TerminalSurface
+} from './surfaces'
 import type { WiringActions, WiringApi } from './types'
 import {
   useCreditsNoticeDemo,
@@ -204,6 +209,7 @@ import {
   useOpenKeybindsListener,
   usePublishRestartPreviewServer
 } from './wiring-effects'
+import { WorkspacePageOverlay } from './workspace-page-overlay'
 
 // Surfaces (the four wired panes), the render context + WiredPane, and the
 // WiringActions/WiringApi contracts all live in sibling modules — this file is
@@ -1442,6 +1448,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             <ProfilesView onClose={closeOverlayToPreviousRoute} />
           </Suspense>
         )}
+
+        <WorkspacePageOverlay onClose={closeOverlayToPreviousRoute} />
 
         {starmapOpen && (
           <Suspense fallback={<PageFrameFallback frame="page" onClose={closeOverlayToPreviousRoute} />}>

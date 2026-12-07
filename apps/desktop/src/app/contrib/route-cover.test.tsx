@@ -101,9 +101,10 @@ it('flips usePaneVisible to false while covered by an overlay or workspace page'
   act(() => go('/settings'))
   expect(screen.getByText('chat').dataset.visible).toBe('false')
 
+  // Fork: Library is an overlay too (WorkspacePageOverlay), so the whole tree stays covered.
   act(() => go('/artifacts'))
   expect(screen.getByText('chat').dataset.visible).toBe('false')
-  expect(screen.getByText('library').dataset.visible).toBe('true')
+  expect(screen.getByText('library').dataset.visible).toBe('false')
 
   act(() => go('/s1'))
   expect(screen.getByText('chat').dataset.visible).toBe('true')

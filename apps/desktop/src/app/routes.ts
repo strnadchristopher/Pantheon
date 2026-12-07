@@ -172,15 +172,36 @@ export interface ProfileGroupHeaderContribution {
 // Views that render as a full-screen modal card (OverlayView) over the shell.
 // While one is open the app's titlebar control clusters must hide so they don't
 // bleed over the overlay (they sit at a higher z-index than the overlay card).
+// Fork: full pages (Capabilities, Connections, Messaging, Library, Inbox and
+// plugin pages) open here too, as closable overlays over the chat instead of
+// replacing the main session pane. Split route tiles still render them inline.
 export const OVERLAY_VIEWS: ReadonlySet<AppView> = new Set([
   'session-import',
   'agents',
+  'artifacts',
+  'capabilities',
   'command-center',
+  'connections',
   'cron',
+  'design-system',
+  'extension',
+  'inbox',
+  'messaging',
   'profiles',
   'settings',
   'starmap',
   'webhooks'
+])
+
+/** Overlays that are full workspace pages (rendered by `WorkspacePageOverlay`). */
+export const PAGE_OVERLAY_VIEWS: ReadonlySet<AppView> = new Set([
+  'artifacts',
+  'capabilities',
+  'connections',
+  'design-system',
+  'extension',
+  'inbox',
+  'messaging'
 ])
 
 export function isOverlayView(view: AppView): boolean {

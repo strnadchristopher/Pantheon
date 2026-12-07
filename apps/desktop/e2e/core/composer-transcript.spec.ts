@@ -134,11 +134,25 @@ for (const [name, width, height] of [
       await expect(editor).toHaveText('Synthetic draft')
       await page.screenshot({ path: testInfo.outputPath(`composer-transcript-${name}.png`) })
 
+      // A drafted composer keeps its full layout after focus leaves the pane, and a click back
+      // into it lands the caret at the end of the draft, wherever the click hit.
+      await page.getByRole('button', { name: 'Outside chat' }).click()
+      await expect(editor).not.toBeFocused()
+      await expect(dock).not.toHaveAttribute('data-compact-composer', /inline|stacked/)
+      expect(await layout(page, pane)).toEqual(writing)
+      await page.screenshot({ path: testInfo.outputPath(`composer-draft-unfocused-${name}.png`) })
+      const editorBox = (await editor.boundingBox())!
+      await editor.click({ position: { x: 6, y: editorBox.height / 2 } })
+      await expect(editor).toBeFocused()
+      await page.keyboard.type(' tail')
+      await expect(editor).toHaveText('Synthetic draft tail')
+
       if (name === 'desktop') {
         const second = page.getByRole('region', { name: 'Second pane' })
         await second.getByText('Second transcript').hover()
         await expect(second.locator(editorSelector)).toBeFocused()
-        await expect(dock).toHaveAttribute('data-compact-composer', /inline|stacked/)
+        await expect(dock).not.toHaveAttribute('data-compact-composer', /inline|stacked/)
+        await expect(second.locator(dockSelector)).toHaveAttribute('data-compact-composer', /inline|stacked/)
       }
     } finally {
       await page.close()

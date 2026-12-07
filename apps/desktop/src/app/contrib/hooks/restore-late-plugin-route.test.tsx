@@ -70,7 +70,8 @@ function mountRestore() {
   return navigate
 }
 
-it('restores a remembered plugin page whose route registers after the session list arrived', () => {
+// Fork: plugin pages are overlays, so launch returns to the chat instead of reopening one.
+it('holds for a late plugin route, then opens the chat rather than the page overlay', () => {
   setRememberedRoute('/html-gallery', 'default')
   setRememberedSessionId('sess-1', 'default')
   $diskPluginsScanPending.set(true)
@@ -90,8 +91,7 @@ it('restores a remembered plugin page whose route registers after the session li
 
   act(() => $diskPluginsScanPending.set(false))
 
-  expect(navigate).toHaveBeenCalledWith('/html-gallery', { replace: true })
-  expect(getRememberedRoute('default')).toBe('/html-gallery')
+  expect(navigate).not.toHaveBeenCalledWith('/html-gallery', { replace: true })
   dispose()
 })
 

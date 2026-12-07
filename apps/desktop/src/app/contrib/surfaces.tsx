@@ -8,10 +8,9 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
+import { type ComponentProps, memo, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
-import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
@@ -28,24 +27,12 @@ import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
 import { PortalSidebar } from '../chat/sidebar/portal/portal-sidebar'
 import { SplashCoveredRoutes } from '../discovery/splash-layer'
-import { type PageFrameKind, WorkspacePageFallback } from '../overlays/page-header-skeleton'
-import {
-  ArtifactsView,
-  CapabilitiesView,
-  ConnectionsView,
-  DesignSystemView,
-  InboxView,
-  MessagingView
-} from '../page-views'
 import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import {
-  CAPABILITIES_ROUTE,
-  CONNECTIONS_ROUTE,
   contributedRoutes,
   isOverlayView,
-  MESSAGING_ROUTE,
   NEW_CHAT_ROUTE,
   ROUTES_AREA,
   sessionRoute
@@ -57,10 +44,10 @@ import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStatusbarItems } from '../shell/hooks/use-statusbar-items'
 import { ModelMenuPanel } from '../shell/model-menu-panel'
 import { ReasoningMenuPanel } from '../shell/reasoning-menu-panel'
-import { type SetStatusbarItemGroup, StatusbarControls } from '../shell/statusbar-controls'
+import { StatusbarControls } from '../shell/statusbar-controls'
 
 import { latestChatActions, latestSidebarActions } from './latest-actions'
-import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
+import { useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
@@ -74,52 +61,6 @@ export function LegacySessionRedirect() {
 /** The retired Move to Hermes Cloud page, which the portal's link still opens. */
 function MoveToCloudRedirect() {
   return <Navigate replace to={backupSettingsHrefForLegacy(useLocation().search)} />
-}
-
-/** The rail split Capabilities into Connections and Capabilities. In the redesign, a deep link or
- *  bookmark to the connector or messaging tab of the old page belongs on Connections; classic keeps
- *  its single four-tab page exactly as it was. */
-function CapabilitiesWorkspacePage({
-  setStatusbarItemGroup,
-  surface
-}: {
-  setStatusbarItemGroup?: SetStatusbarItemGroup
-  surface?: 'all' | 'capabilities' | 'connections'
-}) {
-  const portal = usePortalShell()
-  const { hash, search } = useLocation()
-  const tab = new URLSearchParams(search).get('tab')
-
-  if (portal && (tab === 'connectors' || tab === 'messaging')) {
-    return <Navigate replace to={`${CONNECTIONS_ROUTE}${search}${hash}`} />
-  }
-
-  return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} surface={surface} />
-}
-
-/** Classic shell keeps its single four-tab Capabilities page and separate Messaging route; if a
- *  user flips out of the redesign while on `/connections`, land them back on the classic equivalent. */
-function ConnectionsWorkspacePage({ setStatusbarItemGroup }: { setStatusbarItemGroup?: SetStatusbarItemGroup }) {
-  const portal = usePortalShell()
-  const { hash, search } = useLocation()
-
-  if (!portal) {
-    const params = new URLSearchParams(search)
-    const tab = params.get('tab')
-
-    if (tab === 'messaging') {
-      params.delete('tab')
-      const qs = params.toString()
-
-      return <Navigate replace to={`${MESSAGING_ROUTE}${qs ? `?${qs}` : ''}${hash}`} />
-    }
-
-    params.set('tab', 'connectors')
-
-    return <Navigate replace to={`${CAPABILITIES_ROUTE}?${params}${hash}`} />
-  }
-
-  return <ConnectionsView setStatusbarItemGroup={setStatusbarItemGroup} />
 }
 
 export const SidebarSurface = memo(function SidebarSurface({
@@ -309,18 +250,6 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     />
   )
 
-  // FULL-PAGE views (not chat): a page is not a tab-able surface, so the zone's
-  // tab strip stands down while one is showing. That is `paneChrome.headerVeto`
-  // on the contribution, not a DOM marker — the `data-zone-no-header` attribute
-  // that used to ride this wrapper gated a body double-click toggle that no
-  // longer exists, and nothing has read it since.
-  // A built-in page waits in its own frame; a contributed page's layout is its own business.
-  const page = (view: ReactNode, frame?: PageFrameKind) => (
-    <div className="contents">
-      <Suspense fallback={frame && <WorkspacePageFallback frame={frame} />}>{view}</Suspense>
-    </div>
-  )
-
   // Everything the router reads as a chat location (appViewForPath), redirects included.
   const chatRoutes = (
     <>
@@ -333,29 +262,16 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     </>
   )
 
+  // Full pages open as closable overlays (WorkspacePageOverlay in the wiring), so the workspace
+  // pane keeps its chat under every page and overlay path.
   const pageRoutes = (
     <>
-      <Route
-        element={page(<ConnectionsWorkspacePage setStatusbarItemGroup={setStatusbarItemGroup} />, 'capabilities')}
-        path="connections"
-      />
-      <Route
-        element={page(
-          <CapabilitiesWorkspacePage setStatusbarItemGroup={setStatusbarItemGroup} surface="capabilities" />,
-          'capabilities'
-        )}
-        path="capabilities"
-      />
-      <Route
-        element={page(<MessagingView setStatusbarItemGroup={setStatusbarItemGroup} />, 'messaging')}
-        path="messaging"
-      />
-      <Route
-        element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />, 'library')}
-        path="artifacts"
-      />
-      <Route element={page(<InboxView />, 'page')} path="inbox" />
-      <Route element={page(<DesignSystemView />, 'page')} path="design-system" />
+      <Route element={null} path="connections" />
+      <Route element={null} path="capabilities" />
+      <Route element={null} path="messaging" />
+      <Route element={null} path="artifacts" />
+      <Route element={null} path="inbox" />
+      <Route element={null} path="design-system" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
       <Route element={null} path="cron" />
@@ -363,19 +279,8 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       <Route element={null} path="settings" />
       <Route element={null} path="starmap" />
       <Route element={null} path="webhooks" />
-      {/* Registry-contributed pages (core features + plugins) render in the
-            workspace pane like any built-in view — behind the same blast wall
-            as every other contribution mount. */}
       {routeContributions.map(route => (
-        <Route
-          element={page(
-            <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
-            </ContribBoundary>
-          )}
-          key={route.key}
-          path={route.path.slice(1)}
-        />
+        <Route element={null} key={route.key} path={route.path.slice(1)} />
       ))}
     </>
   )
@@ -392,3 +297,4 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     </Routes>
   )
 })
+
