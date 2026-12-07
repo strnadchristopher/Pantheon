@@ -158,6 +158,11 @@ class Tray:
     def show(self):
         if find_owned_window(self.x11, self.pid) == self.window:
             self.x11.lib.XMapRaised(self.x11.display, self.window)
+            self.x11.lib.XSync(self.x11.display, False)
+            # A window manager can redirect the map request and apply it later.
+            # Focusing an unmapped X11 window raises BadMatch.
+            eventually(lambda: self.x11.mapped(self.window), bool,
+                       "tray window did not remap", seconds=2)
             self.x11.lib.XSetInputFocus(self.x11.display, self.window, 2, 0)
             self.x11.lib.XSync(self.x11.display, False)
         if self.hidden:
