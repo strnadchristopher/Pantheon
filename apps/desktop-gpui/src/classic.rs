@@ -1,7 +1,7 @@
 use crate::{
     pages::Page,
     probe::{self, Control},
-    theme::Palette,
+    theme::{self, Palette},
     ui::{button, column, muted, row},
     workspace::{Boot, Overlay, Tile, Workspace},
 };
@@ -63,7 +63,7 @@ impl Workspace {
             )
             .child(
                 row()
-                    .h(px(22.))
+                    .h(px(20.))
                     .px(px(12.))
                     .gap(px(8.))
                     .bg(palette.canvas)
@@ -112,6 +112,7 @@ impl Workspace {
             .children(
                 [
                     ("Capabilities", Overlay::Page(Page::Capabilities)),
+                    ("Messaging", Overlay::Page(Page::Connections)),
                     ("Inbox", Overlay::Tray),
                     ("Artifacts", Overlay::Page(Page::Library)),
                     ("Scheduled jobs", Overlay::Page(Page::Routines)),
@@ -155,7 +156,7 @@ impl Workspace {
             .bg(palette.canvas)
             .child(
                 div()
-                    .flex_1()
+                    .w(relative(0.63))
                     .truncate()
                     .text_size(px(12.))
                     .child(tile.title.clone()),
@@ -164,14 +165,23 @@ impl Workspace {
                 button("classic-close", "×", palette)
                     .on_click(cx.listener(move |app, _, w, cx| app.close_tile(key, w, cx))),
             )
+            .child(div().flex_1())
             .child(
-                button("classic-history", "History", palette)
+                button("classic-history", "⌕", palette)
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::History, w, cx))),
             )
             .child(
-                button("classic-notifications", "Notifications", palette)
+                button("classic-notifications", "♧", palette)
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Tray, w, cx))),
             )
+            .child(button("classic-tiling", "▦", palette)
+                .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx))))
+            .child(button("classic-sidebar-toggle", "◫", palette)
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.sidebar = !app.sidebar;
+                    cx.notify();
+                })))
+            .child(div().w(px(if cfg!(target_os = "macos") { 8. } else { landing::CAPTION_RESERVE })))
     }
 
     pub fn classic_composer(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -189,24 +199,32 @@ impl Workspace {
             .child(
                 row()
                     .relative()
-                    .min_h(px(34.))
+                    .min_h(px(38.))
                     .px(px(8.))
                     .gap(px(6.))
                     .border_1()
                     .border_color(palette.brand_ink.opacity(0.75))
                     .bg(palette.composer)
                     .rounded(px(5.))
+                    .child(theme::icon("plus", "+", palette.muted, 16., self.portal_icons))
                     .child(div().flex_1().min_w_0().child(tile.draft.clone()))
                     .when_some(model, |header, model| {
                         header.child(muted(landing::model_label(model), palette))
                     })
                     .children(self.effort_chip(tile, palette, cx))
+                    .child(theme::icon("mic", "♩", palette.muted, 16., self.portal_icons))
                     .child(
                         button(
                             ("classic-send", key),
-                            if tile.running { "Stop" } else { "Send" },
+                            if tile.running { "■" } else { "↑" },
                             palette,
                         )
+                        .size(px(26.))
+                        .px_0()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(palette.ink)
+                        .text_color(palette.stage)
                         .relative()
                         .track_focus(&tile.send_focus)
                         .children(probe::region(

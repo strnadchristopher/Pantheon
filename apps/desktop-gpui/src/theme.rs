@@ -161,7 +161,7 @@ impl ArchieColors {
 
     pub fn apply(self, mut palette: Palette) -> Palette {
         palette.dark = luminance(self.background) < luminance(self.foreground);
-        palette.canvas = rgb(self.background).into();
+        palette.canvas = gpui::transparent_black();
         palette.stage = palette.canvas;
         palette.landing = palette.canvas;
         palette.panel = palette.canvas;
@@ -177,6 +177,10 @@ impl ArchieColors {
         palette.brand_ink = palette.brand;
         palette.on_brand = rgb(self.selection).into();
         palette
+    }
+
+    pub fn backdrop(self) -> Hsla {
+        Hsla::from(rgb(self.background)).opacity(0.82)
     }
 }
 
@@ -217,16 +221,18 @@ impl crate::workspace::Workspace {
                 .when(self.archie.is_some() == archie, |button| {
                     button.bg(palette.selected).border_color(palette.brand_ink)
                 })
-                .on_click(cx.listener(move |app, _, _, cx| {
+                .on_click(cx.listener(move |app, _, window, cx| {
                     if archie {
                         if let Some(colors) = ArchieColors::load() {
                             app.archie = Some(colors);
+                            window.set_background_appearance(gpui::WindowBackgroundAppearance::Blurred);
                         } else {
                             app.banner =
                                 Some("Archie Glass palette is unavailable or invalid".into());
                         }
                     } else {
                         app.archie = None;
+                        window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
                     }
                     cx.notify();
                 }))
