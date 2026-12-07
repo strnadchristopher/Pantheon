@@ -21,6 +21,7 @@ from pathlib import Path
 from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
+from terminal_backends.fd_wait import process_exit_waiter
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -1511,7 +1512,8 @@ class LocalEnvironment(BaseEnvironment):
         (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). The secret hand-off reader
         is joined first, so the next command sees what this one exported."""
         try:
-            return super()._wait_for_process(proc, *args, **kwargs)
+            with process_exit_waiter(proc.pid) as wait_for_exit:
+                return super()._wait_for_process(proc, *args, wait_for_exit=wait_for_exit, **kwargs)
         finally:
             # A failed shell startup may never have evaluated its unlink prefix.
             command_file = getattr(proc, "_hermes_command_file", None)

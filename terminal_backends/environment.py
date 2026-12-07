@@ -573,8 +573,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _wait_for_process(
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
-        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None) -> dict:
-        """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
+        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
+        wait_for_exit: Callable[[float], bool | None] | None = None) -> dict:
+        """Wait with interrupt checking and stdout draining.
+        ``wait_for_exit(seconds)`` optionally wakes early on process exit. The next
+        ``proc.poll()`` still owns reaping and determines whether the process finished.
         ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
         thread is stopped, the still-running process is handed to the handler and its dict
@@ -603,15 +606,17 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         _activity_state = {"last_touch": _now, "start": _now}
         trace = _WaitTrace(proc, timeout, enabled=_DEBUG_INTERRUPT, logger=logger)
         trace.enter()
+        wait = wait_for_exit or time.sleep
+        early_poll_at = None
 
         def _kill_and_join():
             self._kill_process(proc)
             drain_thread.join(timeout=2)
 
         try:
-            # Poll every 2 ms for the first 50 ms, then back off toward 200 ms: an exponential
-            # schedule from the start finds a 14 ms command at its 21 ms tick, and the early polls
-            # cost ~25 cheap waitpid calls, while long builds still pay almost no poll CPU.
+            # Check for interrupt, timeout and yield every 2 ms for the first 50 ms,
+            # then back off toward 200 ms. An exit notification can wake the loop
+            # sooner without relying on stdout EOF (a descendant may still hold it).
             _poll_sleep = 0.002
             _fast_until = time.monotonic() + 0.05
             while proc.poll() is None:
@@ -644,7 +649,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     return {**self._finalize_wait_result(output, rendered, 124), "hermes_timed_out": True}
                 touch_activity_if_due(_activity_state, "terminal command running")
                 trace.heartbeat()
-                time.sleep(_poll_sleep)
+                next_poll_at = time.monotonic() + _poll_sleep
+                early_poll_at = next_poll_at if wait(_poll_sleep) else None
                 if _poll_sleep < 0.2 and time.monotonic() >= _fast_until:
                     _poll_sleep = min(_poll_sleep * 1.5, 0.2)
         except (KeyboardInterrupt, SystemExit):
@@ -655,9 +661,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 pass  # cleanup is best-effort
             raise
 
-        # The drain thread exits promptly after bash does (~300ms idle check);
-        # a long join here would itself indicate a bug in the drain loop.
-        drain_thread.join(timeout=2)
+        # A descendant can keep the pipe continuously active past shell exit. Keep
+        # the hard cutoff anchored to the original poll while letting EOF or the
+        # drain's idle cutoff end this join immediately.
+        drain_grace = max(0.0, early_poll_at - time.monotonic()) if early_poll_at is not None else 0.0
+        drain_thread.join(timeout=2 + drain_grace)
         try:
             proc.stdout.close()
         except Exception:
