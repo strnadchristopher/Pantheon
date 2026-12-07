@@ -1,3 +1,87 @@
+<!-- fork:start — everything between these markers is specific to this fork -->
+
+# Hermes Agent: Christopher's fork
+
+> [!NOTE]
+> This is a fork of [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). The fork lives on the **[`archie-desktop`](https://github.com/strnadchristopher/hermes-agent/tree/archie-desktop)** branch, merges upstream `main` every week, and ships its own Desktop builds for Linux x64 and Windows x64 on the **[Releases](https://github.com/strnadchristopher/hermes-agent/releases/latest)** page. Everything below the fork section is the upstream README, unchanged.
+
+Most of what I added is in Hermes Desktop. I wanted to run several agent conversations side by side, keep the app current without rebuilding it by hand, and get richer answers than plain text.
+
+<p align="center">
+  <img src="assets/fork/tiling-hero.png" alt="Hermes Desktop on the fork: three chats tiled side by side, with a GenUI board showing CI metrics and a chart in the main tile" width="100%">
+</p>
+
+## What's different in this fork
+
+### Tiled chat sessions
+
+Open as many chats as you want and they tile across the window like a tiling window manager. Each tile has its own transcript, composer, and model.
+
+- **Four layouts:** master, grid, dwindle, and columns, plus flip and fullscreen for any tile.
+- **Saved workspaces:** save a set of tiles and their arrangement, and restore it later.
+- **Keyboard first:** `Ctrl+Alt+Enter` opens a chat in a new tile, `Ctrl+Alt+Space` cycles layouts, `Ctrl+Alt+F` fullscreens a tile, `Ctrl+Alt+M` makes it the master, and `Ctrl+Alt+Shift+Arrow` moves it. Every binding can be changed. The layout follows the window's orientation, so a portrait monitor stacks tiles vertically.
+- **Tiling is built into Desktop**, so it doesn't need a plugin. Tiles animate and you can interrupt them mid-motion.
+
+<table>
+<tr>
+<td width="50%"><img src="assets/fork/tiling-columns.png" alt="Three chats tiled as equal columns"></td>
+<td width="50%"><img src="assets/fork/workspaces.png" alt="The session tiling dialog with saved workspaces and layout options"></td>
+</tr>
+<tr>
+<td align="center"><sub>Columns layout</sub></td>
+<td align="center"><sub>Workspaces and tiling settings (<code>Ctrl+Alt+O</code>)</sub></td>
+</tr>
+</table>
+
+### Generative UI in replies (Hermes GenUI, bundled)
+
+The fork bundles [Hermes GenUI](https://github.com/sagarmainkar/hermes-genui) by **Sagar Mainkar**, so the agent can draw interactive blocks right in a reply: KPI cards, charts, sortable tables, timelines, checklists, calculators, and more. It works on a fresh install with no setup. It doesn't create scheduled jobs or read mail. To turn it off, run `hermes plugins disable hermes-genui`. Credits, the pinned revision, and compatibility notes are in [`plugins/hermes-genui/FORK.md`](plugins/hermes-genui/FORK.md).
+
+<p align="center">
+  <img src="assets/fork/genui-board.png" alt="A chat reply rendered as a GenUI board: pass rate, median build, and flaky test KPI cards, a builds-per-day bar chart, and a tip callout" width="100%">
+</p>
+
+### Self-updating releases
+
+- Every week, a merger job merges upstream `main` into `archie-desktop`, runs the Desktop typecheck and the fork's tests, then publishes a release. GitHub Actions builds the Linux and Windows packages, and each release lists the SHA-256 and size of every archive.
+- Desktop checks for a new release shortly after launch and every 30 minutes after that. When one is ready, it shows up in **Notifications & updates**. Updating downloads the archive, checks it, and installs it into its own versioned folder. The previous version stays on disk so you can roll back.
+- Restarting to finish an update keeps your layout, open tabs, sidebar, and scroll position. If Desktop owns the backend and a turn is still running, the restart waits for that turn to finish.
+
+<p align="center">
+  <img src="assets/fork/updates.png" alt="The Notifications and updates panel showing an Update available row" width="70%">
+</p>
+
+### Drafts you don't lose
+
+Anything you type in a composer is written to disk before the keystroke is acknowledged, so an unsent message survives a crash, a forced kill, an update restart, or a tile being rearranged. Unsent new-chat drafts show up as rows in the sidebar.
+
+### Smaller things
+
+- **Archie theme with WalGlass:** an opt-in translucent window on Linux (Wayland) that pulls its tint from your wallpaper palette.
+- **Composer polish:** the composer stays compact until you start typing, keeps its place while you scroll or select text in the transcript, and `Ctrl+Shift+V` pastes the full plain-text clipboard.
+- **Optional subscription routing:** route Desktop sessions through specific subscription accounts or a local inference switchboard, with live remaining quota in the status bar. It's off unless you enable `fork_subscriptions` in `config.yaml`; see [`scripts/desktop-fork/README.md`](scripts/desktop-fork/README.md#noah-subscription-routing).
+- **Desktop plugin SDK additions:** tile docking, `arrangeSessions`, `newChatTile`, `host.composer.focus`, keybind helpers, and a read-only pane layout for plugins. See the [Desktop plugin SDK guide](website/docs/developer-guide/desktop-plugin-sdk.md).
+
+## Install the fork's Desktop app
+
+Grab the latest build from **[Releases](https://github.com/strnadchristopher/hermes-agent/releases/latest)**. After the first install, updates arrive in the app.
+
+**Linux x64:** download `Hermes-fork-<build>-linux-x64.tar.gz`, check it against the SHA-256 listed in the release's `latest.json`, extract it, and run `./Hermes`. If you want in-app updates to manage the install, register the extracted folder once:
+
+```bash
+scripts/desktop-fork/install /path/to/extracted/Hermes-fork-<build>-linux-x64
+```
+
+**Windows x64:** download `Hermes-fork-<build>-win32-x64.zip`, extract it, and run `Hermes.exe`. Updates install to `%LOCALAPPDATA%\Hermes-Fork` and add a **Hermes** Start Menu shortcut.
+
+Release mechanics, the weekly merge, and verification gates are documented in [`scripts/desktop-fork/README.md`](scripts/desktop-fork/README.md).
+
+<sub>Screenshots come from the packaged Desktop app on a scripted demo backend, with no real conversations.</sub>
+
+---
+
+<!-- fork:end -->
+
 <p align="center">
   <img src="assets/banner.png" alt="Hermes Agent" width="100%">
 </p>
