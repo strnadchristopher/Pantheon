@@ -1,3 +1,5 @@
+#[path = "palette_ui.rs"]
+mod palette_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
@@ -1402,7 +1404,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .px(px(20.))
                         .pb(px(20.))
-                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).pb(px(0.)))
+                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).px(px(5.)).pb(px(0.)))
                         .gap(px(4.))
                         .children(match mode {
                             Overlay::Palette => self.palette_rows(palette, cx),
@@ -1445,29 +1447,6 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
             )
             .child(card)
-    }
-
-    fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        let mut items = Vec::new();
-        if "new chat".contains(&query) {
-            items.push(
-                button("palette-new", "New chat", palette)
-                    .on_click(cx.listener(|app, _, w, cx| app.new_chat(w, cx)))
-                    .into_any_element(),
-            );
-        }
-        for (label, route) in palette_pages()
-            .into_iter()
-            .filter(|(label, _)| label.to_lowercase().contains(&query))
-        {
-            items.push(
-                button(label, label, palette)
-                    .on_click(cx.listener(move |app, _, w, cx| app.show(route, w, cx)))
-                    .into_any_element(),
-            );
-        }
-        items
     }
 
     fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1549,22 +1528,6 @@ impl Workspace {
         }
         items
     }
-}
-
-fn palette_pages() -> Vec<(&'static str, Overlay)> {
-    [
-        ("History", Overlay::History),
-        ("Appearance", Overlay::Appearance),
-        ("Notifications", Overlay::Tray),
-        ("Session tiling", Overlay::Workspaces),
-    ]
-    .into_iter()
-    .chain(
-        Page::ALL
-            .into_iter()
-            .map(|page| (page.title(), Overlay::Page(page))),
-    )
-    .collect()
 }
 
 fn render_message(
@@ -1832,15 +1795,7 @@ impl Render for Workspace {
                 if a.overlay == Some(Overlay::ModelPicker) {
                     a.choose_first_model(w, cx);
                 } else if a.overlay == Some(Overlay::Palette) {
-                    let query = a.palette_input.read(cx).text.trim().to_lowercase();
-                    if let Some((_, route)) = palette_pages()
-                        .into_iter()
-                        .find(|(label, _)| label.to_lowercase().contains(&query))
-                    {
-                        a.show(route, w, cx);
-                    } else if "new chat".contains(&query) {
-                        a.new_chat(w, cx);
-                    }
+                    a.select_palette(w, cx);
                 } else {
                     a.send_draft(w, cx);
                 }
