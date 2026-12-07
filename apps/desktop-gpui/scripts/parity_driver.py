@@ -3,6 +3,7 @@
 import argparse
 import ctypes as c
 import ctypes.util
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from threading import Thread
 import time
 
 sys = os.sys
@@ -205,10 +207,10 @@ class X11:
         for char in value:
             if char == "\n":
                 self.key("Return", "Shift_L")
-            elif "A" <= char <= "Z":
-                self.key(char.lower(), "Shift_L")
             elif char == ":":
                 self.key("semicolon", "Shift_L")
+            elif "A" <= char <= "Z":
+                self.key(char.lower(), "Shift_L")
             else:
                 name = special.get(char, char)
                 require(len(char) == 1 and char.isascii(), "fixture input is outside the XTest type alphabet")
@@ -223,7 +225,7 @@ def apply_rect(anchor):
 
 class Window:
     def __init__(self, runner, first=False, gate=False, private=None, boot_error=False,
-                 socket_port=None, archie_palette=None, fork_quota=False):
+                 socket_port=None, archie_palette=None, fork_quota=False, feed=None):
         self.runner = runner
         self.ids = runner.x11
         self.private = private or Path(tempfile.mkdtemp(prefix="gpui-window-", dir=runner.private))
@@ -238,6 +240,8 @@ class Window:
             env["HERMES_GPUI_STARTUP_FAILURE"] = str(self.failure_gate)
         if socket_port is not None:
             env["HERMES_GPUI_FIXTURE_SOCKET_PORT"] = socket_port
+        if feed:
+            env["HERMES_FORK_UPDATE_FEED"] = feed
         if fork_quota:
             env["HERMES_GPUI_FIXTURE_QUOTA"] = "1"
         if archie_palette is not None:
@@ -751,10 +755,6 @@ def overlay(runner, page):
                                       and before["anchors"]["chat"]["rect"] == opened["anchors"]["chat"]["rect"],
                                       "closeClear": clear})
         if page == "capabilities":
-            w.ids.key("Escape")
-        else:
-            w.click("close")
-        if page == "capabilities":
             w.click("inventory-skills")
             w.wait(lambda f: f["state"]["management"]["skillsSelected"], "Skills inventory did not open")
             w.click("inventory-search")
@@ -784,6 +784,10 @@ def overlay(runner, page):
                     return "parity-agent" in state["agentNames"]
                 return frame["anchors"].get("page-row-0-title", {}).get("text", {}).get("value") == "Parity routine"
             w.wait(saved, f"{page} did not reload the saved management entry")
+        if page == "capabilities":
+            w.ids.key("Escape")
+        else:
+            w.click("close")
         closed = w.state(overlay=None, session=before["state"]["session"])
         if page == "capabilities":
             w.capture("overlay-return", {"escapeDismissed": "page" not in closed["anchors"],
@@ -841,8 +845,8 @@ def layouts(runner):
 def layout_portrait(runner):
     with Window(runner) as w:
         three_tiles(w)
-        w.resize("portrait")
         w.click("layout-columns")
+        w.resize("portrait")
         portrait = w.state(layout="columns")
         boxes = tile_boxes(portrait)
         stacked = len(boxes) == 3 and all(abs(a[0] - b[0]) < 2 and b[1] >= a[3] - 1 for a,b in zip(boxes,boxes[1:]))
@@ -853,9 +857,9 @@ def layout_portrait(runner):
 def layout_sidebar(runner):
     with Window(runner) as w:
         three_tiles(w)
-        w.click("layout-grid")
-        grid = w.state(layout="grid")
-        sash = apply_rect(grid["anchors"]["sidebar-sash"])
+        w.click("layout-master")
+        before = w.state(layout="master")
+        sash = apply_rect(before["anchors"]["sidebar-sash"])
         x, y = round((sash[0]+sash[2])/2), round(sash[1]+150)
         w.ids.move_in_client(w.window, x, y)
         w.ids.button(True)
@@ -863,9 +867,9 @@ def layout_sidebar(runner):
             w.ids.move_in_client(w.window, x + offset, y)
             time.sleep(0.035)
         w.ids.button(False)
-        resized = w.wait(lambda f: apply_rect(f["anchors"]["sidebar"])[2] > apply_rect(grid["anchors"]["sidebar"])[2] + 20,
+        resized = w.wait(lambda f: apply_rect(f["anchors"]["sidebar"])[2] > apply_rect(before["anchors"]["sidebar"])[2] + 20,
                          "sidebar sash did not grow")
-        w.capture("layout-sidebar-resized", {"sidebarGrew": apply_rect(resized["anchors"]["sidebar"])[2] > apply_rect(grid["anchors"]["sidebar"])[2] + 20,
+        w.capture("layout-sidebar-resized", {"sidebarGrew": apply_rect(resized["anchors"]["sidebar"])[2] > apply_rect(before["anchors"]["sidebar"])[2] + 20,
                                               "threeVisibleTiles": len(tile_boxes(resized)) == 3})
 
 
@@ -886,6 +890,10 @@ def layout_workspaces(runner):
         w.state(overlay=None)
         w.ids.key("o", "Control_L", "Alt_L")
         workspaces = w.state(overlay="workspaces")
+        w.click("workspace-name-0")
+        w.ids.key("a", "Control_L")
+        w.ids.type_ascii("Parity workspace")
+        w.state(workspaceNames=["Parity workspace"])
         w.capture("layout-workspaces", {"keyboardOpened": workspaces["state"]["overlay"] == "workspaces"})
         w.ids.key("Escape")
         w.state(overlay=None)
@@ -1009,7 +1017,9 @@ def reconnect(runner):
 
 
 def fork_quota(runner):
-    with Window(runner, fork_quota=True) as w:
+    with Window(runner, first=True, fork_quota=True) as w:
+        w.state(boot="welcome")
+        w.ids.key("Escape")
         w.ready()
         labels = ["OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"]
         quota = w.wait(lambda f: [row[0] for row in f["state"]["quotaRows"]] == labels
@@ -1034,6 +1044,41 @@ def fork_quota(runner):
         w.submit()
         w.state(sessionModel="second-model")
 
+
+
+def update_notification(runner):
+    manifest = Path(os.environ["PARITY_CONTRACT"]).with_name("release.json").read_bytes()
+
+    class Feed(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/latest.json":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(manifest)))
+            self.end_headers()
+            self.wfile.write(manifest)
+
+    with HTTPServer(("127.0.0.1", 0), Feed) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            feed = f"http://127.0.0.1:{server.server_port}/latest.json"
+            with Window(runner, feed=feed) as w:
+                w.ready()
+                w.wait(lambda f: "releaseBadge" in f["anchors"], "release feed did not produce a badge")
+                w.click("rail-notifications")
+                opened = w.wait(lambda f: observed_button(f, "updateAction", "Update"),
+                                "release feed did not produce an enabled Update action")
+                w.capture("update-notification", {"badgeVisible": "releaseBadge" in opened["anchors"],
+                                                  "oneUpdateAction": list(opened["anchors"]).count("updateAction") == 1})
+                w.ids.key("Escape")
+                w.wait(lambda f: overlay_closed_at(f, "rail-notifications"),
+                       "closing Notifications did not restore focus to the bell")
+        finally:
+            server.shutdown()
+            worker.join()
 
 def tray(runner):
     require("--tray-helper" in runner.extra, "pass --tray-helper to exercise Linux tray activation")
@@ -1122,6 +1167,7 @@ def run_scenarios(runner):
         runner.run(boot_error)
         runner.run(reconnect)
         runner.run(fork_quota)
+        runner.run(update_notification)
         runner.run(tray)
     return set(runner.contract["scenes"])
 

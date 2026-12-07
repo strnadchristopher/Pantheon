@@ -239,13 +239,12 @@ impl Workspace {
                             .border_1()
                             .border_color(palette.line)
                             .bg(palette.canvas)
-                            .shadow(vec![BoxShadow {
-                                color,
-                                offset: point(px(0.), px(y)),
-                                // GPUI's shadow shader accepts Gaussian sigma. CSS uses twice sigma.
-                                blur_radius: px(blur * 0.5),
-                                spread_radius: px(0.),
-                            }])
+                            .when(self.archie.is_none(), |frame| frame.shadow(vec![BoxShadow {
+                                    color,
+                                    offset: point(px(0.), px(y)),
+                                    blur_radius: px(blur * 0.5),
+                                    spread_radius: px(0.),
+                                }]))
                     })
                     .when(docked, |frame| {
                         frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
@@ -1046,7 +1045,7 @@ impl Workspace {
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.composer_compact(tile, cx);
         let pane_focus = tile.pane_focus.clone();
-        let (fade, floor) = if self.classic { (0., 10.) } else {
+        let (fade, floor) = if self.classic { (0., 8.) } else {
             landing::conversation_dock_insets(compact, self.tight_composer)
         };
         column()
@@ -1066,13 +1065,13 @@ impl Workspace {
                         move |_, window, _| pane_focus.focus(window),
                     )
                     .items_center()
-                    .px(px(16.))
+                    .px(px(if self.classic { 4. } else { 16. }))
                     .child(
                         column()
                             .w_full()
-                            .max_w(px(CHAT_WIDTH))
-                            .px(px(CONTENT_PAD))
-                            .gap(px(landing::TURN_GAP))
+                            .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                            .px(px(if self.classic { 19. } else { CONTENT_PAD }))
+                            .gap(px(if self.classic { 12. } else { landing::TURN_GAP }))
                             .children(
                                 tile.messages
                                     .iter()
@@ -1133,12 +1132,12 @@ impl Workspace {
                 column()
                     .w_full()
                     .items_center()
-                    .px(px(landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN))
+                    .px(px(if self.classic { 6. } else { landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN }))
                     .child(
                         column()
                             .relative()
                             .w_full()
-                            .max_w(px(landing::conversation_dock_width(f32::MAX)))
+                            .when(!self.classic, |dock| dock.max_w(px(landing::conversation_dock_width(f32::MAX))))
                             .px(px(landing::DOCK_GRAB_MARGIN))
                             .pt(px(fade))
                             .pb(px(floor))
@@ -1245,7 +1244,7 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(palette.stage)
+            .bg(if self.archie.is_some() { palette.elevated } else { palette.stage })
             .children(probe::region(&self.probe, "page", None))
             .child(
                 row()
@@ -1542,10 +1541,10 @@ fn render_message(
         return div();
     }
     match message.role.as_str() {
-        "user" => row().justify_end().py(px(if running { 1. } else { landing::PROMPT_CLEARANCE })).child(
+        "user" => row().justify_end().py(px(if running || palette.classic { 1. } else { landing::PROMPT_CLEARANCE })).child(
             div()
                 .max_w(relative(0.60))
-                .when(palette.classic, |bubble| bubble.w_full().max_w_full())
+                .when(palette.classic, |bubble| bubble.w_full().max_w_full().border_1().border_color(palette.line))
                 .px(px(10.))
                 .py(px(6.))
                 .bg(palette.bubble)
@@ -1755,7 +1754,7 @@ impl Render for Workspace {
             .relative()
             .flex()
             .flex_col()
-            .bg(palette.canvas)
+            .bg(self.archie.map_or(palette.canvas, |theme| theme.backdrop()))
             .font_family("Mona Sans")
             .text_size(px(14.))
             .text_color(palette.ink)
@@ -1840,14 +1839,14 @@ impl Render for Workspace {
                                 .bottom(px(12.))
                                 .right(px(35.))
                                 .gap(px(9.))
-                                .children(self.fork_quota_row(palette))
                                 .children(self.session_cwd_chip(self.tile(), palette).map(|chip| {
                                     chip.h(px(20.))
                                         .px(px(4.))
                                         .rounded(px(6.))
                                         .bg(palette.elevated)
                                 }))
-                                .children(self.approval_chip(true, palette, cx)),
+                                .children(self.approval_chip(true, palette, cx))
+                                .children(self.fork_quota_row(palette)),
                         )
                     })
             })

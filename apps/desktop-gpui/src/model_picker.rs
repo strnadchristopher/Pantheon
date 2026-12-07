@@ -59,13 +59,18 @@ impl Workspace {
             && tile.key == self.active
             && tile.stored.is_none()
             && !tile.refreshing;
+        let label = if tile.stored.is_none() && tile.draft_model.is_none() && !self.models.quotas.is_empty() {
+            "Auto".into()
+        } else {
+            model_label(&model)
+        };
         button("model-pill", "", palette)
             .relative()
             .h(px(24.))
             .px(px(4.))
             .gap(px(3.))
             .text_size(px(12.))
-            .child(model_label(&model))
+            .child(label.clone())
             .child(theme::icon(
                 "chevron-down",
                 "⌄",
@@ -81,7 +86,7 @@ impl Workspace {
                         "model-pill",
                         Some(Control {
                             role: "button",
-                            name: model_label(&model),
+                            name: label,
                             focus: self.models.trigger.clone(),
                             disabled: !enabled,
                         }),
@@ -151,12 +156,12 @@ impl Workspace {
             .collect()
     }
 
-    fn choose_model(&mut self, model: ModelChoice, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_model(&mut self, model: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
         if self.tile().stored.is_some() || !self.model_choice_supported() {
             return;
         }
         if let Some(tile) = self.tile_mut(self.active) {
-            tile.draft_model = Some(model);
+            tile.draft_model = model;
         }
         self.schedule_save(cx);
         self.overlay = None;
@@ -167,7 +172,7 @@ impl Workspace {
 
     pub fn choose_first_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((model, _)) = self.visible_models(cx).into_iter().next() {
-            self.choose_model(model, window, cx);
+            self.choose_model(Some(model), window, cx);
         }
     }
 
@@ -181,13 +186,11 @@ impl Workspace {
         };
         column()
             .gap(px(6.))
-            .child(
-                div()
-                    .bg(palette.composer)
-                    .p(px(4.))
-                    .rounded(px(5.))
-                    .child(self.models.input.clone()),
-            )
+            .child(div().px(px(4.)).border_b_1().border_color(palette.line).child(self.models.input.clone()))
+            .when(self.models.input.read(cx).text.trim().is_empty() && status.is_none(), |menu| {
+                menu.child(button("model-auto", "Auto", palette)
+                    .on_click(cx.listener(|app, _, window, cx| app.choose_model(None, window, cx))))
+            })
             .when_some(status, |menu, status| {
                 menu.child(muted(status.to_owned(), palette))
             })
@@ -195,14 +198,20 @@ impl Workspace {
                 visible
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (model, label))| {
+                    .scan(None, |previous, (index, (model, label))| {
                         let anchor = format!("model-option-{label}");
-                        button(("model-choice", index), label, palette)
+                        let group = (previous.as_ref() != Some(&model.provider))
+                            .then(|| self.models.catalog.as_ref()?.as_ref().ok()?.providers.iter()
+                                .find(|provider| provider.slug == model.provider).map(|provider| provider.name.to_uppercase()))
+                            .flatten();
+                        *previous = Some(model.provider.clone());
+                        Some(column().children(group.map(|group| muted(group, palette).px(px(9.)).text_size(px(12.))))
+                            .child(button(("model-choice", index), label, palette)
                             .relative()
                             .children(probe::region(&self.probe, anchor, None))
                             .on_click(cx.listener(move |app, _, window, cx| {
-                                app.choose_model(model.clone(), window, cx);
-                            }))
+                                app.choose_model(Some(model.clone()), window, cx);
+                            }))))
                     }),
             )
     }
@@ -211,17 +220,15 @@ impl Workspace {
         (!self.models.quotas.is_empty()).then(|| {
             row()
                 .relative()
-                .gap(px(6.))
+                .gap(px(18.))
                 .children(probe::region(&self.probe, "quota", None))
                 .children(self.models.quotas.iter().map(|quota| {
                     row()
-                        .gap(px(4.))
-                        .px(px(5.))
-                        .py(px(2.))
-                        .bg(palette.elevated)
-                        .rounded(px(5.))
-                        .child(muted(quota.label.clone(), palette).text_size(px(11.)))
-                        .child(div().text_size(px(11.)).child(quota.remaining()))
+                        .gap(px(5.))
+                        .h(px(20.))
+                        .font_family("JetBrains Mono")
+                        .child(div().text_size(px(11.)).child(quota.label.clone()))
+                        .child(muted(quota.remaining(), palette).text_size(px(11.)))
                 }))
         })
     }
