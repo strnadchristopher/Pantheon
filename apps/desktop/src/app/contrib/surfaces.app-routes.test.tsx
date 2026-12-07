@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
 
-import { APP_ROUTES, isOverlayView } from '../routes'
+import { APP_ROUTES, isOverlayView, PAGE_OVERLAY_VIEWS } from '../routes'
 
 import { ChatRoutesSurface } from './surfaces'
 import type { WiringActions } from './types'
+import { WorkspacePageOverlay } from './workspace-page-overlay'
 
 vi.mock('@/contrib/react/use-contributions', () => ({ useContributions: vi.fn() }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
@@ -48,6 +49,9 @@ vi.mock('./latest-actions', () => ({ latestChatActions: () => ({}), latestSideba
 vi.mock('./panes', () => ({ setStatusbarItemGroup: vi.fn(), useStatusbarContributions: () => [] }))
 vi.mock('../shell/model-menu-panel', () => ({ ModelMenuPanel: () => null }))
 vi.mock('../shell/reasoning-menu-panel', () => ({ ReasoningMenuPanel: () => null }))
+vi.mock('../overlays/overlay-view', () => ({
+  OverlayView: ({ children }: { children: React.ReactNode }) => <div data-testid="page-overlay">{children}</div>
+}))
 
 // These routes are the classic shell's; the redesign has its own surface tests.
 beforeEach(() => $shellChoice.set(false))
@@ -58,9 +62,14 @@ afterEach(cleanup)
 // The route table (`APP_ROUTES`) and the `<Route>` list are kept by hand in two
 // files. A workspace page whose path is missing from the `<Route>` list matches
 // `:sessionId`, so the app opens a chat for a session named after the page.
-// Overlays are exempt: they are modal cards over whatever the shell shows.
+// Overlays (every full page in the fork) are covered too: they float over the kept chat.
 describe('ChatRoutesSurface and APP_ROUTES', () => {
-  const pages = APP_ROUTES.filter(route => route.view !== 'chat' && !isOverlayView(route.view))
+  const pages = APP_ROUTES.filter(route => PAGE_OVERLAY_VIEWS.has(route.view))
+
+  it('opens every full page as an overlay', () => {
+    expect(pages.length).toBeGreaterThan(4)
+    expect(pages.every(route => isOverlayView(route.view))).toBe(true)
+  })
 
   it.each(pages.map(route => [route.path]))('%s has its own route and never opens as a session', path => {
     const actions = { getGateway: () => null } as unknown as WiringActions
@@ -76,12 +85,10 @@ describe('ChatRoutesSurface and APP_ROUTES', () => {
 })
 
 describe('the Capabilities split keeps old links alive', () => {
-  const actions = { getGateway: () => null } as unknown as WiringActions
-
   function renderAt(path: string) {
     render(
       <MemoryRouter initialEntries={[path]}>
-        <ChatRoutesSurface actions={actions} />
+        <WorkspacePageOverlay onClose={() => {}} />
       </MemoryRouter>
     )
   }

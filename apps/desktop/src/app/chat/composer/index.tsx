@@ -93,6 +93,7 @@ import {
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
+  placeCaretEnd,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -181,6 +182,10 @@ export function ChatBar({
   onTranscribeAudio
 }: ChatBarProps) {
   const [writing, setWriting] = useState(false)
+  // Focus arriving from elsewhere (a click, a hover hand-off, Tab) puts the caret at the end of
+  // the draft. The first click after that lands there too, unless it drags out a selection;
+  // typing or a later click places the caret normally.
+  const caretToEndOnFocusRef = useRef(false)
   const hudMode = useStore($hudMode)
   const redesigned = usePortalShell()
   // Behaviour, not looks: the classic first run's composer rules follow the window-independent
@@ -358,6 +363,7 @@ export function ChatBar({
     syncDraftFromEditor,
     takeDraftRetry
   } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+
 
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
@@ -1297,14 +1303,31 @@ export function ChatBar({
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onFocus={() => {
+        onFocus={event => {
           markActiveComposer(scope.target)
+          caretToEndOnFocusRef.current = true
+          placeCaretEnd(event.currentTarget)
         }}
         onInput={handleEditorInput}
-        onKeyDown={handleEditorKeyDown}
+        onKeyDown={event => {
+          caretToEndOnFocusRef.current = false
+          handleEditorKeyDown(event)
+        }}
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
+        onPointerUp={event => {
+          if (!caretToEndOnFocusRef.current) {
+            return
+          }
+
+          caretToEndOnFocusRef.current = false
+
+          if (document.activeElement === event.currentTarget && window.getSelection()?.isCollapsed !== false) {
+            placeCaretEnd(event.currentTarget)
+            refreshTrigger()
+          }
+        }}
         ref={editorRef}
         role="textbox"
         suppressContentEditableWarning
@@ -1350,7 +1373,8 @@ export function ChatBar({
             'group/composer-dock z-30 flex flex-col',
             poppedOut ? 'fixed max-w-[calc(100vw-1.5rem)]' : 'absolute bottom-0 left-1/2 max-w-full -translate-x-1/2'
           )}
-          data-compact-composer={!hudMode && !poppedOut && !writing ? compactLayout : undefined}
+          // A draft keeps the full layout after focus leaves; only an empty composer folds.
+          data-compact-composer={!hudMode && !poppedOut && !writing && !hasText ? compactLayout : undefined}
           data-popped-out={poppedOut ? '' : undefined}
           data-redesigned-composer={redesigned ? '' : undefined}
           data-slot="composer-dock"

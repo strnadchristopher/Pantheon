@@ -20,6 +20,7 @@ import {
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
+  isOverlayView,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
   NEW_CHAT_ROUTE,
@@ -98,46 +99,31 @@ describe('classification of targets carrying a query', () => {
 })
 
 describe('syncWorkspaceRoute', () => {
-  it('publishes and fronts on a page route', () => {
-    syncWorkspaceRoute(CAPABILITIES_ROUTE)
+  // Fork: full pages open as closable overlays over the chat, so they never claim or front the
+  // workspace pane (which would push the main session off screen).
+  it.each([
+    ['Capabilities', CAPABILITIES_ROUTE],
+    ['Capabilities with a query', `${CAPABILITIES_ROUTE}?tab=connectors`],
+    ['Connections', `${CONNECTIONS_ROUTE}?tab=messaging`],
+    ['Library', ARTIFACTS_ROUTE],
+    ['Messaging', MESSAGING_ROUTE]
+  ])('opens %s as an overlay without taking the workspace pane', (_label, to) => {
+    syncWorkspaceRoute(to)
 
-    expect($workspaceIsPage.get()).toBe(true)
-    expect(fronted()).toBe(true)
+    expect(isOverlayView(appViewForPath(to))).toBe(true)
+    expect($workspaceIsPage.get()).toBe(false)
+    expect(fronted()).toBe(false)
   })
 
-  it('fronts on a page route reached with a query', () => {
-    syncWorkspaceRoute(`${CAPABILITIES_ROUTE}?tab=connectors`)
-
-    expect($workspaceIsPage.get()).toBe(true)
-    expect(fronted()).toBe(true)
-  })
-
-  it('fronts on the new Connections page too', () => {
-    syncWorkspaceRoute(`${CONNECTIONS_ROUTE}?tab=messaging`)
-
-    expect($workspaceIsPage.get()).toBe(true)
-    expect(fronted()).toBe(true)
-  })
-
-  it('fronts when moving between two pages — the atom never changes, the tab must', () => {
-    syncWorkspaceRoute(ARTIFACTS_ROUTE)
-    vi.mocked(revealTreePane).mockClear()
-    vi.mocked(noteActiveTreeGroup).mockClear()
-
-    syncWorkspaceRoute(MESSAGING_ROUTE)
-
-    expect($workspaceIsPage.get()).toBe(true)
-    expect(fronted()).toBe(true)
-  })
-
-  it('fronts on a contributed page route', () => {
+  it('opens a contributed page as an overlay too', () => {
     const dispose = contributeRoute()
 
     try {
       syncWorkspaceRoute(CONTRIBUTED_ROUTE)
 
       expect(appViewForPath(CONTRIBUTED_ROUTE)).toBe('extension')
-      expect(fronted()).toBe(true)
+      expect(isOverlayView('extension')).toBe(true)
+      expect(fronted()).toBe(false)
     } finally {
       dispose()
     }
@@ -157,13 +143,13 @@ describe('syncWorkspaceRoute', () => {
 })
 
 describe('navigateToWorkspacePage', () => {
-  it('navigates and fronts, so a re-click on the page you are already on still shows it', () => {
+  it('navigates to a page overlay without fronting the workspace pane', () => {
     const navigate = vi.fn()
 
     navigateToWorkspacePage(navigate, CAPABILITIES_ROUTE)
 
     expect(navigate).toHaveBeenCalledWith(CAPABILITIES_ROUTE, undefined)
-    expect(fronted()).toBe(true)
+    expect(revealTreePane).not.toHaveBeenCalled()
   })
 
   it('navigates without fronting for chat and overlay targets', () => {
@@ -184,23 +170,6 @@ describe('navigateToWorkspacePage', () => {
  * like the sidebar does.
  */
 describe('host.navigate', () => {
-  it('fronts the workspace pane even when already on the contributed page', () => {
-    const dispose = contributeRoute()
-
-    try {
-      window.location.hash = `#${CONTRIBUTED_ROUTE}`
-      vi.mocked(revealTreePane).mockClear()
-      vi.mocked(noteActiveTreeGroup).mockClear()
-
-      host.navigate(CONTRIBUTED_ROUTE)
-
-      expect(window.location.hash).toBe(`#${CONTRIBUTED_ROUTE}`)
-      expect(fronted()).toBe(true)
-    } finally {
-      dispose()
-    }
-  })
-
   it('does not front the pane for a chat route', () => {
     host.navigate(sessionRoute('sess-a'))
 
