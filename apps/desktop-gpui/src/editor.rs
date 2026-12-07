@@ -52,6 +52,7 @@ pub struct Editor {
     pub expanded: bool,
     pub single_line: bool,
     pub compact_landing: bool,
+    pub min_height: Pixels,
     pub muted: Hsla,
     pub accent: Hsla,
     anchor: usize,
@@ -96,6 +97,7 @@ impl Editor {
             expanded: false,
             single_line,
             compact_landing: false,
+            min_height: px(0.),
             muted: gpui::white(),
             accent: gpui::blue(),
             anchor: 0,
@@ -487,7 +489,7 @@ impl Element for EditorElement {
                         .max(minimum)
                         .min(limit.max(editor.line_height() * 2.))
                 };
-                size(width, height)
+                size(width, height.max(editor.min_height))
             }),
             (),
         )

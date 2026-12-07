@@ -329,7 +329,11 @@ impl Workspace {
             rows: Vec::new(),
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
-            palette_input: cx.new(|cx| Editor::new(cx, "Search commands", true)),
+            palette_input: cx.new(|cx| {
+                let mut editor = Editor::new(cx, "Search commands", true);
+                editor.min_height = px(40.);
+                editor
+            }),
             return_focus: None,
             state_dir,
             state_store: None,
