@@ -208,6 +208,7 @@ pub struct Workspace {
     pub launch: Launch,
     pub chrome: chrome::Controls,
     pub boot: Boot,
+    pub boot_recovery: crate::boot_recovery::BootRecovery,
     pub banner: Option<String>,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -301,6 +302,7 @@ impl Workspace {
             launch,
             chrome: Default::default(),
             boot: Boot::Connecting,
+            boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
             banner: None,
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -399,6 +401,7 @@ impl Workspace {
         self.listing = false;
         self.history_loading = false;
         self.boot = Boot::Connecting;
+        self.boot_recovery.reset();
         self.banner = None;
         match Gateway::launch(&self.launch) {
             Ok((gateway, frames)) => {
@@ -426,6 +429,9 @@ impl Workspace {
     }
 
     fn disconnected(&mut self, reason: String) {
+        if !matches!(self.boot, Boot::Ready | Boot::Welcome) {
+            self.boot_recovery.open();
+        }
         self.connection += 1;
         self.gateway = None;
         self.runtime = None;

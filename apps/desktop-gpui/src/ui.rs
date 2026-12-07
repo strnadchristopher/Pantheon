@@ -1171,7 +1171,7 @@ impl Workspace {
             "tabs": self.tabs.len(), "dark": dark, "portal": true, "pageLoaded": match self.overlay {
                 Some(Overlay::Page(page)) => matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()),
                 _ => false,
-            }})
+            }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
     }
 
     fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -1807,7 +1807,13 @@ impl Render for Workspace {
                 cx.listener(|a, _: &AppearanceOpen, w, cx| a.show(Overlay::Appearance, w, cx)),
             )
             .on_action(cx.listener(|a, _: &Notifications, w, cx| a.show(Overlay::Tray, w, cx)))
-            .on_action(cx.listener(|a, _: &Cancel, w, cx| a.dismiss(w, cx)))
+            .on_action(cx.listener(|a, _: &Cancel, w, cx| {
+                if a.boot_recovery.visible {
+                    a.boot_recovery.dismiss(w, &a.focus, cx);
+                } else {
+                    a.dismiss(w, cx);
+                }
+            }))
             .on_action(cx.listener(|a, _: &Compose, w, cx| {
                 if a.overlay.is_none() && a.boot == Boot::Ready {
                     a.focus_draft(w, cx);
@@ -1853,8 +1859,12 @@ impl Render for Workspace {
                     w.focus_next();
                 }
             }))
-            .child(self.workspace(palette, size, cx))
-            .when(status_available, |root| {
+            .child(if self.boot_recovery.visible {
+                self.boot_recovery_panel(palette, window, cx).into_any_element()
+            } else {
+                self.workspace(palette, size, cx).into_any_element()
+            })
+            .when(status_available && !self.boot_recovery.visible, |root| {
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {
                         view.child(
