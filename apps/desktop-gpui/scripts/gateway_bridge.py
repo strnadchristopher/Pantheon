@@ -58,7 +58,7 @@ async def receive_input(ws, reads):
             if not line:
                 return
             frame = json.loads(line)
-            if "http_get" in frame:
+            if "http_get" in frame or "http_post" in frame:
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -85,11 +85,14 @@ def read_workflow(frame, endpoint):
     target = urlsplit(endpoint.api_origin)
     connection = HTTPConnection(target.hostname, target.port, timeout=12)
     try:
-        path = workflow_path(frame, profile)
+        method, path, body = workflow_request(frame, profile)
         ticket = mint_ticket(home, endpoint, purpose="native-http")
-        connection.request("GET", path, headers={"X-Hermes-Gateway-Ticket": ticket})
+        headers = {"X-Hermes-Gateway-Ticket": ticket}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, path, body=body, headers=headers)
         with connection.getresponse() as response:
-            if response.status != 200:
+            if not 200 <= response.status < 300:
                 return workflow_reply(frame["id"], error=f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
         if len(body) > FRAME_LIMIT:

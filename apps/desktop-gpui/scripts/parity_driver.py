@@ -207,6 +207,8 @@ class X11:
                 self.key("Return", "Shift_L")
             elif "A" <= char <= "Z":
                 self.key(char.lower(), "Shift_L")
+            elif char == ":":
+                self.key("semicolon", "Shift_L")
             else:
                 name = special.get(char, char)
                 require(len(char) == 1 and char.isascii(), "fixture input is outside the XTest type alphabet")
@@ -752,6 +754,36 @@ def overlay(runner, page):
             w.ids.key("Escape")
         else:
             w.click("close")
+        if page == "capabilities":
+            w.click("inventory-skills")
+            w.wait(lambda f: f["state"]["management"]["skillsSelected"], "Skills inventory did not open")
+            w.click("inventory-search")
+            w.ids.type_ascii("calendar")
+            w.wait(lambda f: f["state"]["management"]["inventorySearch"] == "calendar",
+                   "inventory search did not accept XTest typing")
+        if page in {"connections", "agents", "routines"}:
+            trigger = {"connections": "add-mcp", "agents": "new-agent", "routines": "new-routine"}[page]
+            w.click(trigger)
+            w.wait(lambda f: f["state"]["management"]["managementEditor"], f"{page} editor did not open")
+            w.click("management-name")
+            w.ids.type_ascii({"connections": "parity", "agents": "parity-agent", "routines": "Parity routine"}[page])
+            if page != "agents":
+                w.click("management-detail")
+                w.ids.type_ascii("http://example.invalid/mcp" if page == "connections" else "every 1h")
+            if page == "routines":
+                w.click("management-instructions")
+                w.ids.type_ascii("Review the synthetic checklist")
+            w.click("management-save")
+            def saved(frame):
+                state = frame["state"]["management"]
+                if state["managementEditor"]:
+                    return False
+                if page == "connections":
+                    return "parity" in state["connectedNames"]
+                if page == "agents":
+                    return "parity-agent" in state["agentNames"]
+                return frame["anchors"].get("page-row-0-title", {}).get("text", {}).get("value") == "Parity routine"
+            w.wait(saved, f"{page} did not reload the saved management entry")
         closed = w.state(overlay=None, session=before["state"]["session"])
         if page == "capabilities":
             w.capture("overlay-return", {"escapeDismissed": "page" not in closed["anchors"],
