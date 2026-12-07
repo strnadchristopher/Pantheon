@@ -62,6 +62,7 @@ pub enum Boot {
 }
 
 pub struct Tile {
+    Reconnecting,
     pub key: u64,
     pub title: String,
     pub draft: Entity<Editor>,
@@ -224,6 +225,8 @@ pub struct Workspace {
     chrome_choice_focus: [FocusHandle; 7],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub new_chat_focus: FocusHandle,
+    pub opened_chat: bool,
+    reconnect_attempts: u8,
     pub notifications_focus: FocusHandle,
     pub usage_details_focus: FocusHandle,
     pub usage_card_focus: FocusHandle,
@@ -323,6 +326,8 @@ impl Workspace {
             chrome_menu_anchor: Rc::default(),
             new_chat_focus: cx.focus_handle(),
             notifications_focus: cx.focus_handle(),
+            opened_chat: false,
+            reconnect_attempts: 0,
             usage_details_focus: cx.focus_handle(),
             usage_card_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
@@ -404,7 +409,7 @@ impl Workspace {
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
-        self.boot = Boot::Connecting;
+        self.boot = if self.opened_chat { Boot::Reconnecting } else { Boot::Connecting };
         self.boot_recovery.reset();
         self.banner = None;
         match Gateway::launch(&self.launch) {
@@ -417,6 +422,11 @@ impl Workspace {
                                 return false;
                             }
                             app.frame(frame, cx);
+        self.reconnect_attempts = 0;
+        self.dial(cx);
+    }
+
+    fn dial(&mut self, cx: &mut Context<Self>) {
                             cx.notify();
                             app.connection == generation
                         });
@@ -427,13 +437,13 @@ impl Workspace {
                 })
                 .detach();
             }
-            Err(reason) => self.disconnected(reason),
+            Err(reason) => self.transport_lost(reason, cx),
         }
         cx.notify();
     }
 
     fn disconnected(&mut self, reason: String) {
-        if !matches!(self.boot, Boot::Ready | Boot::Welcome) {
+        if !self.opened_chat {
             self.boot_recovery.open();
         }
         self.connection += 1;
@@ -487,10 +497,31 @@ impl Workspace {
                             Some(Operation::Workflow(revision, read)) => {
                                 this.finish_workflow(revision, read, Reply::Refused("Gateway read timed out".into()), cx);
                             }
-                            Some(_) => this.disconnected(format!("Gateway did not answer {}", M::NAME)),
+                            Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
                             None => return,
                         }
                         cx.notify();
+    fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.disconnected(reason);
+        if !self.opened_chat || self.reconnect_attempts >= 5 {
+            return;
+        }
+        let delay = Duration::from_millis(350 << self.reconnect_attempts);
+        self.reconnect_attempts += 1;
+        self.boot = Boot::Reconnecting;
+        self.banner = None;
+        let connection = self.connection;
+        let timer = cx.background_executor().timer(delay);
+        cx.spawn(async move |app, cx| {
+            timer.await;
+            let _ = app.update(cx, |app, cx| {
+                if app.connection == connection {
+                    app.dial(cx);
+                }
+            });
+        }).detach();
+    }
+
                     });
                 })
                 .detach();
@@ -541,7 +572,7 @@ impl Workspace {
                     );
                 }
             }
-            Incoming::Disconnected(reason) => self.disconnected(reason),
+            Incoming::Disconnected(reason) => self.transport_lost(reason, cx),
         }
     }
 
@@ -667,7 +698,7 @@ impl Workspace {
             Operation::List(append) => {
                 self.listing = false;
                 let result = reply.decode::<List>();
-                if self.boot == Boot::Connecting && self.configured && !append {
+                if matches!(self.boot, Boot::Connecting | Boot::Reconnecting) && self.configured && !append {
                     let fresh = result.as_ref().is_ok_and(|page| page.sessions.is_empty());
                     self.finish_startup(fresh, cx);
                 }
@@ -1107,7 +1138,7 @@ impl Workspace {
 
     fn finish_startup(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let discovery_fixture = !matches!(self.launch.mode, Mode::Fixture { first_run: false });
-        if fresh && discovery_fixture && !self.welcome_seen {
+        if fresh && discovery_fixture && !self.welcome_seen && !self.opened_chat {
             self.boot = Boot::Welcome;
             self.newcomer = true;
             self.discovery_step = Default::default();
@@ -1145,12 +1176,15 @@ impl Workspace {
     }
 
     pub fn search_history(&mut self, append: bool, cx: &mut Context<Self>) {
+            self.opened_chat = true;
+            self.reconnect_attempts = 0;
         if self.runtime.is_none() {
             return;
         }
         let query = if append {
             self.history_query.clone()
         } else {
+        self.opened_chat = true;
             let editor = self.search.read(cx);
             if editor.is_composing() {
                 return;
