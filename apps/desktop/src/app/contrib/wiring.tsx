@@ -40,11 +40,10 @@ import { $desktopBoot } from '@/store/boot'
 import { requestVoiceConversationStart } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
-import { reconnectGateway } from '@/store/gateway-reconnect'
-import { $interfaceMode, shownInMode } from '@/store/interface-mode'
 import { forkDraftRoute } from '@/store/fork-draft-routing'
 import { listedForkDraft } from '@/store/fork-drafts'
-import { focusOpenSession, openSessionTile } from '@/store/session-states'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $interfaceMode, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
@@ -84,6 +83,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { focusOpenSession, openSessionTile } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
@@ -156,6 +156,7 @@ import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
+import { ForkSubscriptionStatusPolicy } from '../shell/fork-subscription-status'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
 import {
@@ -1098,17 +1099,21 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // "session not found".
   const openStoredSession = (sessionId: string, session?: SessionInfo) => {
     const draft = !session && listedForkDraft(sessionId)
+
     if (draft) {
       setWorkspaceScope('sessions')
+
       if (draft.kind === 'fresh') {
         startFreshSessionDraft({ existingDraftKey: sessionId, workspaceTarget: draft.cwd })
       } else {
         const scope = { workspaceMode: 'sessions' as const, ownerRoute: forkDraftRoute(draft) ?? undefined }
+
         if (!focusOpenSession(sessionId, scope)) {
           openSessionTile(sessionId, 'center', undefined, undefined, scope)
           focusOpenSession(sessionId, scope)
         }
       }
+
       return
     }
 
@@ -1295,6 +1300,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   return (
     <StableNavigateContext value={navigate}>
       <ContribWiringContext.Provider value={api}>
+        {!isAuxiliaryWindow() && <ForkSubscriptionStatusPolicy />}
         <div
           className="contents"
           data-band-end={bandEndsAtWindow(nativeOverlayWidth) ? 'window' : undefined}

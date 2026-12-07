@@ -1,7 +1,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { clearSessionDraft, mainComposerScope, takeSessionDraft } from '@/store/composer'
+import { clearSessionDraft, mainComposerScope, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
@@ -47,6 +47,7 @@ const OTHER = 'accept-clear-other'
 const queueEditRef = { current: null as QueueEditState | null }
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
+let restoreDraft: (text: string) => void
 
 function Harness({ scope }: { scope: string }) {
   const draft = useComposerDraft({
@@ -77,6 +78,11 @@ function Harness({ scope }: { scope: string }) {
   })
 
   submitDraft = submit.submitDraft
+
+  restoreDraft = text => {
+    stashSessionDraft(scope, text, [])
+    draft.loadIntoComposer(text, [])
+  }
 
   return (
     <div
@@ -109,6 +115,21 @@ afterEach(() => {
   mainComposerScope.clear()
   clearSessionDraft(SCOPE)
   clearSessionDraft(OTHER)
+})
+
+it('acceptance clears the matching live draft rehydrated during the session handoff', async () => {
+  const { getByTestId } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  expect(composerPlainText(editor).trim()).toBe('')
+
+  // The session handoff restores the journaled draft before admission resolves.
+  act(() => restoreDraft('first message'))
+  expect(composerPlainText(editor).trim()).toBe('first message')
+  await act(async () => accept(true))
+  expect(takeSessionDraft(SCOPE).text).toBe('')
+  expect(composerPlainText(editor).trim()).toBe('')
 })
 
 it('a send accepted after the next message was typed and saved keeps that message', async () => {

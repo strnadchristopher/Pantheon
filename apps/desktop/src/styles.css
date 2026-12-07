@@ -4349,11 +4349,6 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
   padding-block: 0.375rem;
 }
 
-:root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer]
-  [data-slot='composer-model-row']:not(:focus-within):not(:has([aria-expanded='true'])) {
-  display: none;
-}
-
 :root [data-chat-surface] [data-slot='composer-dock'][data-compact-composer] [data-slot='composer-rich-input'] {
   height: 1lh;
   min-height: 0;

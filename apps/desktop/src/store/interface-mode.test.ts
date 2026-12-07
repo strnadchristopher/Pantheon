@@ -143,6 +143,20 @@ describe('modeBound resolver', () => {
     setModeContext({ connectionCount: 1 })
     expect($bound.get()).toBe(false)
   })
+
+  it('shows subscription readouts by default in Simple and honors a collapse', async () => {
+    const { modeBound, setInterfaceMode, setModeContext } = await loadStore()
+    const preference = atom(true)
+    const bar = modeBound('portalStatusBarOpen', preference, open => preference.set(open))
+    setInterfaceMode('simple')
+    expect(bar.get()).toBe(false)
+
+    setModeContext({ forkSubscriptions: true })
+    expect(bar.get()).toBe(true)
+    bar.set(false)
+    expect(bar.get()).toBe(false)
+    expect(preference.get()).toBe(true)
+  })
 })
 
 describe('tiers', () => {

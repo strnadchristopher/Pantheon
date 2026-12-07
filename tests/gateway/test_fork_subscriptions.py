@@ -294,3 +294,59 @@ def test_agy_missing_or_unavailable_is_unknown(monkeypatch, command):
     row = subscriptions._antigravity(1000)
     assert row["five_hour"] == row["weekly"] == {"status": "unknown"}
     assert row["groups"] == []
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+def test_fork_quota_rpc_reads_the_socket_bound_profile(
+    tmp_path, monkeypatch, fork_config, switchboard_inventory,
+):
+    import asyncio
+
+    from tests.gateway.test_session_create_tier_cwd import _owner
+
+    fork_config["fork_subscriptions"]["accounts"]["antigravity-cli"] = {}
+    monkeypatch.setattr(subscriptions, "_codex", lambda bound: {"base_url": "unused", "api_key": "fixture"})
+    monkeypatch.setattr(subscriptions, "_fetch_codex_account_usage_read_only", lambda *_: SimpleNamespace(raw={
+        "rate_limit": {
+            "primary_window": {"limit_window_seconds": 604800, "used_percent": 61},
+            "secondary_window": {"limit_window_seconds": 18000, "used_percent": 17},
+        },
+    }))
+
+    def claude_usage(key, _seat, now):
+        short, week = (9, 29) if key == "claude-1" else (21, 44)
+        return subscriptions._row(key, now, subscriptions._window(short), subscriptions._window(week))
+
+    monkeypatch.setattr(subscriptions, "_claude", claude_usage)
+    monkeypatch.setattr(subscriptions, "_antigravity", lambda now: subscriptions._agy_row(now, {
+        "command": {"data": {"groups": [{"label": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.37}, {"window": "5h", "remaining_fraction": 0.82},
+        ]}]}},
+    }))
+
+    async def exercise():
+        root = tmp_path / ".hermes"
+        home = root / "profiles" / "inference"
+        store, _, _, owner = _owner(home, monkeypatch, fork_config)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+
+        async def rpc(method, **params):
+            frame = {"id": 1, "method": method, "params": params}
+            return await owner.dispatch(frame)
+
+        try:
+            # "default" on Desktop can be the default route of a saved connection.
+            # In a wire profile field it instead selects the backend's root home.
+            refused = await rpc("fork.subscriptions", profile="default")
+            assert refused["error"]["data"]["reason"] == "profile_mismatch"
+            result = (await rpc("fork.subscriptions"))["result"]
+            assert [row["id"] for row in result["accounts"]] == list(subscriptions.LABELS)
+            values = [(row["five_hour"].get("remaining_pct"), row["weekly"].get("remaining_pct"))
+                      for row in result["accounts"]]
+            assert values == [(83, 39), (91, 71), (79, 56), (82, 37)]
+        finally:
+            await owner.close()
+            store.close_all_db_handles()
+
+    loop = asyncio.get_event_loop()
+    loop.run_until_complete(asyncio.wait_for(exercise(), timeout=30))

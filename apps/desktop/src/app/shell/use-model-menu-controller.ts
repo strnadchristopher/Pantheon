@@ -79,6 +79,7 @@ export function useModelMenuController({
   const view = useSessionView()
   const activeSessionId = useStore(view.$runtimeId)
   const storedSessionId = useStore(view.$storedId)
+  const waitingForSession = Boolean(storedSessionId && !activeSessionId)
   const currentFastMode = useStore(view.$fast)
   const currentServiceTier = useStore(view.$serviceTier ?? UNKNOWN_SERVICE_TIER)
   const currentModel = useStore(view.$model)
@@ -97,13 +98,16 @@ export function useModelMenuController({
   // never repaint that fallback once the catalog resolved.
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, activeSessionId, ownerConnectionId),
+    enabled: !waitingForSession,
     queryFn: (): Promise<ModelOptionsResult> =>
       requestModelOptions({ gateway, profile, request: requestGateway, sessionId: activeSessionId })
   })
 
   const composerSource = useStore($currentModelSource)
+
   const autoDraft = modelOptions.data?.fork_subscriptions && !activeSessionId && !storedSessionId &&
     (composerSource !== 'manual' || !forkSubscriptionRoutes.has(currentProvider))
+
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
     autoDraft ? { model: 'Auto', provider: 'fork-auto' } : { model: currentModel, provider: currentProvider },
     modelOptions.data
@@ -299,6 +303,17 @@ export function useModelMenuController({
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
     select: (model, provider, pickToken) => {
+      // A resumed chat can have a stored id before its new socket attaches.
+      // Treating that gap as a draft would only change the next chat's pick.
+      if (
+        waitingForSession ||
+        latestHostScope.current !== hostScope ||
+        view.$runtimeId.get() !== activeSessionId ||
+        view.$storedId.get() !== storedSessionId
+      ) {
+        return Promise.resolve(false)
+      }
+
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
       const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null })
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
@@ -354,5 +369,5 @@ export function useModelMenuController({
     }
   }
 
-  return { activeSessionId, controller, defaultEffort, modelOptions }
+  return { activeSessionId, controller, defaultEffort, modelOptions, waitingForSession }
 }

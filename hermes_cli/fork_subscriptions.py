@@ -103,6 +103,10 @@ def prepare_switchboard_chat_params(params: dict) -> None:
         return
     overrides = dict(overrides)
     overrides.pop(SWITCHBOARD_CONTROLS)
+    # Recent OpenAI SDKs validate auth against per-request headers, not defaults.
+    # Omit at that boundary too so this keyless route stays keyless on the wire.
+    from openai import Omit
+    overrides["extra_headers"] = {**(overrides.get("extra_headers") or {}), "Authorization": Omit()}
     body = SwitchboardControls(**controls).request_body(params.get("reasoning_config"))
     if body:
         overrides["extra_body"] = {**(overrides.get("extra_body") or {}), **body}
@@ -246,10 +250,13 @@ def _openai(bound, now):
     creds = _codex(bound)
     snapshot = _fetch_codex_account_usage_read_only(creds["base_url"], creds["api_key"])
     windows = _mapping((snapshot.raw or {}).get("rate_limit")) if snapshot else {}
-    for candidate in map(_mapping, windows.values()):
-        if candidate.get("limit_window_seconds") == 604800:
-            return _row(CODEX, now, UNSUPPORTED, _window(candidate.get("used_percent"), candidate.get("reset_at")))
-    return _row(CODEX, now, UNSUPPORTED, UNSUPPORTED if windows else UNKNOWN)
+    by_duration = {
+        row.get("limit_window_seconds"): _window(row.get("used_percent"), row.get("reset_at"))
+        for row in map(_mapping, windows.values())
+        if type(row.get("limit_window_seconds")) is int
+    }
+    return _row(CODEX, now, by_duration.get(18000, UNSUPPORTED),
+                by_duration.get(604800, UNSUPPORTED if windows else UNKNOWN))
 
 
 def _claude(key, seat, now):

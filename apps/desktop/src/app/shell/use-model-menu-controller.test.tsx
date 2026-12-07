@@ -1,14 +1,46 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import { $daybreakByProfile, daybreakKey } from '@/store/daybreak'
 import { $notifications } from '@/store/notifications'
-import { $activeSessionId, $currentModel, $currentProvider } from '@/store/session'
+import { $activeSessionId, $currentModel, $currentProvider, $selectedStoredSessionId } from '@/store/session'
 
 import { useModelMenuController } from './use-model-menu-controller'
+
+it('a chat reattaching after reconnect cannot commit a draft pick', async () => {
+  const previousRuntime = $activeSessionId.get()
+  const previousStored = $selectedStoredSessionId.get()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const onSelectModel = vi.fn()
+  const requestGateway = vi.fn(async () => ({ providers: [] }))
+
+  try {
+    $activeSessionId.set(null)
+    $selectedStoredSessionId.set('stored-chat')
+
+    const { result, unmount } = renderHook(
+      () => useModelMenuController({ onSelectModel, requestGateway: requestGateway as never }),
+      { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+    )
+
+    const menuBeforeAttach = result.current.controller
+    await expect(menuBeforeAttach.select('chosen', 'claude-2')).resolves.toBe(false)
+    expect(onSelectModel).not.toHaveBeenCalled()
+
+    act(() => $activeSessionId.set('reattached-chat'))
+    await expect(menuBeforeAttach.select('chosen', 'claude-2')).resolves.toBe(false)
+    result.current.controller.select('chosen', 'claude-2')
+    expect(onSelectModel).toHaveBeenCalledWith({ model: 'chosen', provider: 'claude-2', sessionId: 'reattached-chat' })
+    unmount()
+  } finally {
+    $activeSessionId.set(previousRuntime)
+    $selectedStoredSessionId.set(previousStored)
+    client.clear()
+  }
+})
 
 it('a level picked while a reply streams applies from the next message instead of failing (MP-24)', async () => {
   $activeSessionId.set('runtime-1')
