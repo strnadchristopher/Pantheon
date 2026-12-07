@@ -35,7 +35,13 @@ state=$HOME/.local/share/hermes-desktop-fork
 upstream=https://github.com/NousResearch/hermes-agent.git
 # Archie pushes the verified branch. GitHub builds the installable releases.
 fork_url=${HERMES_DESKTOP_FORK_URL:-https://github.com/strnadchristopher/hermes-agent.git}
-fork_branch=archie-desktop
+# The fork's canonical branch. archie-desktop is kept as a mirror because
+# packaged builds before this change stamp it as their bootstrap branch.
+fork_branch=main
+legacy_branch=archie-desktop
+# The merger checkout's local branch. It shares a repository with the live
+# backend checkout, which owns the local main.
+local_branch=archie-desktop
 fork_push_user=${HERMES_DESKTOP_FORK_PUSH_USER:-strnadchristopher}
 upstream_overridden=false
 role=''
@@ -101,11 +107,29 @@ fail() {
   status error 0 "Failed during $phase at line $line (exit $code). See log."
   exit "${code:-1}"
 }
+# Commits pushed to the fork from another machine must reach this checkout
+# before it merges, or the push afterwards is rejected as non-fast-forward.
+sync_fork() {
+  [[ $upstream_overridden == false || -n ${HERMES_DESKTOP_FORK_URL:-} ]] || return 0
+  local remote
+  timeout 300 git -C "$worktree" -c core.hooksPath=/dev/null fetch --no-tags "$fork_url" "refs/heads/$fork_branch"
+  remote=$(git -C "$worktree" rev-parse FETCH_HEAD)
+  git -C "$worktree" merge-base --is-ancestor "$remote" HEAD && return 0
+  if git -C "$worktree" merge-base --is-ancestor HEAD "$remote"; then
+    git -C "$worktree" -c core.hooksPath=/dev/null merge --ff-only --quiet "$remote"
+    echo "Fast-forwarded to the fork's $fork_branch at $remote"
+    return 0
+  fi
+  echo "This checkout and the fork's $fork_branch have diverged; refusing to overwrite either." >&2
+  return 1
+}
 trap 'fail $LINENO' ERR
 trap 'false' INT TERM
 status prepare 2
-[[ $(git -C "$worktree" branch --show-current) == archie-desktop ]]
+[[ $(git -C "$worktree" branch --show-current) == "$local_branch" ]]
 [[ -z $(git -C "$worktree" status --porcelain) ]]
+status fetch 3
+sync_fork
 before=$(git -C "$worktree" rev-parse HEAD)
 cd "$worktree"
 mkdir -p .cache/tmp .cache/build-home .cache/build-runtime
@@ -131,7 +155,7 @@ push_fork() {
   fi
   timeout 300 git -c core.hooksPath=/dev/null -c credential.helper= \
     -c "credential.helper=!f() { echo username=$fork_push_user; echo password=\$(gh auth token -u $fork_push_user); }; f" \
-    push "$fork_url" "HEAD:refs/heads/$fork_branch"
+    push "$fork_url" "HEAD:refs/heads/$fork_branch" "HEAD:refs/heads/$legacy_branch"
 }
 publish_release() {
   [[ $upstream_overridden == false || -n ${HERMES_DESKTOP_FORK_URL:-} ]] || return 0

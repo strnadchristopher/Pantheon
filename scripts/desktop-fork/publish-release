@@ -7,7 +7,7 @@ set -euo pipefail
 sha=${1:?commit sha}
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "full commit sha required" >&2; exit 2; }
 repo=${HERMES_DESKTOP_FORK_REPO:-strnadchristopher/hermes-agent}
-branch=${HERMES_DESKTOP_FORK_BRANCH:-archie-desktop}
+branch=${HERMES_DESKTOP_FORK_BRANCH:-main}
 user=${HERMES_DESKTOP_FORK_PUSH_USER:-strnadchristopher}
 keep=${HERMES_DESKTOP_FORK_KEEP:-5}
 wait_seconds=${HERMES_DESKTOP_FORK_BUILD_WAIT:-5400}

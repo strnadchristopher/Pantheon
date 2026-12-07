@@ -3,7 +3,7 @@
 # Hermes Agent: Christopher's fork
 
 > [!NOTE]
-> This is a fork of [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). The fork lives on the **[`archie-desktop`](https://github.com/strnadchristopher/hermes-agent/tree/archie-desktop)** branch, merges upstream `main` every week, and ships its own Desktop builds for Linux x64 and Windows x64 on the **[Releases](https://github.com/strnadchristopher/hermes-agent/releases/latest)** page. Everything below the fork section is the upstream README, unchanged.
+> This is a fork of [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). All of the fork's work is on `main`, which merges upstream `main` every week and ships its own Desktop builds for Linux x64 and Windows x64 on the **[Releases](https://github.com/strnadchristopher/hermes-agent/releases/latest)** page. Everything below the fork section is the upstream README, unchanged.
 
 Most of what I added is in Hermes Desktop. I wanted to run several agent conversations side by side, keep the app current without rebuilding it by hand, and get richer answers than plain text.
 
@@ -43,7 +43,7 @@ The fork bundles [Hermes GenUI](https://github.com/sagarmainkar/hermes-genui) by
 
 ### Self-updating releases
 
-- Every week, a merger job merges upstream `main` into `archie-desktop`, runs the Desktop typecheck and the fork's tests, then publishes a release. GitHub Actions builds the Linux and Windows packages, and each release lists the SHA-256 and size of every archive.
+- Every week, a merger job merges upstream `main` into the fork's `main`, runs the Desktop typecheck and the fork's tests, then publishes a release. GitHub Actions builds the Linux and Windows packages, and each release lists the SHA-256 and size of every archive.
 - Desktop checks for a new release shortly after launch and every 30 minutes after that. When one is ready, it shows up in **Notifications & updates**. Updating downloads the archive, checks it, and installs it into its own versioned folder. The previous version stays on disk so you can roll back.
 - Restarting to finish an update keeps your layout, open tabs, sidebar, and scroll position. If Desktop owns the backend and a turn is still running, the restart waits for that turn to finish.
 
