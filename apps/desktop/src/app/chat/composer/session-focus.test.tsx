@@ -91,7 +91,7 @@ it('switches writing layout per editor and submits the intact multiline draft fr
     editors[1].focus()
     editors[0].focus()
   })
-  expect(compact()).toEqual([false, true])
+  expect(compact()).toEqual([true, true])
   expect(editors[0].textContent).toBe('First line 0\nSecond line 0')
   const send = editors[1].closest('form')!.querySelector<HTMLButtonElement>('button[type="submit"]')!
   act(() => send.focus())
@@ -109,6 +109,7 @@ it('switches writing layout per editor and submits the intact multiline draft fr
 it('preserves compact and writing layouts during transcript interaction in the same pane', async () => {
   const submit = vi.fn<ChatBarProps['onSubmit']>(() => true)
   const onContinue = vi.fn()
+
   const { container, getByRole } = render(
     <MemoryRouter>
       <I18nProvider configClient={null} initialLocale="en">
@@ -125,6 +126,12 @@ it('preserves compact and writing layouts during transcript interaction in the s
   const layout = () => dock.getAttribute('data-compact-composer')
 
   await act(async () => editor.focus())
+  expect(document.activeElement).toBe(editor)
+  expect(layout()).not.toBeNull()
+  await act(async () => {
+    editor.textContent = 'a'
+    fireEvent.input(editor)
+  })
   expect(layout()).toBeNull()
   // jsdom does not perform the default focus step of a pointer click.
   act(() => button.focus())
@@ -144,7 +151,7 @@ it('preserves compact and writing layouts during transcript interaction in the s
   act(() => otherEditor.focus())
   const compact = layout()
   expect(compact).not.toBeNull()
-  expect(otherEditor.closest('[data-slot="composer-dock"]')!.hasAttribute('data-compact-composer')).toBe(false)
+  expect(otherEditor.closest('[data-slot="composer-dock"]')!.hasAttribute('data-compact-composer')).toBe(true)
 
   act(() => field.focus())
   expect(document.activeElement).toBe(field)
