@@ -1,17 +1,22 @@
 # Hermes Desktop fork releases
 
-Archie merges upstream `main` into `archie-desktop`. The merger uses the existing Codex
-conflict-resolution step if needed, runs the desktop typecheck and fork tests, and pushes
-the verified merge. A failed push leaves the verified local merge available for retry.
-GitHub Actions builds the Linux x64 and Windows x64 releases on pushes to that branch or
-by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256 hashes.
+The fork's work lives on its `main` branch. Archie merges upstream `main` into it every
+week. Before merging, the merger fast-forwards its checkout to the fork's `main`, so
+commits pushed from other machines are included; if the two have diverged it stops
+without changing either. The merger uses the existing Codex conflict-resolution step if
+needed, runs the desktop typecheck and fork tests, and pushes the verified merge to `main`
+and to `archie-desktop`. `archie-desktop` is a mirror kept for builds released before the
+move, which stamp it as their bootstrap branch; don't commit to it directly. A failed push
+leaves the verified local merge available for retry. GitHub Actions builds the Linux x64
+and Windows x64 releases on pushes to `main` or by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256 hashes.
 GitHub keeps the latest five fork releases.
 
 ## Enable the weekly merge on Archie
 
 Run these commands on the merger from a reviewed checkout. The source worktree used by
-the service is `~/.hermes/cache/wt-desktop-fork`. Keep it on `archie-desktop` with a clean
-working tree and configure `gh` to push to the fork as the merger account.
+the service is `~/.hermes/cache/wt-desktop-fork`. Keep its local branch named
+`archie-desktop` (it shares a repository with the live backend checkout, which owns the
+local `main`) with a clean working tree and configure `gh` to push to the fork as the merger account.
 
 ```sh
 install -Dm755 scripts/desktop-fork/update ~/.local/bin/hermes-desktop-fork-update
