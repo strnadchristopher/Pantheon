@@ -113,3 +113,42 @@ def test_weekly_registration_is_local_silent_and_idempotent(fork, monkeypatch):
     assert job["schedule"]["expr"] == JOB_SCHEDULE
     assert job["timezone"] == JOB_ZONE
     assert job["deliver"] == "local" and job["no_agent"]
+
+
+def test_take_retry_recovers_the_local_branch_after_a_ledger_write_failure(fork, monkeypatch):
+    from hermes_cli.upstream.ledger import Ledger
+
+    intake, remote, _ = fork
+    sha = commit(remote, "shared.txt", "patch\n", "fix: repair shared bug")
+    [group] = intake.scan(use_llm=False)
+    save = Ledger.save
+
+    def fail_final_write(ledger):
+        if ledger.items[sha].state == State.TAKEN:
+            raise OSError("Injected interruption before decision write")
+        save(ledger)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Ledger, "save", fail_final_write)
+        with pytest.raises(OSError, match="Injected interruption"):
+            intake.decide(group.id, State.TAKEN)
+
+    assert intake.status()["count"] == 1
+    [branch] = list((intake.directory / "takes").iterdir())
+    reviewed = git(branch, "rev-parse", "HEAD").stdout.strip()
+    assert intake.decide(group.id, State.TAKEN)["groups"][0]["pantheon_commit"] == reviewed
+    assert list((intake.directory / "takes").iterdir()) == [branch]
+
+
+def test_remote_and_checkout_are_read_from_the_owning_profile(fork):
+    intake, remote, repo = fork
+    home = intake.directory.parent
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        f"upstream:\n  url: {remote}\n  branch: main\n  checkout: {repo}\n", encoding="utf-8"
+    )
+    commit(remote, "shared.txt", "bugfix\n", "fix: repair shared bug")
+    configured = Intake(home=home)
+    assert configured.checkout() == repo
+    assert configured.target() == (str(remote), "main")
+    assert configured.scan(use_llm=False)[0].category == State.RECOMMENDED

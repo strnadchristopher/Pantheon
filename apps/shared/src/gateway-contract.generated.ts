@@ -4956,6 +4956,7 @@ export interface CanonicalShellExecParams {
   profile?: string | null
 }
 export interface UpstreamStatus {
+  session_id?: string | null
   count: number
   scanned_at: string | null
   groups: UpstreamGroup[]

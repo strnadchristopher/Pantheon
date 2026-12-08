@@ -79,7 +79,7 @@ export const Thread = memo(function Thread({
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const prefix = useUpdatesTranscript(sessionId, gateway, onAskUpstream)
+  const prefix = useUpdatesTranscript(sessionKey ?? sessionId, gateway, onAskUpstream)
   const { isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // messages mount again from the session once the tab signs back in.

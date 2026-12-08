@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from typing import TYPE_CHECKING
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.upstream.ledger import Group, State
@@ -36,10 +36,11 @@ def briefing(groups: list[Group]) -> str:
 
 
 def register_weekly(intake: Intake) -> str:
+    from agent.runtime_scope import bind_profile_scope
     from cron.jobs import create_job, list_jobs, update_job
 
     # Share the scan lock so two installers cannot create two weekly jobs.
-    with intake.locked():
+    with bind_profile_scope(intake.directory.parent, hydrate_secrets=False), intake.locked():
         url, branch = intake.target()
         script = intake.directory.parent / "scripts" / JOB_SCRIPT
         script.parent.mkdir(parents=True, exist_ok=True)
@@ -54,6 +55,7 @@ def register_weekly(intake: Intake) -> str:
             f"branch={branch!r}).scan())\n"
             "if text:\n"
             "    print(text)\n",
+            mode=0o600,
         )
         options = dict(script=JOB_SCRIPT, no_agent=True, deliver="local", timezone=JOB_ZONE)
         existing = next((job for job in list_jobs(include_disabled=True)

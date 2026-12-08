@@ -70,7 +70,24 @@ impl Workspace {
         self.updates.opening = false;
         match reply.decode::<OpenUpdates>() {
             Ok(session) if self.active == origin && self.current_overlay().is_none() => {
-                let key = self.stored_tile(session.session_id, "Updates".into(), cx);
+                let id = session.session_id;
+                let tile = self.tile();
+                let empty = tile.stored.is_none()
+                    && tile.creating.is_none()
+                    && !tile.has_thread()
+                    && tile.draft.read(cx).text.is_empty();
+                let already_open = self
+                    .tabs
+                    .iter()
+                    .any(|tile| tile.stored.as_deref() == Some(&id));
+                let key = if empty && !already_open {
+                    let tile = self.tile_mut(origin).expect("the active chat");
+                    tile.stored = Some(id);
+                    tile.title = "Updates".into();
+                    origin
+                } else {
+                    self.stored_tile(id, "Updates".into(), cx)
+                };
                 self.select_key(key, cx);
                 self.refresh_upstream(cx);
             }

@@ -3445,6 +3445,23 @@ See also:
 - [Personality & SOUL.md](./features/personality.md)
 - [Context Files](./features/context-files.md)
 
+## Pantheon upstream intake
+
+The profile's `upstream.checkout` selects a local Pantheon Git checkout. The
+default uses the checkout that produced the current briefing, or the running
+checkout on a fresh profile. Set `upstream.url` and `upstream.branch` to override
+the default NousResearch Hermes Agent repository and its `main` branch.
+
+```yaml
+upstream:
+  checkout: ""
+  url: https://github.com/NousResearch/hermes-agent
+  branch: main
+```
+
+Run `hermes upstream scan` to populate Updates. Register the local Sunday
+briefing with `hermes upstream register-weekly`.
+
 ## Working Directory
 
 | Context | Default |

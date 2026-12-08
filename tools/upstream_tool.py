@@ -48,7 +48,7 @@ def _review(args: dict, **_kwargs) -> str:
     try:
         if action == "status":
             return json.dumps(_read_briefing(intake, args))
-        if action not in {"take", "skip"} or not isinstance(args.get("group"), str):
+        if action not in ("take", "skip") or not isinstance(args.get("group"), str):
             raise ValueError("Choose take or skip and provide a group ID")
         reason = args.get("reason", "")
         if not isinstance(reason, str):
