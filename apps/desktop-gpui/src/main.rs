@@ -14,6 +14,7 @@ mod probe;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod theme;
+mod tiling_ui;
 mod transcript_text;
 mod ui;
 mod workspace;

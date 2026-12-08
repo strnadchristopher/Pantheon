@@ -17,7 +17,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
-use hermes_desktop_gpui::tiling::{self, Area, Layout, Rect};
+use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::wire::Message;
 use serde_json::json;
@@ -144,19 +144,11 @@ fn tint_editor(entity: &Entity<Editor>, palette: Palette, cx: &mut Context<Works
 }
 
 impl Workspace {
-    fn cycle_layout(&mut self, cx: &mut Context<Self>) {
-        let index = Layout::ALL
-            .iter()
-            .position(|layout| *layout == self.layout)
-            .unwrap_or(0);
-        self.set_tile_layout(Layout::ALL[(index + 1) % Layout::ALL.len()], cx);
-    }
-
     fn sidebar_docked(&self, width: Pixels) -> bool {
-        self.sidebar && (width >= px(WIDE) || (self.tabs.len() > 1 && width >= px(COMPACT)))
+        self.sidebar && width >= px(WIDE)
     }
 
-    fn shell_geometry(&self, size: Size<Pixels>) -> landing::ShellGeometry {
+    pub(super) fn shell_geometry(&self, size: Size<Pixels>) -> landing::ShellGeometry {
         let sidebar = if self.sidebar_docked(size.width) {
             self.sidebar_width
         } else {
@@ -176,9 +168,7 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.viewport_size().width >= px(WIDE)
-            || (self.tabs.len() > 1 && window.viewport_size().width >= px(COMPACT))
-        {
+        if window.viewport_size().width >= px(WIDE) {
             self.sidebar = !self.sidebar;
         } else {
             self.sheet = !self.sheet;
@@ -563,12 +553,19 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .flex_1()
-            .bg(if !self.classic && self.archie.is_none() && (self.boot == Boot::Welcome || tile.messages.is_empty()) {
-                crate::theme::portal_paint(landing::stage_veil(palette.dark))
-            } else {
-                palette.stage
+            .bg(
+                if !self.classic
+                    && self.archie.is_none()
+                    && (self.boot == Boot::Welcome || tile.messages.is_empty())
+                {
+                    crate::theme::portal_paint(landing::stage_veil(palette.dark))
+                } else {
+                    palette.stage
+                },
+            )
+            .when(!tiled || self.classic, |stage| {
+                stage.child(self.band(palette, size.width, cx))
             })
-            .child(self.band(palette, size.width, cx))
             .when_some(self.banner.clone(), |stage, banner| {
                 stage.child(
                     muted(banner, palette)
@@ -582,8 +579,9 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.connect(cx))))
             })
             .child(match (self.opened_chat, self.boot) {
-                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled =>
-                    self.tile_area(palette, size, cx).into_any_element(),
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
+                    self.tile_area(palette, size, cx).into_any_element()
+                }
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
                     .chat_surface(tile, palette, None, false, cx)
                     .into_any_element(),
@@ -592,67 +590,11 @@ impl Workspace {
             })
     }
 
-    fn tile_area(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
-        let ids = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
-        let shell = self.shell_geometry(size);
-        let area = Area {
-            width: shell.stage_width.max(1.),
-            height: shell.stage_height.max(1.),
-        };
-        let node = if let Some(key) = self.fullscreen {
-            tiling::fullscreen(&ids, key, area)
-        } else {
-            tiling::arrangement(
-                self.layout,
-                &ids,
-                area,
-                self.portrait,
-                self.flipped,
-                self.master_ratio,
-            )
-        };
-        let mut rects = Vec::new();
-        node.rects(Rect { x: 0., y: 0., area }, &mut rects);
-        let master_sash = if self.fullscreen.is_none() && self.layout == Layout::Master {
-            if let tiling::Node::Split { axis, weights, .. } = &node {
-                Some(self.master_sash(*axis, weights[0] / weights.iter().sum::<f32>(), area, cx))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .children(
-                rects
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, (key, bounds))| {
-                        let tile = self.tabs.iter().find(|tile| tile.key == key)?;
-                        let header_only = self.fullscreen.is_some_and(|focused| key != focused);
-                        Some(
-                            self.chat_surface(tile, palette, Some(index + 1), header_only, cx)
-                                .absolute()
-                                .left(px(bounds.x))
-                                .top(px(bounds.y))
-                                .w(px(bounds.area.width))
-                                .h(px(bounds.area.height))
-                                .into_any_element(),
-                        )
-                    }),
-            )
-            .children(master_sash)
-    }
-
-    fn chat_surface(
+    pub(super) fn chat_surface(
         &self,
         tile: &Tile,
         palette: Palette,
-        index: Option<usize>,
+        header: Option<(usize, f32, bool)>,
         header_only: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -670,7 +612,7 @@ impl Workspace {
             .when(key == self.active, |body| {
                 body.children(probe::region(&self.probe, "chat", None))
             })
-            .when_some(index, |body, index| {
+            .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
             .child(if has_thread {
@@ -686,23 +628,46 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |app, _, _, cx| app.activate_tile(key, cx)))
-            .when(index.is_some(), |tile_view| {
+            .when_some(header, |tile_view, (index, height, caption_edge)| {
                 tile_view.child(
                     row()
                         .flex_none()
-                        .h(px(34.))
+                        .h(px(height))
+                        .relative()
+                        .children(probe::region(
+                            &self.probe,
+                            format!("tileHeader{index}"),
+                            None,
+                        ))
                         .px(px(8.))
-                        .bg(palette.canvas)
+                        .bg(palette.panel)
                         .border_b_1()
                         .border_color(if key == self.active {
                             palette.brand_ink
                         } else {
                             palette.line
                         })
-                        .child(div().flex_1().truncate().child(tile.title.clone()))
-                        .child(button(("tile-header-close", key), "×", palette).on_click(
-                            cx.listener(move |app, _, w, cx| app.close_tile(key, w, cx)),
-                        )),
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(tile.title.clone()),
+                        )
+                        .child(
+                            button(("tile-header-close", key), "×", palette)
+                                .h(px(24.))
+                                .on_click(
+                                    cx.listener(move |app, _, w, cx| app.close_tile(key, w, cx)),
+                                ),
+                        )
+                        .when(caption_edge, |strip| {
+                            strip.child(div().w(px(if cfg!(target_os = "macos") {
+                                8.
+                            } else {
+                                landing::CAPTION_RESERVE + 12.
+                            })))
+                        }),
                 )
             })
             .when(!header_only, |view| view.child(body))
@@ -725,41 +690,6 @@ impl Workspace {
                     cx.stop_propagation();
                 }),
             )
-    }
-
-    fn master_sash(
-        &self,
-        axis: tiling::Axis,
-        ratio: f32,
-        area: Area,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let sash = div().id("master-sash").absolute();
-        match axis {
-            tiling::Axis::Row => sash
-                .cursor(CursorStyle::ResizeLeftRight)
-                .top_0()
-                .bottom_0()
-                .left(px(area.width * ratio - 2.))
-                .w(px(4.)),
-            tiling::Axis::Column => sash
-                .cursor(CursorStyle::ResizeUpDown)
-                .left_0()
-                .right_0()
-                .top(px(area.height * ratio - 2.))
-                .h(px(4.)),
-        }
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                let (position, dimension) = match axis {
-                    tiling::Axis::Row => (event.position.x, area.width),
-                    tiling::Axis::Column => (event.position.y, area.height),
-                };
-                app.master_drag = Some((axis, position, ratio, dimension));
-                cx.stop_propagation();
-            }),
-        )
     }
 
     fn band(&self, palette: Palette, width: Pixels, cx: &mut Context<Self>) -> Div {
@@ -881,19 +811,29 @@ impl Workspace {
                     ),
             )
             .when(self.tabs.len() > 1 && !self.sidebar_docked(width), |bar| {
-                bar.children(Layout::ALL.into_iter().map(|layout| {
-                    button(layout.label(), layout.label(), palette)
-                        .relative()
-                        .children(probe::region(
-                            &self.probe,
-                            format!("layout-{}", layout.label()),
-                            None,
-                        ))
-                        .when(layout == self.layout && self.fullscreen.is_none(), |b| {
-                            b.bg(palette.selected)
-                        })
-                        .on_click(cx.listener(move |app, _, _, cx| app.set_tile_layout(layout, cx)))
-                }))
+                bar.children(
+                    self.tiling_preferences
+                        .layouts
+                        .iter()
+                        .copied()
+                        .map(|layout| {
+                            button(layout.label(), layout.label(), palette)
+                                .relative()
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("layout-{}", layout.label()),
+                                    None,
+                                ))
+                                .when(layout == self.layout && self.fullscreen.is_none(), |b| {
+                                    b.bg(palette.selected)
+                                })
+                                .on_click(
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.set_tile_layout(layout, cx)
+                                    }),
+                                )
+                        }),
+                )
                 .child(
                     button("flip-layout", "⇄", palette)
                         .relative()
@@ -1188,36 +1128,13 @@ impl Workspace {
             "usageSend": self.chrome.metrics.as_ref().map(|value| value.send),
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
-            "tabs": self.tabs.len(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.overlay {
+            "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.overlay {
                 Some(Overlay::Page(Page::Library | Page::Routines)) => self.overlay.is_some_and(|overlay| {
                     matches!(overlay, Overlay::Page(page) if matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()))
                 }),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
-    }
-
-    pub(crate) fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        self.layout = layout;
-        self.fullscreen = None;
-        self.schedule_save(cx);
-        cx.notify();
-    }
-
-    fn flip_tiles(&mut self, cx: &mut Context<Self>) {
-        self.flipped = !self.flipped;
-        self.fullscreen = None;
-        self.schedule_save(cx);
-        cx.notify();
-    }
-
-    fn fullscreen_tile(&mut self, cx: &mut Context<Self>) {
-        self.fullscreen = if self.fullscreen.is_some() {
-            None
-        } else {
-            Some(self.active)
-        };
-        cx.notify();
     }
 
     pub(crate) fn page_overlay(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1301,35 +1218,7 @@ impl Workspace {
         }
     }
 
-    fn workspace_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![muted("Saved workspaces", palette).into_any_element()];
-        rows.extend(
-            self.workspaces
-                .iter()
-                .enumerate()
-                .map(|(index, workspace)| {
-                    row()
-                        .justify_between()
-                        .child(div().child(workspace.name.clone()))
-                        .child(
-                            button(("restore-layout", index), "Restore", palette).on_click(
-                                cx.listener(move |app, _, window, cx| {
-                                    app.restore_saved_layout(index, window, cx)
-                                }),
-                            ).relative().children(probe::region(&self.probe, format!("restore-workspace-{index}"), None)),
-                        )
-                        .into_any_element()
-                }),
-        );
-        rows.push(
-            button("save-workspace", "Save current workspace", palette)
-                .on_click(cx.listener(|app, _, _, cx| app.save_workspace(cx)))
-                .into_any_element(),
-        );
-        rows
-    }
-
-    fn overlay(&self, mode: Overlay, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn overlay(&self, mode: Overlay, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = match mode {
             Overlay::Palette => "Command palette",
             Overlay::History => "History",
@@ -1681,13 +1570,15 @@ impl Render for Workspace {
             window.on_next_frame(move |window, _| focus.focus(window));
             window.request_animation_frame();
         }
-        self.portrait = tiling::portrait(
-            self.portrait,
-            Area {
-                width: f32::from(width),
-                height: f32::from(size.height),
-            },
-        );
+        let shell = self.shell_geometry(size);
+        self.portrait = self.tiling_preferences.follow_orientation
+            && tiling::portrait(
+                self.portrait,
+                Area {
+                    width: shell.stage_width,
+                    height: shell.stage_height + landing::CHAT_BAR_HEIGHT,
+                },
+            );
         if let Some(probe) = &self.probe {
             probe.begin();
         }

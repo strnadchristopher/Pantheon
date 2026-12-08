@@ -1,6 +1,6 @@
 use super::{Recovery, Tile, Workspace};
 use crate::{editor::Editor, theme};
-use gpui::{Context, Entity};
+use gpui::{AppContext, Context, Entity};
 use hermes_desktop_gpui::drafts::{SavedWorkspace, State, Store, TileDraft};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -71,7 +71,15 @@ impl Workspace {
         self.sidebar_width = state
             .sidebar_width
             .clamp(theme::SIDEBAR_MIN, theme::SIDEBAR_MAX);
-        self.layout = state.layout;
+        self.tiling_preferences = state.tiling_preferences;
+        if self.tiling_preferences.layouts.is_empty() {
+            self.tiling_preferences.layouts = hermes_desktop_gpui::tiling::Layout::ALL.to_vec();
+        }
+        self.layout = if self.tiling_preferences.layouts.contains(&state.layout) {
+            state.layout
+        } else {
+            self.tiling_preferences.layouts[0]
+        };
         self.flipped = state.flipped;
         self.master_ratio = state.master_ratio.clamp(0.15, 0.85);
         self.workspaces = state.workspaces;
@@ -119,6 +127,7 @@ impl Workspace {
             flipped: self.flipped,
             sidebar_width: self.sidebar_width,
             master_ratio: self.master_ratio,
+            tiling_preferences: self.tiling_preferences.clone(),
             workspaces: self.workspaces.clone(),
             welcome_seen: self.welcome_seen,
             usage_offer: self.chrome.usage_offer,
@@ -155,30 +164,83 @@ impl Workspace {
         }
     }
 
-    pub fn save_workspace(&mut self, cx: &mut Context<Self>) {
-        let sessions = self
-            .tabs
+    pub(super) fn load_workspace_names(&mut self, cx: &mut Context<Self>) {
+        self.workspace_names = self
+            .workspaces
             .iter()
-            .filter_map(|tile| tile.stored.clone())
-            .collect::<Vec<_>>();
-        if sessions.is_empty() {
-            return;
-        }
+            .map(|saved| {
+                let input = cx.new(|cx| {
+                    let mut editor = Editor::new(cx, "Workspace name", true);
+                    editor.set_text(saved.name.clone(), cx);
+                    editor
+                });
+                cx.observe(&input, |app, input, cx| {
+                    let name = input.read(cx).text.trim().to_owned();
+                    if !name.is_empty()
+                        && let Some(index) = app
+                            .workspace_names
+                            .iter()
+                            .position(|editor| editor == &input)
+                        && let Some(saved) = app.workspaces.get_mut(index)
+                        && saved.name != name
+                    {
+                        saved.name = name;
+                        app.schedule_save(cx);
+                    }
+                })
+                .detach();
+                input
+            })
+            .collect();
+    }
+
+    pub fn save_workspace(&mut self, cx: &mut Context<Self>) {
         let mut name = "Workspace".to_string();
         let mut suffix = 2;
         while self.workspaces.iter().any(|saved| saved.name == name) {
             name = format!("Workspace {suffix}");
             suffix += 1;
         }
-        self.workspaces.push(SavedWorkspace {
+        if let Some(saved) = self.workspace_snapshot(name) {
+            self.workspaces.push(saved);
+            self.load_workspace_names(cx);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn update_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(saved) = self.workspaces.get(index)
+            && let Some(snapshot) = self.workspace_snapshot(saved.name.clone())
+        {
+            self.workspaces[index] = snapshot;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn delete_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.workspaces.len() {
+            self.workspaces.remove(index);
+            self.workspace_names.remove(index);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    fn workspace_snapshot(&self, name: String) -> Option<SavedWorkspace> {
+        let sessions = self
+            .tabs
+            .iter()
+            .filter_map(|tile| tile.stored.clone())
+            .collect::<Vec<_>>();
+        (!sessions.is_empty()).then_some(SavedWorkspace {
             name,
             sessions,
             layout: self.layout,
             flipped: self.flipped,
             master_ratio: self.master_ratio,
-        });
-        self.schedule_save(cx);
-        cx.notify();
+        })
     }
 
     pub fn restore_saved_layout(
@@ -190,7 +252,9 @@ impl Workspace {
         let Some(saved) = self.workspaces.get(index).cloned() else {
             return;
         };
-        self.layout = saved.layout;
+        if self.tiling_preferences.layouts.contains(&saved.layout) {
+            self.layout = saved.layout;
+        }
         self.flipped = saved.flipped;
         self.master_ratio = saved.master_ratio;
         let mut front = Vec::new();

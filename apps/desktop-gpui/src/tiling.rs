@@ -278,6 +278,40 @@ pub fn fullscreen(ids: &[u64], focused: u64, area: Area) -> Node {
     )
 }
 
+#[derive(Clone, Copy)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+pub fn neighbor(rects: &[(u64, Rect)], active: u64, direction: Direction) -> Option<u64> {
+    let (_, from) = rects.iter().find(|(id, _)| *id == active)?;
+    let horizontal = matches!(direction, Direction::Left | Direction::Right);
+    let (right, bottom) = (from.x + from.area.width, from.y + from.area.height);
+    rects
+        .iter()
+        .filter(|(id, _)| *id != active)
+        .filter_map(|(id, to)| {
+            let (to_right, to_bottom) = (to.x + to.area.width, to.y + to.area.height);
+            let overlap = if horizontal {
+                bottom.min(to_bottom) - from.y.max(to.y)
+            } else {
+                right.min(to_right) - from.x.max(to.x)
+            };
+            let gap = match direction {
+                Direction::Left => from.x - to_right,
+                Direction::Right => to.x - right,
+                Direction::Up => from.y - to_bottom,
+                Direction::Down => to.y - bottom,
+            };
+            (gap >= -0.5 && overlap > 0.5).then_some((*id, gap.max(0.), overlap))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
+        .map(|(id, _, _)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +356,21 @@ mod tests {
                 .windows(2)
                 .all(|p| p[1].y >= p[0].y + p[0].area.height - 0.01)
         );
+    }
+
+    #[test]
+    fn directional_navigation_uses_shared_edges_after_flipping() {
+        let area = Area {
+            width: 1012.,
+            height: 672.,
+        };
+        let mut tiles = Vec::new();
+        arrangement(Layout::Master, &[1, 2, 3], area, false, true, 0.55)
+            .rects(Rect { x: 0., y: 0., area }, &mut tiles);
+        assert_eq!(neighbor(&tiles, 1, Direction::Down), Some(2));
+        assert_eq!(neighbor(&tiles, 2, Direction::Right), Some(3));
+        assert_eq!(neighbor(&tiles, 3, Direction::Up), Some(1));
+        assert_eq!(neighbor(&tiles, 3, Direction::Down), None);
     }
 
     #[test]

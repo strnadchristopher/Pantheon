@@ -45,6 +45,22 @@ pub enum UsageOffer {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TilingPreferences {
+    pub layouts: Vec<Layout>,
+    pub follow_orientation: bool,
+}
+
+impl Default for TilingPreferences {
+    fn default() -> Self {
+        Self {
+            layouts: Layout::ALL.to_vec(),
+            follow_orientation: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub active: u64,
     pub tiles: Vec<TileDraft>,
@@ -55,6 +71,8 @@ pub struct State {
     pub sidebar_width: f32,
     #[serde(default = "ratio")]
     pub master_ratio: f32,
+    #[serde(default)]
+    pub tiling_preferences: TilingPreferences,
     #[serde(default)]
     pub workspaces: Vec<SavedWorkspace>,
     #[serde(default)]
@@ -198,6 +216,7 @@ mod tests {
             flipped: true,
             sidebar_width: 340.,
             master_ratio: 0.55,
+            tiling_preferences: TilingPreferences::default(),
             workspaces: vec![],
             welcome_seen: true,
             usage_offer: UsageOffer::Tray,
