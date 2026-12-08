@@ -34,7 +34,7 @@ worktree=$HOME/.hermes/cache/wt-desktop-fork
 state=$HOME/.local/share/hermes-desktop-fork
 upstream=https://github.com/NousResearch/hermes-agent.git
 # Archie pushes the verified branch. GitHub builds the installable releases.
-fork_url=${HERMES_DESKTOP_FORK_URL:-https://github.com/strnadchristopher/hermes-agent.git}
+fork_url=${HERMES_DESKTOP_FORK_URL:-https://github.com/strnadchristopher/Pantheon.git}
 # The fork's canonical branch. archie-desktop is kept as a mirror because
 # packaged builds before this change stamp it as their bootstrap branch.
 fork_branch=main

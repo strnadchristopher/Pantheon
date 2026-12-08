@@ -325,7 +325,7 @@ test.skipIf(process.platform === 'win32')(
 
 test.skipIf(process.platform !== 'linux')('fresh fork bootstrap clones the stamped revision from its own origin', async () => {
   const root = mkTmpHome()
-  const forkUrl = 'https://github.com/strnadchristopher/hermes-agent.git'
+  const forkUrl = 'https://github.com/strnadchristopher/Pantheon.git'
   const remote = path.join(root, 'remote')
   const home = path.join(root, 'home')
   const activeRoot = path.join(home, 'hermes-agent')

@@ -24,6 +24,44 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
   })
   afterEach(async () => fs.rm(root, { force: true, recursive: true }))
 
+  it.each(['Pantheon', 'hermes-agent'])('installs an update from the Pantheon feed with %s asset URLs', async repo => {
+    const buildId = '20261206.0400-aaaaaaaaaaaa'
+    const { bytes, release } = forkReleaseFixture(
+      root, `https://github.com/strnadchristopher/${repo}/releases/download/fork-${buildId}`
+    )
+    const feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json'
+    const asset = release.assets['linux-x64']
+    const fetch = vi.fn(async (url: URL | Request | string) => {
+      if (url === feed) {
+        return Response.json(release)
+      }
+
+      if (url === asset.url) {
+        return new Response(bytes)
+      }
+
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    const updater = new ForkUpdater({
+      platform: 'linux',
+      home: root,
+      root,
+      resources: path.join(root, 'absent'),
+      argv: [],
+      fetch,
+      publish: vi.fn(),
+      restartBlocked: () => false,
+      restart: vi.fn()
+    })
+
+    await updater.check()
+    expect(updater.status()).toEqual({ phase: 'available', buildId })
+    await updater.act()
+    expect(updater.status()).toEqual({ phase: 'ready_to_restart', buildId, waiting: false })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([feed, asset.url])
+    expect(await fs.realpath(current)).toBe(path.join(releases, buildId))
+  })
+
   it('validates the complete feed and detects old and unidentified builds', () => {
     const { release } = forkReleaseFixture(root, 'https://example.invalid')
     expect(parseForkRelease(release)).toEqual(release)
