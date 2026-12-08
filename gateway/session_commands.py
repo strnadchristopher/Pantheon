@@ -39,9 +39,8 @@ _SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'footer', 'bus
 # Typed `/approve` / `/deny`: the messaging handler resolves THIS session's waiting approval (its
 # route is the session key), the same waiter `approval.respond` answers by prompt id.
 _APPROVAL_COMMANDS = frozenset({'approve', 'deny'})
-# Reports with no messaging handler: the classic CLI's own text, built by the owner for this
-# session (gateway/session_info_reads.py).
-_INFO_READS = frozenset({'toolsets', 'platforms'})
+# Local profile commands served by the owner (gateway/session_info_reads.py).
+_INFO_COMMANDS = frozenset({'toolsets', 'platforms', 'talk-like-me'})
 # The classic CLI's own handler, run by the owner (gateway/session_cron_commands.py): the profile's cron store
 # belongs to the gateway whose ticker fires its jobs, so no client writes it. Bare ``/cron`` and ``list``
 # read; every other form (add/edit/pause/resume/run/remove) is a control that writes the store. A write runs
@@ -150,13 +149,15 @@ def command_verdict(name, arg=''):
     """``read`` / ``control`` / ``refused`` for a canonical registry command on a local session."""
     if _REFUSED_ARGUMENTS.get(name, lambda _a: False)(arg):
         return 'refused'
+    if name == "talk-like-me":
+        return "control" if arg.strip().lower() == "reset" else "read"
     if name in _OWNER_COMMANDS:
         return 'read' if cron_read(_split(arg)) is not None else 'control'  # main's /cron handler shlex-splits
     if (name in _CONTROL_COMMANDS or name in _HANDLER_CONTROLS or name in _PROMPT_COMMANDS
             or name in _SETTING_COMMANDS or name in _APPROVAL_COMMANDS
             or _CONTROL_ARGUMENTS.get(name, lambda _a: False)(arg)):
         return 'control'
-    if name in _INFO_READS or (name in _READ_COMMANDS and _READ_ARGUMENTS.get(name, lambda _arg: True)(arg)):
+    if name in _INFO_COMMANDS or (name in _READ_COMMANDS and _READ_ARGUMENTS.get(name, lambda _arg: True)(arg)):
         return 'read'
     return 'refused'
 
@@ -511,7 +512,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         raise AuthorityRefusal('permission_denied')
     if capability != 'session:read':
         authority._require_admission_open()
-    if definition is not None and (canonical in _INFO_READS or canonical in _OWNER_COMMANDS
+    if definition is not None and (canonical in _INFO_COMMANDS or canonical in _OWNER_COMMANDS
                                    or authority._handle(ref).execution_state == 'idle'):
         await before()  # mid-run the busy dispatcher fires it once it accepts the command (``BUSY_ACCEPTED``)
     if runner_command is not None:
@@ -526,9 +527,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                 return _skill_directive(name, arg, live.route)
         return await asyncio.to_thread(build)
 
-    if canonical in _INFO_READS:
-        from gateway.session_info_reads import run_info_read
-        return await run_info_read(authority, live, canonical)
+    if canonical in _INFO_COMMANDS:
+        from gateway.session_info_reads import run_info_command
+        return await run_info_command(authority, live, canonical, arg)
     if canonical in _OWNER_COMMANDS:
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)

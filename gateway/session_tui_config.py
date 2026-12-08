@@ -204,6 +204,9 @@ async def config_set(connection, ref, params):
         return await asyncio.to_thread(_set_personality, connection, value)
     if key in ('approvals.mode', 'approval_mode'):
         return await asyncio.to_thread(_set_approval_mode, connection, value)
+    from agent.writing_style import KEY
+    if key == KEY:
+        return {'key': key, **await asyncio.to_thread(_write_writing_style, connection, value)}
     if key in _DISPLAY_TOGGLE_KEYS or key == 'voice.voice_chat_mode':
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
@@ -319,6 +322,14 @@ def _set_personality(connection, value):
         if not persist_personality(name):
             raise AuthorityRefusal('storage_unavailable')
     return {'key': 'personality', 'value': str(value or 'none'), 'history_reset': False}
+
+
+def _write_writing_style(connection, value):
+    from agent.writing_style import KEY, preview
+    from gateway.run import _profile_runtime_scope
+    with _profile_runtime_scope(Path(connection.authority.profile_id)):
+        _write_profile_config(connection, lambda cfg: _set_profile_leaf(cfg, KEY, value))
+        return preview()
 
 
 def _set_profile_leaf(cfg, key, value):

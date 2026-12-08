@@ -103,7 +103,7 @@ pub struct Tile {
     pub draft_model: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     pub editing_effort: bool,
     create_id: String,
-    creating: Option<String>,
+    creating: Option<(String, bool)>,
 }
 
 pub struct Sent {
@@ -213,6 +213,8 @@ enum Operation {
     WriteEffort { tile: u64, session: String },
     ReadMetrics,
     Cleanup(cleanup::Action),
+    ReadWritingStyle,
+    WriteWritingStyle,
     ReadModelCatalog,
     ReadForkQuotas,
     WriteMetrics(chrome::MetricsOrigin),
@@ -724,6 +726,17 @@ impl Workspace {
             Operation::Cleanup(action) => {
                 self.finish_cleanup(action, action.decode(reply), cx);
             }
+            Operation::ReadWritingStyle => {
+                self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());
+                self.chrome.loading_writing_style = false;
+            }
+            Operation::WriteWritingStyle => {
+                self.chrome.loading_writing_style = false;
+                match reply.decode::<SetWritingStyle>() {
+                    Ok(setting) => self.chrome.writing_style = Some(Ok(setting)),
+                    Err(reason) => self.banner = Some(reason),
+                }
+            }
             Operation::ReadMetrics => self.chrome.metrics = reply.decode::<ReadMetrics>().ok(),
             Operation::ReadModelCatalog => self.models.catalog = Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>()),
             Operation::ReadForkQuotas => {
@@ -932,11 +945,11 @@ impl Workspace {
                 self.held.push_back(event);
             }
         }
-        if let Some(text) = self.tile_mut(key).and_then(|tile| tile.creating.take())
+        if let Some((text, typed)) = self.tile_mut(key).and_then(|tile| tile.creating.take())
             && created
             && self.boot == Boot::Ready
         {
-            self.submit_text(key, text, cx);
+            self.submit_text(key, text, typed, cx);
         }
         if !self.tabs.iter().any(|tile| tile.refreshing) {
             self.held.clear();
@@ -1598,14 +1611,15 @@ impl Workspace {
             return;
         }
         let text = draft.text.clone();
+        let typed = draft.has_typed_provenance();
         if tile.session.is_some() {
-            self.submit_text(key, text, cx);
+            self.submit_text(key, text, typed, cx);
         } else if tile.stored.is_none() {
-            self.create_tile(key, Some(text), cx);
+            self.create_tile(key, Some((text, typed)), cx);
         }
     }
 
-    fn submit_text(&mut self, key: u64, text: String, cx: &mut Context<Self>) {
+    fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
@@ -1620,6 +1634,9 @@ impl Workspace {
                 session_id,
                 input_id: Uuid::new_v4().to_string(),
                 text: text.clone(),
+                typed_style: (typed && self.runtime.as_ref().is_some_and(|runtime| {
+                    runtime.capabilities.iter().any(|capability| capability == WRITING_STYLE_CAPABILITY)
+                })).then_some(true),
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -1773,7 +1790,7 @@ impl Workspace {
         self.create_tile(self.active, None, cx);
     }
 
-    fn create_tile(&mut self, key: u64, text: Option<String>, cx: &mut Context<Self>) {
+    fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
@@ -1841,6 +1858,7 @@ impl Workspace {
             Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
             Overlay::Page(page) => self.load_page(page, cx),
             Overlay::Workspaces => self.load_workspace_names(cx),
+            Overlay::Appearance => self.load_writing_style(cx),
             Overlay::History => {
                 self.search_history(false, cx);
                 self.search.read(cx).focus.focus(window);

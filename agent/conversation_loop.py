@@ -852,6 +852,10 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
+    if stored_prompt or conversation_history and getattr(agent, "_writing_style_snapshot", None) is None:
+        from agent.writing_style import restore_block
+        agent._writing_style_snapshot = restore_block(stored_prompt or "")
+
     if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt):
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _bot_chat_prompt_stale(agent, stored_prompt):

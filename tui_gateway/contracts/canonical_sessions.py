@@ -271,6 +271,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # Set only for an unchanged, directly typed composer draft. Never recorded in the turn ledger.
+    typed_style: bool = False
 
 
 class CanonicalVoiceStopped(Result):

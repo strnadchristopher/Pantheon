@@ -43,7 +43,13 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
         return false
       }
 
-      return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })
+      const submitted = { ...options, attachments: draft.attachments }
+
+      if (draft.text !== value) {
+        delete submitted.typedStyle
+      }
+
+      return onSubmitProp(draft.text, submitted)
     },
     [onSubmitProp]
   )

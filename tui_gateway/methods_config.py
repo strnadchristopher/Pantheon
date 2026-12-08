@@ -255,7 +255,13 @@ def _cfg_get_mtime(params):
 
 
 # key -> getter(params); bind_module rebinds the table's functions onto server.py's globals.
+def _cfg_get_writing_style(params):
+    from agent.writing_style import preview
+    return preview(_load_cfg())
+
+
 _CONFIG_GETTERS = {
+    "agent.talk_like_me": _cfg_get_writing_style,
     "provider": _cfg_get_provider,
     "profile": lambda params: {"home": str(_hermes_home), "display": _display_hermes_home()},
     "project": _cfg_get_project,

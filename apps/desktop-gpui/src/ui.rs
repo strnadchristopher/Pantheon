@@ -1383,6 +1383,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        options.push(self.writing_style_rows(palette, cx));
         options.extend(self.usage_preference(palette, cx));
         options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)

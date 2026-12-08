@@ -82,6 +82,7 @@ async def config_get(connection, ref, params):
     agent = connection.authority.agent(ref) if ref.session_id else None
 
     def read():
+        from agent.writing_style import KEY, preview
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
         from hermes_cli.config_backend import config_version_or_none, version_token
@@ -102,6 +103,7 @@ async def config_get(connection, ref, params):
                 'reasoning': lambda: _reasoning(agent, policy, cfg, connection, ref),
                 'fast': lambda: _fast(connection, ref, policy, agent, cfg),
                 'service_tier': lambda: _service_tier(connection, ref, policy),
+                KEY: lambda: preview(cfg),
                 'daybreak': lambda: {'value': (cfg.get('agent') or {}).get('daybreak') is True},
                 'skin': lambda: {'value': display.get('skin', 'default')},
                 'theme': lambda: {'value': display.get('tui_theme', 'auto')},
