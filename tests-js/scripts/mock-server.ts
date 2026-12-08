@@ -47,6 +47,13 @@ export interface MockServerOptions {
   /** Choose distinct replies from the latest input without replaying history. */
   replyForPrompt?: (prompt: string) => string
 
+  /**
+   * Script a turn from the spec: called with every parsed completion request (messages AND the offered tools); a
+   * non-null turn is answered, `null` falls through to the built-in scripts. Keep it stateless (derive the step
+   * from the request's own messages) so a retry or an auxiliary call can never shift it.
+   */
+  scriptForRequest?: (request: { messages: any[]; tools: any[] }) => ScriptedTurn | null
+
   /** Extra ids listed by GET /v1/models beside `mock-model` (a pickable second model). */
   extraModels?: string[]
 
@@ -1010,6 +1017,25 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
               streamScriptedTurn(res, model, turn)
             } else {
               nonStreamingScriptedTurn(res, model, turn)
+            }
+
+            return
+          }
+
+          const specTurn = options.scriptForRequest?.({
+            messages,
+            tools: Array.isArray(parsed.tools) ? parsed.tools : [],
+          }) ?? null
+
+          if (specTurn !== null) {
+            const respond = () => (stream ? streamScriptedTurn(res, model, specTurn) : nonStreamingScriptedTurn(res, model, specTurn))
+
+            if (holdThisCompletion) {
+              heldCompletionCount++
+              resolveHeldStreamStarted?.()
+              void heldStreamReleased.then(respond)
+            } else {
+              respond()
             }
 
             return
