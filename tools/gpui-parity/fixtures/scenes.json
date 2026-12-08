@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base": "195ce514c23500da04e239b8308a16d678d699d5",
-  "viewports": {"wide": [1280, 860], "tiling": [1440, 720], "portrait": [1080, 1280], "compact": [1024, 768]},
+  "viewports": {"wide": [1280, 860], "tiling": [1440, 720], "tiling-tall": [1440, 860], "portrait": [1080, 1280], "compact": [1024, 768]},
   "scenes": {
     "welcome": ["wide", ["welcome"], ["welcomeVisible"]],
     "empty": ["wide", ["rail", "chat", "composer"], ["noMessages", "compactComposer"]],
@@ -23,7 +23,7 @@
     "layout-grid": ["tiling", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles"]],
     "layout-columns": ["tiling", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles"]],
     "layout-master": ["tiling", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles"]],
-    "layout-dwindle": ["tiling", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles"]],
+    "layout-dwindle": ["tiling-tall", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles"]],
     "layout-portrait": ["portrait", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["selected", "threeVisibleTiles", "stacked"]],
     "layout-flipped": ["tiling", ["rail", "sidebar", "tile1", "tile2", "tile3"], ["threeVisibleTiles", "flipChangedGeometry"]],
     "layout-fullscreen": ["tiling", ["rail", "tile1"], ["fullscreenChangedGeometry"]],

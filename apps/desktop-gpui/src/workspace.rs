@@ -271,7 +271,7 @@ pub struct Workspace {
     pub portrait: bool,
     pub master_ratio: f32,
     pub sidebar_width: f32,
-    pub sash: Option<(Pixels, f32)>,
+    pub sash: Option<crate::tiling_ui::SidebarDrag>,
     pub master_drag: Option<(hermes_desktop_gpui::tiling::Axis, Pixels, f32, f32)>,
     pub workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
     pub workspace_names: Vec<Entity<Editor>>,

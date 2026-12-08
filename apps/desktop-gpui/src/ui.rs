@@ -240,7 +240,7 @@ impl Workspace {
                         frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
                     })
                     .child(self.stage(palette, size, cx))
-                    .when(docked, |frame| frame.child(self.sidebar_sash(cx)))
+                    .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
                     .when(self.sheet && !docked, |frame| {
                         frame
                             .child(
@@ -671,25 +671,6 @@ impl Workspace {
                 )
             })
             .when(!header_only, |view| view.child(body))
-    }
-
-    fn sidebar_sash(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("sidebar-sash")
-            .absolute()
-            .left(px(self.sidebar_width - 4.))
-            .top_0()
-            .bottom_0()
-            .w(px(8.))
-            .cursor(CursorStyle::ResizeLeftRight)
-            .children(probe::region(&self.probe, "sidebar-sash", None))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                    app.sash = Some((event.position.x, app.sidebar_width));
-                    cx.stop_propagation();
-                }),
-            )
     }
 
     fn band(&self, palette: Palette, width: Pixels, cx: &mut Context<Self>) -> Div {
@@ -1759,11 +1740,7 @@ impl Render for Workspace {
                 app.cycle_layout(cx);
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
-                if let Some((start, width)) = app.sash {
-                    app.sidebar_width = (width + f32::from(event.position.x - start))
-                        .clamp(SIDEBAR_MIN, SIDEBAR_MAX);
-                    cx.notify();
-                }
+                app.drag_sidebar(event.position.x, cx);
                 if let Some((axis, start, ratio, dimension)) = app.master_drag {
                     let position = match axis {
                         tiling::Axis::Row => event.position.x,

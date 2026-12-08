@@ -1,6 +1,6 @@
 use crate::{
     probe,
-    theme::Palette,
+    theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
     ui::{button, muted, row},
     workspace::Workspace,
 };
@@ -9,6 +9,12 @@ use hermes_desktop_gpui::{
     landing,
     tiling::{self, Area, Direction, Layout, Rect},
 };
+
+pub(super) struct SidebarDrag {
+    start: Pixels,
+    sidebar_width: f32,
+    master_width: Option<(f32, f32)>,
+}
 
 impl Workspace {
     pub(super) fn cycle_layout(&mut self, cx: &mut Context<Self>) {
@@ -103,6 +109,59 @@ impl Workspace {
                     }),
             )
             .children(master_sash)
+    }
+
+    pub(super) fn sidebar_sash(&self, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("sidebar-sash")
+            .absolute()
+            .left(px(self.sidebar_width - 4.))
+            .top_0()
+            .bottom_0()
+            .w(px(8.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .children(probe::region(&self.probe, "sidebar-sash", None))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    let (node, area) = app.tile_arrangement(size);
+                    let master_width = match node {
+                        tiling::Node::Split {
+                            axis: tiling::Axis::Row,
+                            weights,
+                            ..
+                        } if app.layout == Layout::Master
+                            && app.fullscreen.is_none()
+                            && weights.len() == 2 =>
+                        {
+                            Some((
+                                area.width,
+                                area.width * weights[0] / weights.iter().sum::<f32>(),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    app.sash = Some(SidebarDrag {
+                        start: event.position.x,
+                        sidebar_width: app.sidebar_width,
+                        master_width,
+                    });
+                    cx.stop_propagation();
+                }),
+            )
+    }
+
+    pub(super) fn drag_sidebar(&mut self, position: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &self.sash else { return };
+        self.sidebar_width =
+            (drag.sidebar_width + f32::from(position - drag.start)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        if let Some((width, master)) = drag.master_width {
+            // The sidebar sash borrows from the adjacent master track.
+            let delta = (self.sidebar_width - drag.sidebar_width).min((master - 320.).max(0.));
+            self.sidebar_width = drag.sidebar_width + delta;
+            self.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
+        }
+        cx.notify();
     }
 
     fn master_sash(
@@ -280,6 +339,29 @@ impl Workspace {
                 cx.notify();
             }))
             .into_any_element(),
+        );
+        rows.push(
+            muted("Keyboard shortcuts", palette)
+                .py(px(8.))
+                .into_any_element(),
+        );
+        rows.extend(
+            [
+                ("New chat in a new tile", "Ctrl+Alt+Enter"),
+                ("Next layout", "Ctrl+Alt+Space"),
+                ("Flip orientation", "Ctrl+Alt+/"),
+                ("Toggle fullscreen tile", "Ctrl+Alt+F"),
+                ("Workspaces and settings", "Ctrl+Alt+O"),
+            ]
+            .map(|(label, shortcut)| {
+                row()
+                    .justify_between()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .child(label)
+                    .child(muted(shortcut, palette))
+                    .into_any_element()
+            }),
         );
         rows
     }

@@ -479,9 +479,9 @@ function tiles(page: Page) {
   }
 }
 
-async function threeTiles(ref: Reference) {
+async function threeTiles(ref: Reference, viewport = 'tiling') {
   const { app, page } = ref
-  await resize(app, page, 'tiling')
+  await resize(app, page, viewport)
   await ready(ref)
   await submit(ref)
   await expect(chat(page)).toHaveCount(1)
@@ -521,7 +521,7 @@ async function tileBoxes(page: Page) {
 for (const layout of ['grid', 'master', 'dwindle', 'columns']) {
   journey([`layout-${layout}`], `session layout: ${layout}`, async () => {
     await withReference({}, async ref => {
-      await threeTiles(ref)
+      await threeTiles(ref, layout === 'dwindle' ? 'tiling-tall' : 'tiling')
       await selectLayout(ref.page, layout)
       await capture(ref.page, `layout-${layout}`, tiles(ref.page), { selected: true, threeVisibleTiles: true })
     })
