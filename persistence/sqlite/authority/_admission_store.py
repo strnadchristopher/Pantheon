@@ -14,12 +14,12 @@ import uuid
 
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
-from persistence.authority.admissions import raise_gate
+from persistence.authority.admissions import AdmissionStatus, raise_gate, transition_admission
 from persistence.core.errors import AuthorityRefusal
 
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._runtime import (
-    _CANCEL_QUEUED,
+    _cancel_queued,
     _admission,
     _epoch,
     _json,
@@ -163,7 +163,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         raise_gate(gate)
         session = _session(conn, session_id)
         blocked = conn.execute("SELECT status FROM session_admissions WHERE target_session_id=? AND status IN ('started','unknown')", (session_id,)).fetchall()
-        if any(row[0] == 'unknown' for row in blocked):
+        if any(row[0] == AdmissionStatus.UNKNOWN for row in blocked):
             raise AuthorityRefusal('unknown_execution')
         from ..workers._runtime_workers import worker_states
         workers = worker_states(conn, session_id)
@@ -178,7 +178,10 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             return None
         generation = session['runtime_generation'] + 1
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
-        changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=? WHERE admission_id=? AND status='queued'", (epoch, generation, row['admission_id']))
+        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.STARTED)
+        changed = conn.execute("UPDATE session_admissions SET status=?,owner_epoch=?,generation=? "
+                               "WHERE admission_id=? AND status=?",
+                               (status, epoch, generation, row['admission_id'], AdmissionStatus.QUEUED))
         if changed.rowcount != 1:
             raise AuthorityRefusal('stale_generation')
         claimed = _row(_admission(conn, row['admission_id']))
@@ -199,9 +202,9 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if row['status'] == 'queued' and row['generation'] is None:
+        if row['status'] == AdmissionStatus.QUEUED and row['generation'] is None:
             return _row(row)
-        if (row['status'] != 'started' or row['owner_epoch'] != epoch
+        if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
                 or type(generation) is not int or row['generation'] != generation):
             raise AuthorityRefusal('stale_generation')
         session = _session(conn, row['target_session_id'])
@@ -214,8 +217,9 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
                                 "AND outcome=? AND owner_epoch=? AND generation=? LIMIT 1",
                                 (row['target_session_id'], STEERING, epoch, generation)).fetchone()):
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL "
-                     "WHERE admission_id=? AND status='started'", (queued_owner_epoch, admission_id))
+        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.QUEUED)
+        conn.execute("UPDATE session_admissions SET status=?,owner_epoch=?,generation=NULL "
+                     "WHERE admission_id=? AND status=?", (status, queued_owner_epoch, admission_id, AdmissionStatus.STARTED))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
@@ -231,7 +235,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
         session = _session(conn, row['target_session_id'])
-        if (row['status'] != 'started' or row['owner_epoch'] != epoch
+        if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
                 or type(generation) is not int or row['generation'] != generation
                 or session['runtime_generation'] != generation):
             raise AuthorityRefusal('stale_generation')
@@ -245,7 +249,8 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
                          'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                          (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))
-        conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?", (outcome, admission_id))
+        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
+        conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?", (status, outcome, admission_id))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
@@ -256,13 +261,13 @@ def cancel_session_input(holder, *, epoch: int, admission_id: str) -> dict:
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if row['status'] == 'unknown':
+        if row['status'] == AdmissionStatus.UNKNOWN:
             raise AuthorityRefusal('unknown_execution')
         # A steer in transfer reads as its running claim and settles with it: as started, not cancellable.
-        if row['status'] == 'started' or row['outcome'] == STEERING:
+        if row['status'] == AdmissionStatus.STARTED or row['outcome'] == STEERING:
             raise AuthorityRefusal('stale_generation')
-        if row['status'] == 'queued':
-            conn.execute(_CANCEL_QUEUED, (admission_id,))
+        if row['status'] == AdmissionStatus.QUEUED:
+            _cancel_queued(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
 
@@ -270,7 +275,7 @@ def cancel_session_input(holder, *, epoch: int, admission_id: str) -> dict:
 def steer_replayed(row) -> bool:
     """``row`` is a committed transfer (still in flight, or settled ``steered``): an exact retry of
     ``prompt.steer_queued`` replays it."""
-    return row['status'] == 'terminal' and row['outcome'] in (STEERING, 'steered')
+    return row['status'] == AdmissionStatus.TERMINAL and row['outcome'] in (STEERING, 'steered')
 
 
 def steer_session_input(holder, *, epoch: int, admission_id: str, generation: int) -> tuple[dict, bool]:
@@ -283,14 +288,15 @@ def steer_session_input(holder, *, epoch: int, admission_id: str, generation: in
         row = _admission(conn, admission_id)
         if steer_replayed(row):
             return _row(row), False
-        if row['status'] != 'queued':
+        if row['status'] != AdmissionStatus.QUEUED:
             raise AuthorityRefusal('admission_started')
         if type(generation) is not int or conn.execute(
                 "SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='started' "
                 "AND owner_epoch=? AND generation=?", (row['target_session_id'], epoch, generation)).fetchone() is None:
             raise AuthorityRefusal('session_idle')
-        conn.execute("UPDATE session_admissions SET status='terminal',outcome=?,owner_epoch=?,generation=? "
-                     "WHERE admission_id=?", (STEERING, epoch, generation, admission_id))
+        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
+        conn.execute("UPDATE session_admissions SET status=?,outcome=?,owner_epoch=?,generation=? "
+                     "WHERE admission_id=?", (status, STEERING, epoch, generation, admission_id))
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
 
@@ -384,7 +390,9 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        status = transition_admission(AdmissionStatus.STARTED, AdmissionStatus.UNKNOWN)
+        return conn.execute("UPDATE session_admissions SET status=? WHERE status=? AND owner_epoch!=?",
+                            (status, AdmissionStatus.STARTED, epoch)).rowcount
     return holder._execute_write(write)
 
 
@@ -416,11 +424,11 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if (type(generation) is int and row['generation'] == generation and row['status'] == 'terminal'
+        if (type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
                 and (row['outcome'] == 'interrupted' or conn.execute(
                     'SELECT 1 FROM state_meta WHERE key=?', (RESULT_PREFIX + admission_id,)).fetchone())):
             return _row(row)
-        if type(generation) is not int or row['status'] != 'unknown' or row['generation'] != generation:
+        if type(generation) is not int or row['status'] != AdmissionStatus.UNKNOWN or row['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
         outcome = 'interrupted'
         if _captured is not None and row['owner_epoch'] == epoch:
@@ -435,8 +443,8 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         close_discarded_turn(holder, conn, row, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)
         _retire_admission_workers(conn, row, row['owner_epoch'])
-        conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
-                     (outcome, admission_id))
+        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
+        conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?", (status, outcome, admission_id))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

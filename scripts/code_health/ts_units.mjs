@@ -236,6 +236,27 @@ function allowComments(sf, text) {
   return [...found.values()]
 }
 
+const statusComparisons = new Set([
+  K.EqualsEqualsToken, K.ExclamationEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken
+])
+const lifecycleRules = [
+  ['HX024', new Set(['state', 'connectionState']), new Set(['idle', 'connecting', 'open', 'closed', 'error'])],
+  ['HX025', new Set(['phase']), new Set(['idle', 'checking', 'available', 'downloading', 'ready_to_restart', 'error'])],
+  ['HX026', new Set(['phase']), new Set(['live', 'text-out', 'overlay-out', 'gone'])]
+]
+
+function rawStatusRuleFor(field, value) {
+  if (!ts.isStringLiteralLike(value)) return null
+  const name = ts.isPropertyAccessExpression(field) ? field.name : field
+  return lifecycleRules.find(([, fields, values]) => fields.has(propertyName(name)) && values.has(value.text))?.[0]
+}
+
+function rawStatusRule(node) {
+  if (ts.isCaseClause(node)) return rawStatusRuleFor(node.parent.parent.expression, node.expression)
+  if (!ts.isBinaryExpression(node) || !statusComparisons.has(node.operatorToken.kind)) return null
+  return rawStatusRuleFor(node.left, node.right) ?? rawStatusRuleFor(node.right, node.left)
+}
+
 function measureFile(path) {
   const text = readFileSync(join(root, path), 'utf8')
   const kind = path.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
@@ -246,6 +267,7 @@ function measureFile(path) {
   if (error) return { error }
   const tokens = fileTokens(sf)
   const units = []
+  const hits = []
   const seen = new Map()
   const unique = q => {
     const n = (seen.get(q) ?? 0) + 1
@@ -281,12 +303,14 @@ function measureFile(path) {
       next = [...stack, qual.split('.').pop()]
       nextParent = unit
     }
+    const rule = rawStatusRule(node)
+    if (rule) hits.push([rule, nextParent?.q ?? '<module>', sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1])
     ts.forEachChild(node, child => walk(child, next, nextParent))
   }
   walk(sf, [], null)
   for (const unit of units) unit.lines = 0
   for (const unit of owner.values()) unit.lines++
-  return { units, comments: allowComments(sf, text) }
+  return { units, hits, comments: allowComments(sf, text) }
 }
 
 const paths = JSON.parse(readFileSync(0, 'utf8'))

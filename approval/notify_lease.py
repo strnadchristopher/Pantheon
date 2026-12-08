@@ -10,6 +10,8 @@ see.
 from contextvars import ContextVar
 from weakref import WeakSet
 
+from approval.gateway_wait import ApprovalSettlement
+
 _current = ContextVar("approval_notify_lease", default=None)
 _leases = WeakSet()  # Guarded by approval._lock; does not keep completed workers alive.
 
@@ -56,7 +58,7 @@ class NotifyLease:
             for entry in list(queue):
                 if entry.owner is self:
                     queue.remove(entry)
-                    entry.cancelled = "background task ended"
+                    entry.transition(ApprovalSettlement.WITHDRAWN, "background task ended")
                     entry.event.set()
             if not queue:
                 approval._gateway_queues.pop(self.session_key, None)

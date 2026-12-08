@@ -1,3 +1,4 @@
+use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
 #[path = "sidebar_ui.rs"]
@@ -171,16 +172,13 @@ impl Workspace {
         if window.viewport_size().width >= px(WIDE) {
             self.sidebar = !self.sidebar;
         } else {
-            self.sheet = !self.sheet;
-            if self.sheet {
-                self.overlay = None;
-            }
+            self.transition_overlay(OverlayAction::ToggleSidebarSheet);
         }
         cx.notify();
     }
 
     fn cycle_tab(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_some() {
+        if self.current_overlay().is_some() {
             return;
         }
         let index = self
@@ -241,7 +239,7 @@ impl Workspace {
                     })
                     .child(self.stage(palette, size, cx))
                     .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
-                    .when(self.sheet && !docked, |frame| {
+                    .when(self.sidebar_sheet_open() && !docked, |frame| {
                         frame
                             .child(
                                 div()
@@ -353,7 +351,7 @@ impl Workspace {
                     "rail-chat",
                     "message",
                     "▤",
-                    !welcome && self.overlay.is_none(),
+                    !welcome && self.current_overlay().is_none(),
                     self.welcome_rail_spot(Place::Chats),
                 )
                 .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
@@ -363,7 +361,7 @@ impl Workspace {
                     page.id(),
                     glyph,
                     fallback,
-                    self.overlay == Some(Overlay::Page(page)),
+                    self.current_overlay() == Some(Overlay::Page(page)),
                     place.is_some_and(|place| self.welcome_rail_spot(place)),
                 )
                 .track_focus(&self.page_nav_focus[page.index()])
@@ -385,7 +383,7 @@ impl Workspace {
                     "rail-tray",
                     "bell",
                     "🔔︎",
-                    self.overlay == Some(Overlay::Tray),
+                    self.current_overlay() == Some(Overlay::Tray),
                     false,
                 )
                 .track_focus(&self.notifications_focus)
@@ -420,7 +418,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.show(Overlay::Tray, window, cx);
-                    if app.overlay == Some(Overlay::Tray) {
+                    if app.current_overlay() == Some(Overlay::Tray) {
                         app.set_notification_return_focus();
                     }
                 })),
@@ -437,7 +435,7 @@ impl Workspace {
                     "rail-settings",
                     "settings-cog",
                     "⚙",
-                    self.overlay == Some(Overlay::Appearance),
+                    self.current_overlay() == Some(Overlay::Appearance),
                     false,
                 )
                 .on_click(
@@ -1025,8 +1023,8 @@ impl Workspace {
                                     }),
                             )
                             .when_some(
-                                tile.sending
-                                    .as_ref()
+                                tile.submission
+                                    .pending()
                                     .filter(|_| !tile.submission_completed())
                                     .map(|sent| sent.text.clone()),
                                 |thread, text| {
@@ -1096,7 +1094,7 @@ impl Workspace {
         json!({"boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
             Boot::Ready => "ready", Boot::Reconnecting => "reconnecting", Boot::Offline => "offline",
-        }, "overlay": self.overlay.map(|overlay| match overlay {
+        }, "overlay": self.current_overlay().map(|overlay| match overlay {
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
             Overlay::Appearance => "appearance", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
@@ -1108,9 +1106,9 @@ impl Workspace {
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
-            "paletteInventory": (self.overlay == Some(Overlay::Palette)).then(|| self.palette_inventory()),
+            "paletteInventory": (self.current_overlay() == Some(Overlay::Palette)).then(|| self.palette_inventory()),
             "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
-            "overlayFocused": self.overlay.is_some_and(|mode| {
+            "overlayFocused": self.current_overlay().is_some_and(|mode| {
                 if mode.is_chrome_menu() {
                     self.chrome_menu_has_focus(window)
                 } else {
@@ -1125,8 +1123,8 @@ impl Workspace {
             "usageSend": self.chrome.metrics.as_ref().map(|value| value.send),
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
-            "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.overlay {
-                Some(Overlay::Page(Page::Library | Page::Routines)) => self.overlay.is_some_and(|overlay| {
+            "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
+                Some(Overlay::Page(Page::Library | Page::Routines)) => self.current_overlay().is_some_and(|overlay| {
                     matches!(overlay, Overlay::Page(page) if matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()))
                 }),
                 Some(Overlay::Page(_)) => self.management.loaded,
@@ -1578,9 +1576,9 @@ impl Render for Workspace {
         let size = window.viewport_size();
         let width = size.width;
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
-        if !self.classic && self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
+        if !self.classic && self.current_overlay() == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
         {
-            self.overlay = None;
+            self.close_overlay();
             self.focus_on_landing = true;
         }
         self.stage_height = px(self.shell_geometry(size).stage_height);
@@ -1595,14 +1593,14 @@ impl Render for Workspace {
         let notifications = std::mem::take(&mut self.chrome.focus_notifications);
         let new_chat = std::mem::take(&mut self.chrome.focus_new_chat);
         let restore_card = std::mem::take(&mut self.chrome.restore_usage_card_focus);
-        if self.overlay.is_none()
+        if self.current_overlay().is_none()
             && (notifications
                 || new_chat
                 || (restore_card && self.usage_card_focus.contains_focused(window, cx)))
         {
-            let focus = if notifications && (width >= px(COMPACT) || self.sheet) {
+            let focus = if notifications && (width >= px(COMPACT) || self.sidebar_sheet_open()) {
                 self.notifications_focus.clone()
-            } else if !notifications && (self.sidebar_docked(width) || self.sheet) {
+            } else if !notifications && (self.sidebar_docked(width) || self.sidebar_sheet_open()) {
                 self.new_chat_focus.clone()
             } else {
                 self.tile().draft.read(cx).focus.clone()
@@ -1662,7 +1660,7 @@ impl Render for Workspace {
                 });
             }
         }
-        if self.overlay == Some(Overlay::Palette) {
+        if self.current_overlay() == Some(Overlay::Palette) {
             tint_editor(&self.palette_input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
                 self.palette_input.update(cx, |editor, cx| {
@@ -1678,7 +1676,7 @@ impl Render for Workspace {
             .probe
             .clone()
             .map(|probe| (probe, self.render_state(palette.dark, window, cx)));
-        if self.overlay == Some(Overlay::History) {
+        if self.current_overlay() == Some(Overlay::History) {
             tint_editor(&self.search.clone(), palette, cx);
         }
         div()
@@ -1697,7 +1695,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &NewChat, w, cx| a.new_chat(w, cx)))
             .on_action(cx.listener(|a, _: &NewTile, w, cx| a.new_tile(w, cx)))
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
-                if a.overlay.is_some() {
+                if a.current_overlay().is_some() {
                     a.dismiss(w, cx);
                 } else {
                     a.close_tile(a.active, w, cx);
@@ -1718,15 +1716,15 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Compose, w, cx| {
-                if a.overlay.is_none() && a.boot == Boot::Ready {
+                if a.current_overlay().is_none() && a.boot == Boot::Ready {
                     a.focus_draft(w, cx);
                 }
             }))
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.overlay == Some(Overlay::ModelPicker) {
+                if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_first_model(w, cx);
-                } else if a.overlay == Some(Overlay::Palette) {
+                } else if a.current_overlay() == Some(Overlay::Palette) {
                     a.select_palette(w, cx);
                 } else {
                     a.send_draft(w, cx);
@@ -1737,21 +1735,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &NextTab, w, cx| a.cycle_tab(1, w, cx)))
             .on_action(cx.listener(|a, _: &PreviousTab, w, cx| a.cycle_tab(-1, w, cx)))
             .on_action(cx.listener(|a, _: &NextFocus, w, cx| {
-                if a.overlay.is_some_and(Overlay::is_chrome_menu) {
+                if a.current_overlay().is_some_and(Overlay::is_chrome_menu) {
                     return;
                 }
                 w.focus_next();
-                if a.overlay.is_some() && !a.overlay_focus.contains_focused(w, cx) {
+                if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
                     w.focus_next();
                 }
             }))
             .on_action(cx.listener(|a, _: &PreviousFocus, w, cx| {
-                if a.overlay.is_some_and(Overlay::is_chrome_menu) {
+                if a.current_overlay().is_some_and(Overlay::is_chrome_menu) {
                     return;
                 }
                 w.focus_prev();
-                if a.overlay.is_some() && !a.overlay_focus.contains_focused(w, cx) {
+                if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
                     w.focus_next();
                 }
@@ -1814,14 +1812,14 @@ impl Render for Workspace {
                 }),
             )
             .when(!self.classic, |root| {
-                if let Some(Overlay::Page(page)) = self.overlay {
+                if let Some(Overlay::Page(page)) = self.current_overlay() {
                     root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
                 } else {
                     root
                 }
             })
             .when_some(
-                self.overlay
+                self.current_overlay()
                     .filter(|mode| !matches!(mode, Overlay::Page(_))),
                 |root, mode| {
                     if mode.is_chrome_menu() {

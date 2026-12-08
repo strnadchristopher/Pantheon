@@ -18,6 +18,9 @@ from scripts.code_health.py_rules_error_predicate import private_error_predicate
 from scripts.code_health.py_rules_log_content import user_content_in_log
 from scripts.code_health.py_rules_sleep import wall_clock_sleep
 from scripts.code_health.py_rules_sqlite import untracked_state_connect
+from scripts.code_health.py_rules_state import (
+    admission_status, approval_wait_status, cron_execution_status, process_publication_status, producer_turn_status,
+)
 from scripts.code_health.py_rules_utils_imports import product_reach
 
 _CAPTURE_CALLS = {
@@ -944,4 +947,9 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX018": product_reach,
     "HX019": utils_facade_reexport,
     "HX020": pep695_syntax,
+    "HX021": approval_wait_status,
+    "HX022": cron_execution_status,
+    "HX023": producer_turn_status,
+    "HX027": admission_status,
+    "HX028": process_publication_status,
 }

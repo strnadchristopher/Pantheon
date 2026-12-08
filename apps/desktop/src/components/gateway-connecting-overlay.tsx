@@ -16,6 +16,8 @@ import { $decideExit as $guideDecideExit } from '@/store/setup-guide'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isMainWindow } from '@/store/windows'
 
+import { ConnectingOverlayPhase as Phase, transitionConnectingOverlay } from './connecting-overlay-state'
+
 // Decode mechanics live in the shared <DecodeText> primitive
 // (components/ui/decode-text.tsx). "CONN" stays legible via prefix={4}.
 const TEXT = 'CONNECTING'
@@ -27,8 +29,6 @@ const OVERLAY_OUT_MS = 520
 // Preview-only: how long to "connect" for, and the pause before replaying.
 const PREVIEW_CONNECT_MS = 2600
 const PREVIEW_REPLAY_MS = 1100
-
-type Phase = 'live' | 'text-out' | 'overlay-out' | 'gone'
 
 // Dev affordance: a warm Cmd+R reconnects almost instantly, so the overlay
 // only flashes. Load with `?connecting=1` to force a looping preview.
@@ -82,8 +82,8 @@ function SlowSetupStart({ onExit }: { onExit: () => void }) {
 }
 
 function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayViewProps) {
-  const leaving = phase !== 'live'
-  const overlayHidden = phase === 'overlay-out' || phase === 'gone'
+  const leaving = phase !== Phase.Live
+  const overlayHidden = phase === Phase.OverlayOut || phase === Phase.Gone
 
   return (
     <div
@@ -152,7 +152,7 @@ export function GatewayConnectingOverlay() {
   // hold → overlay fade) and jump straight to gone so the overlay unmounts
   // the instant the gateway opens. E2E screenshots rely on this to avoid
   // catching the overlay mid-fade.
-  const [phase, setPhase] = useState<Phase>('live')
+  const [phase, setPhase] = useState<Phase>(Phase.Live)
   // Once cold boot has completed once, never resurrect the fullscreen overlay
   // — soft gateway switches keep the shell and reskeleton the sidebar instead.
   const coldBootDoneRef = useRef(false)
@@ -174,19 +174,19 @@ export function GatewayConnectingOverlay() {
   }
 
   useEffect(() => {
-    if (introStarting && phase !== 'live') {
-      setPhase('live')
+    if (introStarting && phase !== Phase.Live) {
+      setPhase(transitionConnectingOverlay(phase, Phase.Live))
     }
   }, [introStarting, phase])
 
   // Kick off the exit when connected: real connect, or a faked timer in preview.
   useEffect(() => {
-    if (phase !== 'live') {
+    if (phase !== Phase.Live) {
       return
     }
 
     if (previewing) {
-      const id = window.setTimeout(() => setPhase('text-out'), PREVIEW_CONNECT_MS)
+      const id = window.setTimeout(() => setPhase(transitionConnectingOverlay(phase, Phase.TextOut)), PREVIEW_CONNECT_MS)
 
       return () => window.clearTimeout(id)
     }
@@ -196,27 +196,27 @@ export function GatewayConnectingOverlay() {
       // (text-out → hold → overlay fade) and jump straight to gone so the
       // overlay unmounts the instant the gateway opens. E2E screenshots
       // rely on this to avoid catching the overlay mid-fade.
-      setPhase(reduce ? 'gone' : 'text-out')
+      setPhase(transitionConnectingOverlay(phase, reduce ? Phase.Gone : Phase.TextOut))
     }
   }, [phase, previewing, gatewayState, onboardingHolds, reduce])
 
   // Advance the exit choreography: text-out -> overlay-out -> gone.
   useEffect(() => {
-    if (phase === 'text-out') {
-      const id = window.setTimeout(() => setPhase('overlay-out'), TEXT_OUT_MS + POST_TEXT_HOLD_MS)
+    if (phase === Phase.TextOut) {
+      const id = window.setTimeout(() => setPhase(transitionConnectingOverlay(phase, Phase.OverlayOut)), TEXT_OUT_MS + POST_TEXT_HOLD_MS)
 
       return () => window.clearTimeout(id)
     }
 
-    if (phase === 'overlay-out') {
-      const id = window.setTimeout(() => setPhase('gone'), OVERLAY_OUT_MS)
+    if (phase === Phase.OverlayOut) {
+      const id = window.setTimeout(() => setPhase(transitionConnectingOverlay(phase, Phase.Gone)), OVERLAY_OUT_MS)
 
       return () => window.clearTimeout(id)
     }
 
     // Preview replays so we can keep watching the transition.
-    if (phase === 'gone' && previewing) {
-      const id = window.setTimeout(() => setPhase('live'), PREVIEW_REPLAY_MS)
+    if (phase === Phase.Gone && previewing) {
+      const id = window.setTimeout(() => setPhase(transitionConnectingOverlay(phase, Phase.Live)), PREVIEW_REPLAY_MS)
 
       return () => window.clearTimeout(id)
     }
@@ -228,7 +228,7 @@ export function GatewayConnectingOverlay() {
   }
 
   // Real connect: once the fade finishes, get out of the way for good.
-  if (phase === 'gone' && !previewing) {
+  if (phase === Phase.Gone && !previewing) {
     return null
   }
 
@@ -238,6 +238,6 @@ export function GatewayConnectingOverlay() {
   }
 
   return (
-    <ConnectingOverlayView decoding={phase === 'live' && (previewing || connecting)} onExit={onExit} phase={phase} />
+    <ConnectingOverlayView decoding={phase === Phase.Live && (previewing || connecting)} onExit={onExit} phase={phase} />
   )
 }

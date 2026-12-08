@@ -151,7 +151,7 @@ class Measurer:
             self._python(result[path], contents[path], ruff_out.get(path), applies)
         ts_out = measure_ts(self.repo, root, ts) if ts else {}
         for path in ts:
-            self._typescript(result[path], ts_out.get(path))
+            self._typescript(result[path], ts_out.get(path), applies)
         return result
 
     def _python(self, fm: FileMeasure, text: str, ruff_file, applies) -> None:
@@ -193,7 +193,7 @@ class Measurer:
                     fm.add_hit(rule_id, scopes.scope(index), index)
 
     @staticmethod
-    def _typescript(fm: FileMeasure, data: dict | None) -> None:
+    def _typescript(fm: FileMeasure, data: dict | None, applies) -> None:
         fm.metrics["FILE_LINES"] = len(fm.lines)
         if data is None or "error" in data:
             fm.error = (data or {}).get("error", "the TypeScript measurer returned nothing for it")
@@ -207,3 +207,6 @@ class Measurer:
                 body_hash=unit["hash"],
                 end_line=unit.get("end"),
             )
+        for code, scope, line in data.get("hits", []):
+            if applies(RULES_BY_ID[code], fm.path):
+                fm.add_hit(code, scope, line)
