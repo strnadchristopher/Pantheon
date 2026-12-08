@@ -10,7 +10,7 @@ import { CLASSIC_SHELL, seedUiPreferences } from './ui-preferences-seed'
 
 // Network test against the published GitHub release. Opt-in: FORK_REAL_FEED=1.
 const shots = process.env.FORK_SHOTS || '/home/christopher/.hermes/cache/fork-releases-run/shots'
-const feed = 'https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json'
+const feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json'
 
 test.skip(process.env.FORK_REAL_FEED !== '1' || process.platform !== 'linux', 'opt-in real-feed test')
 test.setTimeout(600_000)
