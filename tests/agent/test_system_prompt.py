@@ -579,7 +579,7 @@ class TestTelegramRichMessagesHint:
             }
             stable = _stable_prompt(agent)
         assert "Standard Markdown auto-converts" in stable
-        assert "lean into it" not in stable
+        assert "This chat renders rich Markdown" not in stable
         assert "task lists" not in stable
 
     def test_rich_hint_with_rich_messages_enabled(self, monkeypatch):
@@ -591,7 +591,7 @@ class TestTelegramRichMessagesHint:
                 "gateway": {"platforms": {"telegram": {"extra": {"rich_messages": True}}}}
             }
             stable = _stable_prompt(agent)
-        assert "lean into it" in stable
+        assert "This chat renders rich Markdown" in stable
         assert "task lists" in stable
         assert "math/formulas" in stable
         # The base hint's "(no tables)" steer must be explicitly superseded, after it, not left to contradict.
@@ -606,7 +606,7 @@ class TestTelegramRichMessagesHint:
                 "platforms": {"telegram": {"extra": {"rich_messages": True}}}
             }
             stable = _stable_prompt(agent)
-        assert "lean into it" in stable
+        assert "This chat renders rich Markdown" in stable
         assert "task lists" in stable
 
     def test_top_level_overrides_gateway_rich_messages(self):
@@ -619,7 +619,7 @@ class TestTelegramRichMessagesHint:
                 "platforms": {"telegram": {"extra": {"rich_messages": True}}},
             }
             stable = _stable_prompt(agent)
-        assert "lean into it" in stable
+        assert "This chat renders rich Markdown" in stable
 
     def test_gateway_extra_other_keys_does_not_block_top_level_rich_messages(self):
         """When gateway.platforms.telegram.extra has other keys but not
@@ -631,7 +631,7 @@ class TestTelegramRichMessagesHint:
                 "platforms": {"telegram": {"extra": {"rich_messages": True}}},
             }
             stable = _stable_prompt(agent)
-        assert "lean into it" in stable
+        assert "This chat renders rich Markdown" in stable
 
 
 
@@ -660,7 +660,7 @@ class TestTelegramRichMessagesHint:
 
         agent = _make_agent(platform="telegram")
         stable = _stable_prompt(agent)
-        assert "lean into it" in stable
+        assert "This chat renders rich Markdown" in stable
         assert "task lists" in stable
 
     def test_malformed_extra_value_falls_back_to_base_hint(self, tmp_path, monkeypatch):
@@ -674,7 +674,7 @@ class TestTelegramRichMessagesHint:
             }
             stable = _stable_prompt(agent)
         assert "Standard Markdown auto-converts" in stable
-        assert "lean into it" not in stable
+        assert "This chat renders rich Markdown" not in stable
 
 
 _SKILLS = "SKILLS_INDEX_SENTINEL"

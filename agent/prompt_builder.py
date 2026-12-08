@@ -383,13 +383,11 @@ EXECUTION_GUIDANCE_MODELS = (
 TASK_COMPLETION_GUIDANCE = (
     "# Finishing the job\n"
     "When the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real "
-    "tool output — not a description of one. Do not stop after writing a stub, a plan, or a single command. Keep "
-    "working until you have actually exercised the code or produced the requested result, then report what real "
-    "execution returned.\n"
+    "tool output — not a description, a stub, or a plan — and your report says what real execution returned.\n"
     "If a tool, install, or network call fails and blocks the real path, say so directly and try an alternative "
-    "(different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated "
+    "(different package manager, different approach, ask the user). Don't substitute plausible-looking fabricated "
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
-    "produce. Reporting a blocker honestly is always better than inventing a result."
+    "produce: reporting a blocker honestly is always better than inventing a result."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls
@@ -725,8 +723,8 @@ PLATFORM_HINTS = {
 # hint from its actual renderer — do not resurrect this text.
 TELEGRAM_RICH_MESSAGES_HINT = (
     "Rich messages are on for this chat, so the bullets/no-tables advice above does not apply. "
-    "Telegram now supports rich Markdown, so lean into it: whenever it makes the answer clearer or easier to scan, "
-    "actively reach for real Markdown tables (pipe `| col | col |` syntax), bullet and numbered lists, task lists (`- "
+    "This chat renders rich Markdown: whenever it makes the answer clearer or easier to scan, "
+    "use real Markdown tables (pipe `| col | col |` syntax), bullet and numbered lists, task lists (`- "
     "[ ]` / `- [x]`), headings, nested blockquotes, collapsible details, footnotes/references, math/formulas (`$...$`, "
     "`$$...$$`), underline, subscript/superscript, marked (highlighted) text, and anchors. Default to structured "
     "formatting over dense paragraphs for any comparison, set of steps, key/value summary, or tabular data. Prefer "
