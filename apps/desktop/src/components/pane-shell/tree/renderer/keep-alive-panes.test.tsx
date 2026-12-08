@@ -127,6 +127,11 @@ const guest = (id = 'live') => document.querySelector<HTMLElement>(`[data-guest=
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverProbe)
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({
+    addEventListener: vi.fn(),
+    matches: false,
+    removeEventListener: vi.fn()
+  }))
   stubMenuDomApis()
   vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
   $hiddenTreePanes.set(new Set())

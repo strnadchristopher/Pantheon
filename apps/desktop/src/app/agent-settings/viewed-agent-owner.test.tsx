@@ -285,7 +285,7 @@ it('saves instructions to the viewed agent', async () => {
 
 it('reads and autosaves a config page on the viewed agent', async () => {
   mount('&panel=settings&tab=agent:chat')
-  fireEvent.click(await screen.findByRole('switch'))
+  fireEvent.click(await screen.findByRole('switch', { name: 'Show reasoning' }))
   const save = await write('PUT', '/api/config')
 
   expect(JSON.stringify(save.body)).toContain('"show_reasoning":true')
