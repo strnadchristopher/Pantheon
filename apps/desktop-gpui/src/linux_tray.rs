@@ -14,7 +14,7 @@ use std::{
 };
 
 pub fn install(path: &Path, window: WindowHandle<Workspace>, cx: &mut App) -> std::io::Result<()> {
-    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/assets/icon.png");
+    let icon = crate::brand::tray_pixels().map_err(std::io::Error::other)?;
     let mut child = Command::new(path)
         .arg(std::process::id().to_string())
         .arg(icon)

@@ -1,5 +1,6 @@
 mod activity_ui;
 mod boot_recovery;
+mod brand;
 mod classic;
 mod composer_ui;
 mod discovery;
@@ -74,6 +75,8 @@ impl DesktopAssets {
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: &'static [u8] = match path {
+            "pantheon-ink.png" => include_bytes!("../../desktop/public/pantheon-ink.png"),
+            "pantheon-light.png" => include_bytes!("../../desktop/public/pantheon-light.png"),
             "agent.svg" => include_bytes!("../../desktop/src/assets/figma-agent-robot.svg"),
             "hermes.png" => include_bytes!("../../desktop/public/hermes-frames/hermes-frame-0.png"),
             "rail-robot.svg" => include_bytes!("../../desktop/src/assets/figma-rail-robot.svg"),
@@ -98,6 +101,8 @@ impl AssetSource for DesktopAssets {
 
     fn list(&self, _: &str) -> Result<Vec<SharedString>> {
         Ok([
+            "pantheon-ink.png",
+            "pantheon-light.png",
             "agent.svg",
             "hermes.png",
             "rail-robot.svg",
@@ -223,8 +228,8 @@ fn main() -> ExitCode {
         }
     };
     let fixture_label = match launch.mode {
-        Mode::Fixture { .. } => "Hermes · Synthetic fixture",
-        Mode::Attach { .. } => "Hermes",
+        Mode::Fixture { .. } => "Pantheon · Synthetic fixture",
+        Mode::Attach { .. } => brand::NAME,
     };
     let probe = if let Some(path) = observation {
         let Some(content) = std::env::var_os("PARITY_CONTENT") else {
@@ -279,8 +284,8 @@ fn main() -> ExitCode {
             ui::bind(cx, primary);
             cx.on_action(|_: &ui::Quit, cx| cx.quit());
             cx.set_menus(vec![Menu {
-                name: "Hermes".into(),
-                items: vec![MenuItem::action("Quit Hermes", ui::Quit)],
+                name: brand::NAME.into(),
+                items: vec![MenuItem::action("Quit Pantheon", ui::Quit)],
             }]);
             if cx.text_system().add_fonts(fonts).is_err() {
                 eprintln!("Hermes fonts could not be registered");
@@ -298,10 +303,13 @@ fn main() -> ExitCode {
                         title: Some(fixture_label.into()),
                         ..Default::default()
                     }),
-                    app_id: Some("ai.nous.hermes.gpui".into()),
+                    app_id: Some(brand::APP_ID.into()),
                     ..Default::default()
                 },
                 move |window, cx| {
+                    if let Err(error) = brand::set_window_icon(window) {
+                        eprintln!("Could not set the Pantheon window icon: {error}");
+                    }
                     let workspace = cx.new(|cx| {
                         Workspace::new(launch, state_dir, probe, has_icons, highlight_worker, cx)
                     });

@@ -9,7 +9,7 @@ use hermes_desktop_gpui::{landing, wire::PromptKind};
 
 impl Workspace {
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
-        let cwd = tile.session.as_ref()?.info.cwd.as_deref()?;
+        let cwd = tile.cwd.as_deref()?;
         let name = cwd
             .rsplit(['/', '\\'])
             .find(|part| !part.is_empty())

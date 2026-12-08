@@ -7,7 +7,7 @@ import type { BrowserWindow } from 'electron'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const native = vi.hoisted(() => ({
-  app: { on: vi.fn(), quit: vi.fn(), dock: { show: vi.fn(), hide: vi.fn() } },
+  app: { getName: () => 'Pantheon', on: vi.fn(), quit: vi.fn(), dock: { show: vi.fn(), hide: vi.fn() } },
   ipc: new Map<string, (...args: any[]) => any>(),
   windows: [] as any[],
   trays: [] as any[],
@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => native.ipc.set(name, fn) },
   BrowserWindow: { getAllWindows: () => native.windows },
   Menu: { buildFromTemplate: (items: unknown[]) => items },
-  nativeImage: { createFromPath: () => ({ isEmpty: () => false, resize: () => ({}) }) },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => false, resize: () => ({ setTemplateImage: () => {} }) }) },
   Tray: class extends EventEmitter {
     destroyed = false
     menu: any[] = []

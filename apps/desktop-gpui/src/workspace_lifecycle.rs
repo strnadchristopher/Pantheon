@@ -29,11 +29,13 @@ pub enum OverlaySurface<T> {
     Hidden,
     SidebarSheet,
     Overlay(T),
+    OverlayOver { overlay: T, background: T },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayAction<T> {
     Show(T),
+    ShowOver { overlay: T, background: T },
     ToggleSidebarSheet,
     DismissOverlay,
     DismissSidebarSheet,
@@ -43,7 +45,14 @@ pub enum OverlayAction<T> {
 impl<T: Copy> OverlaySurface<T> {
     pub fn overlay(self) -> Option<T> {
         match self {
-            Self::Overlay(overlay) => Some(overlay),
+            Self::Overlay(overlay) | Self::OverlayOver { overlay, .. } => Some(overlay),
+            _ => None,
+        }
+    }
+
+    pub fn background(self) -> Option<T> {
+        match self {
+            Self::OverlayOver { background, .. } => Some(background),
             _ => None,
         }
     }
@@ -53,6 +62,8 @@ impl<T: Copy> OverlaySurface<T> {
         use OverlaySurface::*;
         match (self, action) {
             (_, Show(overlay)) => Ok(Overlay(overlay)),
+            (_, ShowOver { overlay, background }) => Ok(OverlayOver { overlay, background }),
+            (OverlayOver { background, .. }, DismissOverlay) => Ok(Overlay(background)),
             (SidebarSheet, ToggleSidebarSheet | DismissSidebarSheet)
             | (Overlay(_), DismissOverlay)
             | (_, Reset) => Ok(Hidden),
@@ -182,6 +193,21 @@ mod tests {
             }),
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn dismissing_a_layer_restores_its_background_overlay() {
+        use OverlayAction::*;
+        use OverlaySurface::*;
+        let page = Overlay("settings");
+        let approval = page.transition(ShowOver {
+            overlay: "approval",
+            background: "settings",
+        }).unwrap();
+        assert_eq!(approval.overlay(), Some("approval"));
+        assert_eq!(approval.background(), Some("settings"));
+        assert_eq!(approval.transition(DismissOverlay), Ok(page));
+        assert_eq!(approval.transition(Reset), Ok(Hidden));
     }
 
     #[test]

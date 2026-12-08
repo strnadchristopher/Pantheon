@@ -2437,12 +2437,15 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "image 0.24.9",
+ "objc",
+ "raw-window-handle",
  "regex",
  "serde",
  "serde_json",
  "tray-icon",
  "unicode-segmentation",
  "uuid",
+ "x11rb",
 ]
 
 [[package]]

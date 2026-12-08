@@ -1,4 +1,4 @@
-# Hermes Desktop for GPUI
+# Pantheon Desktop for GPUI
 
 Opt-in native client for the local canonical Hermes gateway, pinned to GPUI 0.2.2. The native worktree uses the supplied `Cargo.lock`.
 
@@ -38,6 +38,10 @@ cargo run --locked --manifest-path apps/desktop-gpui/Cargo.toml -- --python /abs
 ```
 
 Use the interpreter from the selected profile's managed environment with that profile active in the launch environment. On Windows use its `Scripts/python.exe`. `--start` delegates owner startup to Hermes's existing native attach path. Closing the viewer leaves the canonical owner under Hermes lifecycle control.
+
+Linux packages can include [the Pantheon desktop entry](packaging/ai.nous.hermes.gpui.desktop).
+Pair it with `../desktop/assets/icon.png` as `ai.nous.hermes.gpui.png` in the hicolor application icons.
+The existing app ID binds the launcher and Wayland window. X11 windows also carry the icon directly.
 
 ## Parity producer
 

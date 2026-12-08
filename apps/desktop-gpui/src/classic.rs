@@ -52,12 +52,8 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(self.stage(palette, size, cx))
-                            .when_some(self.current_overlay(), |stage, overlay| {
-                                if let Overlay::Page(page) = overlay {
-                                    stage.child(self.page_overlay(page, palette, cx))
-                                } else {
-                                    stage
-                                }
+                            .when_some(self.visible_page(), |stage, page| {
+                                stage.child(self.page_overlay(page, palette, cx))
                             }),
                     ),
             )
@@ -152,6 +148,7 @@ impl Workspace {
             .h(px(34.))
             .flex_none()
             .px(px(10.))
+            .when(!self.sidebar, |band| band.pl(px(46.)))
             .gap(px(4.))
             .bg(palette.canvas)
             .child(

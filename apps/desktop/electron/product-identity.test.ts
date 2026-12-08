@@ -118,9 +118,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
 })
 
 test.each([
-  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
-  ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
-  ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
+  [undefined, 'Pantheon', 'hermes', 'latest', 'canary'],
+  ['bundled', 'Pantheon', 'hermes', 'latest', 'canary'],
+  ['light', 'Pantheon Light', 'hermes-light', 'light', 'light-canary']
 ] as const)(
   '%s separates stable, canary and independent commits',
   async (
@@ -187,7 +187,7 @@ test('light and bundled retain distinct OS markers from the full client', async 
   for (const variant of ['bundled', 'light']) {
     const other: ProductIdentity = await identityForVariant(variant)
 
-    for (const field of ['displayName', 'appId', 'appNamePascal'] as const) {
+    for (const field of ['executableName', 'appId', 'appNamePascal'] as const) {
       assert.notEqual(other[field], full[field])
     }
 
@@ -209,7 +209,11 @@ test('packaging isolates boot metadata and executable names without renaming rel
 
   const stableIdentity: ProductIdentity = await identityForVariant('bundled')
   const stable: PackagingConfiguration = load()
-  assert.equal(stable.extraMetadata.productName || pkg.productName, pkg.productName)
+  assert.equal(stable.extraMetadata.productName || pkg.productName, 'Hermes')
+  assert.equal(stable.productName, 'Pantheon')
+  assert.equal(stable.executableName, 'Hermes Agent')
+  assert.equal(stable.win.executableName, 'Hermes Agent')
+  assert.equal(stable.msix.displayName, 'Pantheon')
 
   process.env.HERMES_PAYLOAD_TAG = 'v0.28.0'
   process.env.HERMES_BUILD_COMMIT = ''
@@ -222,7 +226,7 @@ test('packaging isolates boot metadata and executable names without renaming rel
     const config: PackagingConfiguration = load()
     // Electron bootstrap gives productName precedence over name. appId alone
     // changes neither its early userData lookup nor its single-instance lock.
-    assert.equal(config.extraMetadata.productName, identity.displayName)
+    assert.equal(config.extraMetadata.productName, identity.executableName)
     assert.equal(config.extraMetadata.name, identity.appNamePascal)
     assert.notEqual(config.extraMetadata.name, stableIdentity.appNamePascal)
     assert.equal(config.win.executableName, identity.windowsExecutableName)
