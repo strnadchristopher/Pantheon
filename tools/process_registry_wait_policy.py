@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 import threading
 
+from terminal_backends.process_registry_completion import ProcessPublication
+
 logger = logging.getLogger(__name__)
 
 _PROMOTE_AFTER = 2
@@ -123,7 +125,7 @@ def _claim_notify_if_running(registry, session) -> bool:
     decide whether to queue the completion, so flipping it under the same lock while the session is
     still in ``_running`` guarantees the exit publication sees it."""
     with registry._lock:
-        if session._finish_claimed or session.id not in registry._running:
+        if session._publication is not ProcessPublication.UNCLAIMED or session.id not in registry._running:
             return False
         session.notify_on_complete = True
         return True

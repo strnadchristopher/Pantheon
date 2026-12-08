@@ -23,6 +23,8 @@ import collections
 import contextlib
 import threading
 
+from terminal_backends.process_registry_completion import ProcessPublication
+
 # Owner task id → number of dequeued-but-unrouted events. take_ready increments it under the queue's mutex in the same
 # critical section as the dequeue, and awaits_notification reads queue and counter under that mutex too, so a reader
 # sees each event either queued or held, never neither. Decrements (release) happen only after any requeue.
@@ -93,7 +95,7 @@ def drained_for(registry, owns):
 def retained_for_delivery(s) -> bool:
     """A finished entry whose completion is not yet published: pruning it would erase the only record that a notice
     is coming, so the registry keeps it until publication."""
-    return bool(getattr(s, "_finish_claimed", False)) and not s._completion_event.is_set()
+    return s._publication is ProcessPublication.PUBLISHING and not s._completion_event.is_set()
 
 
 def _notifies(s) -> bool:
