@@ -21,9 +21,9 @@ _PROMISE = re.compile(
     r"|(?:report|check|circle|come|get|follow|reach)\s+(?:back|in|up|out)\b"
     r"|(?:notify|update|ping|let) you\b|send (?:you )?(?:an?|the) (?:update|results?|report)\b)"
     r"|\b(?:i(?:['’]m| am)\s+|we(?:['’]re| are)\s+|(?:^|\n)\s*)"
-    r"(?:working on (?:it|this|that)|on it\b|(?:still )?(?:working|running|checking|monitoring|"
+    r"(?:working on (?:it|this|that)|on (?:it|the job)\b|(?:still )?(?:working|running|checking|monitoring|"
     r"processing|building|testing|investigating)\s+(?:on this|now|in the background)\b)"
-    r"|\b(?:it|this|that|the [\w-]+) (?:is|['’]s) (?:still )?running(?: now| in the background)\b",
+    r"|\b(?:it|this|that|the [\w-]+) (?:is|are|['’]s) (?:still running|underway|running (?:now|in the background))\b",
     re.IGNORECASE,
 )
 _CONDITIONAL = re.compile(

@@ -82,6 +82,24 @@ def finish_process_activity(session) -> None:
         activity.writer.append(ActivityEvent(ActivityKind.PROCESS, session.id, time.time(), session.id, "finished"))
 
 
+def rebind_process_activity(session, session_id: str) -> None:
+    """A subagent's handoff moves evidence and future notices to its parent."""
+    if not session_id or session.parent_session_id == session_id:
+        return
+    with session._lock:
+        if session.exited:
+            return
+        session.parent_session_id = session_id
+        if activity := session.activity:
+            finish_process_activity(session)
+            activity.writer = ActivityLedger(session_id, activity.home)
+            receipt = activity.evidence or ActivityEvent(
+                ActivityKind.PROCESS, session.id, time.time(), session.id, "handed off",
+                pid=activity.pid, birth=activity.birth, notifying=session.notify_on_complete,
+            )
+            activity.writer.append(receipt)
+
+
 def sample_process_activity(session, now: float, mono: float) -> str | None:
     activity = session.activity
     if activity is None or session.exited:

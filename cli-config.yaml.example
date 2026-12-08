@@ -1262,6 +1262,14 @@ agent:
   # the turn (see gateway_timeout). 0 = disable. Default 300.
   # session_stall_timeout: 300
 
+  # Session activity evidence and recovery. The guard retries a final reply once
+  # when it promises continued work and no live continuation can be verified.
+  # turn_liveness:
+  #   false_continuation: true
+  #   process_stall_s: 300    # No output or measurable CPU progress. 0 disables.
+  #   model_bound_s: 600      # Override the model bound. 0 disables.
+  #   tool_bound_s: 900       # Override the executor-derived bound. 0 disables.
+
   # Transcript-sanitiser repeated-heal escalation (#96870). The pre-send
   # sanitiser silently repairs empty non-final turns on the wire copy; after
   # this many heal passes within a 10-minute session window Hermes logs one

@@ -18,6 +18,8 @@ from run_agent import AIAgent
     "I’m still monitoring in the background.",
     "We will carry on with the investigation.",
     "The build is running now.",
+    "The checks are still running.",
+    "I’m on the job.",
     "Done with step one. Next: I run the tests",
 ])
 def test_detects_promise_of_ongoing_work(reply):
@@ -114,3 +116,50 @@ def test_an_overdue_tool_is_visible_while_in_flight_and_clears_on_return(loop_ag
         assert notified.wait(5)
         assert project_activity(ledger.recent())["state"] == "stalled"
     assert project_activity(ledger.recent())["state"] == "idle"
+
+
+def test_notifying_process_is_a_real_continuation(loop_agent, tmp_path):
+    from agent.session_liveness import session_activity
+    from terminal_backends.process_registry import process_registry
+
+    job = process_registry.spawn_local("exec sleep 30", cwd=str(tmp_path), session_key=loop_agent.session_id)
+    job.notify_on_complete = True
+    try:
+        create = loop_agent.client.chat.completions.create
+        create.return_value = _mock_response(content="I'll report back when the job finishes.")
+        result = loop_agent.run_conversation("Check whether the job finished.")
+        assert result["api_calls"] == 1
+        snapshot = session_activity(loop_agent.session_id)
+        assert (snapshot["state"], snapshot["name"]) == ("waiting_on_background", job.id)
+        assert all(event["kind"] != "false_continuation" for event in snapshot["events"])
+    finally:
+        process_registry.kill_process(job.id)
+
+
+def test_worktree_receipt_includes_files_committed_during_turn(tmp_path, monkeypatch):
+    from subprocess import DEVNULL, run
+
+    from agent.activity_workspace import observe_workspace
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+
+    def git(*args):
+        return run(["git", "-C", str(repo), *args], stdin=DEVNULL, capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+
+    git("init")
+    (repo / "one.txt").write_text("before\n", encoding="utf-8")
+    git("add", "one.txt")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Initial")
+
+    with observe_workspace("workspace-session", str(repo)):
+        (repo / "one.txt").write_text("after\n", encoding="utf-8")
+        (repo / "untracked file.txt").write_text("new\n", encoding="utf-8")
+        git("add", "one.txt")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Edit")
+
+    receipt, = ActivityLedger("workspace-session").recent()
+    assert receipt.files_changed == ("one.txt", "untracked file.txt")
+    assert receipt.commits == (git("rev-parse", "HEAD"),)

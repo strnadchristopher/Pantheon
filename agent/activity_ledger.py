@@ -91,6 +91,9 @@ class ActivityLedger:
                     try:
                         data = json.loads(line)
                         data["kind"] = ActivityKind(data["kind"])
+                        for field in ("files_changed", "commits"):
+                            if field in data:
+                                data[field] = tuple(data[field])
                         events.append(ActivityEvent(**data))
                     except (KeyError, ValueError, TypeError):
                         continue
@@ -177,7 +180,7 @@ def _nudge_overdue_call(agent, kind: ActivityKind, message: str, turn: str) -> N
     if str(getattr(agent, "_current_turn_id", "") or "") != turn:
         return
     nudge = f"[System liveness check] {message}"
-    if kind is ActivityKind.TOOL_STARTED:
+    if kind is ActivityKind.TOOL_STARTED and getattr(agent, "api_mode", "") != "codex_app_server":
         agent.steer(nudge)
     elif getattr(agent, "_liveness_redirected_turn", None) != turn:
         # A redirect can unwind one overdue request in the current turn. A provider that
@@ -226,6 +229,15 @@ def observe_call(agent: Any, kind: ActivityKind, name: str, expected: float | No
             timer.cancel()
         finished = ActivityKind.MODEL_FINISHED if kind is ActivityKind.MODEL_STARTED else ActivityKind.TOOL_FINISHED
         ledger.append(ActivityEvent(finished, name, time.time(), ref))
+
+
+def observe_tool_call(agent, name: str, arguments: dict, expected: float | None):
+    """Use the executor's budget, including any registered or argument-declared floor."""
+    from agent.tool_dispatch_helpers import _extend_tool_timeout
+    from agent.tool_executor_deadline import deadline_with_floor, declared_deadline_floor
+
+    bound = _extend_tool_timeout(name, deadline_with_floor(expected, declared_deadline_floor(name, arguments)))
+    return observe_call(agent, ActivityKind.TOOL_STARTED, name, bound)
 
 
 def format_activity(snapshot: dict, *, show_age: bool = True) -> str:

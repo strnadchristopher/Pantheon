@@ -51,3 +51,21 @@ def test_frozen_subprocess_stalls_and_wakes_only_its_owner(tmp_path, monkeypatch
         if session.process and session.process.poll() is None:
             session.process.send_signal(signal.SIGCONT)
         registry.kill_process(session.id)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX shell")
+def test_process_handoff_moves_activity_to_its_new_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    registry = ProcessRegistry()
+    session = registry.spawn_local("exec sleep 30", cwd=str(tmp_path),
+                                   task_id="child-task", session_key="child-session")
+    session.notify_on_complete = True
+    try:
+        assert registry.transfer_ownership(session.id, from_owner="child-task", to_owner="parent-task",
+                                           to_task_id="parent-task", to_session_key="parent-session")
+        assert session_process_activity(registry, ("child-session",)) == ([], ())
+        _, waiting = session_process_activity(registry, ("parent-session",))
+        assert waiting == (session.id,)
+        assert ActivityLedger("parent-session").recent()[-1].ref == session.id
+    finally:
+        registry.kill_process(session.id)
