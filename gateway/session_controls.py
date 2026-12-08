@@ -615,7 +615,7 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -862,8 +862,9 @@ class AuthorityConnection:
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
-        receipt = await self.authority.submit(self.actor, submission,
-                                              queue_while_restarting=self._operator is True)
+        receipt = await self.authority.submit(
+            self.actor, submission, queue_while_restarting=self._operator is True,
+            typed_style=self._operator is True and params.get("typed_style") is True)
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):
@@ -923,9 +924,14 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied')
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
-        if forbidden:
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style'}
+        typed_style = params.get("typed_style", False)
+        if forbidden or type(typed_style) is not bool:
             raise AuthorityRefusal('invalid_params')
+        generated_input = ("attachments", "voice_context", "voice_turn", "display_kind", "title_preview",
+                           "turn_author", "api_text", "unattended", "finite")
+        if typed_style and (params.get("surface") == "voice-live" or any(params.get(key) for key in generated_input)):
+            raise AuthorityRefusal('invalid_params', field="typed_style")
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:
             raise AuthorityRefusal('invalid_params')

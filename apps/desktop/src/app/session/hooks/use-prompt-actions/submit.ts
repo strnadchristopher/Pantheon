@@ -1195,6 +1195,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           session_id: targetId,
           text,
           submission_id: submissionId,
+          ...(options?.typedStyle && !attachments.length && !options.voiceTurn && !options.surface &&
+            !options.displayKind && !options.fromQueue && text === rawText.trim() && { typed_style: true }),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user

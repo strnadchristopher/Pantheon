@@ -12140,6 +12140,11 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "typed_style": {
+            "default": false,
+            "title": "Typed Style",
+            "type": "boolean"
           }
         },
         "required": [
@@ -12797,6 +12802,11 @@
           "canonical_clarify_batch": {
             "default": false,
             "title": "Canonical Clarify Batch",
+            "type": "boolean"
+          },
+          "canonical_writing_style": {
+            "default": false,
+            "title": "Canonical Writing Style",
             "type": "boolean"
           },
           "client_activity": {
@@ -13595,7 +13605,7 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``.",
         "properties": {
           "value": {
             "anyOf": [
@@ -14010,6 +14020,18 @@
             ],
             "default": null,
             "title": "History Reset"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt"
           },
           "info": {
             "anyOf": [
@@ -31837,6 +31859,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {

@@ -473,7 +473,7 @@ export function ChatBar({
 
   // The submit engine — the orchestration seam where draft + queue meet. Owns
   // the submit decision tree, the send-with-restore primitive, and steer.
-  const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { clearTypedDraft, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     activeQueueSessionKey,
     activeQueueSessionKeyRef,
@@ -617,6 +617,7 @@ export function ChatBar({
   }
 
   const pastePlainClipboard = (editor: HTMLDivElement) => {
+    clearTypedDraft()
     const selection = window.getSelection()
 
     const range = selection?.rangeCount && editor.contains(selection.anchorNode)
