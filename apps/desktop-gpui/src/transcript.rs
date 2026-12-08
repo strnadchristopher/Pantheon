@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     time::Instant,
 };
@@ -214,7 +214,7 @@ pub fn run_highlighter(
     let Ok(first) = requests.recv() else {
         return Ok(());
     };
-    let mut command = Command::new("node");
+    let mut command = crate::local_runtime::command("node");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

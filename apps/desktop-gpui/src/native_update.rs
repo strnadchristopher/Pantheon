@@ -284,10 +284,13 @@ pub struct PreparedUpdate {
     pub directory: PathBuf,
     stage: PathBuf,
     lock: PathBuf,
+    stage_created: bool,
 }
 impl Drop for PreparedUpdate {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.stage);
+        if self.stage_created {
+            let _ = fs::remove_dir_all(&self.stage);
+        }
         let _ = fs::remove_file(&self.lock);
     }
 }
@@ -312,12 +315,14 @@ pub fn prepare_windows(root: &Path, release: &Release) -> Result<PreparedUpdate>
         .create_new(true)
         .open(&lock)
         .map_err(|_| "Another native install is in progress (.update-lock)")?;
-    let prepared = PreparedUpdate {
+    let mut prepared = PreparedUpdate {
         directory: root.join("releases").join(&release.identity.build_id),
         stage: root.join(format!(".stage-{}", std::process::id())),
         lock,
+        stage_created: false,
     };
     fs::create_dir(&prepared.stage).map_err(|e| e.to_string())?;
+    prepared.stage_created = true;
     let archive = prepared.stage.join("download.zip");
     let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
     let mut response = agent(600)
@@ -332,7 +337,7 @@ pub fn prepare_windows(root: &Path, release: &Release) -> Result<PreparedUpdate>
     extract_zip(&archive, &unpacked)?;
     verify_tree(&unpacked, &release.identity)?;
     if prepared.directory.exists() {
-        verify_tree(&prepared.directory, &release.identity)?;
+        return Err("Release directory already exists; use its shortcut or remove the unused release before retrying".into());
     } else {
         fs::rename(&unpacked, &prepared.directory).map_err(|e| e.to_string())?;
     }
@@ -368,7 +373,18 @@ pub mod windows {
         fn read(&mut self, name: &str) -> Result<Option<PathBuf>> {
             let pointer = self.root.join(name);
             match fs::read_link(&pointer) {
-                Ok(target) => Ok(Some(target)),
+                Ok(target) => {
+                    // PowerShell junction creation uses normal Win32 path spelling.
+                    let normalized = target.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+                    let target = match normalized {
+                        Some(path) if path.starts_with("UNC\\") => {
+                            PathBuf::from(format!(r"\\{}", &path[4..]))
+                        }
+                        Some(path) => PathBuf::from(path),
+                        None => target,
+                    };
+                    Ok(Some(target))
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(format!("Refusing non-junction {}: {e}", pointer.display())),
             }

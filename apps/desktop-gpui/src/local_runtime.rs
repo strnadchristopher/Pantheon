@@ -55,9 +55,13 @@ pub fn resolve_python() -> PathBuf {
     }
     #[cfg(windows)]
     {
+        let suffix = std::env::var("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
+        let native = std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join(format!("hermes{suffix}")));
         let data = std::env::var_os("HERMES_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("hermes")));
+            .map(|home| installation_home(home, native.as_deref()))
+            .or(native);
         if let Some(data) = data {
             let roots = std::env::var_os("HERMES_DESKTOP_HERMES_ROOT")
                 .map(PathBuf::from)
@@ -65,6 +69,18 @@ pub fn resolve_python() -> PathBuf {
                 .chain([data.join("hermes-agent")]);
             for root in roots {
                 if let Some(python) = source_python(&root, &data, true) {
+                    return python;
+                }
+            }
+        }
+        if let Some(hermes) = std::env::var_os("HERMES_DESKTOP_HERMES") {
+            if let Some(python) = cli_python(Path::new(&hermes)) {
+                return python;
+            }
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            for directory in std::env::split_paths(&path) {
+                if let Some(python) = cli_python(&directory.join("hermes.exe")) {
                     return python;
                 }
             }
@@ -77,9 +93,54 @@ pub fn resolve_python() -> PathBuf {
     PathBuf::from("python3")
 }
 
+#[cfg(any(windows, test))]
+fn cli_python(hermes: &Path) -> Option<PathBuf> {
+    let python = hermes.parent()?.join("python.exe");
+    (hermes.is_file() && python.is_file()).then_some(python)
+}
+
+#[cfg(any(windows, test))]
+fn installation_home(home: PathBuf, native: Option<&Path>) -> PathBuf {
+    if let Some(profiles) = home
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "profiles"))
+        && let Some(root) = profiles.parent()
+        && (native == Some(root)
+            || root.file_name().is_some_and(|n| n == ".hermes")
+            || ["config.yaml", ".env", "state.db"]
+                .iter()
+                .any(|name| root.join(name).is_file()))
+    {
+        return root.into();
+    }
+    home
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_runtime_uses_owning_install_and_path_requires_a_hermes_python_pair() {
+        let root = std::env::temp_dir().join(format!("gpui-profile-python-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Scripts")).unwrap();
+        assert_eq!(
+            installation_home(root.join("profiles/work"), Some(&root)),
+            root
+        );
+        assert_eq!(
+            installation_home(root.join("arbitrary/work"), Some(&root)),
+            root.join("arbitrary/work")
+        );
+        let hermes = root.join("Scripts/hermes.exe");
+        std::fs::write(&hermes, "fixture").unwrap();
+        assert!(cli_python(&hermes).is_none());
+        let python = root.join("Scripts/python.exe");
+        std::fs::write(&python, "fixture").unwrap();
+        assert_eq!(cli_python(&hermes), Some(python));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn windows_source_and_committed_runtime_use_scripts_and_never_a_path_python() {

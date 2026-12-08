@@ -19,6 +19,14 @@ pub struct NativeUpdate {
 impl Workspace {
     pub fn watch_release_status(&self, cx: &mut Context<Self>) {
         let fixture = matches!(self.launch.mode, Mode::Fixture { .. });
+        if !fixture
+            && !cfg!(all(
+                target_arch = "x86_64",
+                any(target_os = "linux", target_os = "windows")
+            ))
+        {
+            return;
+        }
         let feed = if fixture {
             let Some(feed) = std::env::var("HERMES_FORK_UPDATE_FEED")
                 .ok()
@@ -87,7 +95,8 @@ impl Workspace {
                     return;
                 }
                 if !self.flush_workspace(cx) {
-                    self.native_update.error = Some("Save the native workspace before restarting.".into());
+                    self.native_update.error =
+                        Some("Save the native workspace before restarting.".into());
                     cx.notify();
                     return;
                 }

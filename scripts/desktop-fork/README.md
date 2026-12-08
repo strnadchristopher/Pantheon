@@ -18,6 +18,13 @@ publish it explicitly with `scripts/desktop-fork/publish-release`.
 
 ## Client updates
 
+Fork releases also include native GPUI archives (`Hermes-gpui-…`) alongside
+Electron (`Hermes-fork-…`). Windows native Pantheon installs independently under
+`%LOCALAPPDATA%\Hermes-Fork\gpui` and has its own **Pantheon** Start Menu shortcut.
+Use the release's `install-gpui.ps1` for a first install. See the [native packaging
+guide](../../apps/desktop-gpui/packaging/README.md) for the PowerShell bootstrap,
+in-app updates, rollback and cross-build commands.
+
 Desktop checks the fork release feed shortly after launch and every 30 minutes. **Update
 available** downloads and installs the release. **Restart to finish updating** reopens
 Desktop with the launch arguments it received. URL and cloud gateways and the canonical
