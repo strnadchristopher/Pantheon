@@ -95,6 +95,8 @@ test.skipIf(process.platform === 'win32')(
     const fixtureScript: string = path.join(import.meta.dirname, 'fixtures', 'source-backend.py')
     const token: string = 'desktop-pm-contract'
     env.HERMES_DASHBOARD_SESSION_TOKEN = token
+    // Match the desktop-owned backend path; standalone serve now relays to the gateway.
+    env.HERMES_DESKTOP = '1'
     vi.stubEnv('HOME', home)
 
     try {

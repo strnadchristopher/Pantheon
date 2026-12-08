@@ -327,3 +327,17 @@ def test_the_field_contract_has_one_source():
     css = f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-control); }}"
     assert _structure(css) == ["field-contract-scattered"]
     assert _structure(css, "app/redesign/portal-controls.css") == []
+
+
+@pytest.mark.parametrize("has_contract", [False, True])
+def test_composition_requires_the_shell_that_owns_its_primitives(tmp_path, monkeypatch, has_contract):
+    """The retained fork shell predates upstream's page-section/card primitives."""
+    monkeypatch.setattr(GUARD, "SRC", tmp_path)
+    styles = tmp_path / "app" / "agent-settings" / "settings-editor.css"
+    styles.parent.mkdir(parents=True)
+    styles.write_text(f"{CARD_ROW} {{ padding: 8px; }}")
+    if has_contract:
+        contract = tmp_path / "app" / "redesign" / "page-section.css"
+        contract.parent.mkdir(parents=True)
+        contract.write_text("/* shell composition contract */")
+    assert len(GUARD.card_composition_findings(tmp_path)) == int(has_contract)
