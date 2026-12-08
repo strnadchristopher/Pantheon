@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as ProfileStore from '@/store/profile'
+
 const closeFocusedSessionTab = vi.fn(() => false)
 const closeFocusedToolTab = vi.fn(() => false)
 const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
@@ -28,7 +30,8 @@ vi.mock('@/store/session-states', () => ({
   nextSessionTileForWorkspace: () => nextSessionTileForWorkspace()
 }))
 
-vi.mock('@/store/profile', () => ({
+vi.mock('@/store/profile', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileStore>()),
   // The layout store reads the sidebar's profile scope; this suite only cares
   // about the fresh-session call.
   $showAllProfiles: atom(false),

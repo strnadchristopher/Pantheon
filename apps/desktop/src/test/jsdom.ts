@@ -16,6 +16,14 @@ export function stubResizeObserver() {
   vi.stubGlobal('ResizeObserver', InertResizeObserver)
 }
 
+export function stubMatchMedia() {
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({
+    addEventListener: vi.fn(),
+    matches: false,
+    removeEventListener: vi.fn()
+  }))
+}
+
 /** The pointer-capture and scroll calls Radix and cmdk make while opening a
  *  popover, menu, or combobox — and again on the item they focus. */
 export function stubMenuDomApis() {

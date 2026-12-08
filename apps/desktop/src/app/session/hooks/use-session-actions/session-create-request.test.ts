@@ -1,9 +1,12 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as GatewayStore from '@/store/gateway'
+
 const requestGatewayForAgent = vi.fn()
 
-vi.mock('@/store/gateway', () => ({
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
   requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
 

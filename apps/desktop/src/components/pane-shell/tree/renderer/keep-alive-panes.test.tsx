@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
-import { stubMenuDomApis } from '@/test/jsdom'
+import { stubMatchMedia, stubMenuDomApis } from '@/test/jsdom'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
@@ -127,11 +127,7 @@ const guest = (id = 'live') => document.querySelector<HTMLElement>(`[data-guest=
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverProbe)
-  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({
-    addEventListener: vi.fn(),
-    matches: false,
-    removeEventListener: vi.fn()
-  }))
+  stubMatchMedia()
   stubMenuDomApis()
   vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
   $hiddenTreePanes.set(new Set())

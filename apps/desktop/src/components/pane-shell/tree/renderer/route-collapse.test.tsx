@@ -1,11 +1,11 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { useEffect } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
-import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+import { stubMatchMedia, stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { group, split } from '../model'
 import { $hiddenTreePanes, $layoutTree, setTreePaneHidden } from '../store'
@@ -42,6 +42,7 @@ const sidebarTrack = () => screen.queryByText('Sidebar row')?.closest('[data-tre
 
 beforeEach(() => {
   stubResizeObserver()
+  stubMatchMedia()
   stubMenuDomApis()
   mounts = 0
   disposers = [
@@ -69,6 +70,7 @@ afterEach(() => {
   $layoutTree.set(null)
   $routeCollapsedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
+  vi.unstubAllGlobals()
 })
 
 it('collapses a route-hidden pane out of layout while keeping it mounted, and shows it again without a remount', () => {
