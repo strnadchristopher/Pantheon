@@ -324,7 +324,7 @@ impl Workspace {
             Request::Agents | Request::Agent => Page::Agents,
             Request::Save(page) => page,
         };
-        if self.overlay != Some(Overlay::Page(page)) {
+        if self.visible_page() != Some(page) {
             return;
         }
         let result = match request {
