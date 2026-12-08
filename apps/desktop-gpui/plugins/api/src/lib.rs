@@ -342,6 +342,13 @@ pub trait Plugin: Send + Sync {
     fn name(&self) -> &'static str;
     fn contributions(&self) -> &'static [Contribution];
     fn load(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String>;
+    /// Optional visible-surface refresh. The host accepts request effects only.
+    fn poll_interval(&self, _view: &View) -> Option<u64> {
+        None
+    }
+    fn poll(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
+        self.load(view, rpc)
+    }
     fn render(&self, view: &View) -> Node;
     fn act(&self, view: &View, action: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String>;
 }

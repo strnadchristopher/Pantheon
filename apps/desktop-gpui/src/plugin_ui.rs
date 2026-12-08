@@ -28,6 +28,8 @@ pub(crate) struct Native {
     pub(super) controls: BTreeMap<(ViewKey, String), FocusHandle>,
     saving: BTreeSet<ViewKey>,
     dirty: BTreeSet<ViewKey>,
+    polled: BTreeMap<ViewKey, std::time::Instant>,
+    inventory_at: Option<std::time::Instant>,
 }
 pub(super) struct Pending {
     pub key: ViewKey,
@@ -48,59 +50,76 @@ impl Workspace {
             epoch: self.connection,
         });
         self.load_native_storage();
+        self.native.inventory_at = Some(std::time::Instant::now());
         self.call(Operation::NativeInventory, ReadInventory::default(), cx);
         self.poll_native(self.connection, cx);
     }
     fn poll_native(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let interval = self
-            .native
-            .host
-            .storage
-            .get("quota")
-            .and_then(|s| s.get("refreshInterval"))
-            .and_then(Value::as_u64)
-            .unwrap_or(60)
-            .clamp(5, 3600);
         cx.spawn(async move |app, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(interval))
+                .timer(std::time::Duration::from_secs(1))
                 .await;
             let _ = app.update(cx, |app, cx| {
                 if app.connection != generation || app.native.host.scope().is_none() {
                     return;
                 }
-                app.call(Operation::NativeInventory, ReadInventory::default(), cx);
-                let keys: Vec<_> = app
+                let now = std::time::Instant::now();
+                if app
                     .native
-                    .host
-                    .views
-                    .keys()
-                    .filter(|k| k.plugin == "quota")
-                    .cloned()
-                    .collect();
+                    .inventory_at
+                    .is_none_or(|at| now.duration_since(at).as_secs() >= 60)
+                {
+                    app.native.inventory_at = Some(now);
+                    app.call(Operation::NativeInventory, ReadInventory::default(), cx);
+                }
+                let keys: Vec<_> = app.native.host.views.keys().cloned().collect();
                 for key in keys {
-                    let busy = app
-                        .native
-                        .host
-                        .views
-                        .get(&key)
-                        .is_some_and(|s| !s.loading.is_empty());
-                    if busy {
+                    let Some(plugin) = app.native.host.plugin(&key.plugin) else {
+                        continue;
+                    };
+                    let directive = plugin
+                        .contributions()
+                        .iter()
+                        .any(|c| c.area == Area::Directive && c.id == key.surface)
+                        && key.session == app.tile().stored;
+                    let status = app.status_open
+                        && plugin
+                            .contributions()
+                            .iter()
+                            .any(|c| c.area == Area::Status && c.id == key.surface);
+                    let selected = app.current_overlay() == Some(Overlay::NativePlugin)
+                        && app.native.selected.as_ref() == Some(&key);
+                    if !directive && !status && !selected && app.native.pane.as_ref() != Some(&key)
+                    {
                         continue;
                     }
-                    if let (Some(p), Ok(rpc)) = (
-                        app.native.host.plugin("quota"),
-                        app.native.host.handle("quota"),
-                    ) {
-                        let view = &app.native.host.views[&key].view;
-                        if let Ok(effects) =
-                            p.act(view, &plugins::Action::new("refresh", Value::Null), &rpc)
-                        {
-                            app.native_effects(&key, effects, None, cx);
+                    let surface = &app.native.host.views[&key];
+                    let Some(interval) = plugin.poll_interval(&surface.view) else {
+                        continue;
+                    };
+                    let interval = interval.clamp(1, 3600);
+                    if !surface.loading.is_empty()
+                        || app
+                            .native
+                            .polled
+                            .get(&key)
+                            .is_some_and(|at| now.duration_since(*at).as_secs() < interval)
+                    {
+                        continue;
+                    }
+                    app.native.polled.insert(key.clone(), now);
+                    if let Ok(rpc) = app.native.host.handle(&key.plugin) {
+                        if let Ok(effects) = plugin.poll(&surface.view, &rpc) {
+                            for effect in effects {
+                                if let Effect::Request { slot, request } = effect {
+                                    app.native_request(&key, slot, request, cx);
+                                }
+                            }
                         }
                     }
                 }
                 app.poll_native(generation, cx);
+                cx.notify();
             });
         })
         .detach();
@@ -241,6 +260,9 @@ impl Workspace {
         self.prepare_native_inputs(cx);
     }
     fn open_native_key(&mut self, key: ViewKey, cx: &mut Context<Self>) {
+        self.native
+            .polled
+            .insert(key.clone(), std::time::Instant::now());
         match self.native.host.open(key.clone()) {
             Ok(effects) => self.native_effects(&key, effects, None, cx),
             Err(e) => self.banner = Some(e),
@@ -309,6 +331,12 @@ impl Workspace {
             .and_then(|value| pending.request.decode(value));
         let refresh = pending.slot == "refresh" && result.is_ok();
         let saved = pending.slot == "save";
+        let before = self.native.host.views.get(&pending.key).map(|s| {
+            (
+                s.view.data["blocks"].clone(),
+                s.view.data["version"].clone(),
+            )
+        });
         self.native.host.finish_revision(
             &pending.key,
             &pending.scope,
@@ -316,6 +344,30 @@ impl Workspace {
             pending.revision,
             result,
         );
+        let after = self.native.host.views.get(&pending.key).map(|s| {
+            (
+                s.view.data["blocks"].clone(),
+                s.view.data["version"].clone(),
+            )
+        });
+        if pending.key.plugin == "hermes-genui" && pending.slot == "data" && before != after {
+            self.native.editors.retain(|(k, _), _| k != &pending.key);
+            self.native
+                .editor_models
+                .retain(|(k, _), _| k != &pending.key);
+            self.native
+                .editor_sync
+                .retain(|(k, _), _| k != &pending.key);
+            self.native.controls.retain(|(k, _), _| k != &pending.key);
+            if before.is_some_and(|(blocks, _)| !blocks.is_null())
+                && ((self.current_overlay() == Some(Overlay::NativePlugin)
+                    && self.native.selected.as_ref() == Some(&pending.key))
+                    || (self.current_overlay().is_none()
+                        && self.native.pane.as_ref() == Some(&pending.key)))
+            {
+                self.focus_on_landing = true;
+            }
+        }
         if saved {
             self.native.saving.remove(&pending.key);
             if self.native.dirty.remove(&pending.key) {
@@ -993,8 +1045,7 @@ impl Workspace {
         {
             if bytes.len() <= 1024 * 1024 {
                 if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                    if value["profile"] == scope.profile && value["connection"] == scope.connection
-                    {
+                    if value["profile"] == scope.profile {
                         if let Ok(storage) = serde_json::from_value(value["plugins"].clone()) {
                             self.native.host.storage = storage;
                         }
@@ -1029,7 +1080,7 @@ impl Workspace {
             let result = (|| {
                 let mut f = opts.open(&tmp)?;
                 f.write_all(&serde_json::to_vec(
-                    &json!({"connection":scope.connection,"profile":scope.profile,"plugins":self.native.host.storage}),
+                    &json!({"profile":scope.profile,"plugins":self.native.host.storage}),
                 )?)?;
                 f.sync_all()?;
                 std::fs::rename(&tmp, path)

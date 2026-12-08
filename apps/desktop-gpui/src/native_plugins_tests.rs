@@ -339,7 +339,12 @@ fn living_checklist_and_form_keys_match_electron_vectors() {
                     }
                 })
                 .unwrap();
-            assert_eq!(key, slot["key"].as_str().unwrap(), "{}", vector["board"]);
+            assert_eq!(
+                key,
+                slot["key"].as_str().unwrap(),
+                "{} control identity",
+                slot["kind"]
+            );
         }
     }
 }
@@ -496,6 +501,7 @@ fn calculator_graph_samples_the_same_financial_formula_as_its_readout() {
             }
         })
         .unwrap();
+    assert_eq!(values[0].name, "Balance (₹)");
     assert_eq!(values[0].values.len(), 21);
     assert_eq!(values[0].values[0], Some(4_000_000.));
     assert!(values[0].values[20].unwrap().abs() < 0.01);
@@ -590,13 +596,13 @@ fn structured_table_pages_keep_global_aggregates_and_selected_row_identity() {
 }
 
 #[test]
-fn preferences_are_owned_by_connection_and_profile_but_survive_reconnect_epoch() {
+fn preferences_survive_gateway_restart_and_remain_profile_scoped() {
     let original = scope();
     let mut changed = original.clone();
     changed.epoch += 1;
     assert_eq!(storage_key(&original), storage_key(&changed));
-    changed.connection = "another-owner".into();
-    assert_ne!(storage_key(&original), storage_key(&changed));
+    changed.connection = "restarted-gateway-instance".into();
+    assert_eq!(storage_key(&original), storage_key(&changed));
     changed = original.clone();
     changed.profile = "another-profile".into();
     assert_ne!(storage_key(&original), storage_key(&changed));
@@ -631,4 +637,68 @@ fn simulation_visualizes_compounding_over_time_with_the_same_formula_values() {
     assert_eq!(series[0].values.first(), Some(&Some(100_000.)));
     assert_eq!(series[0].values.last(), Some(&Some(400_000.)));
     assert!((series[1].values.last().unwrap().unwrap() - 1_744_940.226888645).abs() < 0.01);
+}
+
+#[test]
+fn board_poll_keeps_controls_visible_and_replaces_stale_transient_bindings() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"form","id":"old","fields":[{"id":"old","kind":"text"}]}]})),
+    );
+    h.local(&key, "0/draft".into(), json!({"old":"Owned draft"}));
+    h.saved(&key, "persisted".into(), json!(true));
+    let p = h.plugin("hermes-genui").unwrap();
+    let effects = p
+        .poll(&h.views[&key].view, &h.handle(p.id()).unwrap())
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    let Effect::Request { slot, request } = &effects[0] else {
+        panic!("poll must request data")
+    };
+    assert_eq!(slot, "data");
+    let revision = h.start(&key, slot, request).unwrap();
+    assert!(!h.render(&key).walk().any(|n| n.key == "loading"));
+    h.finish_revision(
+        &key,
+        &scope(),
+        slot,
+        revision,
+        Ok(json!({"blocks":[{"type":"form","id":"new","fields":[{"id":"new","kind":"text"}]}]})),
+    );
+    assert!(!h.views[&key].view.local.contains_key("0/draft"));
+    assert_eq!(h.views[&key].view.saved["persisted"], true);
+}
+
+#[test]
+fn saved_state_retry_recovers_without_overwriting_owned_ticks() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"checklist","items":["A"]}]})),
+    );
+    h.saved(&key, "0".into(), json!([0]));
+    h.finish(&key, &scope(), "saved", Err("offline".into()));
+    let action = h
+        .render(&key)
+        .walk()
+        .find(|n| n.action.as_ref().is_some_and(|a| a.name == "tick"))
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    assert!(h.act(&key, &action).is_err());
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{"0":[]}})));
+    assert_eq!(h.views[&key].view.saved["0"], json!([0]));
+    assert!(h.act(&key, &action).is_ok());
 }

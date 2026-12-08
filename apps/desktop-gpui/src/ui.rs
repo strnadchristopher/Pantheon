@@ -1218,6 +1218,7 @@ impl Workspace {
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
             "nativePlugins": self.native_observation(),
+            "nativePluginScope": self.native.host.scope(),
             "paletteInventory": (self.current_overlay() == Some(Overlay::Palette)).then(|| self.palette_inventory()),
             "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
             "overlayFocused": self.current_overlay().is_some_and(|mode| {
@@ -1737,7 +1738,7 @@ impl Render for Workspace {
         self.landing_focus = self.tile().draft.read(cx).focus.is_focused(window);
         if self.focus_on_landing {
             self.focus_on_landing = false;
-            let focus = self.tile().draft.read(cx).focus.clone();
+            let focus = if self.current_overlay()==Some(Overlay::NativePlugin){self.overlay_focus.clone()}else{self.tile().draft.read(cx).focus.clone()};
             window.on_next_frame(move |window, _| focus.focus(window));
             window.request_animation_frame();
         }

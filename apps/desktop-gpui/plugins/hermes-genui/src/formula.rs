@@ -285,6 +285,39 @@ pub fn evaluate(s: &str, vars: &BTreeMap<String, f64>) -> Option<f64> {
     }
     eval(&e, vars, &mut 5000)
 }
+// Match the reference calculator/form readers' 1/2/5 step and float-dust policy.
+pub(super) fn slider_step(field: &Value, min: f64, max: f64) -> f64 {
+    if let Some(step) = field["step"].as_f64().filter(|n| n.is_finite() && *n > 0.) {
+        return step;
+    }
+    let rough = (max - min) / 100.;
+    if rough <= 0. || !rough.is_finite() {
+        return 1.;
+    }
+    let power = 10f64.powf(rough.log10().floor());
+    let scaled = rough / power;
+    power
+        * if scaled < 1.5 {
+            1.
+        } else if scaled < 3.5 {
+            2.
+        } else if scaled < 7.5 {
+            5.
+        } else {
+            10.
+        }
+}
+pub(super) fn on_step(n: f64, min: f64, max: f64, step: f64) -> f64 {
+    let snapped = (min + ((n.clamp(min, max) - min) / step).round() * step).min(max);
+    let decimals = |n: f64| {
+        n.to_string()
+            .split_once('.')
+            .map(|(_, tail)| tail.len())
+            .unwrap_or(0)
+    };
+    let factor = 10f64.powi(decimals(step).max(decimals(min)).min(16) as i32);
+    (snapped * factor).round() / factor
+}
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let mut vars: BTreeMap<String, f64> = b["values"]
         .as_object()
@@ -311,6 +344,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             })
             .unwrap_or(value(input, &["value", "default"], min))
             .clamp(min, max.max(min));
+        let n = on_step(n, min, max.max(min), slider_step(input, min, max));
         vars.insert(id, n);
         root.children.push(
             Node::new(
@@ -349,7 +383,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             .action("select", json!({"key":key})),
         );
         let time = word(&b["t"], &["name"]);
-        let curve = json!({"kind":"line","title":format!("{} over time",title(b)),"x":{"name":time,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
+        let curve = json!({"kind":"line","unit":b["unit"],"title":format!("{} over time",title(b)),"x":{"name":time,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
         root.children
             .push(sample_chart(&curve, &format!("{path}/simulation"), &vars));
         for (i, pile) in list(&b["view"], &["piles"]).iter().enumerate() {
@@ -385,7 +419,7 @@ fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node 
         .iter()
         .take(8)
         .map(|s| Series {
-            name: named(s),
+            name: series_label(s, chart),
             values: samples
                 .iter()
                 .map(|n| {

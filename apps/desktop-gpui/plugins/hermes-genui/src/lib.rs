@@ -94,6 +94,18 @@ impl Plugin for GenUi {
             ),
         ])
     }
+    fn poll_interval(&self, _: &View) -> Option<u64> {
+        Some(5)
+    }
+    fn poll(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
+        let path = if view.surface == "today" {
+            "/dashboard".into()
+        } else {
+            board_id(&view.resource)?;
+            format!("/blocks/{}", view.resource)
+        };
+        Ok(vec![request("data", rpc.get::<Board>(&path)?)])
+    }
     fn render(&self, view: &View) -> Node {
         let blocks = view
             .data
@@ -101,7 +113,14 @@ impl Plugin for GenUi {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        Node::new("board", Kind::Column, "").children(draw_all(blocks, "", view, 0))
+        Node::new("board", Kind::Column, "")
+            .children([Node::button(
+                "refresh-board",
+                "Refresh board",
+                "refresh",
+                Value::Null,
+            )])
+            .children(draw_all(blocks, "", view, 0))
     }
     fn act(&self, view: &View, action: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         let a = &action.value;
@@ -862,6 +881,14 @@ fn picture(b: &Value, path: &str) -> Node {
         word(b, &["caption", "alt", "title", "source"]),
     )
 }
+fn series_label(series: &Value, chart: &Value) -> String {
+    let unit = text(&chart["unit"]);
+    if unit.is_empty() {
+        named(series)
+    } else {
+        format!("{} ({unit})", named(series))
+    }
+}
 fn chart(b: &Value, path: &str) -> Node {
     Node::new(
         path,
@@ -871,7 +898,7 @@ fn chart(b: &Value, path: &str) -> Node {
             series: list(b, &["series"])
                 .iter()
                 .map(|s| Series {
-                    name: named(s),
+                    name: series_label(s, b),
                     values: list(s, &["data"]).iter().map(Value::as_f64).collect(),
                 })
                 .collect(),

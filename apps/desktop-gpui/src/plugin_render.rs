@@ -285,8 +285,23 @@ fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palet
     let kind = kind.to_owned();
     let legend = series.to_vec();
     let series = series.to_vec();
+    let values: Vec<_> = series
+        .iter()
+        .flat_map(|s| s.values.iter().flatten())
+        .copied()
+        .collect();
+    let extent = if values.is_empty() {
+        "No chart data".into()
+    } else {
+        format!(
+            "Scale: {:.2} to {:.2}",
+            values.iter().copied().fold(0., f64::min),
+            values.iter().copied().fold(0., f64::max)
+        )
+    };
     column()
         .w_full()
+        .child(muted(extent, palette))
         .child(
             canvas(
                 |_, _, _| (),
@@ -371,6 +386,20 @@ fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palet
         .child(
             row()
                 .gap(px(12.))
-                .children(legend.iter().map(|s| muted(s.name.clone(), palette))),
+                .flex_wrap()
+                .children(legend.iter().map(|s| {
+                    muted(
+                        format!(
+                            "{} · {}",
+                            s.name,
+                            s.values
+                                .last()
+                                .and_then(|v| *v)
+                                .map(|n| format!("{n:.2}"))
+                                .unwrap_or_else(|| "No data".into())
+                        ),
+                        palette,
+                    )
+                })),
         )
 }
