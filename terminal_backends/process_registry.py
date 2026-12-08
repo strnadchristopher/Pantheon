@@ -886,6 +886,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session.pid is None:
             raise RuntimeError(f"launch wrapper exited {result.get('returncode')} without a PID: "
                                f"{output or '(no output)'}")
+        self._record_sandbox_log(session, env, log_path)
         self._track_started(
             session, self._env_poller_loop, f"proc-poller-{session.id}", (env, log_path, pid_path, exit_path))
         return session
@@ -1006,6 +1007,17 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self._finish_exited(session, exit_code())
 
 
+    @staticmethod
+    def _record_sandbox_log(session: ProcessSession, env: Any, log_path: str) -> None:
+        if session.sandbox_key:
+            return
+        from agent.janitor.ledger import SandboxLog, record_sandbox_log
+
+        record_sandbox_log(SandboxLog(
+            session.id, log_path, session.parent_session_id or session.session_key or session.id,
+            type(env).__name__, "sandbox background process output", session.started_at, time.time(),
+        ))
+
     def _env_poller_loop(self, session: ProcessSession, env: Any, log_path: str, pid_path: str, exit_path: str):
         """Background thread: poll a sandbox log file for non-local backends.
 
@@ -1044,6 +1056,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 # Unreadable reply: separate liveness and exit-code reads, as before the combined read.
                 exit_code = reply.exit_code if reply else fallback_exit_code(env, q(pid_path), q(exit_path))
                 if exit_code is not None:
+                    self._record_sandbox_log(session, env, log_path)
                     self._finish_exited(session, exit_code)
                     return
             except Exception:

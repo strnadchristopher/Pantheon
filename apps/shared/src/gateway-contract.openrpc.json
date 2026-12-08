@@ -313,6 +313,60 @@
       }
     },
     {
+      "name": "cleanup.configure",
+      "summary": "Save a validated cleanup setting change.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CleanupUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CleanupStatus"
+        }
+      }
+    },
+    {
+      "name": "cleanup.run",
+      "summary": "Apply cleanup retention and return the completed run.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CleanupStatus"
+        }
+      }
+    },
+    {
+      "name": "cleanup.status",
+      "summary": "Read profile cleanup state.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CleanupStatus"
+        }
+      }
+    },
+    {
       "name": "cli.exec",
       "summary": "Run ``hermes <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal.",
       "params": [
@@ -12627,6 +12681,170 @@
           }
         },
         "title": "ClarifyResult",
+        "type": "object"
+      },
+      "CleanupLastRun": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "bytes_freed": {
+            "title": "Bytes Freed",
+            "type": "integer"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "integer"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "source",
+          "bytes_freed",
+          "removed",
+          "errors"
+        ],
+        "title": "CleanupLastRun",
+        "type": "object"
+      },
+      "CleanupSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "retain_days": {
+            "title": "Retain Days",
+            "type": "integer"
+          },
+          "scratch_days": {
+            "title": "Scratch Days",
+            "type": "integer"
+          },
+          "warn_mib": {
+            "title": "Warn Mib",
+            "type": "integer"
+          },
+          "act_mib": {
+            "title": "Act Mib",
+            "type": "integer"
+          },
+          "critical_mib": {
+            "title": "Critical Mib",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "retain_days",
+          "scratch_days",
+          "warn_mib",
+          "act_mib",
+          "critical_mib"
+        ],
+        "title": "CleanupSettings",
+        "type": "object"
+      },
+      "CleanupStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/CleanupSettings"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CleanupLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "settings",
+          "last_run"
+        ],
+        "title": "CleanupStatus",
+        "type": "object"
+      },
+      "CleanupUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enabled"
+          },
+          "warn_mib": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warn Mib"
+          },
+          "act_mib": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Act Mib"
+          },
+          "critical_mib": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Critical Mib"
+          }
+        },
+        "title": "CleanupUpdateParams",
         "type": "object"
       },
       "CliExecParams": {
@@ -31837,6 +32055,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {

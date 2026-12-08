@@ -114,7 +114,10 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     env = noninteractive_repo_git_env(repo_root)
     if env is None:
         return None
+    from agent.janitor.disk import admit_heavy
+
     try:
+        admit_heavy(tree)
         # A tree deleted by hand leaves its admin entry; drop it so the path can be added again.
         _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
         tree.parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +129,9 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
             return None
         _copy_worktree_includes(repo_root, tree)
         _retain_worktree_for_session(repo_root, str(tree), session_id, _retention_store())
+        from agent.janitor.provenance import record_worktree
+
+        record_worktree(tree, Path(repo_root), branch, session_id, "restored Hermes chat worktree")
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("could not recreate worktree %s: %s", tree, exc)
         return None

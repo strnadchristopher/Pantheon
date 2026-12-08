@@ -1438,6 +1438,15 @@ DEFAULT_CONFIG = {
         "ledger_max_bytes": 5 * 1024 * 1024,
     },
 
+    "cleanup": {
+        "enabled": True,
+        "retain_days": 7,
+        "scratch_days": 14,
+        "warn_mib": 5120,
+        "act_mib": 2048,
+        "critical_mib": 512,
+    },
+
     # Curator — background maintenance of AGENT-CREATED skills (never hub-installed): marks
     # long-unused skills stale, archives (never deletes) obsolete ones, optionally consolidates
     # overlaps via a forked aux-model agent. Inactivity-triggered from session start, no cron

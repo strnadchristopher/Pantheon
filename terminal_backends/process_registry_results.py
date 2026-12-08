@@ -72,7 +72,15 @@ def save_completed_result(session) -> None:
         from hermes_constants import assert_named_profile_home_live
         assert_named_profile_home_live(directory)
         make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-        atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
+        path = directory / f"{session.id}.json"
+        created = not path.exists()
+        atomic_json_write(path, record, mode=0o600)
+        if created:
+            from agent.janitor.ledger import record_created
+            from agent.janitor.policy import Kind
+
+            record_created(path, Kind.ROTATED_LOG, session.parent_session_id or session.session_key or session.id,
+                           "completed terminal background output")
         _result_paths()
     except OSError:
         # Preserve live delivery on disk failure, but never silently claim durability.
@@ -123,6 +131,9 @@ def load_completed_results(prefix: str = "") -> dict:
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
             )
+            from agent.janitor.provenance import touch
+
+            touch(path)
             session._completion_event.set()
             results[session.id] = session
         except (OSError, ValueError, KeyError, TypeError, *STORE_FAILURES):
