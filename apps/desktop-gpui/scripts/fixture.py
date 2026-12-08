@@ -107,11 +107,13 @@ class Fixture:
             if enabled:
                 for label in ("OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
                     status = "known" if label == "Antigravity CLI" else "unknown"
-                    accounts.append({"label": label, "five_hour": {"status": status, "remaining_pct": 82},
+                    five_hour = "unsupported" if label == "OpenAI" else status
+                    accounts.append({"label": label, "five_hour": {"status": five_hour, "remaining_pct": 82},
                                      "weekly": {"status": status, "remaining_pct": 37}})
             return {"enabled": enabled, "accounts": accounts}
         if method == "model.options":
-            return {"providers": [{"slug": "mock", "name": "Mock", "models": ["mock-model", "second-model"]}]}
+            name = "Local inference (Archie)" if os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1" else "Mock"
+            return {"providers": [{"slug": "mock", "name": name, "models": ["mock-model", "second-model"]}]}
         if method == "plugins.list":
             return {"plugins": []}
         if method == "profiles.list":

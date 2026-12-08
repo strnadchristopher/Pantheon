@@ -185,7 +185,7 @@ impl Workspace {
             Some(Ok(_)) => None,
         };
         column()
-            .gap(px(6.))
+            .gap(px(10.))
             .child(div().px(px(4.)).border_b_1().border_color(palette.line).child(self.models.input.clone()))
             .when(self.models.input.read(cx).text.trim().is_empty() && status.is_none(), |menu| {
                 menu.child(button("model-auto", "Auto", palette)
@@ -220,15 +220,18 @@ impl Workspace {
         (!self.models.quotas.is_empty()).then(|| {
             row()
                 .relative()
-                .gap(px(18.))
+                .gap(px(8.))
                 .children(probe::region(&self.probe, "quota", None))
                 .children(self.models.quotas.iter().map(|quota| {
                     row()
                         .gap(px(5.))
                         .h(px(20.))
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(palette.bubble)
                         .font_family("JetBrains Mono")
-                        .child(div().text_size(px(11.)).child(quota.label.clone()))
-                        .child(muted(quota.remaining(), palette).text_size(px(11.)))
+                        .child(div().text_size(px(12.)).child(quota.label.clone()))
+                        .child(muted(quota.remaining(), palette).text_size(px(12.)))
                 }))
         })
     }

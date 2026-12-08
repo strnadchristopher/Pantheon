@@ -1033,8 +1033,9 @@ def fork_quota(runner):
         w.ids.key("Escape")
         w.ready()
         labels = ["OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"]
-        quota = w.wait(lambda f: [row[0] for row in f["state"]["quotaRows"]] == labels
-                       and f["state"]["quotaRows"][-1][1] == "82% / 37%" and "quota" in f["anchors"],
+        remaining = ["Unsupported / Unknown", "Unknown / Unknown", "Unknown / Unknown", "82% / 37%"]
+        quota = w.wait(lambda f: f["state"]["quotaRows"] == [list(pair) for pair in zip(labels, remaining)]
+                       and "quota" in f["anchors"],
                        "fork quota rows did not paint with the fixture values")
         w.click("model-pill")
         picker = w.wait(lambda f: f["state"]["overlay"] == "model-picker"
