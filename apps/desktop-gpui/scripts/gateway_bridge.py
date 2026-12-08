@@ -118,7 +118,7 @@ def read():
     return line
 
 
-async def receive_input(ws, reads, output):
+async def receive_input(ws, reads, output, endpoint):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
     incoming = queue.Queue(maxsize=1)
@@ -147,7 +147,16 @@ async def receive_input(ws, reads, output):
             if not line:
                 return
             frame = json.loads(line)
-            if "http_get" in frame or "http_post" in frame:
+            if "native_plugin" in frame:
+                try:
+                    native = native_plugin_request(frame, endpoint_profile(endpoint), str(endpoint.profile_id))
+                except (ValueError, TypeError, KeyError):
+                    output.send(workflow_reply(frame["id"], error="plugin_request_refused"))
+                    continue
+                if isinstance(native, dict):
+                    await ws.send(json.dumps(native))
+                    continue
+            if "http_get" in frame or "http_post" in frame or "native_plugin" in frame:
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -159,8 +168,7 @@ async def receive_input(ws, reads, output):
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
 
 
-def read_workflow(frame, endpoint):
-    from hermes_cli.gateway_runtime_attach import TicketUnavailable, mint_ticket
+def endpoint_profile(endpoint):
     from hermes_cli.profiles import get_active_profile_name, profile_matches_home
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -171,13 +179,24 @@ def read_workflow(frame, endpoint):
     finally:
         reset_hermes_home_override(token)
     if not profile_matches_home(profile, home):
+        raise ValueError("profile_scope_mismatch")
+    return profile
+
+
+def read_workflow(frame, endpoint):
+    from hermes_cli.gateway_runtime_attach import TicketUnavailable, mint_ticket
+    home = Path(endpoint.profile_id)
+    try:
+        profile = endpoint_profile(endpoint)
+    except ValueError:
         return workflow_reply(frame["id"], error="profile_scope_mismatch")
 
     # api_origin is the discovered endpoint already validated by local_target.
     target = urlsplit(endpoint.api_origin)
     connection = HTTPConnection(target.hostname, target.port, timeout=12)
     try:
-        method, path, body = workflow_request(frame, profile)
+        method, path, body = (native_plugin_request(frame, profile, str(endpoint.profile_id))
+                              if "native_plugin" in frame else workflow_request(frame, profile))
         ticket = mint_ticket(home, endpoint, purpose="native-http")
         headers = {"X-Hermes-Gateway-Ticket": ticket}
         if body is not None:
@@ -220,7 +239,7 @@ async def relay(ws, endpoint, output, logger):
     reason = "gateway_closed"
     reads = asyncio.Queue(maxsize=4)
     tasks = {
-        asyncio.create_task(receive_input(ws, reads, output)): "ui_input_closed",
+        asyncio.create_task(receive_input(ws, reads, output, endpoint)): "ui_input_closed",
         asyncio.create_task(receive_gateway(ws, output, stats)): "gateway_closed",
         asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed",
         asyncio.create_task(output.finished.wait()): "ui_output_closed",
