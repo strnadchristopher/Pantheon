@@ -1,0 +1,20 @@
+# Git-relative path globs. A trailing slash matches an entire directory.
+apps/desktop-gpui/
+agent/janitor/
+agent/*liveness*.py
+gateway/*liveness*.py
+cron/*liveness*.py
+agent/session_activity.py
+gateway/session_activity.py
+tui_gateway/methods_session_activity.py
+agent/writing_style.py
+**/*talk-like-me*
+**/*writing-style*
+**/*state_machine*
+cron/execution_state.py
+cron/delivery_outcome.py
+gateway/session_bot_state.py
+gateway/session_state.py
+AGENTS.md
+**/AGENTS.md
+website/docs/user-guide/pantheon*

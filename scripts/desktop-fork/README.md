@@ -1,36 +1,15 @@
 # Hermes Desktop fork releases
 
-The fork's work lives on its `main` branch. Archie merges upstream `main` into it every
-week. Before merging, the merger fast-forwards its checkout to the fork's `main`, so
-commits pushed from other machines are included; if the two have diverged it stops
-without changing either. The merger uses the existing Codex conflict-resolution step if
-needed, runs the desktop typecheck and fork tests, and pushes the verified merge to `main`
-and to `archie-desktop`. `archie-desktop` is a mirror kept for builds released before the
-move, which stamp it as their bootstrap branch; don't commit to it directly. A failed push
-leaves the verified local merge available for retry. GitHub Actions builds the Linux x64
-and Windows x64 releases on pushes to `main` or by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256 hashes.
-GitHub keeps the latest five fork releases.
+Pantheon reviews upstream changes through `hermes upstream scan` and the Updates
+workspace. Use `hermes upstream register-weekly` in the profile that owns the checkout
+to schedule a local briefing on Sunday at 09:00 America/Chicago. The briefing reports
+new groups and is silent when there are none. Each `hermes upstream take` creates a
+local review branch and worktree.
 
-## Enable the weekly merge on Archie
-
-Run these commands on the merger from a reviewed checkout. The source worktree used by
-the service is `~/.hermes/cache/wt-desktop-fork`. Keep its local branch named
-`archie-desktop` (it shares a repository with the live backend checkout, which owns the
-local `main`) with a clean working tree and configure `gh` to push to the fork as the merger account.
-
-```sh
-install -Dm755 scripts/desktop-fork/update ~/.local/bin/hermes-desktop-fork-update
-install -Dm644 scripts/desktop-fork/hermes-desktop-fork-weekly.service \
-  ~/.config/systemd/user/hermes-desktop-fork-weekly.service
-install -Dm644 scripts/desktop-fork/hermes-desktop-fork-weekly.timer \
-  ~/.config/systemd/user/hermes-desktop-fork-weekly.timer
-systemctl --user daemon-reload
-systemctl --user enable --now hermes-desktop-fork-weekly.timer
-systemctl --user list-timers hermes-desktop-fork-weekly.timer
-```
-
-The timer runs at 04:00 America/Chicago each Sunday and catches a missed run the next time
-the user timer starts. Its `--release-only` mode skips local packaging and installation.
+GitHub Actions builds the Linux x64 and Windows x64 releases on pushes to `main` or
+by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256
+hashes. GitHub keeps the latest five fork releases. After reviewing a candidate,
+publish it explicitly with `scripts/desktop-fork/publish-release`.
 
 ## Client updates
 
@@ -47,8 +26,7 @@ from a hand-extracted Windows folder and leaves that original folder in place. A
 shipped before this updater needs a one-time bootstrap to a release-aware build. On Linux,
 the existing `install` script can bootstrap from an extracted Linux archive. On Windows,
 extract the first release ZIP and start `Hermes.exe` as with the original manual install.
-IdeaPad uses the same release feed as Archie. The merger helper is no longer a client
-update path.
+IdeaPad uses the same release feed as Archie.
 
 Desktop keeps its layout, per-pane active tab, last session route, sidebar state and
 transcript scroll anchors. Composer text is written under Electron's user-data directory
@@ -70,14 +48,7 @@ bash scripts/desktop-fork/verify-linux-archive /path/to/Hermes-fork-BUILD-linux-
 ```
 
 Record the commit, archive SHA-256, and gate output for the publish handoff.
-The merger's weekly `--release-only` job publishes automatically, so coordinate
-that job with the manual verification of this candidate.
-
-`bash scripts/desktop-fork/update --test-list` prints the Vitest files shared by the
-merger and Linux CI. For an isolated merger rehearsal use `--worktree`, `--state-dir`,
-`--upstream-url` and `--release-only`. A fixture upstream only pushes when an explicit
-fixture `HERMES_DESKTOP_FORK_URL` is also set. The legacy pack rehearsal can use
-`--no-install --no-restart`.
+`scripts/desktop-fork/release-test-files.txt` lists the desktop Vitest files run by release CI.
 
 Run the archive integration test on a Linux host that permits a local TCP listener.
 
