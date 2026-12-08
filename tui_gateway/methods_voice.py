@@ -549,6 +549,7 @@ def _(rid, params: dict) -> dict:
             server.begin_local_desktop_boot()
     return _ok(rid, {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
                      "canonical_clarify_batch": True,
+                     "canonical_writing_style": True,
                      "client_activity": getattr(transport, "client_presence", None) is not None})
 
 

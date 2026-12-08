@@ -386,6 +386,7 @@ mod tests {
                 session_id: session.session_id.clone(),
                 input_id: "test-input".into(),
                 text: text.clone(),
+                typed_style: None,
             },
         );
         let SubmitReply::Admission(receipt) = receipt.unwrap() else {
@@ -416,6 +417,7 @@ mod tests {
                 session_id: session.session_id.clone(),
                 input_id: "test-input".into(),
                 text,
+                typed_style: None,
             },
         );
         assert!(replay.0.is_ok() && replay.1.is_empty());
@@ -469,6 +471,7 @@ mod tests {
                     session_id: session.session_id,
                     input_id: "detached".into(),
                     text: "Detached".into(),
+                    typed_style: None,
                 }
             )
             .0
@@ -479,6 +482,30 @@ mod tests {
             inbox.recv_blocking().unwrap(),
             Incoming::Disconnected(_)
         ));
+    }
+
+    #[test]
+    fn writing_style_setting_shares_the_owner_toggle_and_preview() {
+        let (mut gateway, inbox) = launch(true);
+        let runtime = configure(&mut gateway, &inbox);
+        assert!(runtime.capabilities.iter().any(|cap| cap == WRITING_STYLE_CAPABILITY));
+        let read = |gateway: &mut Gateway| {
+            rpc(gateway, &inbox, ReadWritingStyle { key: WRITING_STYLE_KEY }).0.unwrap()
+        };
+        let current = read(&mut gateway);
+        assert!(current.value);
+        assert_eq!(current.rules().collect::<Vec<_>>(), ["Use natural contractions."]);
+        for enabled in [false, true] {
+            let saved = rpc(
+                &mut gateway,
+                &inbox,
+                SetWritingStyle { key: WRITING_STYLE_KEY, value: enabled },
+            ).0.unwrap();
+            assert_eq!(saved.value, enabled);
+            let current = read(&mut gateway);
+            assert_eq!(current.value, enabled);
+            assert_eq!(current.rules().next().is_some(), enabled);
+        }
     }
 
     #[test]
@@ -685,6 +712,7 @@ mod tests {
                 session_id: sid.clone(),
                 input_id: "ask".into(),
                 text: "fixture approval".into(),
+                typed_style: None,
             },
         );
         let prompt: PendingPrompt = serde_json::from_value(
@@ -730,6 +758,7 @@ mod tests {
                 session_id: sid.clone(),
                 input_id: "clarify".into(),
                 text: "fixture clarify".into(),
+                typed_style: None,
             },
         );
         let clarification: PendingPrompt = serde_json::from_value(
@@ -765,6 +794,7 @@ mod tests {
                 session_id: sid.clone(),
                 input_id: "hold".into(),
                 text: "fixture hold".into(),
+                typed_style: None,
             },
         )
         .0

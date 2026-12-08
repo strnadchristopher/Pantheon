@@ -26,6 +26,7 @@ class Fixture:
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
+        self.talk_like_me = True
         self.metrics = {"decided": False, "enabled": False, "send": False}
         self.sessions = {} if first_run or self.parity else {SEED: {
             "title": "Release checklist",
@@ -98,7 +99,7 @@ class Fixture:
             return {}
         if method == "runtime.describe":
             return {"instance_id": INSTANCE, "profile_id": PROFILE,
-                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"],
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -147,17 +148,8 @@ class Fixture:
 
         if method == "setup.status":
             return {"provider_configured": True}
-        if method == "config.get" and self.desktop:
-            if p == {"key": "approvals.mode"}:
-                return {"value": self.approval_mode}
-            if p == {"key": "reasoning"}:
-                return {"value": "medium"}
-        if method == "config.set" and self.desktop and p.get("key") == "approvals.mode":
-            mode = p.get("value")
-            if set(p) != {"key", "value"} or mode not in {"manual", "smart", "off"}:
-                raise ValueError("invalid params")
-            self.approval_mode = mode
-            return {"key": "approvals.mode", "value": mode}
+        if method in {"config.get", "config.set"} and self.desktop:
+            return self.config(method, p)
         if method == "shared_metrics.status" and self.desktop and not p:
             return self.metrics
         if method == "shared_metrics.set" and self.desktop:
@@ -247,6 +239,27 @@ class Fixture:
                    "schedule_display": params["schedule"], **params}
         self.routines.append(routine)
         return routine
+
+    def config(self, method, params):
+        key = params.get("key")
+        if method == "config.get" and set(params) == {"key"}:
+            values = {"approvals.mode": {"value": self.approval_mode}, "reasoning": {"value": "medium"},
+                      "agent.talk_like_me": self.writing_style()}
+            if key in values:
+                return values[key]
+        if method == "config.set" and set(params) == {"key", "value"}:
+            value = params["value"]
+            if key == "agent.talk_like_me" and type(value) is bool:
+                self.talk_like_me = value
+                return {"key": key, **self.writing_style()}
+            if key == "approvals.mode" and value in {"manual", "smart", "off"}:
+                self.approval_mode = value
+                return {"key": key, "value": value}
+            raise ValueError("invalid params")
+        raise ValueError("unsupported_request")
+
+    def writing_style(self):
+        return {"value": self.talk_like_me, "prompt": "- Use natural contractions." if self.talk_like_me else ""}
 
     def submit(self, sid, p):
         key = (sid, p["input_id"])

@@ -36,6 +36,7 @@ import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
 import { freezeQueuedDraftText } from './use-composer-queue'
+import { useTypedDraft } from './use-typed-draft'
 
 const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
   a.id === b.id && a.occurrenceId === b.occurrenceId
@@ -140,6 +141,7 @@ export function useComposerSubmit({
   const surfaceId = useComposerSurfaceId()
   const { t } = useI18n()
   const copy = t.desktop
+  const typedDraft = useTypedDraft(editorRef, draftScopeRef)
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
@@ -391,8 +393,14 @@ export function useComposerSubmit({
   // chat's LOCAL queue, also with the connection down, and drains once the backend is back
   // (use-composer-queue). A slash command still runs at once.
   const sendOrHold = (text: string, sent: ComposerAttachment[], retry?: ComposerDraftRetry) => {
+    const typedStyle = !retry && !sent.length && typedDraft.matches(text, draftScopeRef.current)
+    typedDraft.clear()
+
     if (backendTransition !== 'restarting' || isSlashCommandText(text)) {
-      dispatchSubmit(text, sent, undefined, retry && { submission_id: retry.id })
+      dispatchSubmit(text, sent, undefined, {
+        ...(typedStyle && { typedStyle: true }),
+        ...(retry && { submission_id: retry.id })
+      })
 
       return
     }
@@ -783,5 +791,5 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, queueDraft, steerDraft, submitDraft }
+  return { clearTypedDraft: () => typedDraft.clear(), dispatchSubmit, queueDraft, steerDraft, submitDraft }
 }

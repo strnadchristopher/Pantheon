@@ -48,6 +48,7 @@ pub fn bind(cx: &mut App, primary: &str) {
 pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
+    typed_only: bool,
     pub placeholder: &'static str,
     pub expanded: bool,
     pub single_line: bool,
@@ -93,6 +94,7 @@ impl Editor {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
+            typed_only: true,
             placeholder,
             expanded: false,
             single_line,
@@ -113,6 +115,7 @@ impl Editor {
     }
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.typed_only = text.is_empty();
         self.text = text;
         self.caret = self.text.len();
         self.anchor = self.caret;
@@ -125,6 +128,10 @@ impl Editor {
         if !self.single_line {
             self.move_to(self.text.len(), false, cx);
         }
+    }
+
+    pub fn has_typed_provenance(&self) -> bool {
+        self.typed_only
     }
 
     pub fn is_composing(&self) -> bool {
@@ -201,6 +208,9 @@ impl Editor {
         }
         let start = range.start;
         self.text.replace_range(range, &text);
+        if self.text.is_empty() {
+            self.typed_only = true;
+        }
         self.marked = None;
         self.move_to(start + text.len(), false, cx);
         Ok(start..self.caret)
@@ -746,7 +756,9 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let _ = this.replace(this.selection(), &text, cx);
+                    if !text.is_empty() && this.replace(this.selection(), &text, cx).is_ok() {
+                        this.typed_only = false;
+                    }
                 }
             }))
             .child(EditorElement(cx.entity()))

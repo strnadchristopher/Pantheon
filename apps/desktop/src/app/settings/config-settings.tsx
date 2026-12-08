@@ -78,6 +78,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import { SharedMetricsSettings } from './shared-metrics-settings'
 import { openEnclosingDisclosures } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { WritingStyleSettings } from './writing-style-settings'
 
 const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
 
@@ -135,15 +136,17 @@ function useConfigSectionVisibility({
   const includesSubpage = (...pages: string[]) => agentModel || subpage === undefined || pages.includes(subpage)
   const portalSafety = usePortalShell() && activeSectionId === 'safety'
 
-  return {
+  const visibility = {
     showModelSettings: activeSectionId === 'model' && includesSubpage('main', 'auxiliary', 'moa'),
     showDesktopSettings: !hasOwner && activeSectionId === 'advanced' && includesSubpage('desktop'),
+    showWritingStyle: activeSectionId === 'chat' && includesSubpage('behavior'),
     showAttachments: !hasOwner && activeSectionId === 'chat' && includesSubpage('attachments'),
-    portalSafety,
     // Global Settings only. Classic's Privacy subpage carries the usage-stats switch; the redesign
     // draws Safety as one page, which carries it whatever subpage a link names.
     showSharedMetrics: !hasOwner && activeSectionId === 'safety' && (portalSafety || subpage === 'privacy')
   }
+
+  return { ...visibility, portalSafety, showEmptySection: !Object.values(visibility).some(Boolean) }
 }
 
 interface ConfigLoadingProps {
@@ -456,8 +459,10 @@ function ConfigSettingsInner({
       : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
   )
 
-  const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
-    useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
+  const {
+    showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics,
+    showWritingStyle, showEmptySection
+  } = useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
   // Deep-link target from the command palette (?field=<key>): scroll the row
   // into view and flash it, then drop the param so it doesn't re-fire.
@@ -608,10 +613,7 @@ function ConfigSettingsInner({
   }
 
   const showEmptyState =
-    visibleFields.length === 0 &&
-    (subpage === undefined
-      ? activeSectionId !== 'chat'
-      : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
+    visibleFields.length === 0 && (subpage === undefined ? activeSectionId !== 'chat' : showEmptySection)
 
   const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
@@ -698,6 +700,7 @@ function ConfigSettingsInner({
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}
+      <WritingStyleSettings profile={scopeProfile} visible={showWritingStyle} />
       {!(compactAgent && activeSectionId === 'memory') && memoryLayers}
       {/* Routing picks the strategy and owns its routes; the subagent model row below is the
           Default strategy's route and goes inert while another strategy decides. */}

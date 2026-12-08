@@ -34,8 +34,11 @@ async def owner_lines(authority, lines, offload=None) -> dict:
     return {'type': 'exec', 'output': await (offload or asyncio.to_thread)(build)}
 
 
-async def run_info_read(authority, live, name) -> dict:
+async def run_info_command(authority, live, name, arg="") -> dict:
     """Render *name* off the owner loop, in the owning profile; None policy = no frozen route."""
+    if name == "talk-like-me":
+        from agent.writing_style import command
+        return await owner_lines(authority, lambda: [command(arg)])
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)
     return await owner_lines(authority, lambda: READS[name](authority, policy))

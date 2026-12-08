@@ -539,6 +539,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
     }
 
+    if (method === 'prompt.submit' && 'typed_style' in params &&
+        (!this.canonical || !this.backendWritingStyle)) {
+      params = { ...params }
+      delete params.typed_style
+    }
+
     if (!this.canonical) {
       return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
     }

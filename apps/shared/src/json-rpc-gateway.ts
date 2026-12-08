@@ -239,6 +239,10 @@ export class JsonRpcGatewayClient {
     return this.channel.clarifyBatch
   }
 
+  protected get backendWritingStyle(): boolean {
+    return this.channel.writingStyle
+  }
+
   /** The connected backend keeps `client.activity` reports (`client.capabilities`); send none otherwise. */
   get clientActivity(): boolean {
     return this.channel.clientActivity

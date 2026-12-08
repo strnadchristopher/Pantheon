@@ -34,6 +34,8 @@ pub struct Controls {
     pub approval: Option<ApprovalMode>,
     pub default_effort: Option<Effort>,
     pub metrics: Option<MetricsConsent>,
+    pub writing_style: Option<Result<WritingStyle, String>>,
+    pub loading_writing_style: bool,
     pub usage_offer: UsageOffer,
     pub saving_approval: bool,
     saving_metrics: bool,
@@ -703,6 +705,62 @@ impl Workspace {
         self.boot == Boot::Ready
             && self.chrome.offer_pending()
             && self.chrome.usage_offer != UsageOffer::Cleared
+    }
+
+    pub(super) fn load_writing_style(&mut self, cx: &mut Context<Self>) {
+        if !self.chrome.loading_writing_style {
+            self.chrome.loading_writing_style = self.call(
+                Operation::ReadWritingStyle,
+                ReadWritingStyle { key: WRITING_STYLE_KEY },
+                cx,
+            );
+        }
+    }
+
+    pub fn writing_style_rows(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.chrome.writing_style.as_ref();
+        let preference = column().gap(px(4.)).p(px(8.))
+            .child("Talk like me")
+            .child(muted(
+                "Learn from messages you type. Changes to reply style apply to new chats.",
+                palette,
+            ));
+        match status {
+            Some(Ok(style)) => {
+                let enabled = style.value;
+                let toggle = button(
+                    "settings-writing-style",
+                    if enabled { "On" } else { "Off" },
+                    palette,
+                )
+                .relative()
+                .children(probe::region(&self.probe, "settings-writing-style", None))
+                .tab_stop(!self.chrome.loading_writing_style)
+                .when(enabled, |control| control.bg(palette.selected))
+                .when(!self.chrome.loading_writing_style, |control| {
+                    control.on_click(cx.listener(move |app, _, _, cx| {
+                        app.chrome.loading_writing_style = app.call(
+                            Operation::WriteWritingStyle,
+                            SetWritingStyle { key: WRITING_STYLE_KEY, value: !enabled },
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                });
+
+                preference.child(toggle).when(enabled, |row| {
+                    let mut rules = style.rules().peekable();
+                    if rules.peek().is_none() {
+                        row.child(muted("The profile appears here after Hermes has enough examples.", palette))
+                    } else {
+                        row.children(rules.map(|rule| muted(format!("• {rule}"), palette)))
+                    }
+                })
+            }
+            Some(Err(_)) => preference.child(muted("Could not load the writing style settings.", palette)),
+            None => preference.child(muted("Loading writing style…", palette)),
+        }
+        .into_any_element()
     }
 
     pub fn usage_preference(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {

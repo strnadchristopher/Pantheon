@@ -185,6 +185,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server]",
                folded_hints=(("model-runtime", "--runtime [auto|codex_app_server]"),),
                busy_policy="reject", busy_handler="model", desktop="hidden"),
+    CommandDef("talk-like-me", "View or reset the learned writing style", "Configuration",
+               args_hint="[view|reset]", subcommands=("view", "reset")),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
     CommandDef("statusbar", "Toggle the context/model status bar", "Configuration",

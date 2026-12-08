@@ -43,7 +43,7 @@ class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
-    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
+    ``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``."""
 
     value: str | bool | None = None
     display: str | None = None
@@ -96,6 +96,7 @@ class ConfigSetResult(Result):
     cwd: str | None = None
     branch: str | None = None
     history_reset: bool | None = None
+    prompt: str | None = None
     info: SessionLiveInfo | None = None
 
 
