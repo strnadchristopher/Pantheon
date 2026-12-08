@@ -75,4 +75,4 @@ def _(rid, params: dict, session: dict) -> dict:
 
 
 def register(server) -> None:
-    bind_module(globals(), server, skip=("_",))
+    bind_module(globals(), server, skip=("_", "_with_session"))
