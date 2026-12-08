@@ -980,7 +980,7 @@ export interface UpdateEligibility {
  * are all eligible (reachability and busy checks happen at dispatch time).
  */
 export function updateEligibility(connection: RegistryConnection): UpdateEligibility {
-  if (connection.kind === 'cloud' || isHermesCloudUrl(connection.url)) {
+  if (connection.kind === 'cloud' || cloudMachineLink(connection) !== null || isHermesCloudUrl(connection.url)) {
     return { eligible: false, reason: HERMES_CLOUD_MANAGED }
   }
 
