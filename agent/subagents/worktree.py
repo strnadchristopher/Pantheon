@@ -81,7 +81,10 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     wt_name = f"subagent-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
     branch = f"hermes-subagent/{wt_name}"
     wt_path = Path(repo_root) / ".worktrees" / wt_name
+    from agent.janitor.disk import admit_heavy
+
     try:
+        admit_heavy(wt_path)
         wt_path.parent.mkdir(parents=True, exist_ok=True)
         _ensure_gitignore_entry(repo_root)
         base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
@@ -103,6 +106,11 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     logger.info("subagent worktree created: %s (branch %s)", wt_path, branch)
     from hermes_cli.worktree_registry import record_worktree_repo
     record_worktree_repo(repo_root)
+    from agent.idle_schedule import _owner_record
+    from agent.janitor.provenance import creator, record_worktree
+
+    record_worktree(wt_path, Path(repo_root), branch, creator(subagent_id or "subagent"),
+                    "delegated agent isolation", owner=_owner_record())
     return {"path": str(wt_path), "branch": branch, "repo_root": repo_root, "base_commit": base_commit}
 
 

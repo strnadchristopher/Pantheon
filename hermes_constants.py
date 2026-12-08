@@ -1100,17 +1100,12 @@ def ensure_private_store(path: str | Path, *, home: str | Path | None = None) ->
     return 0o077
 
 
-def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Path:
+def get_scratch_dir(home: str | Path | None = None, *, prune: bool = False) -> Path:
     """``<home>/cache/scratch`` (created, owner-only); *home* defaults to the active Hermes home.
 
-    Every Hermes process and child gets ``TMPDIR``/``TMP``/``TEMP`` pointed here at boot (see
-    :func:`export_scratch_tmp_env`), so ``tempfile`` defaults land here without call sites
-    knowing. Entries idle for ``SCRATCH_MAX_IDLE_HOURS`` are pruned at most once per process
-    and once per hour across processes (stamp file), so a fan-out of children stays cheap.
-    The pass itself runs in a detached child process (``hermes_constants_scratch_detach``): the
-    directory is created and permissioned before this returns, no caller (the boot hook
-    included) waits on the idle scan or the ``rmtree`` of a multi-GB entry, and the pass still
-    finishes when the caller is a ``hermes`` command that exits a moment later.
+    Hermes points temporary-file tools here via :func:`export_scratch_tmp_env`.
+    The janitor applies retention to resources with creation provenance. Explicit
+    ``prune=True`` still requests the legacy scratch sweep for callers that own its scope.
 
     Permissions follow :func:`apply_secure_dir_policy`, so an explicit ``HERMES_HOME_MODE`` or
     a managed/shared home is honored instead of a blanket ``0700`` (#117347).

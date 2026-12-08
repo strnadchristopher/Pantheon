@@ -242,7 +242,12 @@ def _looks_like_git_url(s: str) -> bool:
 def _git_clone(url: str, dest: Path) -> None:
     if _GITHUB_SHORTHAND_RE.match(url):
         url = f"https://{url.rstrip('/')}"
+    from agent.janitor.disk import admit_heavy
     from hermes_cli.git_credentials import run_git_with_credential_fallback
+    try:
+        admit_heavy(dest)
+    except OSError as exc:
+        raise DistributionError(str(exc)) from exc
     try:
         result = run_git_with_credential_fallback(
             ["git", "clone", "--depth", "1", url, str(dest)], url, env=noninteractive_git_env(),

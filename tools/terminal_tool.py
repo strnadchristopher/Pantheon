@@ -26,6 +26,7 @@ import time
 import threading
 import atexit
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,9 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.janitor.disk import heavy_command, terminal_state
+from agent.janitor.ledger import touch
+from agent.janitor.provenance import TerminalCapture, record_terminal_result
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -1606,6 +1610,13 @@ def terminal_tool(
     """
     from hermes_cli.observability.shared_metrics_loop import record_terminal_backend as _metered
     plan = None
+    disk = None
+
+    def with_disk(raw: str) -> str:
+        if disk is None:
+            return raw
+        return json.dumps({**json.loads(raw), "disk": disk.result()}, ensure_ascii=False)
+
     try:
         plan = _plan_execution(
             command, task_id=task_id, timeout=timeout, background=background, _host_local=_host_local,
@@ -1615,6 +1626,10 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
+        if not _host_local:
+            disk = terminal_state(workdir or plan.cwd, local=plan.env_type == "local", mounted=plan.host_cwd)
+            if disk and disk.critical and heavy_command(command):
+                return with_disk(_error_json(disk.message, status="blocked"))
         env = _acquire_env(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
@@ -1670,6 +1685,12 @@ def terminal_tool(
             # force=True means the user already confirmed.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
 
+            capture = command_cwd = None
+            creator_session = session_id or session_key or task_id or "terminal"
+            if env_type == "local" and not _host_local:
+                command_cwd = Path(workdir or get_session_cwd(cwd_key) or cwd or ".").expanduser().absolute()
+                touch(command_cwd)
+                capture = TerminalCapture.before(command, command_cwd)
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
@@ -1690,19 +1711,22 @@ def terminal_tool(
                 )
                 if plan.promoted_from_foreground_timeout is not None:
                     result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
-                return _metered(None if _host_local else plan, result)
-            return _metered(None if _host_local else plan, _run_foreground(
+                record_terminal_result(result, capture, command_cwd, creator_session, background=True)
+                return with_disk(_metered(None if _host_local else plan, result))
+            result = _run_foreground(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
                 metered=not _host_local,
-            ))
+            )
+            record_terminal_result(result, capture, command_cwd, creator_session)
+            return with_disk(_metered(None if _host_local else plan, result))
     except _Rejected as r:
-        return r.result_json
+        return with_disk(r.result_json)
     except EnvironmentConnectionError as e:
-        return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
+        return with_disk(_metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error"))
     except Exception as e:
-        return _metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception")
+        return with_disk(_metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception"))
 
 
 def check_terminal_requirements() -> bool:

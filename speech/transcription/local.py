@@ -18,6 +18,8 @@ import importlib.util as _ilu
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from agent.janitor.disk import admit_heavy
+from hermes_constants import get_hermes_home
 from speech.transcription.audio import _find_whisper_binary, _prepare_local_audio, _run_quiet
 from speech.transcription.settings import (
     DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
@@ -183,6 +185,12 @@ def _create_whisper_model(model_name: str, *, device: str, compute_type: str):
         if isinstance(exc, RuntimeError) and "Unable to open file" not in str(exc):
             raise
         logger.info("faster-whisper model '%s' is not cached; downloading it from the Hugging Face Hub", model_name)
+
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+    except ImportError:
+        HF_HUB_CACHE = str(get_hermes_home() / "cache")
+    admit_heavy(Path(HF_HUB_CACHE))
 
     # huggingface_hub surfaces every Hub/network failure as an OSError subclass
     # (LocalEntryNotFoundError wrapping the ConnectTimeout, HfHubHTTPError). Anything else

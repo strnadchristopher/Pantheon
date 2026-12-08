@@ -1667,10 +1667,6 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     _wt_thread = threading.Thread(target=_create_worktree, name="worktree-setup", daemon=True)
     _wt_thread.start()
 
-    def _worktree_maintenance(repo: str) -> None:
-        _prune_stale_worktrees(repo)
-        _maintain_pack_health(repo)
-
     def _join_worktree() -> Optional[dict[str, str]]:
         _wt_thread.join(timeout=120)
         info = _wt_result.get("info")
@@ -1680,12 +1676,11 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
         _active_worktree = info
         os.environ["TERMINAL_CWD"] = info["path"]
         atexit.register(_cleanup_worktree, info)
-        # GC stale worktrees AFTER _setup_worktree so they never race on git's worktree
-        # metadata (the new tree is immune: <24h age gate + live pid lock); then repack
-        # once refs are final so lookups stay fast on multi-agent boxes.
+        # Repack after creation so pack and ref lookups stay fast on multi-agent boxes.
         _repo = _git_repo_root()
         if _repo:
-            threading.Thread(target=_worktree_maintenance, args=(_repo,), name="worktree-prune", daemon=True).start()
+            from agent.memory_provider import spawn_context_thread
+            spawn_context_thread(_maintain_pack_health, args=(_repo,), name="pack-maintenance").start()
         return info
 
     return _join_worktree

@@ -19,10 +19,8 @@ import pytest
 from hermes_constants import apply_scratch_tmp_env, get_scratch_dir, prune_scratch_dir
 
 
-def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, tmp_path, monkeypatch):
-    """The boot hook returns with TMPDIR pointing at a scratch dir that already exists and
-    starts exactly one prune process, for that dir; the prompt build starts no other. A routed
-    caller's process prunes the routed home's dir, never the launch home's."""
+def test_boot_and_prompt_ensure_scratch_without_scheduling_the_legacy_sweep(scratch_prune_spawns, tmp_path, monkeypatch):
+    """Automatic cleanup uses the provenance ledger. Explicit legacy callers still get one sweep."""
     import hermes_constants as constants
     from agent.prompt_builder import _local_host_hints
 
@@ -35,16 +33,18 @@ def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, 
     hints = _local_host_hints()
     assert env["TMPDIR"] == str(scratch) and scratch.is_dir()
     assert f"Scratch directory: {scratch} (TMPDIR points here" in hints[0]
-    assert scratch_prune_spawns == [scratch]
+    assert scratch_prune_spawns == []
 
-    monkeypatch.setattr(constants, "_scratch_pruned_once", False)  # the routed caller's own process
     routed = tmp_path / "routed"
     token = constants.set_hermes_home_override(routed)
     try:
         assert get_scratch_dir() == routed / "cache" / "scratch"
+        assert scratch_prune_spawns == []
+        get_scratch_dir(prune=True)
+        get_scratch_dir(prune=True)
     finally:
         constants.reset_hermes_home_override(token)
-    assert scratch_prune_spawns == [scratch, routed / "cache" / "scratch"]
+    assert scratch_prune_spawns == [routed / "cache" / "scratch"]
 
 
 def _idle_entry(scratch: Path, name: str) -> Path:
@@ -69,7 +69,7 @@ def test_a_short_lived_process_still_completes_its_due_prune(tmp_path):
     shell_entry = _idle_entry(get_scratch_dir(routed, prune=False), "shell-lane")
     repo = Path(__file__).resolve().parents[1]
     launcher = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import hermes_constants as h; "
-                "h.set_hermes_home_override(Path(sys.argv[2])); h.get_scratch_dir()")
+                "h.set_hermes_home_override(Path(sys.argv[2])); h.get_scratch_dir(prune=True)")
     # shell (cwd in an idle entry, stays) -> wrapper (exits once the launcher does) -> launcher
     run = "import subprocess, sys; subprocess.run(sys.argv[1:], cwd={!r}, stdin=subprocess.DEVNULL, check=True)"
     wrapper = [sys.executable, "-c", run.format(str(tmp_path)), sys.executable, "-c", launcher, str(repo), str(routed)]

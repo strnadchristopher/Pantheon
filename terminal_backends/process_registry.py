@@ -12,7 +12,6 @@ import platform
 import shlex
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
+from agent.janitor.provenance import finish_background_capture
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
 from gateway.systemd_scope import (
@@ -43,7 +43,8 @@ from terminal_backends.process_registry_output_log import ProcessOutputLogMixin,
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
-from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
+from terminal_backends.process_registry_env_log import (
+    env_temp_dir, fallback_exit_code, log_delta_command, parse_log_delta_reply, record_sandbox_process_log)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
 
@@ -644,19 +645,6 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
             wsl_chain=_is_wsl_launcher_command(command),
             started_at=time.time(), **extra)
 
-    @staticmethod
-    def _env_temp_dir(env: Any) -> str:
-        """Return the writable sandbox temp dir for env-backed background tasks."""
-        get_temp_dir = getattr(env, "get_temp_dir", None)
-        if callable(get_temp_dir):
-            try:
-                temp_dir = get_temp_dir()
-                if isinstance(temp_dir, str) and temp_dir.startswith("/"):
-                    return temp_dir.rstrip("/") or "/"
-            except Exception as exc:
-                logger.debug("Could not resolve environment temp dir: %s", exc)
-        return tempfile.gettempdir()
-
     def _scope_argv(self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str) -> list[str]:
         """Login-shell argv for *safe_command* (parity with LocalEnvironment: rc files
         sourced, user tools on PATH), wrapped in a transient systemd scope when we are
@@ -774,7 +762,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
         # share the foreground process group and background spawns would stop the whole
         # session (observed as dead TUIs in state T). Cgroup isolation is unaffected —
         # the scope attaches to the invoked process, not the spawning session.
-        output = open_output_log(log) if log else subprocess.PIPE
+        output = open_output_log(log, session.parent_session_id or session.session_key or session.id) if log else subprocess.PIPE
         try:
             proc = self._spawn_job(
                 session, spawn_argv, persist_on_release, text=True, cwd=session.cwd, env=spawn_env,
@@ -828,7 +816,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
         agent-lifecycle kill sweeps (#41225). ``allow_cwd_fallback`` is ``execute``'s; a fallback sets ``session.cwd``."""
         session = self._new_session(command, task_id, owner_task_id, session_key, cwd, env_ref=env, pid_scope="sandbox",
                                     persist_on_release=persist_on_release)
-        temp_dir = self._env_temp_dir(env)
+        temp_dir = env_temp_dir(env)
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         q = shlex.quote
         bg_command = (
@@ -845,6 +833,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
         if session.pid is None:
             raise RuntimeError(f"launch wrapper exited {result.get('returncode')} without a PID: "
                                f"{output or '(no output)'}")
+        record_sandbox_process_log(session, env, log_path)
         self._track_started(
             session, self._env_poller_loop, f"proc-poller-{session.id}", (env, log_path, pid_path, exit_path))
         return session
@@ -1003,6 +992,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
                 # Unreadable reply: separate liveness and exit-code reads, as before the combined read.
                 exit_code = reply.exit_code if reply else fallback_exit_code(env, q(pid_path), q(exit_path))
                 if exit_code is not None:
+                    record_sandbox_process_log(session, env, log_path)
                     self._finish_exited(session, exit_code)
                     return
             except Exception:
@@ -1121,6 +1111,10 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
         self._release_finished_handles(session)
         self._write_checkpoint()
+        if was_running:
+            finish_background_capture(session)
+        if was_running and session.output_log:
+            self._retire_output_log(session)
         if was_running and session.notify_on_complete:
             notification = {
                 "type": "completion",

@@ -1,3 +1,5 @@
+#[path = "cleanup_settings.rs"]
+mod cleanup;
 #[path = "management_ui.rs"]
 mod management;
 #[path = "chrome_controls.rs"]
@@ -31,6 +33,7 @@ pub enum Overlay {
     Palette,
     History,
     Appearance,
+    Cleanup,
     Tray,
     Approval,
     FooterApproval,
@@ -209,6 +212,7 @@ enum Operation {
     ReadEffort,
     WriteEffort { tile: u64, session: String },
     ReadMetrics,
+    Cleanup(cleanup::Action),
     ReadModelCatalog,
     ReadForkQuotas,
     WriteMetrics(chrome::MetricsOrigin),
@@ -229,6 +233,7 @@ enum Operation {
 pub struct Workspace {
     pub launch: Launch,
     pub chrome: chrome::Controls,
+    cleanup: cleanup::Settings,
     pub models: model_picker::Picker,
     pub library: crate::library_ui::Library,
     pub management: management::Management,
@@ -339,6 +344,7 @@ impl Workspace {
         let mut app = Self {
             launch,
             chrome: Default::default(),
+            cleanup: cleanup::Settings::new(cx),
             models: model_picker::Picker::new(cx),
             library: crate::library_ui::Library::new(cx),
             management: management::Management::new(cx),
@@ -458,6 +464,7 @@ impl Workspace {
         let generation = self.connection;
         self.gateway = None;
         self.requests.clear();
+        self.cleanup.reset();
         self.held.clear();
         self.configured = false;
         self.activity.clear();
@@ -505,6 +512,7 @@ impl Workspace {
         self.gateway = None;
         self.runtime = None;
         self.requests.clear();
+        self.cleanup.reset();
         self.held.clear();
         self.inbox_loading = false;
         self.listing = false;
@@ -582,6 +590,9 @@ impl Workspace {
                                     Reply::Refused("Gateway operation timed out".into()), cx);
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(Operation::Cleanup(action)) => {
+                                this.finish_cleanup(action, Err("Cleanup request timed out".into()), cx);
+                            }
                             Some(Operation::ReadForkQuotas) => this.models.quotas.clear(),
                             Some(Operation::ReadModelCatalog) => this.models.catalog = Some(Err("Model catalog did not answer".into())),
                             Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
@@ -594,7 +605,7 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList) {
+                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..)) {
                     self.banner = Some(reason);
                 }
                 false
@@ -709,6 +720,9 @@ impl Workspace {
             }
             Operation::WriteEffort { tile, session } => {
                 self.effort_written(tile, &session, reply, cx)
+            }
+            Operation::Cleanup(action) => {
+                self.finish_cleanup(action, action.decode(reply), cx);
             }
             Operation::ReadMetrics => self.chrome.metrics = reply.decode::<ReadMetrics>().ok(),
             Operation::ReadModelCatalog => self.models.catalog = Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>()),
@@ -1823,6 +1837,7 @@ impl Workspace {
         self.overlay_focus.focus(window);
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
+            Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
             Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
             Overlay::Page(page) => self.load_page(page, cx),
             Overlay::Workspaces => self.load_workspace_names(cx),

@@ -471,6 +471,10 @@ def _download_progress_hook(job: dict[str, Any]):
 
 def _download_job(job: dict[str, Any], plan) -> None:
     """Model bytes use the same resumable transfer as pinned PM archives."""
+    from agent.janitor.disk import admit_heavy
+
+    for destination in {Path(dest).parent for _, dest, _ in plan}:
+        admit_heavy(destination)
     running = _RUNNING.get(job["job_id"], {})
     dl = Download([Source(url, dest) for url, dest, _ in plan], pause_event=running.get("pause"))
     dl.run(progress=_download_progress_hook(job))

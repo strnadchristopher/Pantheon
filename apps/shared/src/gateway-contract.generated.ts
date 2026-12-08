@@ -485,6 +485,39 @@ export interface ProjectFacts {
   verifyCommands: string[]
   contextFiles: string[]
 }
+export interface CleanupStatus {
+  settings: CleanupSettings
+  last_run: CleanupLastRun | null
+  disk: CleanupDiskState | null
+}
+export interface CleanupSettings {
+  enabled: boolean
+  retain_days: number
+  scratch_days: number
+  warn_mib: number
+  act_mib: number
+  critical_mib: number
+}
+export interface CleanupLastRun {
+  at: string
+  source: string
+  bytes_freed: number
+  removed: number
+  errors: number
+}
+export interface CleanupDiskState {
+  level: 'warn' | 'act' | 'critical'
+  path: string
+  free_bytes: number
+  message: string
+}
+export interface CleanupUpdateParams {
+  profile?: string | null
+  enabled?: boolean | null
+  warn_mib?: number | null
+  act_mib?: number | null
+  critical_mib?: number | null
+}
 /** ``key`` selects one getter from ``_CONFIG_GETTERS``; ``cwd`` feeds the ``project`` getter, ``session_id`` lets ``reasoning`` / ``fast`` answer with the session's live pin. */
 export interface ConfigGetParams {
   profile?: string | null
@@ -6601,6 +6634,12 @@ export interface RpcMethods {
   'browser.manage': { params: BrowserManageParams; result: BrowserManageResult }
   /** Lock one answer of a batch clarify request (editable until every question is locked). */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
+  /** Save a validated cleanup setting change. */
+  'cleanup.configure': { params: CleanupUpdateParams; result: CleanupStatus }
+  /** Apply cleanup retention and return the completed run. */
+  'cleanup.run': { params: ProfileParams; result: CleanupStatus }
+  /** Read profile cleanup state. */
+  'cleanup.status': { params: ProfileParams; result: CleanupStatus }
   /** Run ``hermes <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal. */
   'cli.exec': { params: CliExecParams; result: CliExecResult }
   /** Whether the user is at this client, sent only when ``client.capabilities`` answered ``client_activity: true``; each report replaces the connection's last one, is kept in memory per connection and session, and grants nothing. */
@@ -7119,6 +7158,9 @@ export const RPC_METHODS = [
   'bot_relay.roster.sync',
   'browser.manage',
   'clarify.lock',
+  'cleanup.configure',
+  'cleanup.run',
+  'cleanup.status',
   'cli.exec',
   'client.activity',
   'client.capabilities',

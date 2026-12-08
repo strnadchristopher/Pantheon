@@ -11,7 +11,24 @@ import type {
 } from './gateway-events.js'
 import type { HermesSkin } from './skin.js'
 
-export type { SessionActivityEvent, SessionActivityResult, SessionActivitySummary } from './gateway-contract.generated.js'
+// Wire shapes now live in @hermes/shared for reuse by TypeScript clients.
+export type {
+  BillingAutoReload,
+  BillingBlock,
+  BillingCardInfo,
+  BillingChargeResponse,
+  BillingChargeStatusResponse,
+  BillingErrorPayload,
+  BillingMonthlyCap,
+  BillingMutationResponse,
+  BillingStateResponse,
+  SubscriptionPreviewResponse,
+  SubscriptionStateResponse,
+  SubscriptionTierOption,
+  SubscriptionUpgradeResponse,
+  UsageBarData,
+  UsageModelData
+} from './billing-types.js'
 
 /** The gateway's `session.info` / resume `info` block — generated from `tui_gateway/contracts`,
  *  plus the canonical-authority fields the legacy contract does not carry yet
@@ -123,24 +140,7 @@ export interface SlashExecResponse {
 
 // ── Remote Spending (Phase 2b) ───────────────────────────────────────
 
-// Wire shapes now live in @hermes/shared for reuse by TypeScript clients.
-export type {
-  BillingAutoReload,
-  BillingBlock,
-  BillingCardInfo,
-  BillingChargeResponse,
-  BillingChargeStatusResponse,
-  BillingErrorPayload,
-  BillingMonthlyCap,
-  BillingMutationResponse,
-  BillingStateResponse,
-  SubscriptionPreviewResponse,
-  SubscriptionStateResponse,
-  SubscriptionTierOption,
-  SubscriptionUpgradeResponse,
-  UsageBarData,
-  UsageModelData
-} from './billing-types.js'
+export type { SessionActivityEvent, SessionActivityResult, SessionActivitySummary } from './gateway-contract.generated.js'
 
 // ── Config ───────────────────────────────────────────────────────────
 
@@ -684,3 +684,5 @@ export interface SpawnTreeLoadResponse {
   started_at?: null | number
   subagents?: unknown[]
 }
+
+export type { CleanupSettings, CleanupStatus, CleanupUpdateParams } from './gateway-contract.generated.js'
