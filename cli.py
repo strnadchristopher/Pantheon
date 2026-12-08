@@ -1140,6 +1140,11 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
 
+    def _handle_talk_like_me_command(self, cmd: str) -> None:
+        from agent.writing_style import command
+        _, _, arg = cmd.partition(" ")
+        print(command(arg))
+
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)

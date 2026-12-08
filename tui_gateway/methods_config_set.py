@@ -558,6 +558,15 @@ def _set_display_toggle(rid, params, key, value, session):
     return _kv(rid, key, on)
 
 
+def _set_writing_style(rid, params, key, value, session):
+    on = {"true": True, "on": True, "false": False, "off": False}.get(_raw_word(value))
+    if on is None:
+        return _err(rid, 4002, "expected a boolean for Talk like me")
+    from agent.writing_style import preview
+    _write_config_key(key, on)
+    return _ok(rid, {"key": key, **preview()})
+
+
 def _set_daybreak(rid, params, key, value, session):
     """``agent.daybreak``: profile-wide like the native owner's (gateway/session_tui_config.py). Every turn
     reads it (prompt_turn._sync_agent_daybreak); requests check eligibility (agent/codex_service_tiers.py)."""
@@ -571,6 +580,7 @@ def _set_daybreak(rid, params, key, value, session):
 # ── dispatch
 
 _CONFIG_SETTERS = {
+    "agent.talk_like_me": _set_writing_style,
     "model": _set_model, "fast": _set_fast, "busy": _set_busy, "verbose": _set_verbose, "focus": _set_focus,
     "approval_mode": _set_approval_mode, "approvals.mode": _set_word, "yolo": _set_yolo,
     "reasoning": _set_reasoning, "details_mode": _set_word, "thinking_mode": _set_word,

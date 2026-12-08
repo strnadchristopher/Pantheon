@@ -10,11 +10,14 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import partial
+import logging
+from pathlib import Path
 import sqlite3
 import threading
 from types import SimpleNamespace
 import uuid
 
+from gateway.config import Platform
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle, SessionRef, Submission,
     SubscriptionSnapshot,
@@ -28,6 +31,8 @@ from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
+
+logger = logging.getLogger(__name__)
 
 # Capped backoff for a claim refused by transient storage (writer lock, full disk).
 _CLAIM_RETRY_MIN_S, _CLAIM_RETRY_MAX_S = 0.25, 5.0
@@ -246,7 +251,6 @@ class SessionAuthority:
         from gateway.session_history_mount import is_history_mount, require_history_access
         if is_history_mount(self.sessions[ref.session_id]):
             require_history_access(self, actor, ref.session_id, capability)
-        from gateway.config import Platform
         source = self.sessions[ref.session_id].source
         from gateway.owner_identity import same_owner
         if (source is not None and source.platform == Platform.LOCAL
@@ -735,7 +739,8 @@ class SessionAuthority:
         return results
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
-                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None):
+                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
+                     typed_style=False):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -755,10 +760,10 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted)
+                                          api_target=api_target, hosted=hosted, typed_style=typed_style)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None):
+                      api_target=None, hosted=None, typed_style=False):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'surface', 'voice_context', 'interrupted',
@@ -785,7 +790,8 @@ class SessionAuthority:
             payload['kanban_card_v1'] = _kanban_card
         source = self.sessions[request.ref.session_id].source
         from gateway.owner_identity import same_owner
-        if source is not None and not same_owner(source.user_id, actor.subject):
+        own_source = source is not None and same_owner(source.user_id, actor.subject)
+        if source is not None and not own_source:
             # Durable server authorization, not a client payload field. The original
             # principal remains the admission/retry identity across owner restarts.
             # Operator provenance is about who was authorized at this boundary, not
@@ -795,18 +801,29 @@ class SessionAuthority:
                 'principal_id': actor.subject}
         def admit():
             try:
-                row, _created = store.admissions.admit(
+                row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted)
-                return admission_row(row)
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
+            if created and typed_style and own_source and source.platform == Platform.LOCAL:
+                self._observe_writing_style(payload["text"], row.admission_id)
+            return admission_row(row)
         from gateway.session_runtime_workers import tracked_write
         return await tracked_write(self, admit, then=partial(self._admitted, request.ref, None), ordered=True,
                                    after=partial(self._schedule_admitted, request.ref))
+
+    def _observe_writing_style(self, text, admission_id):
+        from agent.writing_style import observe
+        from gateway.run import _profile_runtime_scope
+        try:
+            with _profile_runtime_scope(Path(self.profile_id)):
+                observe(text, admission_id)
+        except Exception:
+            logger.debug("Writing style observation could not bind the owning profile", exc_info=True)
 
     def _release_refused_capture(self, request, payload):
         """A refused submission's captured bytes have no owner unless another admission holds the
@@ -1159,7 +1176,6 @@ class SessionAuthority:
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = next((row for row in pending if row['status'] == 'queued'), None)
-            from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
                 # turn boundary.

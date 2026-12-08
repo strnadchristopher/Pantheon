@@ -1,4 +1,4 @@
-"""``hermes curator`` subcommand parser."""
+"""Subcommands for profile-local background learning."""
 
 from __future__ import annotations
 
@@ -20,3 +20,15 @@ def build_curator_parser(subparsers) -> None:
         _register_curator_cli(curator_parser)
     except Exception as _exc:
         logging.getLogger("hermes_cli.main").debug("curator CLI wiring failed: %s", _exc)
+
+
+def _run_writing_style_command(args):
+    from agent.writing_style import command
+    print(command(args.action))
+
+
+def build_learning_parsers(subparsers) -> None:
+    build_curator_parser(subparsers)
+    style_parser = subparsers.add_parser("talk-like-me", help="View or reset the learned writing style")
+    style_parser.add_argument("action", choices=("view", "reset"), default="view", nargs="?")
+    style_parser.set_defaults(func=_run_writing_style_command)

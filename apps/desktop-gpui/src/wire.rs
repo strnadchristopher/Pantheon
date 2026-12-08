@@ -78,6 +78,23 @@ pub struct CleanupLastRun {
     pub errors: u64,
 }
 
+pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
+pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
+method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
+method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
+
+#[derive(Debug, Deserialize)]
+pub struct WritingStyle {
+    pub value: bool,
+    pub prompt: String,
+}
+
+impl WritingStyle {
+    pub fn rules(&self) -> impl Iterator<Item = &str> {
+        self.prompt.lines().filter_map(|line| line.strip_prefix("- "))
+    }
+}
+
 method!(ReadMetrics, "shared_metrics.status", MetricsConsent, {});
 method!(SetMetrics, "shared_metrics.set", MetricsConsent, {
     pub enabled: bool,
@@ -115,6 +132,8 @@ method!(Submit, "prompt.submit", SubmitReply, {
     pub session_id: String,
     pub input_id: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_style: Option<bool>,
 });
 method!(Interrupt, "session.interrupt", InterruptReply, {
     pub session_id: String,

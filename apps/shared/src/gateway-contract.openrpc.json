@@ -12212,6 +12212,11 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "typed_style": {
+            "default": false,
+            "title": "Typed Style",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13080,6 +13085,11 @@
             "title": "Canonical Clarify Batch",
             "type": "boolean"
           },
+          "canonical_writing_style": {
+            "default": false,
+            "title": "Canonical Writing Style",
+            "type": "boolean"
+          },
           "client_activity": {
             "default": false,
             "title": "Client Activity",
@@ -13876,7 +13886,7 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``.",
         "properties": {
           "value": {
             "anyOf": [
@@ -14291,6 +14301,18 @@
             ],
             "default": null,
             "title": "History Reset"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt"
           },
           "info": {
             "anyOf": [

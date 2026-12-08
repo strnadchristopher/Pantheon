@@ -1,5 +1,6 @@
 import type { Translations } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { defaultWritingStyleCopy, writingStyleCopy } from '@/i18n/writing-style'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -300,6 +301,11 @@ export const SETTINGS_MANIFEST = {
     }
   },
   chat: {
+    writingStyle: {
+      subpage: 'behavior',
+      keywords: ['talk like me', 'writing style', 'tone', 'personalization', 'profile'],
+      copy: (_t, _portal, locale) => writingStyleCopy[locale] ?? defaultWritingStyleCopy
+    },
     attachmentSize: {
       subpage: 'attachments',
       keywords: ['attachment', 'image', 'preview', 'upload', 'file size', 'limit', 'MB'],

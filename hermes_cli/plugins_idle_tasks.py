@@ -341,11 +341,13 @@ def run_idle_jobs(
 ) -> None:
     """The idle poll every curator host runs: the curator, then the plugins' idle tasks."""
     from agent.curator import maybe_run_curator
+    from agent.writing_style import maybe_review
 
     from agent.janitor.service import maybe_run_idle
 
     maybe_run_idle(idle_for_seconds, on_summary=on_summary)
     maybe_run_curator(idle_for_seconds=idle_for_seconds, on_summary=on_summary)
+    maybe_review(idle_for_seconds, fence)
     run_plugin_idle_tasks(idle_for_seconds=idle_for_seconds, fence=fence)
 
 

@@ -232,6 +232,7 @@ export class JsonRpcRequestChannel {
   private backendCountsDeclines = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
+  private backendWritingStyle = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
@@ -265,6 +266,10 @@ export class JsonRpcRequestChannel {
     return this.options.requestTimeoutMs
   }
 
+  get writingStyle(): boolean {
+    return this.backendWritingStyle
+  }
+
   /** Whether the bound generation's canonical owner admits `clarify_batch` on `prompt.submit`. */
   get clarifyBatch(): boolean {
     return this.backendClarifyBatch
@@ -286,6 +291,7 @@ export class JsonRpcRequestChannel {
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
     this.backendClarifyBatch = false
+    this.backendWritingStyle = false
     this.backendClientActivity = false
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -601,6 +607,7 @@ export class JsonRpcRequestChannel {
         if (this.transport === transport) {
           this.backendCountsDeclines = result?.declines_not_shown === true
           this.backendClarifyBatch = result?.canonical_clarify_batch === true
+          this.backendWritingStyle = result?.canonical_writing_style === true
           this.backendClientActivity = result?.client_activity === true
         }
       })

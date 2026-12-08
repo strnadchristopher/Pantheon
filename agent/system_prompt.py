@@ -699,6 +699,30 @@ def _seed_workspace_pin(agent: Any, key: str) -> None:
         agent._frozen_workspace_snapshot = (key, block)
 
 
+def _writing_style_part(agent: Any) -> str:
+    """Freeze even an empty style section, including on resume and prompt rebuilds."""
+    if getattr(agent, "skip_context_files", False):
+        return ""
+    if (block := getattr(agent, "_writing_style_snapshot", None)) is not None:
+        return block
+    from agent.writing_style import preview, restore_block
+
+    try:
+        if stored := _session_prompt(agent):
+            block = restore_block(stored)
+        elif (home := _agent_home(agent)) is not None and home != get_hermes_home():
+            from agent.runtime_scope import bind_profile_scope
+            with bind_profile_scope(home, hydrate_secrets=False):
+                block = preview()["prompt"]
+        else:
+            block = preview()["prompt"]
+    except Exception:
+        logger.debug("Writing style prompt unavailable", exc_info=True)
+        block = ""
+    agent._writing_style_snapshot = block
+    return block
+
+
 def _coding_parts(agent: Any) -> tuple[list[str], list[str], list[str]]:
     """``(prefix, workspace, trailing)`` coding-posture blocks; all empty
     without tools or when probing fails (it must never block prompt build).
@@ -794,6 +818,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     if "skill_view" in (agent.valid_tool_names or set()) and "- hermes-agent:" in skills_prompt:
         stable_parts[_help_guidance_slot] = HERMES_AGENT_HELP_GUIDANCE
     stable_parts.extend(_alibaba_identity_part(agent))
+    stable_parts.append(_writing_style_part(agent))
     # Pinned skills are per-agent constants (resolved once), so they live in the stable prefix.
     stable_parts.extend(_auto_load_parts(agent))
     # Coding posture: the operating brief stays in the stable prefix. The

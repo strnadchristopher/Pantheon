@@ -525,7 +525,7 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``. */
 export interface ConfigGetResult {
   value?: string | boolean | null
   display?: string | null
@@ -571,6 +571,7 @@ export interface ConfigSetResult {
   cwd?: string | null
   branch?: string | null
   history_reset?: boolean | null
+  prompt?: string | null
   info?: SessionLiveInfo | null
 }
 /** ``tui_gateway/server.py::_session_info`` — the ``session.info`` event and the ``info`` field of ``session.create`` / ``session.resume`` / ``session.activate`` results. */
@@ -2106,6 +2107,7 @@ export interface ClientCapabilitiesResult {
   server_requests: string[]
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
+  canonical_writing_style?: boolean
   client_activity?: boolean
 }
 export interface ClientActivityParams {
@@ -5667,6 +5669,7 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  typed_style?: boolean
 }
 export interface CanonicalAttachment {
   path: string
