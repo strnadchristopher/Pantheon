@@ -8,4 +8,3 @@
 - Keep wire changes compatible across Ink, Desktop, and dashboard clients and test behavior in the appropriate Python or TypeScript suite.
 
 Checks include `tests/tui_gateway/`, the `ui-tui` Vitest suite, and the profile-scope rules in `scripts/code_health/config.py`.
-See [architecture](../website/docs/developer-guide/architecture.md) and [gateway session lifecycle](../website/docs/developer-guide/gateway-session-lifecycle.md).

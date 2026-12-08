@@ -10,4 +10,3 @@
 - Distinguish missing, parked, and retryable routes at the ingress boundary, and surface unserved profiles without falling back to another bot.
 
 Checks include `tests/gateway/test_stream_final_contract.py`, `tests/gateway/test_multiplex_transport_matrix.py`, `tests/gateway/test_shared_platform_boilerplate.py`, and HX004, HX012, HX016, HX017, PS-P05, and PS-P06 in `scripts/code_health/config.py`.
-See [gateway internals](../website/docs/developer-guide/gateway-internals.md) and [adapter authoring](platforms/ADDING_A_PLATFORM.md).

@@ -9,4 +9,3 @@
 - Keep Python and TypeScript language endonyms aligned when adding a bundled locale.
 
 Checks include `tests/agent/test_prompt_caching.py`, `tests/agent/test_skills_auto_load.py`, `tests/agent/test_message_sequence_repair.py`, `tests/agent/test_subdirectory_hints.py`, `tests/agent/test_i18n_layers.py`, and the profile-scope rules in `scripts/code_health/config.py`.
-See [agent loop](../website/docs/developer-guide/agent-loop.md), [prompt assembly](../website/docs/developer-guide/prompt-assembly.md), and [compression](../website/docs/developer-guide/context-compression-and-caching.md).

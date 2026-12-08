@@ -8,4 +8,4 @@
 - Keep skill tests offline and standard-library based, with fixtures under tests/skills.
 - Keep edits to .env.example inside the skill's own block and use the section order in the authoring guide.
 
-Checks include `tests/skills/test_authoring_standards.py` and the curator tests in `tests/agent/`. See [creating skills](../website/docs/developer-guide/creating-skills.md).
+Checks include `tests/skills/test_authoring_standards.py` and the curator tests in `tests/agent/`.
