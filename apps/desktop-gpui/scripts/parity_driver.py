@@ -4,6 +4,7 @@ import argparse
 import ctypes as c
 import ctypes.util
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import itertools
 import json
 import os
 from pathlib import Path
@@ -413,8 +414,8 @@ class Runner:
             self.transcript_highlighting = (assets / "transcript-highlight.mjs").is_file()
         self.output = Path(os.environ["PARITY_OUTPUT"])
         self.private = Path(os.environ["PARITY_PRIVATE"])
-        self.contract = json.loads(Path(os.environ["PARITY_CONTRACT"]).read_text())
-        self.content = json.loads(Path(os.environ["PARITY_CONTENT"]).read_text())
+        self.contract = json.loads(Path(os.environ["PARITY_CONTRACT"]).read_text(encoding="utf-8"))
+        self.content = json.loads(Path(os.environ["PARITY_CONTENT"]).read_text(encoding="utf-8"))
         self.recorded = set()
         self.errors = []
         if self.scene is not None:
@@ -467,6 +468,23 @@ def intro_layout(frame, stage_id):
             and 0 <= sidebar[1] < stage[1] < stage[3] == sidebar[3] <= bottom)
 
 
+
+def assert_rail_alignment(frame):
+    anchors = frame["anchors"]
+    left, _, right, _ = apply_rect(anchors["rail"])
+    require(right - left == 56, f"expected a 56 px rail, measured {right - left}")
+    center = (left + right) / 2
+    mark_left, _, mark_right, _ = apply_rect(anchors["windowMark"])
+    mark_center = (mark_left + mark_right) / 2
+    require(abs(mark_center - center) <= 1, f"mark center {mark_center} differs from rail center {center}")
+    buttons = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
+               "nav-routines", "rail-notifications", "rail-status", "rail-settings")
+    for key in buttons:
+        button_left, _, button_right, _ = apply_rect(anchors[key])
+        require(abs((button_left + button_right) / 2 - mark_center) <= 1,
+                f"{key} and window mark have different horizontal centers")
+
+
 def streaming(runner):
     with Window(runner, first=True, gate=True) as w:
         def welcome_visible(frame):
@@ -489,6 +507,7 @@ def streaming(runner):
                     and anchors["chat"]["rect"] == welcome["anchors"]["welcome"]["rect"])
 
         welcome = w.wait(welcome_visible, "the first-time places surface or reference icon pack did not paint")
+        assert_rail_alignment(welcome)
         w.capture("welcome", {"welcomeVisible": welcome_visible(welcome)}, ready=welcome_visible)
         w.ids.key("Escape")
         empty = w.wait(compact_empty, "Escape did not reveal and focus the compact empty chat")
@@ -898,7 +917,7 @@ def layout_portrait(runner):
         portrait = w.state(layout="columns")
         assert_docked_tile_composers(portrait)
         boxes = tile_boxes(portrait)
-        stacked = len(boxes) == 3 and all(abs(a[0] - b[0]) < 2 and b[1] >= a[3] - 1 for a,b in zip(boxes,boxes[1:]))
+        stacked = len(boxes) == 3 and all(abs(a[0] - b[0]) < 2 and b[1] >= a[3] - 1 for a, b in itertools.pairwise(boxes))
         w.capture("layout-portrait", {"selected": portrait["state"]["layout"] == "columns",
                                       "threeVisibleTiles": len(boxes) == 3, "stacked": stacked})
 
@@ -930,7 +949,7 @@ def layout_workspaces(runner):
         opened = w.state(overlay="tiling-menu")
         order = ("tiling-save", "tiling-workspaces", "tiling-retile")
         anchors = [apply_rect(opened["anchors"][name]) for name in order]
-        require(all(first[3] <= second[1] for first, second in zip(anchors, anchors[1:])),
+        require(all(first[3] <= second[1] for first, second in itertools.pairwise(anchors)),
                 "tiling menu entries did not paint in Electron order")
         w.ids.key("Escape")
         w.wait(lambda f: overlay_closed_at(f, "tiling-menu-trigger"),
@@ -1155,7 +1174,7 @@ def tray(runner):
             activated = subprocess.run(
                 ["dbus-send", "--session", "--print-reply", "--reply-timeout=3000",
                  "--dest=" + item["destination"], item["path"], "org.kde.StatusNotifierItem.Activate",
-                 "int32:0", "int32:0"], capture_output=True, text=True, timeout=5)
+                 "int32:0", "int32:0"], capture_output=True, text=True, timeout=5, check=False)
             require(activated.returncode == 0, f"StatusNotifierItem.Activate: {activated.stderr.strip()}")
             visible = eventually(lambda: w.ids.mapped(w.window), bool, "StatusNotifierItem activation did not map window")
             restored = w.state(draft=runner.content["draft"], session=before["state"]["session"])

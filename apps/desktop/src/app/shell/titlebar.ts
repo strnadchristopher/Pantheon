@@ -5,9 +5,8 @@ export const TITLEBAR_HEIGHT = 34
  *  touch targets, not Electron's compact band. */
 export const TOUCH_TITLEBAR_HEIGHT = 44
 /** The redesign has no band across the window: the workspace frame starts this far under the window
- *  top (tokens/space.css `--portal-workspace-inset-top`) and nothing sits above it. Electron still
- *  seats native window controls in its own 60px band (electron/window-chrome.ts); the global rail's
- *  `--portal-rail-top` keeps its buttons clear of the macOS lights. */
+ *  canvas top (tokens/space.css `--portal-workspace-inset-top`). On macOS the canvas and rail
+ *  start below the native traffic-light strip. */
 export const PORTAL_WORKSPACE_INSET_TOP = 6
 /** Mirror of tokens/space.css `--portal-rail-top` (4.9375rem at a 16px root): the global rail drags
  *  from the window top down to its first destination, deeper than the inset strip or a zone header. */
@@ -50,7 +49,6 @@ export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number
 
 /** Permanent native drag target beside a top-edge tab strip. */
 export const TITLEBAR_DRAG_HANDLE_WIDTH = 48
-export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 /** Titlebar tool hit target (both axes). */
 export const TITLEBAR_CONTROL_SIZE = 24
 /** Codicon glyph box in titlebar clusters — optical match to traffic-light row. */
@@ -177,9 +175,8 @@ export function windowMarkLeft(controlsLeft: number): number {
 export const TITLEBAR_CHROME_CHANGED_EVENT = 'hermes:titlebar-chrome-changed'
 
 /** Width of the redesign's left rail column: `--portal-rail-width` (tokens/space.css) in px. */
-export const PORTAL_RAIL_WIDTH = 80
-/** Band controls clear macOS traffic lights, which Electron seats from x 23 whatever the rail's
- *  width: Figma's breadcrumb starts its Back/Forward group at x = 150 (navigation 16292:15284). */
+export const PORTAL_RAIL_WIDTH = 56
+/** The band's Back/Forward group starts clear of the native macOS traffic lights. */
 export const PORTAL_BAND_LEAD_MAC = 150
 /** The same, in a compact window: the lights do not move, and the band there starts at x = 90. */
 export const PORTAL_BAND_LEAD_MAC_COMPACT = 90

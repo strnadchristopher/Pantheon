@@ -308,12 +308,12 @@ shows at full strength and every panel veils. Window Glass (macOS default) never
 rules are unlayered and beat the `@layer base` Glass rules, and only the canvas (rails, band) takes
 the native material, tinted with the portal canvas at the user's Glass intensity. Titlebar, rail and
 pane header buttons are chrome buttons (`--portal-surface-chrome*`); the open destination or shown
-pane wears the brand selection with a brand ring. The titlebar band is a shell property: 60px in the
-redesign (Figma's header; content starts at y 60), 34px classic (44px browser
-touch). Electron reads the shell choice from the shared UI preferences before
-creating a window and re-seats the macOS traffic lights (from x 23, over and past the rail
-column) and the Windows/Linux caption overlay when it flips
-(`electron/window-chrome.ts`); the popped-out Browser keeps the classic band.
+pane wears the brand selection with a brand ring. In windowed macOS Portal, Electron centers its
+native traffic lights in a 60px strip above the workspace and rail. The Windows/Linux caption
+overlay keeps its existing geometry. Classic uses a 34px band (44px on touch browser hosts), and
+the popped-out Browser keeps the classic band. Electron reads the shell choice from shared UI
+preferences before creating a window and updates native chrome on a shell flip
+(`electron/window-chrome.ts`).
 The band's trailing Agent settings steps `--portal-band-trail-inset` in from the cluster's end;
 over the developer rail that inset is 0 where the band runs to the window's end (macOS, the
 browser), so the button stands on the rail's column, and it stays beside native caption buttons.
@@ -347,18 +347,17 @@ in both LTR and RTL layouts.
 Checked switches use the brand-blue track and light thumb across settings
 and the capability catalog; unchecked tracks are neutral 14% fills.
 
-The global rail (rail 16292:15233) carries no brand badge: Figma hides that layer and draws the
-window's traffic lights at the top of the column, so Figma starts the destinations 90px down on a 50px pitch; the
-build starts them at 77px on a 45px pitch, the developer rail's own start and rhythm, so the two
-rails share their rows (the lights sit in the 60px band above either way): 30px navy tiles with
-16px glyphs at .4 ink, the open one a
-brighter tile with its glyph in full ink; the foot (notifications, usage, Settings) carries 20px glyphs 40px off the
-floor, and Routines draws a clock. The rail never moves between states and has no edge of its own. The redesigned chat sidebar
-(340px, "Prod - Desktop" Panel 16292:15497) opens with its header (Top 16292:15498): the "Hermes"
-wordmark in Oswald Light 30 over a mono "// NOUS RESEARCH" caption (brand marks, never translated),
-and at its end a 30px search button. Search lives behind that button: it brings out a rimmed field
-under New chat with the session-search shortcut's keycaps (hidden on touch), and the shortcut or the
-command palette bring it out too; Escape on an empty field or the button again puts it away and ends
+The 56px global rail (16292:15233) centers the Pantheon mark above its destinations. The
+40px tiles start 79px below the rail's top edge and use 20px glyphs, with a brighter fill and
+glyph on the open destination. The footer sits 40px off the floor. In windowed macOS Portal,
+the native traffic-light strip sits above the entire rail.
+
+The redesigned chat sidebar (340px, 16292:15497) opens with its header (16292:15498). The
+Pantheon wordmark sits above the shared "// A Fork of Nous Research's Hermes" caption. The
+caption ends with an ellipsis when space is tight, leaving room for the header actions. The
+search button brings out a rimmed field under New chat with the session-search shortcut's
+keycaps (hidden on touch). The shortcut and command palette also open the field. Escape on
+an empty field or pressing the button again closes it and ends
 the search. New chat (16292:15511) is a 40px radius-3 slab with rimless mono keycaps and keeps its
 agent picker at the end. The open destination's rail button folds its panel and brings it back: Chats folds the chat sidebar
 ("Hide chats" / "Show chats", `aria-expanded`), Agents, Schedules and Settings their page panel
@@ -930,16 +929,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-rail-width` | `5rem` | ″ | The global rail and the developer rail: 74px, 15px either side of a 44px button, the inset the band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts mirrors the number for the band's lead. |
-| `--portal-developer-rail-width` | `3.25rem` | ″ | The right developer rail holds 30px chrome buttons (no macOS lights): 52px gives 11px each side. |
-| `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | What the rail takes from the layout: its width, none on compact, where it rides the sheet. `(max-width: 639.98px)`: `0px`. |
-| `--portal-rail-top` | `4.9375rem` | ″ | The global rail's destinations start clear of the macOS traffic lights, which the native window seats at the top of the rail's own column. The workspace frame is no longer held down by a band, so this inset alone keeps the lights out of the rail's buttons. |
+| `--portal-rail-width` | `3.5rem` | ″ | The left rail fits a 40px tile with 8px on each side. titlebar.ts mirrors its width. |
+| `--portal-developer-rail-width` | `3.25rem` | ″ | The developer rail fits a 30px tile with 11px on each side. |
+| `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | Compact keeps the rail in the sidebar sheet, outside the workspace layout. `(max-width: 639.98px)`: `0px`. |
+| `--portal-rail-top` | `4.9375rem` | ″ | The mark sits above the first destination in the window's rail drag strip. |
 | `--portal-rail-button` | `2.5rem` | ″ |  |
 | `--portal-rail-glyph` | `1.25rem` | ″ |  |
 | `--portal-rail-gap` | `0.5rem` | ″ |  |
 | `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |
-| `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. |
+| `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail popover starts one tight gap past the rail edge, measured from the tile. |
 | `--portal-panel-reveal-width` | `2.75rem` | ″ | The way back to a folded sidebar or page panel in Simple mode (1061:7816): a 44×40 floating button at the stage's top-leading corner, clear of the band. Advanced keeps it in the band. |
 | `--portal-panel-reveal-height` | `2.5rem` | ″ |  |
 | `--portal-panel-reveal-inset` | `1rem` | ″ |  |

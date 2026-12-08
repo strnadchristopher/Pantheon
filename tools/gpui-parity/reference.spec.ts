@@ -214,6 +214,48 @@ async function parkPointer(page: Page) {
   await page.mouse.move(0, 0)
 }
 
+if (!focusedScene) {
+  test('Portal rail shares a 56px column with its window mark', async () => {
+    await withReference({}, async ref => {
+      await ready(ref)
+      const nav = slot(ref.page, 'global-nav')
+      const railBox = await nav.boundingBox()
+      assert(railBox)
+      expect(railBox.width).toBe(56)
+
+      const mark = nav.locator('[data-slot="pantheon-window-mark"]')
+      const markBox = await mark.boundingBox()
+      assert(markBox)
+      const workspace = await slot(ref.page, 'layout-cover').boundingBox()
+      assert(workspace)
+      if (process.platform === 'darwin') {
+        expect(railBox.y).toBe(60)
+        expect(workspace.y).toBe(66)
+        const window = await ref.app.browserWindow(ref.page)
+        const lights = await window.evaluate(win => win.getWindowButtonPosition())
+        assert(lights)
+        expect(lights.y + 7).toBe(railBox.y / 2)
+        expect(markBox.y).toBeGreaterThan(lights.y + 14)
+      } else {
+        expect(railBox.y).toBe(0)
+        expect(workspace.y).toBe(6)
+        expect(markBox.y).toBe(14)
+      }
+      await expect(ref.page.locator('.portal-sidebar-brand-caption')).toHaveText("// A Fork of Nous Research's Hermes")
+      const markCenter = markBox.x + markBox.width / 2
+      expect(Math.abs(markCenter - (railBox.x + railBox.width / 2))).toBeLessThanOrEqual(1)
+
+      const buttons = await nav.locator('.portal-chrome-button:visible').all()
+      expect(buttons.length).toBeGreaterThan(0)
+      for (const button of buttons) {
+        const box = await button.boundingBox()
+        assert(box)
+        expect(Math.abs(markCenter - (box.x + box.width / 2))).toBeLessThanOrEqual(1)
+      }
+    })
+  })
+}
+
 journey(['welcome'], 'first-time welcome on a settled renderer', async () => {
   await withReference({}, async ref => {
     const { page } = ref

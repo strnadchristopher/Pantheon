@@ -163,7 +163,6 @@ import {
   bandEndsAtWindow,
   TITLEBAR_CHROME_CHANGED_EVENT,
   titlebarControlsPosition,
-  windowMarkLeft,
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   titlebarToolsWidthCss,
@@ -361,7 +360,6 @@ function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CS
 
   return {
     '--titlebar-controls-left': `${controlsPos.left}px`,
-    '--pantheon-mark-left': `${windowMarkLeft(controlsPos.left)}px`,
     '--titlebar-controls-top': `${touchTitlebar ? 0 : controlsPos.top}px`,
     ...(touchTitlebar
       ? {
@@ -1271,7 +1269,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const rightTitlebarTools = useTitlebarToolContributions('right')
   const connection = useStore($connection)
   const controlsPos = titlebarControlsPosition(connection?.windowButtonPosition, Boolean(connection?.isFullscreen))
-  const controlsVars = useTitlebarControlsVars(controlsPos)
   // Windows/WSLg reserve native min/max/close on the right (AppShell parity:
   // prefer the live WCO measurement, fall back to the static reservation).
   const measuredOverlayWidth = useWindowControlsOverlayWidth()
@@ -1283,6 +1280,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     windowButtonPosition: connection?.windowButtonPosition
   }
 
+  const controlsVars = useTitlebarControlsVars(controlsPos)
   const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
   // WSLg: Electron's native overlay drifts its hit-region under RAIL, so the
   // renderer paints its own min/max/close (main decides via customWindowControls).
