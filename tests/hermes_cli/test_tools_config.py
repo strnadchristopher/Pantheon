@@ -83,7 +83,13 @@ def test_null_platform_toolsets_fall_back_to_platform_default():
     assert enabled == default_enabled
 
 
-def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
+@pytest.fixture
+def no_plugin_toolsets(monkeypatch):
+    """MCP-only resolver cases do not inherit default-on bundled plugin toolsets."""
+    monkeypatch.setattr("tools.toolsets._plugin_toolset_view", lambda: (set(), {}))
+
+
+def test_explicit_empty_platform_toolsets_merge_no_mcp_servers(no_plugin_toolsets):
     """An explicitly saved empty list means zero toolsets and no MCP merge."""
     config = {
         "mcp_servers": {"claudius": {"url": "http://x"}, "evil": {"url": "http://y"}},
@@ -96,7 +102,17 @@ def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
     assert _get_platform_tools(config, "cli") == set()
 
 
-def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
+@pytest.mark.parametrize("selection", [[], "[]"])
+def test_explicit_empty_selection_stays_empty_with_default_plugin_toolsets(monkeypatch, selection):
+    """A bundled plugin must not turn a saved zero-tool selection back into an unrestricted session."""
+    import tools.toolsets as toolsets
+
+    monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: (
+        {"fixture-plugin"}, {"fixture-plugin": frozenset({"cli"})}))
+    assert _get_platform_tools({"platform_toolsets": {"cli": selection}}, "cli") == set()
+
+
+def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls(no_plugin_toolsets):
     """Only the explicit empty list is zero: an absent key still gets every enabled server, a named
     server still narrows to itself, and a non-empty list still inherits the enabled servers."""
     servers = {"alpha": {"url": "http://x"}, "beta": {"url": "http://y"}}

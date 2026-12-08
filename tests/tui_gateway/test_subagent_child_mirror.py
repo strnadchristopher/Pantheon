@@ -10,30 +10,15 @@ shows a real midstream turn instead of sitting silent until persistence.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 
 @pytest.fixture()
 def server():
-    # Mocks are scoped to the initial import only (see
-    # tests/tui_gateway/test_protocol.py for the rationale).
-    with patch.dict(
-        "sys.modules",
-        {
-            "hermes_constants": MagicMock(
-                get_hermes_home=MagicMock(return_value="/tmp/hermes_test_child_mirror")
-            ),
-            "hermes_cli.env_loader": MagicMock(),
-            "hermes_cli.banner": MagicMock(),
-            "hermes_state": MagicMock(),
-        },
-    ):
-        import importlib
-
-        mod = importlib.import_module("tui_gateway.server")
-
+    # The canonical server imports real topic modules against conftest's disposable home.
+    import importlib
+    mod = importlib.import_module("tui_gateway.server")
     yield mod
     mod._sessions.clear()
     __import__("tui_gateway.server_requests", fromlist=["x"]).reset_for_tests()

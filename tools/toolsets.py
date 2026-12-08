@@ -988,6 +988,9 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
     toolset_names = [str(ts) for ts in toolset_names]
+    if explicitly_configured and not toolset_names:
+        # A saved zero-tool selection excludes native recovery and default-on plugins too.
+        return set()
 
     # Expand legacy toolset aliases.  Older Hermes versions and clients used
     # bare ``"hermes"`` as a composite toolset covering both the CLI and the
@@ -1028,15 +1031,12 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
     # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    if _context_engine_active(config):
         enabled_toolsets.add("context_engine")
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
-    # An explicitly saved empty list means zero toolsets with no MCP merge
-    # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
-        enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+    enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.
