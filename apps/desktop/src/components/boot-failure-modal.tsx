@@ -1,7 +1,11 @@
+import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { type ReactNode, useState } from 'react'
 
+import { titlebarControlsPosition, windowMarkLeft } from '@/app/shell/titlebar'
+import { BrandMark } from '@/components/brand-mark'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { $connection } from '@/store/session'
 
 // Recovery surface for a hard boot failure (gateway never came up, backend
 // exited during startup, bootstrap latched, …). Without this the app shell
@@ -17,6 +21,8 @@ export function BootFailureModal({
   title?: string
 }) {
   const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null)
+  const connection = useStore($connection)
+  const controls = titlebarControlsPosition(connection?.windowButtonPosition, connection?.isFullscreen)
 
   return (
     <DialogPrimitive.Root
@@ -37,6 +43,11 @@ export function BootFailureModal({
             // glass. Contract: `[data-glass-opaque]` in styles.css.
             data-glass-opaque=""
           >
+            <BrandMark
+              className="pointer-events-none absolute top-4 size-6"
+              data-slot="pantheon-window-mark"
+              style={{ left: windowMarkLeft(controls.left) }}
+            />
             <DialogPortalContainerContext.Provider value={contentNode}>
               {title ? <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title> : null}
               {children}

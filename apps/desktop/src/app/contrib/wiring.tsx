@@ -163,6 +163,7 @@ import {
   bandEndsAtWindow,
   TITLEBAR_CHROME_CHANGED_EVENT,
   titlebarControlsPosition,
+  windowMarkLeft,
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   titlebarToolsWidthCss,
@@ -360,7 +361,7 @@ function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CS
 
   return {
     '--titlebar-controls-left': `${controlsPos.left}px`,
-    '--pantheon-mark-left': window.hermesDesktop && /mac/i.test(navigator.platform) ? `${controlsPos.left}px` : '14px',
+    '--pantheon-mark-left': `${windowMarkLeft(controlsPos.left)}px`,
     '--titlebar-controls-top': `${touchTitlebar ? 0 : controlsPos.top}px`,
     ...(touchTitlebar
       ? {

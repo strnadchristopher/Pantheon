@@ -302,7 +302,7 @@ fn main() -> ExitCode {
                         title: Some(fixture_label.into()),
                         ..Default::default()
                     }),
-                    app_id: Some("ai.nous.hermes.gpui".into()),
+                    app_id: Some(brand::APP_ID.into()),
                     ..Default::default()
                 },
                 move |window, cx| {

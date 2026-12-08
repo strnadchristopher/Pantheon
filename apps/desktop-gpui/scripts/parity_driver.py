@@ -738,6 +738,21 @@ def draft_lifecycle(runner):
         w.state(overlay=None, draft=expected + " tail")
 
 
+def persistent_footer(w, page, opened):
+    anchors = opened["anchors"]
+    for key in ("statusWorkspace", "footer-approval", "statusToggle"):
+        left, top, right, bottom = apply_rect(anchors[key])
+        width, height = w.viewport
+        require(width - 200 <= left < right <= width and height - 40 <= top < bottom <= height,
+                f"{page}: {key} did not paint in the window footer")
+    w.click("footer-approval")
+    menu = w.state(overlay="approval")
+    require(menu["anchors"]["page"]["rect"] == anchors["page"]["rect"],
+            "approval menu replaced the underlying page")
+    w.ids.key("Escape")
+    w.state(overlay=page)
+
+
 def overlay(runner, page):
     with Window(runner) as w:
         w.ready()
@@ -760,6 +775,7 @@ def overlay(runner, page):
         w.capture("overlay-" + page, {"sameChat": before["state"]["session"] == opened["state"]["session"]
                                       and before["anchors"]["chat"]["rect"] == opened["anchors"]["chat"]["rect"],
                                       "closeClear": clear})
+        persistent_footer(w, page, opened)
         if page == "capabilities":
             w.click("inventory-skills")
             w.wait(lambda f: f["state"]["management"]["skillsSelected"], "Skills inventory did not open")
@@ -814,6 +830,17 @@ def tile_boxes(frame):
             if f"tile{index}" in frame["anchors"]]
 
 
+def assert_docked_tile_composers(frame, count=2):
+    anchors = frame["anchors"]
+    indices = [i for i in (1, 2, 3) if f"tileComposer{i}" in anchors]
+    require(len(indices) == count, f"expected {count} empty tile composers")
+    for index in indices:
+        tile = apply_rect(anchors[f"tile{index}"])
+        dock = apply_rect(anchors[f"tileComposer{index}"])
+        require(tile[0] <= dock[0] < dock[2] <= tile[2] and abs(tile[3] - dock[3] - 12) <= 1,
+                f"empty tile {index} composer is not 12 pixels from its tile floor: {dock}, {tile}")
+
+
 def three_tiles(w):
     w.resize("tiling")
     w.ready()
@@ -838,6 +865,7 @@ def layouts(runner):
                 w.resize("tiling-tall")
             w.click("layout-" + name)
             selected = w.state(layout=name)
+            assert_docked_tile_composers(selected)
             w.capture("layout-" + name, {"selected": selected["state"]["layout"] == name,
                                          "threeVisibleTiles": len(tile_boxes(selected)) == 3})
         w.resize("tiling")
@@ -845,6 +873,7 @@ def layouts(runner):
         before = w.state(layout="master")
         w.click("flip")
         flipped = w.state(flipped=True)
+        assert_docked_tile_composers(flipped)
         w.capture("layout-flipped", {"threeVisibleTiles": len(tile_boxes(flipped)) == 3,
                                      "flipChangedGeometry": tile_boxes(before) != tile_boxes(flipped)})
         w.click("flip")
@@ -852,6 +881,7 @@ def layouts(runner):
         w.click("fullscreen")
         large = w.wait(lambda f: f["state"]["fullscreen"] is not None and "tile1" in f["anchors"],
                        "fullscreen tile did not occupy the viewport")
+        assert_docked_tile_composers(large, count=1)
         area = lambda b: (b[2] - b[0]) * (b[3] - b[1])
         w.capture("layout-fullscreen", {"fullscreenChangedGeometry": area(tile_boxes(large)[0]) >
                                         max(map(area, tile_boxes(before)))})
@@ -866,6 +896,7 @@ def layout_portrait(runner):
         w.click("layout-columns")
         w.resize("portrait")
         portrait = w.state(layout="columns")
+        assert_docked_tile_composers(portrait)
         boxes = tile_boxes(portrait)
         stacked = len(boxes) == 3 and all(abs(a[0] - b[0]) < 2 and b[1] >= a[3] - 1 for a,b in zip(boxes,boxes[1:]))
         w.capture("layout-portrait", {"selected": portrait["state"]["layout"] == "columns",
@@ -887,6 +918,7 @@ def layout_sidebar(runner):
         w.ids.button(False)
         resized = w.wait(lambda f: apply_rect(f["anchors"]["sidebar"])[2] > apply_rect(before["anchors"]["sidebar"])[2] + 20,
                          "sidebar sash did not grow")
+        assert_docked_tile_composers(resized)
         w.capture("layout-sidebar-resized", {"sidebarGrew": apply_rect(resized["anchors"]["sidebar"])[2] > apply_rect(before["anchors"]["sidebar"])[2] + 20,
                                               "threeVisibleTiles": len(tile_boxes(resized)) == 3})
 
