@@ -2395,9 +2395,31 @@ agent:
   turn_liveness:
     timeout_s: 600.0   # idle bound; <= 0 disables the watchdog
     poll_s: 15.0        # sampling interval (seconds)
+    false_continuation: true  # retry once when a reply promises work without a live owner
+    process_stall_s: 300.0    # quiet time with no CPU progress; 0 disables process stall detection
 ```
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
+
+### Talk like me
+
+`agent.talk_like_me` is enabled by default. Hermes learns a profile-local reply style from directly typed messages. The learned style applies when you start a new chat. Use **Talk like me** in desktop settings to toggle it, or `/talk-like-me view` and `/talk-like-me reset` to inspect or reset the profile.
+
+## Disk cleanup
+
+Cleanup tracks resources created by Hermes and applies its retention policy to verified candidates. Run `hermes cleanup` to preview decisions and `hermes cleanup --status` to inspect the last pass. Set `cleanup.enabled` to `false` to disable automatic passes.
+
+```yaml
+cleanup:
+  enabled: true
+  retain_days: 7
+  scratch_days: 14
+  warn_mib: 5120
+  act_mib: 2048
+  critical_mib: 512
+```
+
+`cleanup.retain_days` sets the ordinary retention period. `cleanup.scratch_days` sets the retention period for recorded scratch. Free space below `cleanup.warn_mib` produces a warning, below `cleanup.act_mib` can trigger automatic cleanup, and below `cleanup.critical_mib` pauses guarded builds, clones, and model downloads.
 
 ## TTS Configuration
 
