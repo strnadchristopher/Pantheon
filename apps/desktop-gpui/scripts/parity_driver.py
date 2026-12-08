@@ -726,6 +726,8 @@ def draft_lifecycle(runner):
         w.ids.key("k", "Control_L")
         palette = w.wait(lambda f: f["state"]["overlay"] == "palette" and focused(f, "paletteInput"),
                          "keyboard palette did not focus its search input")
+        (runner.private / "palette-inventory.json").write_text(
+            json.dumps(palette["state"]["paletteInventory"], ensure_ascii=False) + "\n", encoding="utf-8")
         w.capture("palette", {"keyboardOpened": palette["state"]["overlay"] == "palette",
                               "inputFocused": focused(palette, "paletteInput")})
         w.ids.key("Escape")
