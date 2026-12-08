@@ -679,7 +679,7 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
-def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, task_id: str) -> None:
+def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, task_id: str | None = None) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``."""
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
@@ -699,9 +699,10 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str, task_i
         raise RuntimeError(
             f"git worktree add failed for {target} on branch {branch_name}: {stderr}"
         )
-    from agent.janitor.provenance import record_worktree
+    if task_id is not None:
+        from agent.janitor.provenance import record_worktree
 
-    record_worktree(target, repo_root, branch_name, task_id, "Kanban task worktree")
+        record_worktree(target, repo_root, branch_name, task_id, "Kanban task worktree")
 
 
 def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
