@@ -14,6 +14,8 @@ import { cleanupSettingsCopy } from './cleanup-settings-copy'
 import { ListRow, SettingsSection, ToggleRow } from './primitives'
 import { SettingsCard } from './settings-card'
 
+type CleanupAction = 'cleanup.configure' | 'cleanup.run'
+
 const thresholdKeys = ['warn_mib', 'act_mib', 'critical_mib'] as const
 
 export function CleanupSettings() {
@@ -30,7 +32,8 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
   const [status, setStatus] = useState<CleanupStatus | null>(null)
   const [thresholdDraft, setThresholdDraft] = useState<string[]>([])
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<CleanupAction | null>(null)
+  const busy = pending !== null
 
   useEffect(() => {
     const abort = new AbortController()
@@ -43,14 +46,16 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
         setThresholdDraft(thresholdKeys.map(key => String(result.settings[key])))
       }
     }).catch((reason: unknown) => {
-      if (!abort.signal.aborted) {setError(String(reason))}
+      if (!abort.signal.aborted) {
+        setError(String(reason))
+      }
     })
 
     return () => abort.abort()
   }, [connection, profile])
 
-  const change = async (method: 'cleanup.configure' | 'cleanup.run', updates: CleanupUpdateParams = {}) => {
-    setBusy(true)
+  const change = async (method: CleanupAction, updates: CleanupUpdateParams = {}) => {
+    setPending(method)
     setError('')
 
     try {
@@ -63,7 +68,7 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
     } catch (reason) {
       setError(String(reason))
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 

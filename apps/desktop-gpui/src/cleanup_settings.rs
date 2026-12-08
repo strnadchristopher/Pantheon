@@ -32,7 +32,7 @@ impl Action {
 pub(super) struct Settings {
     status: Option<CleanupStatus>,
     thresholds: [Entity<Editor>; 3],
-    busy: bool,
+    pending: Option<Action>,
     error: Option<String>,
 }
 
@@ -41,26 +41,26 @@ impl Settings {
         Self {
             status: None,
             thresholds: std::array::from_fn(|_| cx.new(|cx| Editor::new(cx, "", true))),
-            busy: false,
+            pending: None,
             error: None,
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.status = None;
-        self.busy = false;
+        self.pending = None;
         self.error = None;
     }
 }
 
 impl Workspace {
     pub(super) fn request_cleanup(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.cleanup.busy {
+        if self.cleanup.pending.is_some() {
             return;
         }
         self.cleanup.error = None;
         let operation = Operation::Cleanup(action);
-        self.cleanup.busy = match action {
+        let sent = match action {
             Action::Read => self.call(operation, ReadCleanup {}, cx),
             Action::Run => self.call(operation, RunCleanup {}, cx),
             Action::Toggle(enabled) => self.call(
@@ -84,7 +84,8 @@ impl Workspace {
                 cx,
             ),
         };
-        if !self.cleanup.busy {
+        self.cleanup.pending = sent.then_some(action);
+        if !sent {
             self.cleanup.error = Some("Could not reach cleanup settings on the gateway".into());
         }
         cx.notify();
@@ -96,7 +97,7 @@ impl Workspace {
         result: Result<CleanupStatus, String>,
         cx: &mut Context<Self>,
     ) {
-        self.cleanup.busy = false;
+        self.cleanup.pending = None;
         match result {
             Ok(status) => {
                 if matches!(action, Action::Read | Action::Thresholds(_)) {
@@ -144,7 +145,7 @@ impl Workspace {
             rows.push(muted(error.clone(), palette).into_any_element());
         }
         let Some(status) = &self.cleanup.status else {
-            if self.cleanup.busy {
+            if self.cleanup.pending.is_some() {
                 rows.push(muted("Loading cleanup settings…", palette).into_any_element());
             } else {
                 rows.push(
@@ -161,7 +162,7 @@ impl Workspace {
             rows.push(muted(disk.message.clone(), palette).into_any_element());
         }
         let enabled = status.settings.enabled;
-        let busy = self.cleanup.busy;
+        let busy = self.cleanup.pending.is_some();
         rows.push(
             row()
                 .justify_between()

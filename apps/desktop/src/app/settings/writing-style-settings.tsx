@@ -11,7 +11,7 @@ import { $settingsScopeProfile } from '@/store/settings-scope'
 import { ToggleRow } from './primitives'
 import { useSettingsOwner } from './profile-scope'
 import { SettingsCard } from './settings-card'
-import { settingElementId, SETTING_IDS } from './settings-manifest'
+import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const key = 'agent.talk_like_me'
 
@@ -19,6 +19,10 @@ interface StyleSetting {
   value: boolean
   prompt: string
 }
+
+type WritingStyleState =
+  | { phase: 'loading' | 'unavailable' }
+  | { phase: 'ready' | 'saving'; setting: StyleSetting }
 
 export function WritingStyleSettings({ profile: requested, visible = true }: { profile?: string; visible?: boolean }) {
   const selected = useStore($settingsScopeProfile)
@@ -28,36 +32,41 @@ export function WritingStyleSettings({ profile: requested, visible = true }: { p
   const profile = owner?.profile ?? requested ?? selected
 
   return visible
-    ? <ForProfile key={JSON.stringify([connection, profile])} connection={connection} profile={profile} />
+    ? <ForProfile connection={connection} key={JSON.stringify([connection, profile])} profile={profile} />
     : null
 }
 
 function ForProfile({ connection, profile }: { connection: string | null; profile: string }) {
   const { locale } = useI18n()
   const copy = writingStyleCopy[locale] ?? defaultWritingStyleCopy
-  const [status, setStatus] = useState<StyleSetting | null>(null)
-  const [unavailable, setUnavailable] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [state, setState] = useState<WritingStyleState>({ phase: 'loading' })
+  const status = 'setting' in state ? state.setting : null
 
   useEffect(() => {
     let active = true
 
     void requestGatewayForAgent<StyleSetting>(connection, profile, 'config.get', { key }).then(
-      value => { if (active) { setStatus(value) } },
-      () => { if (active) { setUnavailable(true) } }
+      setting => { if (active) { setState({ phase: 'ready', setting }) } },
+      () => { if (active) { setState({ phase: 'unavailable' }) } }
     )
 
     return () => { active = false }
   }, [connection, profile])
 
   const save = async (value: boolean) => {
-    setSaving(true)
+    if (state.phase !== 'ready') {
+      return
+    }
+
+    setState({ phase: 'saving', setting: state.setting })
+
     try {
-      setStatus(await requestGatewayForAgent<StyleSetting>(connection, profile, 'config.set', { key, value }))
+      const setting = await requestGatewayForAgent<StyleSetting>(connection, profile, 'config.set', { key, value })
+
+      setState({ phase: 'ready', setting })
     } catch (error) {
+      setState({ phase: 'ready', setting: state.setting })
       notifyError(error, copy.saveFailed)
-    } finally {
-      setSaving(false)
     }
   }
 
@@ -66,17 +75,17 @@ function ForProfile({ connection, profile }: { connection: string | null; profil
   return (
     <SettingsCard classicClassName="" id={settingElementId(SETTING_IDS.chat.writingStyle)}>
       <ToggleRow
-        checked={status?.value ?? false}
-        description={copy.description}
-        disabled={!status || saving}
-        hint={unavailable ? copy.unavailable : undefined}
-        label={copy.label}
-        onChange={value => void save(value)}
         below={status?.value
           ? rules.length
             ? <ul className="list-disc space-y-1 ps-4">{rules.map(rule => <li key={rule}>{rule}</li>)}</ul>
             : copy.empty
           : undefined}
+        checked={status?.value ?? false}
+        description={copy.description}
+        disabled={state.phase !== 'ready'}
+        hint={state.phase === 'unavailable' ? copy.unavailable : undefined}
+        label={copy.label}
+        onChange={value => void save(value)}
       />
     </SettingsCard>
   )
