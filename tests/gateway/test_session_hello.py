@@ -77,6 +77,7 @@ async def test_the_fold_answers_every_watermark_capabilities_and_the_skin_etag_i
     assert result["skin_etag"] == "etag-1"
     assert result["capabilities_result"]["declines_not_shown"] is True
     assert result["capabilities_result"]["canonical_clarify_batch"] is True
+    assert result["capabilities_result"]["canonical_writing_style"] is True
     assert result["capabilities_result"]["project_sessions_paging"] is True
     # Every open request, once, across the replayed sessions.
     assert [request["id"] for request in result["open_requests"]] == ["srq-1", "srq-2"]
@@ -164,6 +165,8 @@ async def test_hello_and_client_capabilities_answer_and_apply_the_same_declarati
         capabilities = await _request(connection, peer, 2, "client.capabilities", declaration)
         assert "result" in capabilities, capabilities
         assert hello["result"]["capabilities_result"] == capabilities["result"]
+        assert capabilities["result"]["canonical_writing_style"] is True
+        assert capabilities["result"]["device_bridge"] is True
         assert capabilities["result"]["client_activity"] is True
         assert capabilities["result"]["project_sessions_paging"] is True
     finally:

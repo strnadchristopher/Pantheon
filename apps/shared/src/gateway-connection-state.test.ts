@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { expect, test } from 'vitest'
 
 import { Connection, type ConnectionState, transitionConnection } from './gateway-connection-state.js'
 import { JsonRpcGatewayClient } from './json-rpc-gateway.js'
@@ -16,9 +15,9 @@ test('gateway connection transitions preserve redial, synchronous close, and dup
   for (const current of Object.values(Connection)) {
     for (const target of Object.values(Connection)) {
       if (legal[current].includes(target)) {
-        assert.equal(transitionConnection(current, target), target)
+        expect(transitionConnection(current, target)).toBe(target)
       } else {
-        assert.throws(() => transitionConnection(current, target), new RegExp(`${current} -> ${target}`))
+        expect(() => transitionConnection(current, target)).toThrow(new RegExp(`${current} -> ${target}`))
       }
     }
   }
@@ -53,14 +52,14 @@ test('the client redials after an error and discards a close from the previous s
 
   const failed = client.connect('ws://fixture.invalid')
   first.dispatchEvent(new Event('error'))
-  await assert.rejects(failed, /WebSocket error before open/)
+  await expect(failed).rejects.toThrow(/WebSocket error before open/)
 
   const pending = client.connect('ws://fixture.invalid')
   second.open()
   await pending
   first.close()
-  assert.equal(client.connectionState, 'open')
+  expect(client.connectionState).toBe('open')
 
   client.close()
-  assert.deepEqual(states, ['idle', 'connecting', 'error', 'connecting', 'open', 'closed'])
+  expect(states).toEqual(['idle', 'connecting', 'error', 'connecting', 'open', 'closed'])
 })

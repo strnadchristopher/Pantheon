@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import types
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
@@ -25,35 +25,9 @@ def _restore_stdout():
 
 @pytest.fixture()
 def server():
-    # The sys.modules mocks only need to cover the *initial* import — once
-    # tui_gateway.server is cached, they are inert. Keeping them active for
-    # the whole test poisons any module first imported inside a test body:
-    # e.g. hermes_cli.active_sessions would bind the mocked get_hermes_home
-    # (a fixed shared path) forever, leaking active-session registry entries
-    # across every later test in the process. Scope the patch to the import.
-    #
-    # Import server_requests (pure stdlib) and transport BEFORE the window: the patch drops every module first
-    # imported inside it, so otherwise the module server.py binds its sinks on (write/emit/answerable) would vanish
-    # from sys.modules and a test's own ``from tui_gateway import server_requests`` would get a fresh,
-    # unbound copy whose default sinks drop frames and treat every client as answerable. Likewise a test's
-    # ``from tui_gateway.transport import bind_transport`` would bind a fresh module's ContextVar that the
-    # server's ``current_transport()`` never reads (first-in-process test sees ``_stdio_transport`` as caller).
-    import tui_gateway.server_requests
-    import tui_gateway.transport
-    import hermes_constants  # real get_process_hermes_home: a mocked one put state.db under the cwd (repo)
-    with patch.dict("sys.modules", {
-        "hermes_constants": MagicMock(get_hermes_home=MagicMock(return_value="/tmp/hermes_test"),
-                                      get_process_hermes_home=hermes_constants.get_process_hermes_home),
-        "hermes_cli.env_loader": MagicMock(),
-        "hermes_cli.banner": MagicMock(),
-        "hermes_state": MagicMock(),
-    }):
-        import importlib
-        mod = importlib.import_module("tui_gateway.server")
-
-    # Snapshot the RPC registry: several tests below stub handlers
-    # ("slash.exec", "fast.ping", ...) directly in the module-level dict,
-    # which is shared with every other test file in the process.
+    # The canonical server imports real topic modules against conftest's disposable home.
+    import importlib
+    mod = importlib.import_module("tui_gateway.server")
     methods = dict(mod._methods)
     real_stdout = mod._real_stdout
     yield mod
@@ -1461,7 +1435,8 @@ def test_sessionless_slash_palette_follows_profile_param(server, tmp_path, monke
             "id": "r2", "method": "complete.slash", "params": {"text": "/s6probe", "profile": profile}})
         assert "result" in catalog and "result" in typed, (catalog, typed)
         quick = {key for key, _ in catalog["result"]["pairs"] if key.endswith("-qc")}
-        return set(catalog["result"]["skills"]), {item["text"].strip("/") for item in typed["result"]["items"]}, quick
+        skills = {key for key in catalog["result"]["skills"] if key.startswith("/s6probe-")}
+        return skills, {item["text"].strip("/") for item in typed["result"]["items"]}, quick
 
     previous = is_multiplex_active()
     set_multiplex_active(True)

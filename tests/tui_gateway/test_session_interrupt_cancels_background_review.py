@@ -29,19 +29,9 @@ import pytest
 
 @pytest.fixture()
 def server():
-    from unittest.mock import patch
+    # The canonical server imports real topic modules against conftest's disposable home.
     import importlib
-
-    with patch.dict(
-        "sys.modules",
-        {
-            "hermes_constants": MagicMock(get_hermes_home=MagicMock(return_value="/tmp/hermes_test")),
-            "hermes_cli.env_loader": MagicMock(),
-            "hermes_cli.banner": MagicMock(),
-            "hermes_state": MagicMock(),
-        },
-    ):
-        mod = importlib.import_module("tui_gateway.server")
+    mod = importlib.import_module("tui_gateway.server")
     yield mod
 
 
