@@ -162,22 +162,26 @@ class X11:
         self.lib.XFlush(self.display)
 
     def move_in_client(self, window, x, y):
-        root_position = self.point(window, x, y)
-        at_target = lambda point: abs(point[0] - x) <= 1 and abs(point[1] - y) <= 1
-        # Gamescope's XWayland libei path already translates absolute motion
-        # from the focused client into the centered output. Its direct XTest
-        # path uses root coordinates until the emulated pointer is assigned.
-        if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY") and root_position != (x, y):
-            self.move(x, y)
-            try:
-                eventually(lambda: self.pointer_in_client(window), at_target,
-                           "client-relative XTest motion did not arrive", seconds=0.3)
-                return
-            except Unavailable:
-                pass
-        self.move(*root_position)
-        eventually(lambda: self.pointer_in_client(window), at_target,
-                   f"XTest pointer did not reach client coordinates {x}, {y}", seconds=2)
+        def at_target(point):
+            return point is not None and abs(point[0] - x) <= 1 and abs(point[1] - y) <= 1
+
+        # The libei and direct XTest paths use different origins. Gamescope
+        # can switch between them when a newly mapped client takes focus.
+        target = (x, y)
+        deadline = time.monotonic() + 3
+        last = None
+        while time.monotonic() < deadline:
+            root = self.point(window, x, y)
+            positions = (target, root) if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY") else (root,)
+            for position in dict.fromkeys(positions):
+                self.move(*position)
+                try:
+                    last = eventually(lambda: self.pointer_in_client(window), at_target,
+                                      "XTest motion did not arrive", seconds=0.35)
+                    return
+                except Unavailable:
+                    last = self.pointer_in_client(window)
+        raise Unavailable(f"XTest pointer did not reach client coordinates {x}, {y} (observed {last})")
 
     def pointer_in_client(self, window):
         root, child = c.c_ulong(), c.c_ulong()
