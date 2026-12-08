@@ -1,6 +1,7 @@
 use super::{Operation, Workspace};
 use crate::{
     editor::Editor,
+    probe,
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -156,6 +157,9 @@ impl Workspace {
             }
             return rows;
         };
+        if let Some(disk) = &status.disk {
+            rows.push(muted(disk.message.clone(), palette).into_any_element());
+        }
         let enabled = status.settings.enabled;
         let busy = self.cleanup.busy;
         rows.push(
@@ -172,6 +176,8 @@ impl Workspace {
                         if enabled { "On" } else { "Off" },
                         palette,
                     )
+                    .relative()
+                    .children(probe::region(&self.probe, "cleanup-toggle", None))
                     .when(!busy, |control| {
                         control.on_click(cx.listener(move |app, _, _, cx| {
                             app.request_cleanup(Action::Toggle(!enabled), cx)
@@ -180,11 +186,17 @@ impl Workspace {
                 )
                 .into_any_element(),
         );
-        for (editor, label) in self.cleanup.thresholds.iter().zip([
-            "Warn below (MiB)",
-            "Clean up below (MiB)",
-            "Pause heavy work below (MiB)",
-        ]) {
+        for (index, (editor, label)) in self
+            .cleanup
+            .thresholds
+            .iter()
+            .zip([
+                "Warn below (MiB)",
+                "Clean up below (MiB)",
+                "Pause heavy work below (MiB)",
+            ])
+            .enumerate()
+        {
             rows.push(
                 row()
                     .justify_between()
@@ -192,6 +204,12 @@ impl Workspace {
                     .child(label)
                     .child(
                         div()
+                            .relative()
+                            .children(probe::region(
+                                &self.probe,
+                                format!("cleanup-threshold-{index}"),
+                                None,
+                            ))
                             .w(px(116.))
                             .px(px(6.))
                             .bg(palette.composer)
@@ -202,6 +220,8 @@ impl Workspace {
         }
         rows.push(
             button("cleanup-save", "Save thresholds", palette)
+                .relative()
+                .children(probe::region(&self.probe, "cleanup-save", None))
                 .when(!busy, |control| {
                     control.on_click(cx.listener(|app, _, _, cx| app.save_cleanup_thresholds(cx)))
                 })
@@ -225,6 +245,8 @@ impl Workspace {
                         if busy { "Working…" } else { "Run now" },
                         palette,
                     )
+                    .relative()
+                    .children(probe::region(&self.probe, "cleanup-run", None))
                     .when(!busy, |control| {
                         control.on_click(
                             cx.listener(|app, _, _, cx| app.request_cleanup(Action::Run, cx)),

@@ -12683,6 +12683,40 @@
         "title": "ClarifyResult",
         "type": "object"
       },
+      "CleanupDiskState": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "enum": [
+              "warn",
+              "act",
+              "critical"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "free_bytes": {
+            "title": "Free Bytes",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "path",
+          "free_bytes",
+          "message"
+        ],
+        "title": "CleanupDiskState",
+        "type": "object"
+      },
       "CleanupLastRun": {
         "additionalProperties": false,
         "properties": {
@@ -12771,11 +12805,22 @@
                 "type": "null"
               }
             ]
+          },
+          "disk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CleanupDiskState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "settings",
-          "last_run"
+          "last_run",
+          "disk"
         ],
         "title": "CleanupStatus",
         "type": "object"

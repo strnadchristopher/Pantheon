@@ -31,6 +31,9 @@ def _candidate(repo: Path, admin: Path, entry, config, now: float, purge: bool):
         raise git_safety.UnverifiedGit("missing worktree has staged changes or an operation in progress")
     if git_safety.has_stash(repo) or git_safety.open_pull_request(repo, entry.branch or ""):
         raise git_safety.UnverifiedGit("missing worktree has a protected stash or pull request")
+    git_safety.protect_reflog(repo, admin=admin)
+    if any((admin / "refs" / name).exists() for name in ("worktree", "bisect", "rewritten")):
+        raise git_safety.UnverifiedGit("missing worktree still has per-worktree refs")
     git_safety.pushed_reason(repo, record["HEAD"])
     return metadata
 
@@ -42,6 +45,7 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
         if entry.kind is Kind.WORKTREE and entry.repo and not os.path.lexists(entry.path):
             repos[entry.repo][entry.path] = entry
     for repo, missing in repos.items():
+        pending = {}
         try:
             common = Path(git_safety.output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
             admin_root = common / "worktrees"
@@ -66,7 +70,7 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
                 pointer = admin / "gitdir"
                 if pointer.is_symlink() or pointer.stat().st_size > 4096 or admin.resolve() != admin:
                     raise git_safety.UnverifiedGit("Git metadata pointer is unsafe")
-                target = Path(pointer.read_text(encoding="utf-8").strip())
+                target = Path(pointer.read_text(encoding="utf-8-sig").strip())
                 entry = missing.get(target.parent)
                 if entry is None or target.name != ".git" or os.path.lexists(entry.path):
                     raise git_safety.UnverifiedGit("Git prune also includes an unowned worktree")
@@ -75,21 +79,23 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
                 for admin, entry, state in verified:
                     if os.path.lexists(entry.path) or snapshot(admin) != state:
                         raise git_safety.UnverifiedGit("Git prune candidates changed")
-                    db.execute(
-                        "INSERT INTO audit (at, kind, path, session, reason, bytes_freed) VALUES (?, ?, ?, ?, ?, ?)",
-                        (now, "git metadata", str(admin), entry.session, "pruned owned missing worktree", state.bytes),
+                    pending[admin] = ledger.begin_removal(
+                        db, now, "git metadata", str(admin), entry.session,
+                        "pruned owned missing worktree", state.bytes,
                     )
                 if preview_prune() != preview:
                     raise git_safety.UnverifiedGit("Git prune candidates changed")
                 git_safety.git(repo, "worktree", "prune", expiry)
-                for _, entry, _ in verified:
-                    db.execute("DELETE FROM resources WHERE path = ?", (str(entry.path),))
-                db.commit()
+                for admin, entry, _ in verified:
+                    if os.path.lexists(admin):
+                        raise git_safety.UnverifiedGit("Git left worktree metadata in place")
+                    ledger.finish_removal(db, pending.pop(admin), "removed", resource=str(entry.path))
             rows.extend(Result(str(admin), "git metadata", "prune owned missing worktree",
                                "remove" if apply else "would remove", state.bytes)
                         for admin, _, state in verified)
         except OBSERVATION_ERRORS as exc:
-            if apply:
-                db.rollback()
+            for admin, audit_id in pending.items():
+                removed = not os.path.lexists(admin)
+                ledger.finish_removal(db, audit_id, "removed" if removed else "error", reason=str(exc))
             rows.append(Result(str(repo), "git metadata", f"cannot safely run Git prune: {exc}", "keep"))
     return rows

@@ -315,6 +315,7 @@ from hermes_cli.subcommands.egress import build_egress_parser
 from hermes_cli.subcommands.migrate import build_migrate_parser
 from hermes_cli.subcommands.checkpoints import build_checkpoints_parser
 from hermes_cli.subcommands.bundles import build_bundles_parser
+from hermes_cli.subcommands.cleanup import build_cleanup_parser
 from hermes_cli.subcommands.curator import build_curator_parser
 from hermes_cli.subcommands.pets import build_pets_parser
 from hermes_cli.subcommands.clipboard import build_clipboard_parser
@@ -3122,11 +3123,7 @@ def _build_cli_parser():
     build_skills_parser(subparsers, cmd_skills=cmd_skills)
     build_bundles_parser(subparsers)
     build_plugins_parser(subparsers, cmd_plugins=cmd_plugins)
-
     _register_plugin_cli_commands(subparsers)
-
-    from hermes_cli.subcommands.cleanup import build_cleanup_parser
-
     build_cleanup_parser(subparsers)
     build_curator_parser(subparsers)
     build_pets_parser(subparsers)

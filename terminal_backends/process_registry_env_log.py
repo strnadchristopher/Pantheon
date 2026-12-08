@@ -1,7 +1,14 @@
 """Incremental sandbox log reads for ProcessRegistry's non-local poller."""
 
+import logging
 import re
+import tempfile
+import time
 from typing import Any, NamedTuple
+
+from agent.janitor.ledger import SandboxLog, record_sandbox_log
+
+logger = logging.getLogger("terminal_backends.process_registry")
 
 _HEADER = re.compile(r"([0-9]{1,20}) ([0-9]{1,20}) (?:(run)|exit:([0-9]{0,9}))")
 
@@ -95,3 +102,23 @@ def fallback_exit_code(env: Any, quoted_pid_path: str, quoted_exit_path: str) ->
         return int(exit_str.splitlines()[-1].strip())
     except (ValueError, IndexError):
         return -1
+
+
+def env_temp_dir(env: Any) -> str:
+    """Return the writable sandbox temp dir for env-backed background tasks."""
+    get_temp_dir = getattr(env, "get_temp_dir", None)
+    if callable(get_temp_dir):
+        try:
+            temp_dir = get_temp_dir()
+            if isinstance(temp_dir, str) and temp_dir.startswith("/"):
+                return temp_dir.rstrip("/") or "/"
+        except Exception as exc:
+            logger.debug("Could not resolve environment temp dir: %s", exc, exc_info=True)
+    return tempfile.gettempdir()
+
+def record_sandbox_process_log(session, env: Any, log_path: str) -> None:
+    if not session.sandbox_key:
+        record_sandbox_log(SandboxLog(
+            session.id, log_path, session.parent_session_id or session.session_key or session.id,
+            type(env).__name__, "sandbox background process output", session.started_at, time.time(),
+        ))

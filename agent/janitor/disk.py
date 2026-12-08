@@ -78,8 +78,7 @@ def observe(*paths: Path, config: Settings | None = None) -> DiskState | None:
     config = config or settings()
     ledger = Ledger()
     with ledger.connect() as db:
-        recorded = [entry.path for entry in ledger.entries(db)] if not paths else []
-    targets = [get_hermes_home(), *(paths or (Path.cwd(), *recorded))]
+        targets = [get_hermes_home(), *paths] if paths else watched_paths(ledger, db)
     state = probe(config, targets)
     if state is None or state.level == "warn" or not config.enabled or not ledger.path.exists():
         return state
@@ -98,8 +97,10 @@ def observe(*paths: Path, config: Settings | None = None) -> DiskState | None:
 
 def admit_heavy(path: Path) -> DiskState | None:
     state = observe(path)
-    if state and state.critical:
-        raise OSError(state.message)
+    if state:
+        if state.critical:
+            raise OSError(state.message)
+        logger.warning("%s", state.message)
     return state
 
 
@@ -135,33 +136,85 @@ def shell_words(command: str) -> list[str]:
     return list(lexer)
 
 
-def heavy_command(command: str) -> bool:
+def command_segments(words: list[str]):
+    start = 0
+    for end, word in enumerate([*words, ";"]):
+        if word and all(char in ";&|()\n" for char in word):
+            if start < end:
+                yield words[start:end]
+            start = end + 1
+
+
+def _heavy_segment(words: list[str], depth: int) -> bool:
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if "=" in word or Path(word).name in {"env", "command", "time", "sudo", "nohup"}:
+            index += 1
+        else:
+            break
+    if index == len(words):
+        return False
+    tool = Path(words[index]).name.removesuffix(".exe").lower()
+    args = words[index + 1:]
+    if tool == "git":
+        while args and args[0].startswith("-"):
+            args = args[2:] if args[0] in {"-C", "-c", "--git-dir", "--work-tree"} else args[1:]
+        if args[:2] in (["worktree", "add"], ["submodule", "add"], ["submodule", "update"],
+                       ["lfs", "pull"], ["lfs", "fetch"]):
+            return True
+    if tool in _BUILD_TOOLS or (args and args[0] in _HEAVY_SUBCOMMANDS.get(tool, ())):
+        return True
+    if tool in ("npm", "pnpm", "yarn", "bun") and args[:2] == ["run", "build"]:
+        return True
+    if tool.startswith("python") and args[:2] == ["-m", "pip"]:
+        return bool(len(args) > 2 and args[2] in _HEAVY_SUBCOMMANDS["pip"])
+    if tool.startswith("python") and args[:2] in (["-m", "venv"], ["-m", "build"], ["-m", "pytest"]):
+        return True
+    return bool(
+        depth and tool in ("bash", "sh", "zsh") and len(args) > 1
+        and args[0] in ("-c", "-lc") and heavy_command(args[1], depth=depth - 1)
+    )
+
+
+def heavy_command(command: str, *, depth: int = 4) -> bool:
     try:
-        words = shell_words(command)
+        return any(_heavy_segment(segment, depth) for segment in command_segments(shell_words(command)))
     except ValueError:
         return False
-    for index, word in enumerate(words):
-        tool = Path(word).name.removesuffix(".exe").lower()
-        args = words[index + 1:index + 5]
-        if tool == "git" and ("worktree" in args and "add" in args
-                              or "submodule" in args and {"update", "add"}.intersection(args)
-                              or "lfs" in args and {"pull", "fetch"}.intersection(args)):
-            return True
-        if tool in _BUILD_TOOLS or _HEAVY_SUBCOMMANDS.get(tool, set()).intersection(args):
-            return True
-        if tool in ("npm", "pnpm", "yarn", "bun") and args[:2] == ["run", "build"]:
-            return True
-        if tool.startswith("python") and args[:2] in (["-m", "venv"], ["-m", "build"], ["-m", "pytest"], ["-m", "pip"]):
-            return True
-        if tool in ("bash", "sh", "zsh") and len(args) > 1 and args[0] in ("-c", "-lc") and heavy_command(args[1]):
-            return True
-    return False
 
+
+def watched_paths(ledger: Ledger, db) -> list[Path]:
+    watched = ledger.state(db, "workspaces") or {}
+    return [get_hermes_home(), Path.cwd(), *(Path(path) for path in watched),
+            *(entry.path for entry in ledger.entries(db))]
+
+
+def watch_workspace(ledger: Ledger, workspace: Path) -> None:
+    if not workspace.is_dir():
+        return
+    path = str(workspace.resolve())
+    with ledger.connect() as db:
+        tracked = ledger.state(db, "workspaces") or {}
+        if time.time() - tracked.get(path, 0) < 3600:
+            return
+    with ledger.locked(), ledger.connect(write=True) as db:
+        tracked = ledger.state(db, "workspaces") or {}
+        tracked[path] = time.time()
+        latest = sorted(tracked, key=tracked.get, reverse=True)[:32]
+        ledger.set_state(db, "workspaces", {key: tracked[key] for key in latest})
 
 def terminal_state(cwd: str, *, local: bool, mounted: str | None) -> DiskState | None:
+    targets = [Path(cwd or ".").expanduser()] if local else ([Path(mounted)] if mounted else [])
     try:
-        targets = [Path(cwd or ".")] if local else ([Path(mounted)] if mounted else [])
-        return observe(*targets)
+        state = observe(*targets)
     except (*OBSERVATION_ERRORS, sqlite3.Error, ConfigBackendUnavailable):
         logger.debug("Disk probe did not complete", exc_info=True)
-        return None
+        return probe(Settings.validate({}), [get_hermes_home(), *targets])
+    if state is None or not state.critical:
+        try:
+            for target in targets:
+                watch_workspace(Ledger(), target)
+        except (*OBSERVATION_ERRORS, sqlite3.Error):
+            logger.debug("Could not retain workspace disk watch", exc_info=True)
+    return state

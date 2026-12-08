@@ -153,15 +153,15 @@ def _maintain_pack_health(repo_root: str) -> None:
         pack_dir = git_dir / "objects" / "pack" if git_dir else None
         if pack_dir is None or not pack_dir.is_dir():
             return
+        from agent.janitor.disk import admit_heavy
+
+        admit_heavy(pack_dir)
         packs = len(list(pack_dir.glob("*.pack")))
         if packs >= _PACK_SPRAWL_THRESHOLD and _claim_repack_slot(git_dir):
             from hermes_cli.gitlock import clear_stale_tmp_packs
             clear_stale_tmp_packs(git_dir)
             logger.info("git pack sprawl (%d packs) — repacking in background", packs)
             _run_bounded_repack(repo_root)
-            # Repacking can strand now-duplicated admin files; prune on the same pass.
-            _git(["worktree", "prune"], repo_root, timeout=60, check=False,
-                 stdin=subprocess.DEVNULL, env=noninteractive_git_env())
         if claim_commit_graph_refresh(git_dir):
             refresh_commit_graph(repo_root, git_dir)
     except Exception as e:

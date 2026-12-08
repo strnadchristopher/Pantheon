@@ -38,6 +38,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent import deadline as agent_deadline
+from agent.idle_schedule import _owner_record
+from agent.janitor.ledger import record_created
+from agent.janitor.policy import Kind
+from agent.janitor.provenance import creator
 from tools.context import prompt_callback_accessors
 
 logger = logging.getLogger(__name__)
@@ -687,11 +691,6 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from tools.code_execution_env import _build_child_env
     from tools.code_execution_tool import generate_hermes_tools_module
     kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
-    from agent.idle_schedule import _owner_record
-    from agent.janitor.ledger import record_created
-    from agent.janitor.policy import Kind
-    from agent.janitor.provenance import creator
-
     record_created(Path(kernel.tmpdir), Kind.SCRATCH, creator(task_id or "code kernel"),
                    "persistent code kernel scratch", owner=_owner_record())
     kernel.rpc_token = secrets.token_urlsafe(32)

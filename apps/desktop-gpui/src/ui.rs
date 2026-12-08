@@ -1381,6 +1381,8 @@ impl Workspace {
         options.extend(self.usage_preference(palette, cx));
         options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
+                .relative()
+                .children(probe::region(&self.probe, "cleanup-settings", None))
                 .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Cleanup, window, cx)))
                 .into_any_element(),
         );

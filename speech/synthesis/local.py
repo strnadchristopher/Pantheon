@@ -9,11 +9,16 @@ container. Piper and KittenTTS keep loaded models in small LRU caches registered
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Tuple
 
+from agent.janitor.disk import admit_heavy
+from agent.janitor.ledger import record_created, touch
+from agent.janitor.policy import Kind
+from agent.janitor.provenance import creator
 from speech.synthesis.delivery import _finalize_wav_output, _origin, _section, _wav_sidecar_path
 
 logger = logging.getLogger("tools.tts_tool")
@@ -93,8 +98,13 @@ def _resolve_piper_voice_path(voice: str, download_dir: Path) -> str:
     if candidate.suffix.lower() == ".onnx" and candidate.exists():
         return str(candidate)
     cached = download_dir / f"{voice}.onnx"
-    if cached.exists() and (download_dir / f"{voice}.onnx.json").exists():
+    settings_path = download_dir / f"{voice}.onnx.json"
+    if cached.exists() and settings_path.exists():
+        touch(cached)
+        touch(settings_path)
         return str(cached)
+    admit_heavy(download_dir)
+    absent = [path for path in (cached, settings_path) if not os.path.lexists(path)]
     logger.info("[Piper] Downloading voice '%s' to %s (first use)", voice, download_dir)
     try:
         result = _run_helper(
@@ -110,6 +120,9 @@ def _resolve_piper_voice_path(voice: str, download_dir: Path) -> str:
             f"Piper voice download completed but {cached} is missing — "
             f"check voice name (see: https://github.com/OHF-Voice/piper1-gpl/"
             f"blob/main/docs/VOICES.md)")
+    for path in absent:
+        if path.is_file() and path.parent.resolve() == download_dir.resolve():
+            record_created(path, Kind.CACHE, creator("piper"), "downloaded Piper voice cache")
     return str(cached)
 
 

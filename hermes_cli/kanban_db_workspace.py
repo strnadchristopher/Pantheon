@@ -823,7 +823,7 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     if kind == "scratch" and not task.workspace_path:
         from agent.janitor.ledger import record_created
         from agent.janitor.policy import Kind
-        from agent.janitor.provenance import touch
+        from agent.janitor.ledger import touch
 
         try:
             p.mkdir(parents=True)

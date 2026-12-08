@@ -488,6 +488,7 @@ export interface ProjectFacts {
 export interface CleanupStatus {
   settings: CleanupSettings
   last_run: CleanupLastRun | null
+  disk: CleanupDiskState | null
 }
 export interface CleanupSettings {
   enabled: boolean
@@ -503,6 +504,12 @@ export interface CleanupLastRun {
   bytes_freed: number
   removed: number
   errors: number
+}
+export interface CleanupDiskState {
+  level: 'warn' | 'act' | 'critical'
+  path: string
+  free_bytes: number
+  message: string
 }
 export interface CleanupUpdateParams {
   profile?: string | null

@@ -9,6 +9,8 @@ import json
 import logging
 import re
 import time
+from agent.janitor.ledger import record_created, touch
+from agent.janitor.policy import Kind
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
@@ -76,9 +78,6 @@ def save_completed_result(session) -> None:
         created = not path.exists()
         atomic_json_write(path, record, mode=0o600)
         if created:
-            from agent.janitor.ledger import record_created
-            from agent.janitor.policy import Kind
-
             record_created(path, Kind.ROTATED_LOG, session.parent_session_id or session.session_key or session.id,
                            "completed terminal background output")
         _result_paths()
@@ -131,8 +130,6 @@ def load_completed_results(prefix: str = "") -> dict:
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
             )
-            from agent.janitor.provenance import touch
-
             touch(path)
             session._completion_event.set()
             results[session.id] = session
