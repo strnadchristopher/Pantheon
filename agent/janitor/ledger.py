@@ -1,0 +1,244 @@
+"""Typed, per-profile resource ledger and cleanup audit."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import stat
+import time
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from agent.janitor.policy import Entry, Kind
+from hermes_constants import assert_named_profile_home_live, get_hermes_home
+from hermes_dir_acl import make_user_dir
+from tools.skill_usage import skill_file_lock
+
+logger = logging.getLogger(__name__)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS resources (
+    path TEXT PRIMARY KEY, kind TEXT NOT NULL, session TEXT NOT NULL, purpose TEXT NOT NULL,
+    created REAL NOT NULL, last_used REAL NOT NULL, device INTEGER NOT NULL, inode INTEGER NOT NULL,
+    repo TEXT, branch TEXT, worktree TEXT, fingerprint TEXT, owner TEXT
+);
+CREATE INDEX IF NOT EXISTS resource_worktree ON resources(worktree);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL,
+    session TEXT NOT NULL, reason TEXT NOT NULL, bytes_freed INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sandbox_logs (
+    process TEXT PRIMARY KEY, path TEXT NOT NULL, session TEXT NOT NULL, backend TEXT NOT NULL,
+    purpose TEXT NOT NULL, created REAL NOT NULL, last_used REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+@dataclass(frozen=True)
+class SandboxLog:
+    process: str
+    path: str
+    session: str
+    backend: str
+    purpose: str
+    created: float
+    last_used: float
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    device: int
+    inode: int
+    modified: float
+    bytes: int
+    fingerprint: str
+
+
+def canonical(path: Path) -> Path:
+    return Path(os.path.abspath(path.expanduser()))
+
+
+def safe_stat(path: Path) -> os.stat_result:
+    if path.resolve(strict=True) != path or path == path.parent or path.is_mount():
+        raise OSError("path is a symlink, mount, or filesystem root")
+    return path.lstat()
+
+
+def snapshot(path: Path, *, linked_worktree: bool = False) -> Snapshot:
+    root = safe_stat(path)
+    digest = hashlib.sha256()
+    size, modified = 0, 0.0
+    pending = [path]
+    while pending:
+        child = pending.pop()
+        info = child.lstat()
+        if info.st_dev != root.st_dev:
+            raise OSError("resource crosses a filesystem boundary")
+        relative = child.relative_to(path)
+        if child != path and (child.name == ".git" or child.is_mount()):
+            # The root .git pointer in a linked worktree is a regular file.
+            if not (linked_worktree and relative.parts == (".git",) and stat.S_ISREG(info.st_mode)):
+                raise OSError("resource contains a nested repository or mount")
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise OSError("resource contains a special file")
+        digest.update(os.fsencode(str(relative)) + b"\0")
+        digest.update(repr((info.st_mode, info.st_dev, info.st_ino, info.st_size,
+                            info.st_mtime_ns, info.st_ctime_ns)).encode("ascii"))
+        modified = max(modified, info.st_mtime, info.st_ctime)
+        if info.st_nlink == 1 or stat.S_ISDIR(info.st_mode):
+            size += getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(sorted(child.iterdir(), reverse=True))
+    return Snapshot(root.st_dev, root.st_ino, modified, size, digest.hexdigest())
+
+
+class Ledger:
+    def __init__(self, home: Path | None = None):
+        self.root = (home if home is not None else get_hermes_home()).absolute() / "cleanup"
+        self.path = self.root / "ledger.sqlite3"
+
+    @contextmanager
+    def locked(self):
+        assert_named_profile_home_live(self.root)
+        make_user_dir(self.root, mode=0o700, parents=True, exist_ok=True)
+        with skill_file_lock(self.root / "ledger.guard"):
+            yield
+
+    @contextmanager
+    def connect(self, *, write: bool = False):
+        if not write and not self.path.exists():
+            yield None
+            return
+        if write:
+            assert_named_profile_home_live(self.root)
+            make_user_dir(self.root, mode=0o700, parents=True, exist_ok=True)
+        uri = self.path.as_uri() + ("?mode=rwc" if write else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as connection, connection:
+            connection.row_factory = sqlite3.Row
+            if write:
+                connection.executescript(_SCHEMA)
+            yield connection
+
+    @staticmethod
+    def entry(row: sqlite3.Row) -> Entry:
+        fields = dict(row)
+        for key in ("path", "repo", "worktree"):
+            if fields[key] is not None:
+                fields[key] = Path(fields[key])
+        fields["kind"] = Kind(fields["kind"])
+        fields["owner"] = json.loads(fields["owner"]) if fields["owner"] else None
+        return Entry(**fields)
+
+    def entries(self, connection) -> list[Entry]:
+        if connection is None:
+            return []
+        return [self.entry(row) for row in connection.execute("SELECT * FROM resources ORDER BY path")]
+
+    def get(self, connection, path: Path) -> Entry | None:
+        if connection is None:
+            return None
+        row = connection.execute("SELECT * FROM resources WHERE path = ?", (str(path),)).fetchone()
+        return self.entry(row) if row else None
+
+    def record(self, path: Path, kind: Kind, session: str, purpose: str, *,
+               repo: Path | None = None, branch: str | None = None, worktree: Path | None = None,
+               owner: dict | None = None, previous: Entry | None = None,
+               expected: tuple[int, int] | None = None) -> None:
+        path = canonical(path)
+        with self.locked():
+            info = safe_stat(path)
+            if expected is not None and expected != (info.st_dev, info.st_ino):
+                return
+            fingerprint = None
+            if kind not in (Kind.WORKTREE, Kind.LOG):
+                try:
+                    fingerprint = snapshot(path).fingerprint
+                except (OSError, RuntimeError):
+                    # Preserve provenance even when the contents cannot be safely removed.
+                    pass
+            now = time.time()
+            entry = Entry(path, kind, previous.session if previous else session, purpose,
+                          previous.created if previous else now, now, info.st_dev, info.st_ino,
+                          repo.resolve() if repo else None, branch,
+                          canonical(worktree) if worktree else None, fingerprint, owner)
+            fields = asdict(entry)
+            for key in ("path", "repo", "worktree"):
+                if fields[key] is not None:
+                    fields[key] = str(fields[key])
+            fields["owner"] = json.dumps(owner) if owner else None
+            with self.connect(write=True) as db:
+                if previous is not None:
+                    db.execute("DELETE FROM resources WHERE path = ? AND device = ? AND inode = ?",
+                               (str(previous.path), previous.device, previous.inode))
+                db.execute(
+                    """INSERT OR REPLACE INTO resources
+                    VALUES (:path, :kind, :session, :purpose, :created, :last_used, :device, :inode,
+                            :repo, :branch, :worktree, :fingerprint, :owner)""", fields,
+                )
+
+    def touch(self, path: Path) -> None:
+        if not self.path.is_file():
+            return
+        path = canonical(path)
+        with self.locked(), self.connect(write=True) as db:
+            paths = [str(p) for p in (path, *path.parents)]
+            db.executemany("UPDATE resources SET last_used = ? WHERE path = ?",
+                           [(time.time(), item) for item in paths])
+
+    @staticmethod
+    def state(connection, key: str):
+        if connection is None:
+            return None
+        row = connection.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def set_state(connection, key: str, value) -> None:
+        connection.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (key, json.dumps(value)))
+
+
+def record_created(path: Path, kind: Kind, session: str, purpose: str, **details) -> None:
+    """Fail closed on provenance errors without breaking the producing operation."""
+    try:
+        Ledger().record(path, kind, session, purpose, **details)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        logger.debug("Could not record cleanup provenance for %s", path, exc_info=True)
+
+
+def record_sandbox_log(log: SandboxLog) -> None:
+    """Sandbox paths are never candidates for host filesystem operations."""
+    try:
+        ledger = Ledger()
+        with ledger.locked(), ledger.connect(write=True) as db:
+            db.execute(
+                """INSERT INTO sandbox_logs VALUES (:process, :path, :session, :backend, :purpose, :created, :last_used)
+                ON CONFLICT(process) DO UPDATE SET last_used = excluded.last_used""",
+                asdict(log),
+            )
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        logger.debug("Could not record sandbox log provenance", exc_info=True)
+
+
+def owned_entry(path: Path) -> Entry | None:
+    try:
+        ledger = Ledger()
+        with ledger.connect() as db:
+            entry = ledger.get(db, canonical(path))
+        if entry is not None:
+            info = safe_stat(entry.path)
+            if (info.st_dev, info.st_ino) == (entry.device, entry.inode):
+                return entry
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        logger.debug("Could not verify cleanup provenance for %s", path, exc_info=True)
+    return None
+
+
+def record_log_rotation(entry: Entry | None, new: Path) -> None:
+    if entry is not None and entry.kind in (Kind.LOG, Kind.ROTATED_LOG):
+        record_created(new, Kind.ROTATED_LOG, entry.session, "rotated background process log",
+                       previous=entry, expected=(entry.device, entry.inode))

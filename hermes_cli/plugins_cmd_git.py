@@ -231,11 +231,16 @@ def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
     partial = ["--filter=blob:none"] if subdir else []
     no_checkout = ["--no-checkout"] if revision or subdir else []
     clone_args = ["clone", "--depth", "1", *partial, *no_checkout, git_url, str(tmp_clone)]
+    from agent.janitor.disk import admit_heavy
+
     try:
+        admit_heavy(tmp_clone)
         result = _pc()._run_plugin_git(git_exe, tmp_clone.parent, *clone_args, auth_url=git_url,
                                  timeout=clone_timeout)
     except FileNotFoundError as e:
         raise _pc().PluginOperationError("git is not installed or not in PATH.", failure_class="git_missing") from e
+    except OSError as e:
+        raise _pc().PluginOperationError(str(e), failure_class="clone_failed") from e
     except subprocess.TimeoutExpired as e:
         raise _pc().PluginOperationError(f"Git clone timed out after {clone_timeout} seconds. {_pc()._CLONE_TIMEOUT_HINT}",
                                          failure_class="clone_failed") from e

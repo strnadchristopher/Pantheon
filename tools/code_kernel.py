@@ -687,6 +687,13 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from tools.code_execution_env import _build_child_env
     from tools.code_execution_tool import generate_hermes_tools_module
     kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
+    from agent.idle_schedule import _owner_record
+    from agent.janitor.ledger import record_created
+    from agent.janitor.policy import Kind
+    from agent.janitor.provenance import creator
+
+    record_created(Path(kernel.tmpdir), Kind.SCRATCH, creator(task_id or "code kernel"),
+                   "persistent code kernel scratch", owner=_owner_record())
     kernel.rpc_token = secrets.token_urlsafe(32)
     kernel.sentinel = "@@HERMES-KERNEL-" + secrets.token_urlsafe(16) + "@@"
     rpc_endpoint = _bind_rpc_socket(kernel)

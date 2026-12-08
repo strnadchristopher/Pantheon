@@ -75,6 +75,7 @@ import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { CleanupSettings } from './cleanup-settings'
 import { SharedMetricsSettings } from './shared-metrics-settings'
 import { openEnclosingDisclosures } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -684,6 +685,7 @@ function ConfigSettingsInner({
       {showDesktopSettings && (
         <>
           <DesktopDeviceSettings />
+          <CleanupSettings />
           <ConfigTransferGroup importInputRef={importInputRef} onConfigSaved={onConfigSaved} />
         </>
       )}

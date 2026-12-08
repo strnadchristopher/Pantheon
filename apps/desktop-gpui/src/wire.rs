@@ -38,6 +38,40 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub expected_generation: u64,
     pub payload: ReasoningChange,
 });
+method!(ReadCleanup, "cleanup.status", CleanupStatus, {});
+method!(RunCleanup, "cleanup.run", CleanupStatus, {});
+method!(ConfigureCleanup, "cleanup.configure", CleanupStatus, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn_mib: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub act_mib: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical_mib: Option<u32>,
+});
+
+#[derive(Debug, Deserialize)]
+pub struct CleanupStatus {
+    pub settings: CleanupSettings,
+    pub last_run: Option<CleanupLastRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CleanupSettings {
+    pub enabled: bool,
+    pub warn_mib: u32,
+    pub act_mib: u32,
+    pub critical_mib: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CleanupLastRun {
+    pub at: String,
+    pub bytes_freed: u64,
+    pub errors: u64,
+}
+
 method!(ReadMetrics, "shared_metrics.status", MetricsConsent, {});
 method!(SetMetrics, "shared_metrics.set", MetricsConsent, {
     pub enabled: bool,

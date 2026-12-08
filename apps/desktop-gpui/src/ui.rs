@@ -1098,7 +1098,7 @@ impl Workspace {
             Boot::Ready => "ready", Boot::Reconnecting => "reconnecting", Boot::Offline => "offline",
         }, "overlay": self.overlay.map(|overlay| match overlay {
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
-            Overlay::Appearance => "appearance", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
@@ -1220,6 +1220,7 @@ impl Workspace {
             Overlay::Palette => "Command palette",
             Overlay::History => "History",
             Overlay::Appearance => "Settings / Appearance",
+            Overlay::Cleanup => "Settings / Disk cleanup",
             Overlay::Tray => "Notifications & updates",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
@@ -1308,6 +1309,7 @@ impl Workspace {
                             Overlay::Palette => self.palette_rows(palette, cx),
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Appearance => self.appearance_rows(palette, cx),
+                            Overlay::Cleanup => self.cleanup_rows(palette, cx),
                             Overlay::Tray => self.tray_rows(palette, cx),
                             Overlay::Workspaces => self.workspace_rows(palette, cx),
                             Overlay::UsageDetails => self.usage_details_rows(palette, cx),
@@ -1377,6 +1379,11 @@ impl Workspace {
             );
         }
         options.extend(self.usage_preference(palette, cx));
+        options.push(
+            button("open-cleanup-settings", "Disk cleanup", palette)
+                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Cleanup, window, cx)))
+                .into_any_element(),
+        );
         options
     }
 
