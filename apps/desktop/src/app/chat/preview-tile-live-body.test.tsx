@@ -9,7 +9,7 @@ import { declareDefaultTree, treePanesWithPrefix, watchContributedPanes } from '
 import { registry } from '@/contrib/registry'
 import { $previewTabs, openPreview } from '@/store/preview'
 import { $selectedStoredSessionId } from '@/store/session'
-import { stubMenuDomApis } from '@/test/jsdom'
+import { stubMatchMedia, stubMenuDomApis } from '@/test/jsdom'
 
 import { watchPreviewTiles } from './preview-tile'
 
@@ -54,6 +54,7 @@ beforeEach(() => {
   mounts.clear()
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (value: string) => value })
+  stubMatchMedia()
   stubMenuDomApis()
 })
 

@@ -65,7 +65,7 @@ afterEach(() => {
 it('keeps global navigation while the sidebar is closed, and picking Chats from a page shows it whole', () => {
   mount()
   act(() => setSidebarOpen(false))
-  expect(screen.getByRole('navigation', { name: 'Hermes' })).toBeTruthy()
+  expect(screen.getByRole('navigation', { name: 'Pantheon' })).toBeTruthy()
   // A page opens as an overlay over the chat and leaves the folded sidebar alone.
   fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
   expect($routeCollapsedPanes.get().has('sessions')).toBe(false)

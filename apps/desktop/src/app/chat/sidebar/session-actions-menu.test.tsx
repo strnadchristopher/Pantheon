@@ -17,6 +17,8 @@ afterEach(() => {
 // must still open on click.
 
 vi.mock('@/components/pane-shell/tree/store', () => ({
+  $activeTreeGroup: atom(null),
+  $layoutTree: atom(null),
   closeAllTreeTabs: vi.fn(),
   closeOtherTreeTabs: vi.fn(),
   closeTreeTabsToRight: vi.fn(),
