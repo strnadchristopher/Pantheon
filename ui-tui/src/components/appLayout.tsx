@@ -1,9 +1,10 @@
 // Importing the apps barrel registers the reference widget apps at startup.
 import '../sdk/apps/index.js'
 
+import type { SessionActivityResult } from '@hermes/shared/gateway-types'
 import { AlternateScreen, Box, NoSelect, ScrollBox, Text } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
-import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
+import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 
 import { cancelBacktrackPrime } from '../app/backtrackStore.js'
 import { useGateway } from '../app/gatewayContext.js'
@@ -14,6 +15,7 @@ import { $petBox } from '../app/petFlashStore.js'
 import { $uiState } from '../app/uiStore.js'
 import { usePet } from '../app/usePet.js'
 import { $voicePartial } from '../app/voicePartialStore.js'
+import type { Theme } from '../theme.js'
 import { INLINE_MODE, NATIVE_MODE, SHOW_FPS, TERMUX_TUI_MODE } from '../config/env.js'
 import { placeholder } from '../content/placeholders.js'
 import { prevRenderedMsg } from '../domain/blockLayout.js'
@@ -590,6 +592,21 @@ const JourneyPane = memo(function JourneyPane() {
   return <Journey gw={gw} onClose={() => patchOverlayState({ journey: false })} t={ui.theme} />
 })
 
+function SessionActivityLine({ activity, theme }: { activity: SessionActivityResult; theme: Theme }) {
+  const label = {
+    working: 'Working',
+    waiting_on_background: `Waiting on ${activity.name}`,
+    idle: 'Idle',
+    stalled: 'Stalled'
+  }[activity.state]
+  const age = activity.seconds_since_activity
+  return (
+    <Text color={activity.state === 'stalled' ? theme.color.warn : theme.color.muted} wrap="truncate-end">
+      {label}{age === null ? '' : ` · last activity ${Math.floor(age)}s ago`}
+    </Text>
+  )
+}
+
 const StatusRulePane = memo(function StatusRulePane({
   at,
   composer,
@@ -597,13 +614,41 @@ const StatusRulePane = memo(function StatusRulePane({
   status
 }: Pick<AppLayoutProps, 'composer' | 'status'> & { at: 'bottom' | 'top'; nativeMode: boolean }) {
   const ui = useStore($uiState)
+  const { gw } = useGateway()
+  const [activity, setActivity] = useState<{ sid: string; snapshot: SessionActivityResult }>()
+  const enabled = ui.statusBar !== 'off' && (nativeMode ? at === 'top' : ui.statusBar === at)
+  const sid = ui.sid
 
-  if (ui.statusBar === 'off' || (nativeMode ? at !== 'top' : ui.statusBar !== at)) {
+  useEffect(() => {
+    if (!enabled || !sid) return
+
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async () => {
+      try {
+        const snapshot = await gw.request<SessionActivityResult>('session.activity', { session_id: sid }, 4_000)
+        if (!disposed) setActivity({ sid, snapshot })
+      } catch {
+        if (!disposed) setActivity(undefined)
+      } finally {
+        if (!disposed) timer = setTimeout(() => void refresh(), 3_000)
+      }
+    }
+    void refresh()
+
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+    }
+  }, [enabled, gw, sid])
+
+  if (!enabled) {
     return null
   }
 
   return (
-    <Box marginTop={at === 'top' ? 1 : 0}>
+    <Box flexDirection="column" marginTop={at === 'top' ? 1 : 0}>
+      {activity?.sid === sid && <SessionActivityLine activity={activity.snapshot} theme={ui.theme} />}
       <StatusRule
         battery={ui.battery ? ui.batteryStatus : null}
         bgCount={ui.bgTasks.size}

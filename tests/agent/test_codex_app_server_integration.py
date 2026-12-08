@@ -876,3 +876,33 @@ class TestCodexToolProgressBridge:
 
         assert "on_event" in captured_init and captured_init["on_event"] is not None
         assert ("tool.started", "exec_command", "pytest") in events
+
+
+def test_native_codex_unbacked_promise_is_continued_once(fake_session, monkeypatch, tmp_path):
+    from agent.activity_ledger import ActivityLedger
+    from agent.continuation_liveness import NUDGE
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    inputs = []
+
+    def fake_run_turn(self, user_input, **kwargs):
+        inputs.append(user_input)
+        if len(inputs) == 1:
+            item = {"id": "tool-one", "type": "commandExecution", "command": "printf fixture"}
+            self._on_event({"method": "item/started", "params": {"item": item}})
+            self._on_event({"method": "item/completed", "params": {"item": {**item, "exitCode": 0}}})
+        text = "I'll report back." if len(inputs) == 1 else "The result is ready."
+        return TurnResult(final_text=text, projected_messages=[{"role": "assistant", "content": text}],
+                          thread_id="thread-stub-1", turn_id=f"turn-stub-{len(inputs)}")
+
+    monkeypatch.setattr(CodexAppServerSession, "run_turn", fake_run_turn)
+    agent = _make_codex_agent(skip_background_review=True)
+    result = agent.run_conversation("Check the result.")
+    assert inputs == ["Check the result.", NUDGE]
+    assert result["final_response"] == "The result is ready."
+    assert result["api_calls"] == agent.session_api_calls == 2
+    events = ActivityLedger(agent.session_id).recent()
+    assert any(event.kind == "false_continuation" for event in events)
+    assert [(event.kind, event.name) for event in events if event.kind.startswith("tool_")] == [
+        ("tool_started", "exec_command"), ("tool_finished", "exec_command"),
+    ]

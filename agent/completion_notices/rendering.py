@@ -551,7 +551,7 @@ def format_process_notification(evt: dict) -> str | None:
     # watch_disabled and overflow events carry their own human-readable `message`;
     # otherwise overflow events would fall through to the completion formatter as a
     # phantom "process exited (exit code ?)".
-    if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
+    if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released", "process_stalled"):
         return f"[IMPORTANT: {evt.get('message', '')}]"
     if evt_type == "async_delegation":
         return _format_async_delegation(evt)

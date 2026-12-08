@@ -128,8 +128,12 @@ class SubagentMonitor:
             return
         self._last_poll = now
         try:
+            from hermes_cli.gateway_tools import process_view
+
+            view = process_view()
+            activity_changed = view.refresh_activity(now) if view is not None else False
             changed = self.refresh()
-            changed = self._poll_tail() or changed
+            changed = self._poll_tail() or changed or activity_changed
         except Exception:  # health: allow BLE001 -- the spinner thread runs this tick; one raise would end that thread for the session
             logger.debug("subagent monitor tick failed", exc_info=True)
             return

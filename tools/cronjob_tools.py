@@ -724,6 +724,7 @@ def _action_create(a: dict[str, Any]) -> str:
             deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
             origin=_origin_from_env(a["schedule"]),
+            creator_session_id=a["session_id"],
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),

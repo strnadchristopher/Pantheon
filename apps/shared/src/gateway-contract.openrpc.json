@@ -3229,6 +3229,24 @@
       }
     },
     {
+      "name": "session.activity",
+      "summary": "Read recent work evidence and current liveness for a session you can access.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionActivityResult"
+        }
+      }
+    },
+    {
       "name": "session.archive",
       "summary": "Set/clear archived (soft-hide, messages kept) on a session + lineage; Desktop PATCH parity.",
       "params": [
@@ -31396,6 +31414,23 @@
             "title": "Status",
             "type": "string"
           },
+          "stalled": {
+            "default": false,
+            "title": "Stalled",
+            "type": "boolean"
+          },
+          "liveness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Liveness"
+          },
           "output_preview": {
             "default": "",
             "title": "Output Preview",
@@ -31837,6 +31872,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -38246,6 +38282,17 @@
         "additionalProperties": false,
         "description": "``server._session_live_item``.",
         "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionActivitySummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "current": {
             "title": "Current",
             "type": "boolean"
@@ -38359,6 +38406,283 @@
           "sessions"
         ],
         "title": "SessionActiveListResult",
+        "type": "object"
+      },
+      "SessionActivityEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "model_started",
+              "model_finished",
+              "tool_started",
+              "tool_finished",
+              "call_stalled",
+              "false_continuation",
+              "process",
+              "workspace"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "last_output_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Output At"
+          },
+          "cpu_seconds_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Seconds Delta"
+          },
+          "bytes_written": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes Written"
+          },
+          "files_changed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Files Changed",
+            "type": "array"
+          },
+          "commits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commits",
+            "type": "array"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "birth": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Birth"
+          },
+          "stalled": {
+            "title": "Stalled",
+            "type": "boolean"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "notifying": {
+            "title": "Notifying",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "at",
+          "ref",
+          "detail",
+          "last_output_at",
+          "cpu_seconds_delta",
+          "bytes_written",
+          "files_changed",
+          "commits",
+          "pid",
+          "birth",
+          "stalled",
+          "turn_id",
+          "notifying"
+        ],
+        "title": "SessionActivityEvent",
+        "type": "object"
+      },
+      "SessionActivityResult": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "working",
+              "waiting_on_background",
+              "idle",
+              "stalled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "seconds_since_activity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Since Activity"
+          },
+          "last_model_call": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionActivityEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_tool_call": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionActivityEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "background": {
+            "items": {
+              "$ref": "#/components/schemas/SessionActivityEvent"
+            },
+            "title": "Background",
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Waiting",
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/SessionActivityEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "name",
+          "reason",
+          "last_activity_at",
+          "seconds_since_activity",
+          "last_model_call",
+          "last_tool_call",
+          "background",
+          "waiting",
+          "events"
+        ],
+        "title": "SessionActivityResult",
+        "type": "object"
+      },
+      "SessionActivitySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "working",
+              "waiting_on_background",
+              "idle",
+              "stalled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          }
+        },
+        "required": [
+          "state",
+          "name",
+          "reason",
+          "last_activity_at"
+        ],
+        "title": "SessionActivitySummary",
         "type": "object"
       },
       "SessionArchiveParams": {

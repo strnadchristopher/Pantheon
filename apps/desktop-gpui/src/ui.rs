@@ -19,7 +19,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
-use hermes_desktop_gpui::wire::Message;
+use hermes_desktop_gpui::wire::{ActivityState, Message};
 use serde_json::json;
 
 actions!(
@@ -503,6 +503,9 @@ impl Workspace {
                 .unwrap_or_else(|| session.session_id.clone());
             let title = session.title.clone();
             let selected = self.tile().stored.as_deref() == Some(sid.as_str());
+            let state = self.activity.get(&sid).map(|(activity, _)| activity.summary.state)
+                .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
+                .unwrap_or(if session.running { ActivityState::Working } else { ActivityState::Idle });
             rows.push(
                 button(
                     SharedString::from(format!("stored:{sid}")),
@@ -514,15 +517,13 @@ impl Workspace {
                 .overflow_hidden()
                 .text_ellipsis()
                 .when(selected, |item| item.bg(palette.selected))
-                .when(session.running, |item| {
-                    item.child(
-                        div()
-                            .ml_auto()
-                            .size(px(5.))
-                            .rounded_full()
-                            .bg(palette.online),
-                    )
-                })
+                .child(
+                    div()
+                        .ml_auto()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(crate::activity_ui::activity_color(state, palette)),
+                )
                 .on_click(cx.listener(move |app, _, window, cx| {
                     app.open_stored(sid.clone(), title.clone(), window, cx)
                 }))
@@ -630,10 +631,14 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
+            .child(self.activity_bar(tile, palette, cx))
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {
                 self.landing(tile, palette, cx)
+            })
+            .when(self.activity_open == Some(key), |body| {
+                body.child(self.activity_popover(tile, palette, cx))
             });
         column()
             .id(("chat-surface", key))

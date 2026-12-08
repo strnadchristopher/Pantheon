@@ -18,6 +18,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
+from agent.activity_workspace import record_file_activity
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
@@ -860,10 +861,12 @@ def _edit_warnings(paths: list[str], path_to_resolved: dict, task_id: str) -> li
     return warnings
 
 
-def _note_edited(task_id: str, paths: list[str], path_to_resolved: dict, session_id: str | None) -> None:
+def _note_edited(task_id: str, paths: list[str], path_to_resolved: dict, session_id: str | None, *, bytes_written: int | None = None) -> None:
     """Post-success bookkeeping: verification-stale marker, then per path refresh
     the read stamp (no false staleness on the next edit) and record the write."""
-    _mark_verification_stale(task_id, [path_to_resolved.get(p) or p for p in paths], session_id=session_id)
+    changed = [path_to_resolved.get(p) or p for p in paths]
+    _mark_verification_stale(task_id, changed, session_id=session_id)
+    record_file_activity(session_id, changed, bytes_written)
     for p in paths:
         _update_read_timestamp(p, task_id)
         if path_to_resolved.get(p):
@@ -973,7 +976,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                     # Own write = current whole-file content: consecutive
                     # same-task writes stay unblocked (patch_tool carries it).
                     _mark_full_write_baseline(_resolved, task_id, getattr(result, "_content_sha256", None))
-                _note_edited(task_id, [path], path_to_resolved, session_id)
+                _note_edited(task_id, [path], path_to_resolved, session_id, bytes_written=result_dict.get("bytes_written"))
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         if _is_expected_write_exception(e):

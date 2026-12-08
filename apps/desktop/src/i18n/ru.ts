@@ -30,6 +30,21 @@ import { ruUpdateChannel } from './ru_update_channel'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  activity: {
+    working: 'Работает',
+    waiting: name => `Ожидание ${name}`,
+    idle: 'Простой',
+    stalled: 'Зависло',
+    age: seconds => `Последняя активность · ${seconds} с назад`,
+    evidence: 'Данные об активности',
+    model: 'Модель',
+    tool: 'Инструмент',
+    output: 'Последний вывод',
+    cpu: 'Прирост времени ЦП',
+    bytes: 'Записано байт',
+    files: 'Изменённые файлы',
+    commits: 'Коммиты'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',

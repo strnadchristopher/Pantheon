@@ -32,6 +32,21 @@ import { introDe } from './intro-de'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  activity: {
+    working: 'In Arbeit',
+    waiting: name => `Wartet auf ${name}`,
+    idle: 'Inaktiv',
+    stalled: 'Hängt',
+    age: seconds => `Letzte Aktivität · ${seconds} s zuvor`,
+    evidence: 'Aktivitätsnachweise',
+    model: 'Modell',
+    tool: 'Werkzeug',
+    output: 'Letzte Ausgabe',
+    cpu: 'CPU-Differenz',
+    bytes: 'Geschriebene Bytes',
+    files: 'Geänderte Dateien',
+    commits: 'Commits'
+  },
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',

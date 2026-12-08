@@ -5,6 +5,7 @@ import type * as React from 'react'
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
+import { SessionActivityPill } from './session-activity-pill'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -736,7 +737,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const sessionEdgeHover = useStore($sessionTileEdgeHover)
 
   const overlayKind = dropOverlayKind(dragKind, sessionDragging, sessionEdgeHover)
-
   return (
     <div
       className={cn(
@@ -753,8 +753,6 @@ const ChatViewContent = memo(function ChatViewContent({
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />
-      {/* Tiles get their chrome from the layout zone (chip strip); the modal
-          prompt overlays stay active-session-scoped in the primary surface. */}
       {isPrimary && (
         <ChatHeader
           activeSessionId={activeSessionId}
@@ -764,6 +762,9 @@ const ChatViewContent = memo(function ChatViewContent({
           selectedSessionId={selectedSessionId}
         />
       )}
+
+      <SessionActivityPill enabled={gatewayOpen} gateway={gateway} routeMismatch={routeSessionMismatch}
+        requestForOwner={requestModelOptionsForOwner} sessionId={activeSessionId} />
 
       {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
           flow above the thread — never over it — and primary-only: a switch

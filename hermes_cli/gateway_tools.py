@@ -49,6 +49,8 @@ class GatewayProcessView:
         self.rows: list = []
         self.dirty = True
         self.delegations = 0
+        self.activity = None
+        self._activity_polled = 0.0
         self._polled = 0.0
         self._lock = threading.Lock()
         self.subagents: list = []
@@ -84,6 +86,25 @@ class GatewayProcessView:
             logger.debug("process.list failed: %s", exc)
         finally:
             self._lock.release()
+
+    def refresh_activity(self, now: float) -> bool:
+        """Refresh off the render thread, on the existing live-work monitor cadence."""
+        sid = self.session_id
+        if now - self._activity_polled < 3:
+            return False
+        self._activity_polled = now
+        try:
+            activity = self.connection.call("session.activity", session_id=sid, timeout=2)
+        except (GatewayClientError, RuntimeError) as exc:
+            logger.debug("session.activity failed: %s", exc)
+            activity = None
+        if sid == self.session_id:
+            self.activity = (sid, activity) if activity else None
+        return self.activity is not None
+
+    def activity_snapshot(self) -> dict | None:
+        cached = self.activity
+        return cached[1] if cached is not None and cached[0] == self.session_id else None
 
     # -- the terminal_backends.process_registry surface main's CLI calls ---------------------------------
     def list_sessions(self):
@@ -287,7 +308,7 @@ def background_counts():
     view = process_view()
     if view is not None:
         return {"active_background_processes": view.count_running(),
-                "active_background_subagents": view.active_delegations()}
+                "active_background_subagents": view.active_delegations(), "liveness": view.activity_snapshot()}
     from agent.subagents.background import active_count
     from terminal_backends.process_registry import process_registry as local
     return {"active_background_processes": local.count_running(), "active_background_subagents": active_count()}
