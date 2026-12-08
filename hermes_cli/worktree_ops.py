@@ -153,15 +153,15 @@ def _maintain_pack_health(repo_root: str) -> None:
         pack_dir = git_dir / "objects" / "pack" if git_dir else None
         if pack_dir is None or not pack_dir.is_dir():
             return
+        from agent.janitor.disk import admit_heavy
+
+        admit_heavy(pack_dir)
         packs = len(list(pack_dir.glob("*.pack")))
         if packs >= _PACK_SPRAWL_THRESHOLD and _claim_repack_slot(git_dir):
             from hermes_cli.gitlock import clear_stale_tmp_packs
             clear_stale_tmp_packs(git_dir)
             logger.info("git pack sprawl (%d packs) — repacking in background", packs)
             _run_bounded_repack(repo_root)
-            # Repacking can strand now-duplicated admin files; prune on the same pass.
-            _git(["worktree", "prune"], repo_root, timeout=60, check=False,
-                 stdin=subprocess.DEVNULL, env=noninteractive_git_env())
         if claim_commit_graph_refresh(git_dir):
             refresh_commit_graph(repo_root, git_dir)
     except Exception as e:
@@ -397,6 +397,13 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                or f"hermes-{uuid.uuid4().hex[:8]}")
     branch_name = f"hermes/{wt_name}"
 
+    from agent.janitor.disk import admit_heavy
+
+    try:
+        admit_heavy(Path(repo_root))
+    except OSError as exc:
+        _cprint(str(exc))
+        return None
     worktrees_dir = Path(repo_root) / ".worktrees"
     worktrees_dir.mkdir(parents=True, exist_ok=True)
     wt_path = worktrees_dir / wt_name
@@ -422,13 +429,26 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     # Lock so other processes (and `git worktree remove`) see it is in use; fail-soft.
     try:
         reason = f"hermes pid={os.getpid()}" + (f" db={retain_db}" if retain_db is not None else "")
-        _git(["worktree", "lock", "--reason", reason, str(wt_path)], repo_root)
+        locked = _git(["worktree", "lock", "--reason", reason, str(wt_path)], repo_root)
+        if locked.returncode == 0 and retain_db is None:
+            from agent.idle_schedule import _owner_record
+            from agent.janitor.ledger import record_created
+            from agent.janitor.policy import Kind
+            from agent.janitor.provenance import creator
+
+            lock_path = _git_out(["rev-parse", "--path-format=absolute", "--git-path", "locked"], str(wt_path))
+            if lock_path:
+                record_created(Path(lock_path), Kind.LOCK, creator("worktree"),
+                               "Git worktree lock", owner=_owner_record())
         logger.debug("Worktree locked: %s (pid=%s)", wt_path, os.getpid())
     except Exception as e:
         logger.debug("git worktree lock failed (non-fatal): %s", e)
 
     from hermes_cli.worktree_registry import record_worktree_repo
     record_worktree_repo(repo_root)
+    from agent.janitor.provenance import creator, record_worktree
+
+    record_worktree(wt_path, Path(repo_root), branch_name, creator("worktree"), "Hermes chat worktree")
     if retain_db is not None:  # a -w tree: a resume may recreate it once quit removed it (N8)
         from hermes_cli.tui_worktree_resume import record_tui_worktree
         record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root})

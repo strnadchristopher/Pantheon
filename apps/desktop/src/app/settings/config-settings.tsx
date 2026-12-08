@@ -43,6 +43,7 @@ import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
 import { AgentConfigFields } from './agent-config-fields'
+import { CleanupSettings } from './cleanup-settings'
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
 import { ConfigField } from './config-field'
 import { configSubpageForField } from './config-subpages'
@@ -684,6 +685,7 @@ function ConfigSettingsInner({
       {showDesktopSettings && (
         <>
           <DesktopDeviceSettings />
+          <CleanupSettings />
           <ConfigTransferGroup importInputRef={importInputRef} onConfigSaved={onConfigSaved} />
         </>
       )}

@@ -19,16 +19,14 @@ def create() -> dict | None:
     """
     wt_info = None
     try:
-        from cli import _git_repo_root, _maintain_pack_health, _prune_stale_worktrees, _setup_worktree
+        from cli import _git_repo_root, _maintain_pack_health, _setup_worktree
         repo = _git_repo_root()
         if repo:
-            _prune_stale_worktrees(repo)
             # Repack on pack sprawl so `worktree add` never crawls on a
             # multi-agent box; on a thread so it can't block launch.
-            import threading as _threading
+            from agent.memory_provider import spawn_context_thread
 
-            _threading.Thread(
-                target=_maintain_pack_health, args=(repo,), name="pack-maintenance", daemon=True).start()
+            spawn_context_thread(_maintain_pack_health, args=(repo,), name="pack-maintenance").start()
         from hermes_cli.worktree_ops import _retention_store
         # The session's frozen cwd keeps this checkout; name the store from creation so a
         # launcher killed with its terminal still leaves the tree to its sessions.
