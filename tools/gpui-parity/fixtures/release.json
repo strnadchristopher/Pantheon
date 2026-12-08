@@ -1,0 +1,19 @@
+{
+  "buildId": "20990101.1200-abc1234",
+  "commit": "abc1234000000000000000000000000000000000",
+  "publishedAt": "2099-01-01T12:00:00Z",
+  "assets": {
+    "linux-x64": {
+      "name": "Hermes-fork-20990101.1200-abc1234-linux-x64.tar.gz",
+      "url": "https://example.invalid/linux-x64.tar.gz",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "size": 1
+    },
+    "win32-x64": {
+      "name": "Hermes-fork-20990101.1200-abc1234-win32-x64.zip",
+      "url": "https://example.invalid/win32-x64.zip",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "size": 1
+    }
+  }
+}

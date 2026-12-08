@@ -399,23 +399,38 @@ impl Workspace {
                         disabled: false,
                     }),
                 ))
-                .when(self.unread > 0 || self.usage_offer_waiting(), |bell| {
-                    bell.child(
-                        div()
-                            .absolute()
-                            .top(px(5.))
-                            .right(px(5.))
-                            .size(px(5.))
-                            .rounded_full()
-                            .bg(palette.brand_ink),
-                    )
-                })
+                .when(
+                    self.unread > 0
+                        || self.usage_offer_waiting()
+                        || self.release_available.is_some(),
+                    |bell| {
+                        bell.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(palette.brand_ink)
+                                .when(self.release_available.is_some(), |badge| {
+                                    badge.children(probe::region(&self.probe, "releaseBadge", None))
+                                }),
+                        )
+                    },
+                )
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.show(Overlay::Tray, window, cx);
                     if app.overlay == Some(Overlay::Tray) {
                         app.set_notification_return_focus();
                     }
                 })),
+            )
+            .child(
+                icon_button("rail-status", "status-toggle", "▥", false, false)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.status_open = !app.status_open;
+                        cx.notify();
+                    })),
             )
             .child(
                 icon_button(
@@ -1205,7 +1220,7 @@ impl Workspace {
             Overlay::Palette => "Command palette",
             Overlay::History => "History",
             Overlay::Appearance => "Settings / Appearance",
-            Overlay::Tray => "Notifications",
+            Overlay::Tray => "Notifications & updates",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
             Overlay::UsageDetails => "Help improve Hermes",
@@ -1221,13 +1236,14 @@ impl Workspace {
                     match mode {
                         Overlay::Palette => "palette",
                         Overlay::Workspaces => "workspaces",
+                        Overlay::Tray => "notifications",
                         _ => "dialog",
                     },
                     None,
                 ))
                 .occlude()
                 .min_h_0()
-                .w(px(if mode == Overlay::Palette { 544. } else { 520. }))
+                .w(px(match mode { Overlay::Palette => 544., Overlay::Tray => 344., _ => 520. }))
                 .max_w_full()
                 .max_h(relative(0.86))
                 .bg(palette.elevated)
@@ -1235,7 +1251,10 @@ impl Workspace {
                 .border_color(palette.line)
                 .rounded(px(8.))
                 .shadow_lg()
-                .when(mode != Overlay::Palette, |card| card.child(
+                .when(mode == Overlay::Tray, |card| {
+                    card.child(div().px(px(16.)).pt(px(12.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                })
+                .when(!matches!(mode, Overlay::Palette | Overlay::Tray), |card| card.child(
                     row()
                         .justify_between()
                         .p(px(20.))
@@ -1306,7 +1325,7 @@ impl Workspace {
             .flex()
             .p(px(16.))
             .when(mode == Overlay::Tray, |frame| {
-                frame.items_end().justify_start().pl(px(RAIL))
+                frame.items_end().justify_start().pl(px(self.shell_geometry(size).rail + 8.)).pb(px(136.))
             })
             .when(mode == Overlay::Palette, |frame| {
                 frame.items_start().justify_center().pt(px(12.))
@@ -1320,7 +1339,9 @@ impl Workspace {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(gpui::black().opacity(0.42))
+                    .when(!matches!(mode, Overlay::Tray | Overlay::Palette), |scrim| {
+                        scrim.bg(gpui::black().opacity(0.42))
+                    })
                     .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
             )
             .child(card)
@@ -1362,6 +1383,36 @@ impl Workspace {
             .usage_tray_entry(palette, cx)
             .into_iter()
             .collect::<Vec<_>>();
+        if let Some(build) = self.release_available.as_ref() {
+            items.push(
+                row()
+                    .gap(px(8.))
+                    .justify_between()
+                    .px(px(8.))
+                    .child(
+                        column()
+                            .child("Update available")
+                            .child(muted(build.clone(), palette)),
+                    )
+                    .child(
+                        button("fork-update", "Update", palette)
+                            .relative()
+                            .children(probe::region(
+                                &self.probe,
+                                "updateAction",
+                                Some(Control {
+                                    role: "button",
+                                    name: "Update".into(),
+                                    focus: self.update_focus.clone(),
+                                    disabled: false,
+                                }),
+                            ))
+                            .track_focus(&self.update_focus)
+                            .on_click(|_, _, cx| cx.open_url(crate::release_status::RELEASE_PAGE)),
+                    )
+                    .into_any_element(),
+            );
+        }
         if self.inbox_loading {
             items.push(muted("Loading notifications…", palette).into_any_element());
         }
@@ -1774,7 +1825,7 @@ impl Render for Workspace {
                     if mode.is_chrome_menu() {
                         root.child(self.chrome_menu(mode, palette, size, cx))
                     } else {
-                        root.child(self.overlay(mode, palette, cx))
+                        root.child(self.overlay(mode, palette, size, cx))
                     }
                 },
             )
