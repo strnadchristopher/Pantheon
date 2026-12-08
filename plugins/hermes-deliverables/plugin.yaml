@@ -7,7 +7,7 @@ description: >-
   updates it as it works; Desktop draws each one as a widget grouped by domain, with its history. The tool stores
   nothing and makes no network calls: the calls in the transcript are the record, so a resumed chat redraws the
   panel. Surfaces that can't draw are told not to call it.
-author: NousResearch
+author: Christopher Strnad (Pantheon fork)
 license: MIT
 tags: [desktop, progress, metrics, screenshots]
 requires_hermes: ">=0.20.3"

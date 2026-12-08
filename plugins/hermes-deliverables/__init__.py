@@ -6,7 +6,7 @@ drawn from its calls in the transcript, so a resumed chat redraws it with no sto
 
 from .deliverable import NAME, SCHEMA, TOOLSET, deliverable, prompt_rule
 
-# Desktop gets no prompt text; other surfaces get one line telling the model not to call the tool.
+# Desktop gets one line on when to publish; other surfaces get one line telling the model not to call the tool.
 PROMPT_MAX_CHARS = 200
 
 
