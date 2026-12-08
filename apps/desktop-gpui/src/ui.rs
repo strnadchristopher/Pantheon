@@ -19,6 +19,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
+use hermes_desktop_gpui::window_chrome;
 use hermes_desktop_gpui::wire::Message;
 use serde_json::json;
 
@@ -196,15 +197,9 @@ impl Workspace {
         &self,
         palette: Palette,
         size: Size<Pixels>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let width = size.width;
-        let mark_top = if cfg!(target_os = "macos") && !window.is_fullscreen() {
-            RAIL_MAC_CHROME_CLEARANCE
-        } else {
-            landing::FRAME_INSET
-        };
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
         let sheet_panel = px(SIDEBAR).min(width - px(RAIL + 56.));
@@ -225,7 +220,7 @@ impl Workspace {
         frame.style().align_items = Some(AlignItems::Stretch);
         layout
             .when(shell.rail > 0., |layout| {
-                layout.child(self.rail(palette, shell.rail, mark_top, cx))
+                layout.child(self.rail(palette, shell.rail, cx))
             })
             .child(
                 frame
@@ -273,7 +268,7 @@ impl Workspace {
                                     .bottom_0()
                                     .occlude()
                                     .when(width < px(COMPACT), |sheet| {
-                                        sheet.child(self.rail(palette, RAIL, mark_top, cx).h_full())
+                                        sheet.child(self.rail(palette, RAIL, cx).h_full())
                                     })
                                     .child(self.sidebar(palette, sheet_panel, cx).h_full()),
                             )
@@ -307,7 +302,7 @@ impl Workspace {
             }))
     }
 
-    fn rail(&self, palette: Palette, width: f32, mark_top: f32, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
         let welcome = self.boot == Boot::Welcome;
         let rail_color = palette.ink.opacity(0.6);
         let icon_button = |id: &'static str,
@@ -361,12 +356,12 @@ impl Workspace {
             .relative()
             .children(probe::region(&self.probe, "rail", None))
             .child(
-                row()
+                div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(mark_top))
-                    .h(px(RAIL_BUTTON))
+                    .top(px(window_chrome::RAIL_MARK_TOP))
+                    .flex()
                     .justify_center()
                     .child(
                         div()
@@ -1636,7 +1631,12 @@ impl Render for Workspace {
         let palette = Palette::new(self.theme, window.appearance());
         let palette = if self.classic { palette.classic() } else { palette };
         let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
-        let size = window.viewport_size();
+        let mut size = window.viewport_size();
+        let top_inset = px(window_chrome::titlebar_inset(
+            cfg!(target_os = "macos"),
+            window.is_fullscreen(),
+        ));
+        size.height = (size.height - top_inset).max(px(0.));
         let width = size.width;
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
         if !self.classic && self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
@@ -1744,13 +1744,14 @@ impl Render for Workspace {
         if self.overlay == Some(Overlay::History) {
             tint_editor(&self.search.clone(), palette, cx);
         }
-        div()
+        let backdrop = self.archie.map_or(palette.canvas, |theme| theme.backdrop());
+        let canvas = div()
             .id("workspace")
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(self.archie.map_or(palette.canvas, |theme| theme.backdrop()))
+            .bg(backdrop)
             .font_family("Mona Sans")
             .text_size(px(14.))
             .text_color(palette.ink)
@@ -1824,7 +1825,7 @@ impl Render for Workspace {
             } else if self.classic {
                 self.classic_workspace(palette, size, cx).into_any_element()
             } else {
-                self.workspace(palette, size, window, cx).into_any_element()
+                self.workspace(palette, size, cx).into_any_element()
             })
             .on_action(cx.listener(|app, _: &FlipLayout, _, cx| app.flip_tiles(cx)))
 
@@ -1917,6 +1918,16 @@ impl Render for Workspace {
                     .absolute()
                     .inset_0(),
                 )
-            })
+            });
+        if top_inset > px(0.) {
+            div()
+                .size_full()
+                .pt(top_inset)
+                .bg(backdrop)
+                .child(canvas)
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
+        }
     }
 }

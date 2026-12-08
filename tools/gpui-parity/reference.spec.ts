@@ -226,6 +226,22 @@ if (!focusedScene) {
       const mark = nav.locator('[data-slot="pantheon-window-mark"]')
       const markBox = await mark.boundingBox()
       assert(markBox)
+      const workspace = await slot(ref.page, 'layout-cover').boundingBox()
+      assert(workspace)
+      if (process.platform === 'darwin') {
+        expect(railBox.y).toBe(60)
+        expect(workspace.y).toBe(66)
+        const window = await ref.app.browserWindow(ref.page)
+        const lights = await window.evaluate(win => win.getWindowButtonPosition())
+        assert(lights)
+        expect(lights.y + 7).toBe(railBox.y / 2)
+        expect(markBox.y).toBeGreaterThan(lights.y + 14)
+      } else {
+        expect(railBox.y).toBe(0)
+        expect(workspace.y).toBe(6)
+        expect(markBox.y).toBe(14)
+      }
+      await expect(ref.page.locator('.portal-sidebar-brand-caption')).toHaveText("// A Fork of Nous Research's Hermes")
       const markCenter = markBox.x + markBox.width / 2
       expect(Math.abs(markCenter - (railBox.x + railBox.width / 2))).toBeLessThanOrEqual(1)
 

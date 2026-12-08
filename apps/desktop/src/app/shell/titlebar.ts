@@ -5,9 +5,8 @@ export const TITLEBAR_HEIGHT = 34
  *  touch targets, not Electron's compact band. */
 export const TOUCH_TITLEBAR_HEIGHT = 44
 /** The redesign has no band across the window: the workspace frame starts this far under the window
- *  top (tokens/space.css `--portal-workspace-inset-top`) and nothing sits above it. Electron still
- *  seats native window controls in its own 60px band (electron/window-chrome.ts); the global rail's
- *  `--portal-rail-top` keeps its buttons clear of the macOS lights. */
+ *  canvas top (tokens/space.css `--portal-workspace-inset-top`). On macOS the canvas and rail
+ *  start below the native traffic-light strip. */
 export const PORTAL_WORKSPACE_INSET_TOP = 6
 /** Mirror of tokens/space.css `--portal-rail-top` (4.9375rem at a 16px root): the global rail drags
  *  from the window top down to its first destination, deeper than the inset strip or a zone header. */
@@ -50,9 +49,6 @@ export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number
 
 /** Permanent native drag target beside a top-edge tab strip. */
 export const TITLEBAR_DRAG_HANDLE_WIDTH = 48
-export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
-// Initial Portal position before the main process reports the traffic lights.
-export const PORTAL_FALLBACK_WINDOW_BUTTON_Y = 23
 /** Titlebar tool hit target (both axes). */
 export const TITLEBAR_CONTROL_SIZE = 24
 /** Codicon glyph box in titlebar clusters — optical match to traffic-light row. */

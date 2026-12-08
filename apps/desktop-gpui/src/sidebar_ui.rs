@@ -24,6 +24,9 @@ impl Workspace {
         let chat_count = (!self.listing && self.cursor.is_none() && !self.rows.is_empty())
             .then_some(self.rows.len());
         let default_agent = matches!(profile, "Local" | "default" | "hermes");
+        let header_left = px(30.);
+        let header_right = px(28.);
+        let search_size = px(30.);
         (if self.archie.is_some() {
             div().relative().overflow_hidden().bg(palette.panel)
         } else {
@@ -49,8 +52,8 @@ impl Workspace {
                 column()
                     .pt(px(30.))
                     .pb(px(14.))
-                    .pl(px(30.))
-                    .pr(px(28.))
+                    .pl(header_left)
+                    .pr(header_right)
                     .gap(px(10.))
                     .child(
                         div()
@@ -59,17 +62,23 @@ impl Workspace {
                             .justify_between()
                             .child(
                                 column()
+                                    .w((width - header_left - header_right - search_size).max(px(0.)))
                                     .gap(px(10.))
                                     .child(heading(crate::brand::NAME, 30.).line_height(px(36.)))
                                     .child(
-                                        muted("// Nous Research", palette)
+                                        muted("// A Fork of Nous Research's Hermes", palette)
+                                            .w_full()
+                                            .overflow_hidden()
+                                            // Allow GPUI to remeasure the text at the resolved width.
+                                            .text_ellipsis()
                                             .text_size(px(12.))
                                             .line_height(px(16.)),
                                     ),
                             )
                             .child(
                                 button("sidebar-search", "", palette)
-                                    .size(px(30.))
+                                    .size(search_size)
+                                    .flex_none()
                                     .justify_center()
                                     .px(px(0.))
                                     .bg(palette.ink.opacity(0.02))

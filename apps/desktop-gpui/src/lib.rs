@@ -1,4 +1,5 @@
 pub mod gateway;
+pub mod window_chrome;
 pub mod workflow_reads;
 pub mod wire;
 

@@ -19,7 +19,7 @@ import { ackAllSessionsRead } from '@/store/session-unread'
 import { PortalFilterMenu } from './portal-filter-menu'
 // Brand marks, never translated: the product's wordmark over its maker (Top 16292:15498).
 const WORDMARK = 'Pantheon'
-const WORDMARK_CAPTION = '// Nous Research'
+const WORDMARK_CAPTION = "// A Fork of Nous Research's Hermes"
 
 interface PortalSidebarSearch {
   open: boolean

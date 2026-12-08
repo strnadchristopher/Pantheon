@@ -1,12 +1,20 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
+import {
+  portalBandLeadingInset,
+  titlebarBandHeight,
+  windowLightsInRail,
+  windowTopDragInset
+} from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
+import { isBrowserWindow, isHudWindow } from '@/store/windows'
+
+import { PORTAL_NATIVE_TITLEBAR_HEIGHT } from '../../../../shared/src/portal-window-chrome'
 
 /** Browser touch chrome needs a 44px band, not Electron's compact 34px band. */
 export function useTouchTitlebar(): boolean {
@@ -61,17 +69,40 @@ export const $portalBandStart = computed([$connection, $widthClass, $portalShell
 /** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start
  *  as `--portal-band-start`. The shell scopes `--titlebar-height` (zero inside content, the band on its
  *  own chrome), so body-portalled surfaces — find bar, toast stack, palette HUDs, page toolbars — read these root
- *  values instead of guessing a classic fallback. Called at boot beside `installShellAttribute`, so
- *  they follow runtime shell flips and fullscreen changes. */
+ *  values instead of guessing a classic fallback. The macOS attribute reserves the native strip
+ *  while the traffic lights are visible. Called at boot beside `installShellAttribute`. */
 export function installTitlebarBandProperty(root: HTMLElement = document.documentElement): () => void {
   const stopHeight = $titlebarBandHeight.subscribe(height =>
     root.style.setProperty('--titlebar-band-height', `${height}px`)
   )
 
+  const isMac = /mac/i.test(navigator.platform)
+  const nativeDesktop = window.hermesDesktop
+  const nativePortalWindow = nativeDesktop && isMac && !isBrowserWindow() && !isHudWindow()
+  const syncNativeInset = () => {
+    const connection = $connection.get()
+    const visible =
+      nativePortalWindow &&
+      windowLightsInRail(connection?.windowButtonPosition, Boolean(connection?.isFullscreen), isMac)
+
+    if (visible) {
+      // Chromium scales CSS pixels with page zoom. Native traffic lights stay in window points.
+      const zoom = nativeDesktop?.zoom?.factor?.() ?? 1
+      root.style.setProperty('--portal-native-titlebar-height', `${PORTAL_NATIVE_TITLEBAR_HEIGHT / zoom}px`)
+    } else {
+      root.style.removeProperty('--portal-native-titlebar-height')
+    }
+    root.toggleAttribute('data-portal-native-titlebar', Boolean(visible))
+  }
+  const stopNativeInset = $connection.subscribe(syncNativeInset)
+  const stopNativeZoom = nativePortalWindow ? nativeDesktop.zoom?.onChanged(syncNativeInset) : undefined
+
   const stopStart = $portalBandStart.subscribe(start => root.style.setProperty('--portal-band-start', `${start}px`))
 
   return () => {
     stopHeight()
+    stopNativeInset()
+    stopNativeZoom?.()
     stopStart()
   }
 }

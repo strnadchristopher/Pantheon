@@ -57,12 +57,16 @@
 
 .portal-sidebar-brand {
   display: flex;
+  flex: 1 1 0;
   min-width: 0;
   flex-direction: column;
   gap: var(--portal-sidebar-wordmark-gap);
 }
 
 .portal-sidebar-wordmark {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-sidebar-wordmark-size);

@@ -161,16 +161,12 @@ import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
 import {
   bandEndsAtWindow,
-  MACOS_TRAFFIC_LIGHTS_HEIGHT,
-  PORTAL_FALLBACK_WINDOW_BUTTON_Y,
   TITLEBAR_CHROME_CHANGED_EVENT,
-  type TitlebarChromeContext,
   titlebarControlsPosition,
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   titlebarToolsWidthCss,
-  TOUCH_TITLEBAR_HEIGHT,
-  windowLightsInRail
+  TOUCH_TITLEBAR_HEIGHT
 } from '../shell/titlebar'
 import { TitlebarControls, TitlebarSessionTab } from '../shell/titlebar-controls'
 import { useTouchTitlebar } from '../shell/use-touch-titlebar'
@@ -359,19 +355,10 @@ function useRecoveryRequestToasts(): void {
 
 // Where the fixed titlebar clusters sit (the same vars AppShell sets). Browser
 // touch chrome pins them flush in its 44px band, at touch-target size.
-function useTitlebarControlsVars(
-  controlsPos: { left: number; top: number },
-  { windowButtonPosition, isFullscreen }: TitlebarChromeContext
-): CSSProperties {
+function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CSSProperties {
   const touchTitlebar = useTouchTitlebar()
 
-  const railLightsBottom =
-    window.hermesDesktop && windowLightsInRail(windowButtonPosition, isFullscreen)
-      ? (windowButtonPosition?.y ?? PORTAL_FALLBACK_WINDOW_BUTTON_Y) + MACOS_TRAFFIC_LIGHTS_HEIGHT
-      : 0
-
   return {
-    '--portal-rail-lights-bottom': `${railLightsBottom}px`,
     '--titlebar-controls-left': `${controlsPos.left}px`,
     '--titlebar-controls-top': `${touchTitlebar ? 0 : controlsPos.top}px`,
     ...(touchTitlebar
@@ -1293,7 +1280,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     windowButtonPosition: connection?.windowButtonPosition
   }
 
-  const controlsVars = useTitlebarControlsVars(controlsPos, titlebarChrome)
+  const controlsVars = useTitlebarControlsVars(controlsPos)
   const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
   // WSLg: Electron's native overlay drifts its hit-region under RAIL, so the
   // renderer paints its own min/max/close (main decides via customWindowControls).
