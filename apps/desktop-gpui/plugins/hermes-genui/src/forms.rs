@@ -77,7 +77,7 @@ fn normalized(f: &Value, v: Value) -> Result<Value, String> {
         "slider" | "range" => {
             let min = value(f, &["min"], 0.);
             let max = value(f, &["max"], 100.);
-            let step = value(f, &["step"], (max - min) / 100.);
+            let step = formula::slider_step(f, min, max);
             if max <= min || step <= 0. {
                 return Err("Invalid slider range".into());
             }
@@ -85,9 +85,7 @@ fn normalized(f: &Value, v: Value) -> Result<Value, String> {
                 .as_f64()
                 .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                 .ok_or("Enter a number")?;
-            Ok(json!(
-                (min + ((n.clamp(min, max) - min) / step).round() * step).clamp(min, max)
-            ))
+            Ok(json!(formula::on_step(n, min, max, step)))
         }
         "checkbox" => {
             let given = v.as_array().ok_or("Expected options")?;

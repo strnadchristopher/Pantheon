@@ -26,6 +26,8 @@ class Fixture:
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
         self.native_fixtures = Path(native_dir) if native_dir else None
+        self.instance = os.environ.get("PARITY_NATIVE_INSTANCE", INSTANCE) if self.native_fixtures else INSTANCE
+        self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
         self.native_state_path = Path(os.environ["PARITY_NATIVE_PLUGIN_STATE"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_PLUGIN_STATE") else None
         self.native_state = json.loads(self.native_state_path.read_text(encoding="utf-8-sig")) if self.native_state_path and self.native_state_path.is_file() else {}
         names = ("parity-block", "contract-probe") if os.environ.get("PARITY_NATIVE_PROBE_ONLY") else ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")
@@ -94,7 +96,8 @@ class Fixture:
                         self.native_state_path.write_text(json.dumps(self.native_state), encoding="utf-8")
                     return {"ok": True}
                 return {"state": self.native_state}
-            return json.loads((self.native_fixtures / "genui" / "all-blocks.json").read_text(encoding="utf-8-sig"))
+            board = self.native_board_path or self.native_fixtures / "genui" / "all-blocks.json"
+            return json.loads(board.read_text(encoding="utf-8-sig"))
         if plugin == "hermes-memory-ui":
             if path == "/snapshot":
                 return json.loads((self.native_fixtures / "memory.json").read_text(encoding="utf-8-sig"))
@@ -151,7 +154,7 @@ class Fixture:
             self.desktop = p == {"desktop_local": True}
             return {}
         if method == "runtime.describe":
-            return {"instance_id": INSTANCE, "profile_id": PROFILE,
+            return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"],
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
@@ -394,8 +397,8 @@ class Fixture:
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
 
 
-def connected():
-    write({"bridge": "connected", "instance_id": INSTANCE, "profile_id": PROFILE})
+def connected(instance=INSTANCE):
+    write({"bridge": "connected", "instance_id": instance, "profile_id": PROFILE})
 
 
 def dispatch(fixture, request):
@@ -447,7 +450,7 @@ def main():
     if fixture.parity and (port := os.environ.get("HERMES_GPUI_FIXTURE_SOCKET_PORT")):
         socket_bridge(int(port))
         return
-    connected()
+    connected(fixture.instance)
     for line in sys.stdin.buffer:
         dispatch(fixture, json.loads(line))
 

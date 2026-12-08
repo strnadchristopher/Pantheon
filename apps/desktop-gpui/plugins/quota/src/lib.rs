@@ -88,6 +88,18 @@ impl Plugin for Quota {
     fn load(&self, _: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         Ok(vec![request("data", rpc.quota::<CliReply>(false)?)])
     }
+    fn poll_interval(&self, view: &View) -> Option<u64> {
+        Some(
+            view.saved
+                .get("refreshInterval")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .clamp(5, 3600),
+        )
+    }
+    fn poll(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
+        self.act(view, &Action::new("refresh", Value::Null), rpc)
+    }
     fn render(&self, view: &View) -> Node {
         let mut root = Node::new("quota", Kind::Column, "").children([
             Node::new("title", Kind::Heading, "Quota"),

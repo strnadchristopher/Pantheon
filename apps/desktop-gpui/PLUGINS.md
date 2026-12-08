@@ -58,13 +58,19 @@ enable it.
   headings, text, containers, metrics, checks, inputs, swatches, tables, images,
   progress bars and charts. A node can carry a data-only `Action`.
 - `act(&View, &Action, &ScopedRpc) -> Result<Vec<Effect>, String>` handles input.
+- Optional `poll_interval(&View)` and `poll(&View, &ScopedRpc)` refresh visible
+  contributions. Polling accepts request effects only, stops at scope changes,
+  and keeps existing data visible while a refresh is pending. GenUI polls the
+  board door every five seconds; quota uses its persisted interval. A replacement
+  board discards stale transient bindings while retaining persisted state.
 
 `View` contains the surface id, resource id, owning session, decoded data,
 persisted values and transient values. View state belongs to the plugin host;
 there is no process-global active plugin or renderer singleton. A view key
 includes plugin, surface, resource and session. Preferences are isolated by
-gateway owner, profile and plugin; session appearance maps are additionally keyed by session.
-GenUI state uses its existing gateway board-state store.
+durable local profile home and plugin; session appearance maps are additionally keyed by session.
+GenUI state uses its existing gateway board-state store. A gateway instance id
+is a restart nonce, so it fences RPC replies but is not a preference-file key.
 
 Effects describe a scoped request, transient update, persistent update,
 composer submission, opening a surface or explicitly opening an external link.
@@ -124,6 +130,7 @@ fields, keep drafts and store their sent record using the board-state API.
 
 ## GenUI source inventory
 
+Exact reference source hashes are recorded in [plugins/REFERENCES.md](plugins/REFERENCES.md).
 The public schema is copied into `tests/fixtures/genui/catalog.json` with its
 upstream license. Its **39 public block types** are:
 
@@ -238,7 +245,8 @@ not a claim that every Electron presentation variant has visual parity.
   sources, bars and global filtered aggregates. Legacy tables provide sorting
   and Best labels. Rich cell tones and all reader coercions are not exhaustive.
 - Version-2 control identity has reference-generated compatibility vectors;
-  automatic archive-state migration and all permissive reader aliases are not
+  carried identity reconciliation across replacement trees and automatic archive-state
+  migration are not implemented. All permissive reader aliases have not been
   exhaustively verified. Existing version-1 positional board state is retained.
 
 These limits are recorded explicitly because a complete block catalog fixture

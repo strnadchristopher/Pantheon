@@ -65,7 +65,27 @@ def capture(window,path):
 
 
 
+def live_update(window,out,replace_form=False):
+    board_path=Path(os.environ["PARITY_NATIVE_BOARD"])
+    board=json.loads(board_path.read_text(encoding="utf-8-sig"))
+    board["blocks"].append({"type":"heading","text":"Live fixture update"})
+    if replace_form:
+        board["blocks"][23]={"type":"form","id":"replacement","fields":[{"id":"where","kind":"text","value":"Local"},{"id":"nickname","kind":"text","label":"New field","value":"Grace"}]}
+    board_path.write_text(json.dumps(board),encoding="utf-8")
+    window.wait(lambda f:{"blocks","board"} <= {v["surface"] for v in f["state"]["nativePlugins"] if any(n["text"]=="Live fixture update" for n in v["nodes"])},"live board update did not reach transcript and page")
+    if replace_form:
+        activate(window,"plugin-input/23/field/1")
+        window.wait(lambda f:f["anchors"]["plugin-input/23/field/1"]["ax"]["focused"],"replacement input did not focus")
+        window.ids.key("a","Control_L")
+        window.ids.type_ascii("updated")
+        window.wait(lambda f:any(v["surface"]=="board" and v["local"].get("23/draft",{}).get("nickname")=="updated" for v in f["state"]["nativePlugins"]),"replacement input used its stale field binding")
+    (out/"live-update.json").write_text(json.dumps(window.read()),encoding="utf-8")
+
+
 def genui_journey(window,root,args,out):
+    if args.live_update_only:
+        live_update(window,out,replace_form=True)
+        return
     board=json.loads((root/"apps/desktop-gpui/tests/fixtures/genui/all-blocks.json").read_text(encoding="utf-8-sig"))
     for i,block in enumerate([] if args.interactions_only else board["blocks"]):
         expose(window,f"plugin-node/{i}")
@@ -85,6 +105,7 @@ def genui_journey(window,root,args,out):
     expose(window,"plugin-control/4/send")
     activate(window,"plugin-control/4/send")
     window.wait(lambda f:any(role=="user" and "Selected rows:" in text for role,text in f["state"]["messages"]),"table selection was not sent")
+    window.wait(lambda f:any(v["plugin"]=="hermes-genui" and v["surface"]=="board" and any(n["key"]=="delivery" and n["text"]=="Sent to chat" for n in v["nodes"]) for v in f["state"]["nativePlugins"]),"table delivery feedback was not visible")
     expose(window,"plugin-control/17/0")
     activate(window,"plugin-control/17/0")
     expose(window,"plugin-control/15/0")
@@ -105,6 +126,7 @@ def genui_journey(window,root,args,out):
     window.wait(lambda f:any(v["plugin"]=="hermes-genui" and v["surface"]=="board" and v["saved"].get("23",{}).get("sent") is True for v in f["state"]["nativePlugins"]),"form submit was not recorded")
     window.wait(lambda f:sum(role=="user" and text.startswith("Form: Weekend") for role,text in f["state"]["messages"])==1 and not f["state"]["running"],"form delivery did not settle exactly once")
     (out/"interactions.json").write_text(json.dumps(window.read()),encoding="utf-8")
+    live_update(window,out)
 
 
 def appearance_journey(window,out):
@@ -133,6 +155,7 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--interactions-only", action="store_true")
     mode.add_argument("--catalog-only", action="store_true")
+    mode.add_argument("--live-update-only", action="store_true")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -141,6 +164,8 @@ def main():
     private.mkdir(mode=0o700)
     for folder in ("home", "config", "cache", "data", "state", "runtime", "tmp"):
         (private / folder).mkdir(mode=0o700)
+    board_path=private/"board.json"
+    board_path.write_bytes((root/"apps/desktop-gpui/tests/fixtures/genui/all-blocks.json").read_bytes())
     xvfb = None
     display_log = (out / "display.log").open("wb")
     if args.on_private_gamescope:
@@ -156,6 +181,7 @@ def main():
     env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
            "DISPLAY": f":{display}", "HOME": str(private / "home"), "TMPDIR": str(private / "tmp"),
            "HERMES_HOME": str(private / "home" / "hermes"),
+           "PARITY_NATIVE_BOARD":str(board_path),
            "PARITY_NATIVE_PLUGIN_STATE": str(private / "board-state.json"),
            "PARITY_NATIVE_PLUGIN_FIXTURES": str(root / "apps/desktop-gpui/tests/fixtures"),
            "PARITY_CONTENT": str(root / "tools/gpui-parity/fixtures/content.json")}
@@ -203,8 +229,8 @@ def main():
                 (out / f"{name}.json").write_text(json.dumps(window.read()),encoding="utf-8")
                 if plugin=="hermes-genui":
                     genui_journey(window,root,args,out)
-                    if args.catalog_only:
-                        print("Captured the complete native GenUI catalog",flush=True)
+                    if args.catalog_only or args.live_update_only:
+                        print("Completed native GenUI focused journey",flush=True)
                         return
                 elif plugin=="quota":
                     expose(window,"plugin-control/refresh")
@@ -233,8 +259,9 @@ def main():
             time.sleep(0.25)
             capture(window,out / "plugin-workspace.png")
             (out / "plugin-workspace.json").write_text(json.dumps(window.read()),encoding="utf-8")
+        os.environ["PARITY_NATIVE_INSTANCE"]="synthetic-owner-restarted"
         with Window(runner,private=session_private) as window:
-            window.wait(lambda f:f["state"]["boot"]=="ready","restarted fixture not ready")
+            window.wait(lambda f:f["state"]["boot"]=="ready" and f["state"]["nativePluginScope"] and f["state"]["nativePluginScope"]["connection"]=="synthetic-owner-restarted","restarted gateway identity was not bound")
             window.click("stored:fixture-seed",from_edge=(18,20))
             window.wait(lambda f:any(v["plugin"]=="hermes-genui" and v["saved"].get("17")==[0] and v["saved"].get("23",{}).get("sent") is True for v in f["state"]["nativePlugins"]),"board ticks/form did not survive process restart")
             window.click("session-appearance/fixture-seed")
@@ -242,7 +269,7 @@ def main():
             window.wait(lambda f:any(v["plugin"]=="better-session-appearance" and v["saved"].get("glyphs",{}).get("fixture-seed")=="heart" and v["saved"].get("colors",{}).get("fixture-seed")=="#3b82f6" for v in f["state"]["nativePlugins"]),"appearance did not survive process restart")
             capture(window,out/"restarted-appearance.png")
             (out/"restarted.json").write_text(json.dumps(window.read()),encoding="utf-8")
-        print("Captured native plugin surfaces and verified process-restart persistence", flush=True)
+        print("Captured native plugin surfaces and verified desktop/gateway-restart persistence", flush=True)
     finally:
         if x11:
             x11.close()

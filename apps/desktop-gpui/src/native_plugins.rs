@@ -27,10 +27,9 @@ pub fn registry() -> Vec<&'static dyn Plugin> {
     }
     plugins
 }
-/// Stable preference owner across reconnect epochs, isolated across gateway owners.
+/// Local profile homes are durable; runtime instance nonces change on gateway restart.
 pub fn storage_key(scope: &Scope) -> String {
-    let owner =
-        serde_json::to_vec(&(&scope.connection, &scope.profile)).expect("string tuple serializes");
+    let owner = serde_json::to_vec(&scope.profile).expect("profile string serializes");
     let hash = owner.iter().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
     });
@@ -268,7 +267,11 @@ impl Host {
             return Node::new("loading", Kind::Muted, "Loading plugin…");
         };
         let mut node = p.render(&s.view);
-        if !s.loading.is_empty() {
+        if let Some(message) = s.view.local.get("delivery").and_then(Value::as_str) {
+            node.children
+                .insert(0, Node::new("delivery", Kind::Muted, message));
+        }
+        if !s.loading.is_empty() && (s.view.data.is_null() || s.loading.contains("saved")) {
             node.children
                 .insert(0, Node::new("loading", Kind::Muted, "Loading…"));
         }
@@ -339,22 +342,35 @@ impl Host {
             }
             Ok(data) => match slot {
                 "data" => {
+                    if key.plugin == "hermes-genui"
+                        && !s.view.data["blocks"].is_null()
+                        && (s.view.data["blocks"] != data["blocks"]
+                            || s.view.data["version"] != data["version"])
+                    {
+                        let unavailable = s.view.local.get("state-unavailable").cloned();
+                        s.view.local.clear();
+                        if let Some(value) = unavailable {
+                            s.view.local.insert("state-unavailable".into(), value);
+                        }
+                    }
                     if key.plugin == "hermes-genui" && key.surface == "today" && s.view.data != data
                     {
                         s.view.saved.clear();
                     }
                     s.view.data = data;
                 }
-                "saved" if !s.touched => {
+                "saved" => {
                     s.view.local.remove("state-unavailable");
-                    s.view.saved = serde_json::from_value(
-                        data.get("state")
-                            .cloned()
-                            .unwrap_or(Value::Object(Default::default())),
-                    )
-                    .unwrap_or_default()
+                    if !s.touched {
+                        s.view.saved = serde_json::from_value(
+                            data.get("state")
+                                .cloned()
+                                .unwrap_or(Value::Object(Default::default())),
+                        )
+                        .unwrap_or_default();
+                    }
                 }
-                "saved" | "save" => {}
+                "save" => {}
                 slot => {
                     s.view.local.insert(slot.into(), data);
                 }

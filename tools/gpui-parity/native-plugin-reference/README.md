@@ -22,3 +22,14 @@ node_modules. The entry point captures every viewport of the fixture board,
 Quota, Memory and the appearance glyph picker. `*.json` contains synthetic
 surface text and scroll measurements for inspection. It never edits the
 reference modules.
+
+Regenerate the native identity compatibility fixture with:
+
+```sh
+node tools/gpui-parity/native-plugin-reference/identity-vectors.mjs \
+  "$HOME/.cache/noah-lanes/ref-plugins" > .lane/identity-vectors.json
+```
+
+This executes only the reference's pure block readers on synthetic nested and
+Unicode controls. Compare the result with the checked-in native fixture before
+changing the board-state identity implementation.
