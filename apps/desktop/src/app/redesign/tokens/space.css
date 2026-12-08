@@ -2,24 +2,13 @@
    named geometry every page and the shell share. Root-scoped so route overlays and body-portalled
    dialogs, menus and popovers see the shell's geometry. */
 :root[data-shell='portal'] {
-  /* The global rail and the developer rail: 74px, 15px either side of a 44px button, the inset the
-     band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for
-     less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts
-     mirrors the number for the band's lead. */
-  --portal-rail-width: 5rem;
-  /* The right developer rail holds 30px chrome buttons (no macOS lights): 52px gives 11px each side. */
+  /* The left rail fits a 40px tile with 8px on each side. titlebar.ts mirrors its width. */
+  --portal-rail-width: 3.5rem;
+  /* The developer rail fits a 30px tile with 11px on each side. */
   --portal-developer-rail-width: 3.25rem;
-  /* What the rail takes from the layout: its width, none on compact, where it rides the sheet. */
+  /* Compact keeps the rail in the sidebar sheet, outside the workspace layout. */
   --portal-rail-reserve: var(--portal-rail-width);
-  /* The global rail ("Prod - Desktop" rail 16292:15233): no brand badge (its layer is hidden in every
-     row), the destinations from 77px down and 15px apart, the developer rail's own start and rhythm
-     (Figma draws 90 and 20; two rails of the same buttons then never share a row), clear of the
-     macOS traffic lights, which sit in the 60px band above; 44px buttons (a generous target around
-     the rail's 24px glyphs), the foot's 40px off the window floor. The band and the developer rail
-     keep the 20px chrome glyph; only the global rail's destinations grew (DESIGN.md › Rail). */
-  /* The global rail's destinations start clear of the macOS traffic lights, which the native window
-     seats at the top of the rail's own column. The workspace frame is no longer held down by a band,
-     so this inset alone keeps the lights out of the rail's buttons. */
+  /* The mark sits above the first destination in the window's rail drag strip. */
   --portal-rail-top: 4.9375rem;
   --portal-rail-button: 2.5rem;
   --portal-rail-glyph: 1.25rem;
@@ -28,8 +17,7 @@
   /* The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations
      carried before their buttons grew. */
   --portal-chrome-glyph: 1.25rem;
-  /* A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size
-     (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. */
+  /* A rail popover starts one tight gap past the rail edge, measured from the tile. */
   --portal-rail-popover-offset: calc(
     (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight)
   );

@@ -365,10 +365,6 @@ function PortalParkedBand({ leftTools = [], tools = [] }: Pick<TitlebarControlsP
 
   return (
     <>
-      <BrandMark
-        className="pointer-events-none fixed top-4 left-(--pantheon-mark-left) z-(--portal-layer-status-bar) size-6"
-        data-slot="pantheon-window-mark"
-      />
       <div aria-label={t.shell.windowControls} data-titlebar-cluster="left" {...PARKED_CLUSTER}>
         {visibleLeftTools.map(tool => (
           <TitlebarToolButton key={tool.id} navigate={navigate} portal tool={tool} />

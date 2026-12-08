@@ -36,7 +36,7 @@ pub const LANDING_SUBTITLE: &str = "What would you like your agent to work on?";
 pub const FIRST_PLACEHOLDER: &str = "Give Hermes a task";
 pub const RETURNING_PLACEHOLDER: &str = "Give your agent a task";
 
-pub const RAIL_WIDTH: f32 = 80.;
+pub const RAIL_WIDTH: f32 = 56.;
 pub const COMPACT_WIDTH: f32 = 640.;
 pub const FRAME_INSET: f32 = 6.;
 pub const FRAME_BORDER: f32 = 1.;
@@ -347,11 +347,11 @@ mod tests {
                 left + shell.stage_width,
                 top + shell.stage_height
             ],
-            [421., 55., 1273., 819.]
+            [397., 55., 1273., 819.]
         );
         assert_eq!(
             left + (shell.stage_width - dock_width(shell.stage_width)) * 0.5,
-            522.
+            510.
         );
         assert_eq!(top + shell.stage_height * 0.5 - LANDING_CENTER_RISE, 422.);
     }
@@ -361,7 +361,7 @@ mod tests {
         let wide = shell_geometry(1280., 860., 0., false);
         let short = shell_geometry(1280., 480., 340., true);
         let compact = shell_geometry(639., 900., 0., true);
-        assert_eq!((wide.floor, wide.stage_width), (6., 1192.));
+        assert_eq!((wide.floor, wide.stage_width), (6., 1216.));
         assert_eq!((short.floor, short.stage_height), (6., 418.));
         assert_eq!(
             (
@@ -396,7 +396,7 @@ mod tests {
                 left + dock_width,
                 stage_bottom
             ],
-            [432., 625., 1262., 819.]
+            [408., 625., 1262., 819.]
         );
         assert_eq!(
             left + DOCK_GRAB_MARGIN + COMPOSER_INSET,

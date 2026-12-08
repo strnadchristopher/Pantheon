@@ -32,9 +32,7 @@ export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind;
   return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
 }
 
-/** Traffic lights vertically centred in the band, and horizontally centred
- *  inside the 80px global rail (58px macOS cluster at x = 11 leaves 11px on
- *  both sides, aligned with the 48px rail buttons centred at x = 40). */
+/** Keep the native cluster at its platform inset and centered vertically in the band. */
 export function windowButtonPosition(titlebarHeight: number): { x: number; y: number } {
   return {
     x: titlebarHeight === PORTAL_TITLEBAR_HEIGHT ? 11 : 12,
