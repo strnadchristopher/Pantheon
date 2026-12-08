@@ -7,6 +7,7 @@ import { hudTargetSessionId } from '@/app/hud/handoff'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { $developerToolShown, toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { PortalBandAgentSettings } from '@/app/redesign/portal-agent-settings'
+import { BrandMark } from '@/components/brand-mark'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
@@ -364,6 +365,10 @@ function PortalParkedBand({ leftTools = [], tools = [] }: Pick<TitlebarControlsP
 
   return (
     <>
+      <BrandMark
+        className="pointer-events-none fixed top-4 left-(--pantheon-mark-left) z-(--portal-layer-status-bar) size-6"
+        data-slot="pantheon-window-mark"
+      />
       <div aria-label={t.shell.windowControls} data-titlebar-cluster="left" {...PARKED_CLUSTER}>
         {visibleLeftTools.map(tool => (
           <TitlebarToolButton key={tool.id} navigate={navigate} portal tool={tool} />
@@ -565,6 +570,7 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     return (
       <>
         <div className={leftClusterClass} data-titlebar-cluster="left" style={leftClusterStyle}>
+          <BrandMark className="pointer-events-none size-5" data-slot="pantheon-window-mark" />
           {pageTools.map(tool => (
             <TitlebarToolButton key={tool.id} navigate={navigate} portal={portal} tool={tool} />
           ))}
@@ -600,6 +606,7 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         {...parkedProps}
         style={leftClusterStyle}
       >
+        <BrandMark className="pointer-events-none size-5" data-slot="pantheon-window-mark" />
         {visibleLeftTools.map(tool => (
           <TitlebarToolButton key={tool.id} navigate={navigate} portal={portal} tool={tool} />
         ))}

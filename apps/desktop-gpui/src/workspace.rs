@@ -241,6 +241,8 @@ pub struct Workspace {
     pub sidebar: bool,
     pub sheet: bool,
     pub overlay: Option<Overlay>,
+    footer_page: Option<crate::pages::Page>,
+    pub local_home: Option<std::path::PathBuf>,
     pub theme: Theme,
     pub archie: Option<crate::theme::ArchieColors>,
     pub classic: bool,
@@ -348,6 +350,8 @@ impl Workspace {
             sidebar: true,
             sheet: false,
             overlay: None,
+            footer_page: None,
+            local_home: std::env::home_dir(),
             theme: if probe.is_some() {
                 Theme::Dark
             } else {
@@ -1737,6 +1741,14 @@ impl Workspace {
         }
     }
 
+    pub fn visible_page(&self) -> Option<crate::pages::Page> {
+        match self.overlay {
+            Some(Overlay::Page(page)) => Some(page),
+            Some(Overlay::FooterApproval) => self.footer_page,
+            _ => None,
+        }
+    }
+
     pub fn show(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.boot == Boot::Welcome {
             self.close_welcome(cx);
@@ -1749,6 +1761,10 @@ impl Workspace {
         if self.overlay.is_none() {
             self.return_focus = window.focused(cx);
         }
+        self.footer_page = match (overlay, self.overlay) {
+            (Overlay::FooterApproval, Some(Overlay::Page(page))) => Some(page),
+            _ => None,
+        };
         self.overlay = Some(overlay);
         self.sheet = false;
         self.overlay_focus.focus(window);
@@ -1776,6 +1792,14 @@ impl Workspace {
             return;
         }
         if let Some(overlay) = self.overlay.take() {
+            if overlay == Overlay::FooterApproval
+                && let Some(page) = self.footer_page.take()
+            {
+                self.overlay = Some(Overlay::Page(page));
+                self.footer_approval_focus.focus(window);
+                cx.notify();
+                return;
+            }
             let local_focus = self.overlay_focus.is_focused(window)
                 || self.overlay_focus.contains_focused(window, cx)
                 || window.focused(cx).is_none();

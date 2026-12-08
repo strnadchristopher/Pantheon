@@ -275,6 +275,7 @@ impl Workspace {
             .id("status-bar-toggle")
             .tab_index(0)
             .absolute()
+            .children(probe::region(&self.probe, "statusToggle", None))
             .right(px(if self.status_open { 6. } else { 13. }))
             .bottom(px(if self.status_open { 12. } else { 13. }))
             .size(px(20.))
@@ -363,7 +364,7 @@ impl Workspace {
                     page.id(),
                     glyph,
                     fallback,
-                    self.overlay == Some(Overlay::Page(page)),
+                    self.visible_page() == Some(page),
                     place.is_some_and(|place| self.welcome_rail_spot(place)),
                 )
                 .track_focus(&self.page_nav_focus[page.index()])
@@ -633,7 +634,7 @@ impl Workspace {
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {
-                self.landing(tile, palette, cx)
+                self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
             });
         column()
             .id(("chat-surface", key))
@@ -655,6 +656,7 @@ impl Workspace {
                             None,
                         ))
                         .px(px(8.))
+                        .when(!self.classic && self.tight_composer && index == 1, |strip| strip.pl(px(46.)))
                         .bg(palette.panel)
                         .border_b_1()
                         .border_color(if key == self.active {
@@ -736,6 +738,7 @@ impl Workspace {
             .flex_none()
             .gap(px(4.))
             .px(px(12.))
+            .when(width < px(COMPACT), |band| band.pl(px(46.)))
             .bg(palette.canvas)
             .child(
                 button("sidebar", "☰", palette)
@@ -900,10 +903,21 @@ impl Workspace {
             })
     }
 
-    fn landing(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn landing(
+        &self,
+        tile: &Tile,
+        tile_index: Option<usize>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let first = self.newcomer && self.rows.is_empty();
-        let height = f32::from(self.stage_height);
-        let docked = height < landing::LANDING_TALL;
+        let tiled = tile_index.is_some();
+        let docked = tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
+        let floor = if tiled {
+            landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer).1
+        } else {
+            COMPOSER_FLOOR
+        };
         // At wide sizes the pane has at least 650px, so this is the max inline dock size.
         // Two 16px shell gutters become the stage width fence in narrower panes.
         column()
@@ -911,7 +925,7 @@ impl Workspace {
             .min_h_0()
             .items_center()
             .px(px(landing::LANDING_GUTTER))
-            .when(docked, |view| view.justify_end().pb(px(COMPOSER_FLOOR)))
+            .when(docked, |view| view.justify_end().pb(px(floor)))
             .when(!docked, |view| {
                 view.justify_center()
                     .pb(px(2. * landing::LANDING_CENTER_RISE))
@@ -924,7 +938,10 @@ impl Workspace {
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
-                    .when(self.newcomer, |dock| {
+                    .when_some(tile_index, |dock, index| {
+                        dock.children(probe::region(&self.probe, format!("tileComposer{index}"), None))
+                    })
+                    .when(self.newcomer && !tiled, |dock| {
                         dock.child(
                             column()
                                 .px(px(landing::DOCK_GRAB_MARGIN))
@@ -1377,6 +1394,14 @@ impl Workspace {
             );
         }
         options.extend(self.usage_preference(palette, cx));
+        options.push(
+            row()
+                .gap(px(10.))
+                .p(px(8.))
+                .child(crate::brand::mark(palette.dark, 32.))
+                .child(column().child("About Pantheon").child(muted(env!("CARGO_PKG_VERSION"), palette)))
+                .into_any_element(),
+        );
         options
     }
 
@@ -1580,8 +1605,10 @@ impl Render for Workspace {
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
         if !self.classic && self.overlay == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
         {
-            self.overlay = None;
-            self.focus_on_landing = true;
+            self.dismiss(window, cx);
+            if self.overlay.is_none() {
+                self.focus_on_landing = true;
+            }
         }
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -1763,27 +1790,8 @@ impl Render for Workspace {
             } else {
                 self.workspace(palette, size, cx).into_any_element()
             })
-            .when(status_available && !self.boot_recovery.visible, |root| {
-                root.child(self.status_bar_toggle(palette, cx))
-                    .when(self.status_open, |view| {
-                        view.child(
-                            row()
-                                .absolute()
-                                .bottom(px(12.))
-                                .right(px(35.))
-                                .gap(px(9.))
-                                .children(self.session_cwd_chip(self.tile(), palette).map(|chip| {
-                                    chip.h(px(20.))
-                                        .px(px(4.))
-                                        .rounded(px(6.))
-                                        .bg(palette.elevated)
-                                }))
-                                .children(self.approval_chip(true, palette, cx))
-                                .children(self.fork_quota_row(palette)),
-                        )
-                    })
-            })
             .on_action(cx.listener(|app, _: &FlipLayout, _, cx| app.flip_tiles(cx)))
+
             .on_action(cx.listener(|app, _: &FullscreenTile, _, cx| app.fullscreen_tile(cx)))
             .on_action(
                 cx.listener(|app, _: &WorkspacePicker, w, cx| app.show(Overlay::Workspaces, w, cx)),
@@ -1814,11 +1822,42 @@ impl Render for Workspace {
                 }),
             )
             .when(!self.classic, |root| {
-                if let Some(Overlay::Page(page)) = self.overlay {
+                if let Some(page) = self.visible_page() {
                     root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
                 } else {
                     root
                 }
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(14.))
+                    .top(px(if self.classic { 7. } else { 16. }))
+                    .children(probe::region(&self.probe, "windowMark", None))
+                    .child(crate::brand::mark(palette.dark, if self.classic { 20. } else { 24. })),
+            )
+            .when(status_available && !self.boot_recovery.visible, |root| {
+                root.child(self.status_bar_toggle(palette, cx))
+                    .when(self.status_open, |view| {
+                        view.child(
+                            row()
+                                .absolute()
+                                .bottom(px(12.))
+                                .right(px(35.))
+                                .gap(px(9.))
+                                .children(self.workspace_cwd_chip(palette).map(|chip| {
+                                    chip.relative()
+                                        .h(px(20.))
+                                        .px(px(6.))
+                                        .rounded(px(6.))
+                                        .bg(palette.elevated)
+                                        .font_family("JetBrains Mono")
+                                        .children(probe::region(&self.probe, "statusWorkspace", None))
+                                }))
+                                .children(self.approval_chip(true, palette, cx))
+                                .children(self.fork_quota_row(palette)),
+                        )
+                    })
             })
             .when_some(
                 self.overlay

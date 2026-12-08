@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pantheon
+Comment=Pantheon desktop client
+Exec=hermes-desktop-gpui
+Icon=ai.nous.hermes.gpui
+StartupWMClass=ai.nous.hermes.gpui
+Categories=Development;
+Terminal=false

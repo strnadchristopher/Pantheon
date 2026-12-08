@@ -20,6 +20,7 @@ const {
   store,
   storeMsix,
   displayName,
+  executableName = displayName,
   appId,
   appNamePascal,
   artifactNamePascal,
@@ -89,7 +90,7 @@ module.exports = {
   electronVersion,
   appId,
   productName: displayName,
-  executableName: displayName,
+  executableName,
   protocols: [
     {
       name: `${displayName} Protocol`,
@@ -117,10 +118,9 @@ module.exports = {
       ],
   extraMetadata: {
     name: appNamePascal,
-    // Electron bootstrap reads package.productName before main.ts. Keep the
-    // shipped stable default, but isolate nonstable userData from first access.
-    // A stable-branded channel has no token and keeps stable's userData.
-    ...((channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: displayName } : {}),
+    // Electron reads package.productName before main.ts. Retain the previous
+    // boot names so early userData paths survive the display-name change.
+    ...((channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: executableName } : {}),
     desktopName: appId
   },
   directories: {
@@ -192,7 +192,7 @@ module.exports = {
     category: 'public.app-category.developer-tools',
     extendInfo: {
       CFBundleDisplayName: displayName,
-      CFBundleExecutable: displayName,
+      CFBundleExecutable: executableName,
       CFBundleName: displayName,
       LSRequiresNativeExecution: true,
       NSAudioCaptureUsageDescription: `${displayName} uses audio capture for voice conversations.`,
@@ -234,7 +234,7 @@ module.exports = {
     // paste onto the stock removable-drive icon). It lives in packaging/ with
     // the background so the `files` whitelist keeps it out of the app bundle.
     icon: 'packaging/dmg-volume.icns',
-    title: 'Hermes Agent Installer',
+    title: `${displayName} Installer`,
     // A prebuilt .tiff on purpose, not a PNG plus a @2x sibling: dmg-builder's
     // PNG path runs `tiffutil -cathidpicheck`, which on macOS 26 rewrites both
     // frames to 72 dpi and silently drops the 2x representation. A .tiff is
@@ -315,8 +315,8 @@ module.exports = {
     category: 'Development',
     maintainer: 'Nous Research <support@nousresearch.com>',
     synopsis: light
-      ? 'Remote-only desktop client for Hermes Agent.'
-      : 'Native desktop shell for Hermes Agent.',
+      ? 'Pantheon remote-only desktop client.'
+      : 'Pantheon desktop client.',
     target: ['AppImage'],
     // The packaged AppImage updater reads the app-update.yml generated from this.
     // Cloudflare R2 rejects multipart Range requests with HTTP 400, which otherwise

@@ -10,7 +10,7 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
     const NOTIFICATIONS: &str = "hermes-native.notifications";
     const QUIT: &str = "hermes-native.quit";
     #[cfg(target_os = "macos")]
-    let source = include_bytes!("../../desktop/assets/icon.icon/Assets/mono.png").as_slice();
+    let source = include_bytes!("../../desktop/assets/tray-ink.png").as_slice();
     #[cfg(target_os = "windows")]
     let source = include_bytes!("../../desktop/assets/icon.png").as_slice();
 
@@ -23,13 +23,13 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
     let icon = Icon::from_rgba(image.into_raw(), width, height)?;
     let menu = Menu::new();
     menu.append_items(&[
-        &MenuItem::with_id(OPEN, "Show Hermes", true, None),
+        &MenuItem::with_id(OPEN, "Show Pantheon", true, None),
         &MenuItem::with_id(NOTIFICATIONS, "Notifications", true, None),
-        &MenuItem::with_id(QUIT, "Quit Hermes", true, None),
+        &MenuItem::with_id(QUIT, "Quit Pantheon", true, None),
     ])?;
     let tray = TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("Hermes")
+        .with_tooltip(crate::brand::NAME)
         .with_icon_as_template(cfg!(target_os = "macos"))
         .with_menu(Box::new(menu))
         .build()?;
