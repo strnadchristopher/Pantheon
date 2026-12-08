@@ -1,16 +1,11 @@
 import { Component, type ReactNode } from 'react'
 
-// `@assistant-ui/store`'s index-keyed child-scope lookup (`useClientLookup`)
-// throws — rather than returning undefined — when a subscriber reads an index
-// that the message/parts list no longer has. This races during high-frequency
-// store replacement (session switch mid-stream, gateway reconnect replay): a
-// subscriber from the previous, longer list is still in React's notification
-// queue and reads one slot past the new, shorter array before it can unmount.
-// The throw is transient and self-heals on the next consistent snapshot, but
-// without a local boundary it unwinds to the root and blanks the whole app.
-// Upstream-tracked: assistant-ui/assistant-ui#4051, #3652.
+// A subscriber from the previous transcript snapshot can still be in React's
+// notification queue when hydration or replay removes its message ID or part
+// index. Recover within the affected message group on the next snapshot.
 const isTransientLookupError = (error: unknown): boolean =>
-  error instanceof Error && /(useClientLookup|tapClient(Lookup|Resource)).*out of bounds/.test(error.message)
+  error instanceof Error &&
+  /^(?:useClientLookup|tapClient(?:Lookup|Resource)): (?:.*out of bounds|Key "[^"\r\n]+" not found$)/.test(error.message)
 
 // Consecutive transient retries before giving up and waiting for a structural
 // resetKey change (the pre-retry behavior). The race heals on the next
