@@ -24,6 +24,11 @@ class Fixture:
     def __init__(self, first_run):
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
+        native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
+        self.native_fixtures = Path(native_dir) if native_dir else None
+        self.native_state_path = Path(os.environ["PARITY_NATIVE_PLUGIN_STATE"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_PLUGIN_STATE") else None
+        self.native_state = json.loads(self.native_state_path.read_text()) if self.native_state_path and self.native_state_path.is_file() else {}
+        self.native_enabled = {name: True for name in ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")}
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -36,6 +41,11 @@ class Fixture:
             ],
             "running": False, "seq": 0, "generation": 0, "prompts": [],
         }}
+        if self.native_fixtures and not os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
+            self.sessions[SEED] = {"title": "Native plugin fixture", "messages": [
+                {"role": "assistant", "content": "::blocks{id=7f3a09bc}"},
+                {"role": "assistant", "content": "::parity"}],
+                "running": False, "seq": 0, "generation": 0, "prompts": []}
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -47,6 +57,41 @@ class Fixture:
         self.connections = {}
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
+
+    def plugin_inventory(self, params):
+        if not self.native_fixtures:
+            return {"plugins": []}
+        if params.get("action") == "toggle":
+            self.native_enabled[params.get("name") or params.get("key")] = params.get("enable", True)
+        return {"plugins": [{"name": name, "key": name, "enabled": enabled,
+            "status": "enabled" if enabled else "disabled"} for name, enabled in self.native_enabled.items()]}
+
+    def native_plugin(self, request):
+        if not self.native_fixtures:
+            raise ValueError("native fixture not enabled")
+        if request["scope"]["profile"] != PROFILE:
+            raise ValueError("profile_scope_mismatch")
+        plugin, route = request["plugin"], request["route"]
+        if not self.native_enabled.get(plugin):
+            raise ValueError("plugin_disabled")
+        if plugin == "quota" and route["kind"] == "quota":
+            data = json.loads((self.native_fixtures / "quota.json").read_text())
+            return {"code": 0, "output": json.dumps(data)}
+        path = route.get("path", "").split("?", 1)[0]
+        if plugin == "hermes-genui":
+            if path.endswith("/state"):
+                if route["verb"] == "PUT":
+                    self.native_state = route["body"]["state"]
+                    if self.native_state_path:
+                        self.native_state_path.write_text(json.dumps(self.native_state))
+                    return {"ok": True}
+                return {"state": self.native_state}
+            return json.loads((self.native_fixtures / "genui" / "all-blocks.json").read_text())
+        if plugin == "hermes-memory-ui":
+            if path == "/snapshot":
+                return json.loads((self.native_fixtures / "memory.json").read_text())
+            return {"results": [{"text": "Synthetic query result"}]}
+        raise ValueError("unknown native fixture request")
 
     def append_message(self, sid, role, text):
         row_id = self.next_row_id
@@ -130,7 +175,7 @@ class Fixture:
             self.profiles[p["name"]].update(p)
             return {"ok": True}
         if method == "plugins.manage":
-            return {"plugins": []}
+            return self.plugin_inventory(p)
         if method == "skills.manage":
             return {"skills": {"Productivity": ["calendar", "notes"], "Development": ["code-review"]}}
         if method == "mcp.servers.list":
@@ -282,7 +327,10 @@ class Fixture:
         if self.parity and text == self.parity["prompt"]:
             partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
             self.event(sid, "message.delta", {"text": partial, "offset": 0})
-            self.held = sid, partial, f"\n\n{tail}\n\n```sh\n{code}\n```"
+            suffix = f"\n\n{tail}\n\n```sh\n{code}\n```"
+            if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
+                suffix = f"\n\n{tail}\n\n::parity"
+            self.held = sid, partial, suffix
         elif text.casefold() == "fixture approval":
             prompt = {"kind": "approval", "prompt_id": p["input_id"],
                       "command": "Render synthetic release notes", "choices": ["once", "deny"],
@@ -343,11 +391,13 @@ def connected():
 
 
 def dispatch(fixture, request):
-    if not {"http_get", "http_post", "method"} & request.keys():
+    if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     try:
-        if "http_get" in request:
+        if "native_plugin" in request:
+            reply["result"] = fixture.native_plugin(request["native_plugin"])
+        elif "http_get" in request:
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
         elif "http_post" in request:
             reply["result"] = fixture.http_post(request["http_post"], request["params"])

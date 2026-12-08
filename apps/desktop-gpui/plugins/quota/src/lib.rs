@@ -13,6 +13,9 @@ pub struct Payload {
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Provider {
+    #[serde(default)]
+    pub account_balances: Vec<Balance>,
+    pub api_calls_available: Option<bool>,
     pub unavailable_reason: Option<String>,
     #[serde(default)]
     pub windows: Vec<Window>,
@@ -22,6 +25,11 @@ pub struct Provider {
     pub accounts: Vec<Provider>,
     pub label: Option<String>,
     pub account_label: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Balance {
+    pub currency: String,
+    pub total_balance: Value,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Window {
@@ -63,7 +71,7 @@ pub fn payload(reply: Value) -> Result<Payload, String> {
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Quota", Area::Page),
     Contribution::new("pane", "Quota", Area::Pane),
-    Contribution::new("open", "Open Quota", Area::Command),
+    Contribution::new("open", "Open Quota", Area::Command).opens("pane", true, false),
     Contribution::new("settings", "Quota settings", Area::Settings),
     Contribution::new("status", "Quota", Area::Status),
 ];
@@ -85,6 +93,58 @@ impl Plugin for Quota {
             Node::new("title", Kind::Heading, "Quota"),
             Node::button("refresh", "Refresh quota", "refresh", Value::Null),
         ]);
+        if view.surface == "status" {
+            let mut status = Node::new("quota-status", Kind::Row, "");
+            if view.saved.get("showStatusBar") == Some(&Value::Bool(false)) {
+                return status;
+            }
+            if let Ok(data) = payload(view.data.clone()) {
+                for (id, p) in data.providers {
+                    if p.unavailable_reason.as_deref() == Some("no-credentials")
+                        || view.saved.get(&format!("disabled:{id}")) == Some(&Value::Bool(true))
+                    {
+                        continue;
+                    }
+                    let p = if p.accounts.is_empty() {
+                        p
+                    } else {
+                        p.accounts
+                            .iter()
+                            .find(|a| {
+                                a.unavailable_reason.is_none()
+                                    && a.windows
+                                        .iter()
+                                        .filter_map(|w| w.used_percent)
+                                        .all(|n| n < 100.)
+                            })
+                            .or_else(|| p.accounts.first())
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let remaining = if p.unavailable_reason.is_none() {
+                        p.windows
+                            .iter()
+                            .filter_map(|w| w.used_percent)
+                            .map(|n| (100. - n).clamp(0., 100.))
+                            .reduce(f64::min)
+                    } else {
+                        None
+                    };
+                    status.children.push(Node::button(
+                        format!("quota-status/{id}"),
+                        format!(
+                            "{id}: {}",
+                            remaining
+                                .map(|n| format!("{n:.0}%"))
+                                .unwrap_or_else(|| "Unknown".into())
+                        ),
+                        "open-pane",
+                        Value::Null,
+                    ));
+                }
+            }
+            return status;
+        }
         if view.surface == "settings" {
             for (key, label, default) in [
                 ("showStatusBar", "Show status bar indicator", true),
@@ -203,6 +263,27 @@ impl Plugin for Quota {
                                 }
                             }
                         }
+                        for (i, b) in p.account_balances.iter().enumerate() {
+                            if b.currency.len() == 3
+                                && b.currency.bytes().all(|b| b.is_ascii_uppercase())
+                            {
+                                root.children.push(Node::new(
+                                    format!("{key}/balance{i}"),
+                                    Kind::Metric,
+                                    format!("{} {}", b.currency, string(&b.total_balance)),
+                                ));
+                            }
+                        }
+                        if let Some(available) = p.api_calls_available {
+                            root.children.push(Node::new(
+                                format!("{key}/available"),
+                                Kind::Muted,
+                                format!(
+                                    "API calls available: {}",
+                                    if available { "Yes" } else { "No" }
+                                ),
+                            ));
+                        }
                         if dense {
                             for (i, d) in p.details.into_iter().enumerate() {
                                 root.children.push(Node::new(
@@ -220,6 +301,10 @@ impl Plugin for Quota {
     }
     fn act(&self, _view: &View, a: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         match a.name.as_str() {
+            "open-pane" => Ok(vec![Effect::Open {
+                surface: "pane".into(),
+                resource: String::new(),
+            }]),
             "refresh" => Ok(vec![request("refresh", rpc.quota::<CliReply>(true)?)]),
             "setting" => {
                 let key = a.value["key"].as_str().ok_or("Missing setting")?;

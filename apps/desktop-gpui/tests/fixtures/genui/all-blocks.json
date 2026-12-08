@@ -712,10 +712,25 @@
     },
     {
       "type": "prepared",
-      "items": [
+      "groups": [
         {
-          "title": "Fixture preparation",
-          "text": "Ready for review"
+          "title": "Fixture ideas",
+          "ideas": [
+            {
+              "title": "Park walk",
+              "note": "Synthetic suggestion",
+              "photo": "https://fixture.invalid/park.png"
+            },
+            {
+              "title": "Library visit",
+              "note": "Synthetic suggestion",
+              "photo": "https://fixture.invalid/library.png"
+            }
+          ],
+          "ask": {
+            "label": "Plan a day",
+            "text": "Plan a day using these fixture ideas"
+          }
         }
       ]
     }

@@ -15,6 +15,12 @@ import sys
 import threading
 import time
 from urllib.parse import urlsplit
+# Embedded builds already define these doors. Direct module imports use the
+# same pure sibling modules, making this source independently testable too.
+if "native_plugin_request" not in globals():
+    from plugin_routes import native_plugin_request
+if "workflow_request" not in globals():
+    from workflow_routes import workflow_reply, workflow_request
 
 FRAME_LIMIT = 8 * 1024 * 1024
 OUTPUT_LIMIT = 64 * 1024 * 1024
@@ -170,14 +176,13 @@ async def receive_input(ws, reads, output, endpoint):
 
 def endpoint_profile(endpoint):
     from hermes_cli.profiles import get_active_profile_name, profile_matches_home
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from agent.runtime_scope import bind_state, scope_for_profile
 
     home = Path(endpoint.profile_id)
-    token = set_hermes_home_override(str(home))
-    try:
+    # The bridge only resolves a label. Secrets and terminal execution stay on
+    # the gateway; do not hydrate either in this read-only label scope.
+    with bind_state(scope_for_profile(home), secrets={}, terminal=False):
         profile = get_active_profile_name()
-    finally:
-        reset_hermes_home_override(token)
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
     return profile
@@ -197,6 +202,8 @@ def read_workflow(frame, endpoint):
     try:
         method, path, body = (native_plugin_request(frame, profile, str(endpoint.profile_id))
                               if "native_plugin" in frame else workflow_request(frame, profile))
+        if "native_plugin" in frame:
+            connection.timeout = frame["native_plugin"].get("timeout_secs", 30)
         ticket = mint_ticket(home, endpoint, purpose="native-http")
         headers = {"X-Hermes-Gateway-Ticket": ticket}
         if body is not None:

@@ -223,3 +223,169 @@ fn directive_parser_is_literal_and_fence_parser_keeps_examples_as_code() {
         crate::transcript::Block::Code { .. }
     ));
 }
+
+#[test]
+fn typed_request_rejects_wrong_wire_shape_before_commit() {
+    let h = host();
+    let rpc = h.handle("hermes-genui").unwrap();
+    let request = rpc
+        .get::<hermes_native_genui::Board>("/blocks/7f3a09bc")
+        .unwrap()
+        .erase();
+    assert!(request.decode(json!({"blocks":"broken"})).is_err());
+    assert!(request.decode(json!({"blocks":[]})).is_ok());
+}
+
+#[test]
+fn living_checklist_and_form_keys_match_electron_vectors() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let rpc = h.handle(p.id()).unwrap();
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/genui/identity-vectors.json"
+    ))
+    .unwrap();
+    for vector in vectors.as_array().unwrap() {
+        let mut data = vector["board"].clone();
+        data["version"] = json!(2);
+        let view = View {
+            data,
+            ..View::default()
+        };
+        let node = p.render(&view);
+        for slot in vector["slots"].as_array().unwrap() {
+            let action = if slot["kind"] == "checklist" {
+                node.walk()
+                    .find(|n| n.action.as_ref().is_some_and(|a| a.name == "tick"))
+                    .unwrap()
+                    .action
+                    .clone()
+                    .unwrap()
+            } else {
+                node.walk()
+                    .find(|n| n.action.as_ref().is_some_and(|a| a.name == "form-submit"))
+                    .unwrap()
+                    .action
+                    .clone()
+                    .unwrap()
+            };
+            let mut view = view.clone();
+            if slot["kind"] == "form" {
+                let path = action.value["path"].as_str().unwrap();
+                view.local
+                    .insert(format!("{path}/draft"), json!({"name":"Asha"}));
+            }
+            let effects = p.act(&view, &action, &rpc).unwrap();
+            let key = effects
+                .iter()
+                .find_map(|e| {
+                    if let Effect::Save { key, .. } = e {
+                        Some(key)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(key, slot["key"].as_str().unwrap(), "{}", vector["board"]);
+        }
+    }
+}
+
+#[test]
+fn response_revision_preserves_newer_refresh_intent() {
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let req = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    let first = h.start(&key, "data", &req).unwrap();
+    let second = h.start(&key, "data", &req).unwrap();
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        second,
+        Ok(json!({"providers":{"new":{}}})),
+    );
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        first,
+        Ok(json!({"providers":{"old":{}}})),
+    );
+    assert!(h.views[&key].view.data["providers"]["new"].is_object());
+    assert!(h.views[&key].view.data["providers"].get("old").is_none());
+}
+
+#[test]
+fn desktop_only_local_enable_cannot_override_gateway_disable() {
+    let mut h = Host::default();
+    h.bind(scope());
+    h.inventory(Inventory::default());
+    h.frontend_enabled("better-session-appearance", true)
+        .unwrap();
+    assert!(h.plugin("better-session-appearance").is_some());
+    h.inventory(
+        serde_json::from_value(
+            json!({"plugins":[{"name":"better-session-appearance","status":"disabled"}]}),
+        )
+        .unwrap(),
+    );
+    assert!(h.plugin("better-session-appearance").is_none());
+    assert!(
+        h.frontend_enabled("better-session-appearance", true)
+            .is_err()
+    );
+}
+
+#[test]
+fn calculator_grammar_matches_financial_helpers_and_has_a_work_budget() {
+    use hermes_native_genui::evaluate_formula as eval;
+    let vars = BTreeMap::new();
+    for (formula, want) in [
+        ("2+3*4", 14.),
+        ("2^3^2", 512.),
+        ("if(2>1, 42, 1/0)", 42.),
+        ("pct(25,200)", 12.5),
+        ("round(2.345,2)", 2.35),
+        ("emi(1200,0,1)", 100.),
+        ("balance(1200,0,1,0.5)", 600.),
+        ("principal_paid(1200,0,1,0.5)", 600.),
+        ("sip(100,0,1)", 1200.),
+        ("1e3+2", 1002.),
+    ] {
+        assert!(
+            (eval(formula, &vars).unwrap() - want).abs() < 0.001,
+            "{formula}"
+        );
+    }
+    assert!(eval("window.run()", &vars).is_none());
+    assert!(eval("prepay_years(1000,8,101,0)", &vars).is_none());
+    assert!(eval(&"(".repeat(300), &vars).is_none());
+}
+
+#[test]
+fn plugin_view_cannot_admit_another_plugins_handle() {
+    let mut h=host();let key=ViewKey::new("hermes-memory-ui","page","",None);h.open(key.clone()).unwrap();
+    let foreign=h.handle("quota").unwrap().quota::<Value>(false).unwrap().erase();
+    assert!(h.admits(&foreign));assert!(h.start(&key,"data",&foreign).is_none());
+}
+
+#[test]
+fn reopen_never_reuses_an_earlier_requests_revision() {
+    let mut h=host();let key=ViewKey::new("quota","page","",None);h.open(key.clone()).unwrap();let req=h.handle("quota").unwrap().quota::<Value>(false).unwrap().erase();
+    let old=h.start(&key,"data",&req).unwrap();h.open(key.clone()).unwrap();let new=h.start(&key,"data",&req).unwrap();assert!(new>old);
+    h.finish_revision(&key,&scope(),"data",old,Ok(json!({"providers":{"old":{}}})));assert!(h.views[&key].view.data.is_null());
+}
+
+#[test]
+fn quota_balance_keeps_endpoint_decimal_precision() {
+    let p=hermes_native_quota::Quota;let tree=p.render(&View{data:json!({"providers":{"balance":{"account_balances":[{"currency":"USD","total_balance":"9007199254740993.00001"}],"api_calls_available":true}}}),..View::default()});
+    assert!(tree.walk().any(|n|n.text=="USD 9007199254740993.00001"));
+    assert!(tree.walk().any(|n|n.text=="API calls available: Yes"));
+}

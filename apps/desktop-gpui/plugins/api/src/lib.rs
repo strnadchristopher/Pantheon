@@ -25,10 +25,38 @@ pub struct Contribution {
     pub id: &'static str,
     pub title: &'static str,
     pub area: Area,
+    pub open: Option<OpenTarget>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct OpenTarget {
+    pub surface: &'static str,
+    pub pane: bool,
+    pub recent_resource: bool,
 }
 impl Contribution {
+    pub const fn opens(mut self, surface: &'static str, pane: bool, recent_resource: bool) -> Self {
+        self.open = Some(OpenTarget {
+            surface,
+            pane,
+            recent_resource,
+        });
+        self
+    }
+    pub fn target(&self) -> OpenTarget {
+        self.open.unwrap_or(OpenTarget {
+            surface: self.id,
+            pane: self.area == Area::Pane,
+            recent_resource: false,
+        })
+    }
+
     pub const fn new(id: &'static str, title: &'static str, area: Area) -> Self {
-        Self { id, title, area }
+        Self {
+            id,
+            title,
+            area,
+            open: None,
+        }
     }
 }
 
@@ -69,6 +97,10 @@ pub enum Kind {
     Metric,
     Button,
     Check(bool),
+    Swatch {
+        color: u32,
+        selected: bool,
+    },
     Input {
         value: String,
         multiline: bool,
@@ -190,6 +222,8 @@ impl ScopedRpc {
             request: Request {
                 plugin: self.plugin.into(),
                 scope: self.scope.clone(),
+                timeout_secs: 30,
+                validate: validate_reply::<T>,
                 route: Route::Rest {
                     verb: verb.into(),
                     path: path.into(),
@@ -210,6 +244,8 @@ impl ScopedRpc {
                 plugin: self.plugin.into(),
                 scope: self.scope.clone(),
                 route: Route::Quota { refresh },
+                timeout_secs: 30,
+                validate: validate_reply::<T>,
             },
             reply: PhantomData,
         })
@@ -220,6 +256,13 @@ pub struct TypedRequest<T> {
     reply: PhantomData<T>,
 }
 impl<T: DeserializeOwned> TypedRequest<T> {
+    pub fn timeout(mut self, seconds: u16) -> Result<Self, String> {
+        if !(1..=180).contains(&seconds) {
+            return Err("Plugin timeout must be 1–180 seconds".into());
+        }
+        self.request.timeout_secs = seconds;
+        Ok(self)
+    }
     pub fn erase(self) -> Request {
         self.request
     }
@@ -227,13 +270,26 @@ impl<T: DeserializeOwned> TypedRequest<T> {
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Request {
+    #[serde(skip)]
+    validate: fn(Value) -> Result<Value, String>,
+    timeout_secs: u16,
     plugin: String,
     scope: Scope,
     route: Route,
 }
+fn validate_reply<T: DeserializeOwned>(value: Value) -> Result<Value, String> {
+    serde_json::from_value::<T>(value.clone()).map_err(|e| format!("Invalid plugin reply: {e}"))?;
+    Ok(value)
+}
 impl Request {
+    pub fn timeout_secs(&self) -> u16 {
+        self.timeout_secs
+    }
+    pub fn decode(&self, value: Value) -> Result<Value, String> {
+        (self.validate)(value)
+    }
     pub fn plugin(&self) -> &str {
         &self.plugin
     }

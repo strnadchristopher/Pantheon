@@ -1,6 +1,8 @@
 //! Port of hermes-genui's catalog and board/state doors. No browser runtime.
 mod forms;
 mod formula;
+mod identity;
+pub use formula::evaluate as evaluate_formula;
 mod table;
 use hermes_native_plugin::*;
 use serde::Deserialize;
@@ -53,7 +55,7 @@ const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("blocks", "Blocks", Area::Directive),
     Contribution::new("today", "Today", Area::Page),
     Contribution::new("board", "Board", Area::Pane),
-    Contribution::new("open", "Open board", Area::Command),
+    Contribution::new("open", "Open board", Area::Command).opens("board", false, true),
 ];
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Board {
@@ -133,15 +135,61 @@ impl Plugin for GenUi {
                     ticks.push(i);
                     ticks.sort_unstable();
                 }
-                Ok(vec![save(&key, ticks)])
+                let mut effects = vec![save(&key, &ticks)];
+                if view.surface == "today" {
+                    if let Some(id) = items[i as usize]["id"].as_str() {
+                        let mut changed = serde_json::Map::new();
+                        changed.insert(id.into(), json!(ticks.contains(&i)));
+                        effects.push(request(
+                            "refresh",
+                            rpc.put::<Value>("/dashboard/state", json!({"ticks":changed}))?,
+                        ));
+                    }
+                }
+                Ok(effects)
             }
             "tab" | "select" | "table-tick" | "flip" | "step" => {
                 let key = a["key"].as_str().ok_or("Missing control key")?;
-                Ok(vec![local(key, &a["value"])])
+                let mut effects = vec![local(key, &a["value"])];
+                if action.name == "step" {
+                    if let Some(path) = key.strip_suffix("/step") {
+                        if let Some(block) = find_block(&view.data["blocks"], path) {
+                            if block["type"] == "steps" {
+                                let at = a["value"].as_u64().unwrap_or(0) as usize;
+                                if let Some(step) = list(block, &["items", "steps"]).get(at) {
+                                    let flow = word(block, &["for", "flow"]);
+                                    if !flow.is_empty() {
+                                        effects.push(local(
+                                            &format!("flow:{flow}/active"),
+                                            &step["node"],
+                                        ));
+                                        effects.push(local(
+                                            &format!("flow:{flow}/holds"),
+                                            &step["holds"],
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(effects)
             }
             "table-send" => table::send(view, path),
             "form-field" => forms::change(view, a),
             "form-submit" => forms::submit(view, path),
+            "assistant-item" => {
+                let id = a["id"].as_str().ok_or("Missing assistant item")?;
+                let status = a["status"].as_str().ok_or("Missing item status")?;
+                if !valid_id(id) || !["done", "dismissed", "pending", "suggested"].contains(&status)
+                {
+                    return Err("Invalid assistant item action".into());
+                }
+                Ok(vec![request(
+                    "refresh",
+                    rpc.post::<Value>(&format!("/assistant/items/{id}"), json!({"status":status}))?,
+                )])
+            }
             "include" => {
                 let id = a.as_str().ok_or("Missing board id")?;
                 board_id(id)?;
@@ -445,6 +493,12 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 "",
             );
             let nodes = list(b, &["nodes"]);
+            let flow_id = word(b, &["id"]);
+            let active = view
+                .local
+                .get(&format!("flow:{flow_id}/active"))
+                .and_then(Value::as_str);
+            let holdings = view.local.get(&format!("flow:{flow_id}/holds"));
             for (i, n) in nodes.iter().enumerate() {
                 if i > 0 {
                     flow.children.push(Node::text(
@@ -461,7 +515,10 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                         Node::text(format!("{path}/{i}/note"), desc(n)),
                         Node::text(
                             format!("{path}/{i}/holds"),
-                            list(n, &["holds"])
+                            holdings
+                                .and_then(|v| n["id"].as_str().and_then(|id| v[id].as_array()))
+                                .map(Vec::as_slice)
+                                .unwrap_or_else(|| list(n, &["holds"]))
                                 .iter()
                                 .map(named)
                                 .collect::<Vec<_>>()
@@ -588,7 +645,45 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 format!("High {}° · Low {}°", string(&b["high"]), string(&b["low"])),
             ));
         }
-        "timeline" | "calendar" | "upnext" | "list" | "tracker" | "prepared" => {
+        "prepared" => {
+            for (gi, g) in list(b, &["groups"]).iter().take(2).enumerate() {
+                root.children
+                    .push(Node::new(format!("{path}/g{gi}"), Kind::Heading, named(g)));
+                let ideas = list(g, &["ideas"])
+                    .iter()
+                    .take(4)
+                    .enumerate()
+                    .map(|(i, idea)| {
+                        let key = format!("{path}/g{gi}/{i}");
+                        let mut card = Node::new(&key, Kind::Column, "").children([
+                            picture(&json!({"url":idea["photo"]}), &format!("{key}/photo")),
+                            send_button(&format!("{key}/ask"), named(idea), named(idea), false),
+                            Node::new(format!("{key}/note"), Kind::Muted, desc(idea)),
+                        ]);
+                        if let Some(url) = idea["link"].as_str() {
+                            card.children.push(external(
+                                &format!("{key}/link"),
+                                "Open source".into(),
+                                url,
+                            ));
+                        }
+                        card
+                    })
+                    .collect::<Vec<_>>();
+                root.children
+                    .push(Node::new(format!("{path}/g{gi}/ideas"), Kind::Row, "").children(ideas));
+                let ask = &g["ask"];
+                if ask["text"].is_string() {
+                    root.children.push(send_button(
+                        &format!("{path}/g{gi}/send"),
+                        named(ask),
+                        text(&ask["text"]),
+                        false,
+                    ));
+                }
+            }
+        }
+        "timeline" | "calendar" | "upnext" | "list" | "tracker" => {
             if let Some(date) = b["date"].as_str() {
                 root.children
                     .push(Node::new(format!("{path}/date"), Kind::Metric, date));
@@ -608,6 +703,51 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 list(b, &["handled"]),
                 &format!("{path}/handled"),
             ));
+            if kind == "tracker" {
+                for (group, statuses) in [
+                    ("need", &["done", "dismissed"][..]),
+                    ("handled", &["suggested"][..]),
+                ] {
+                    for (i, item) in list(b, &[group]).iter().enumerate() {
+                        if let Some(id) = item["id"].as_str() {
+                            root.children.push(
+                                Node::new(format!("{path}/{group}/{i}/actions"), Kind::Row, "")
+                                    .children(statuses.iter().map(|status| {
+                                        Node::button(
+                                            format!("{path}/{group}/{i}/{status}"),
+                                            format!(
+                                                "{}: {}",
+                                                if *status == "suggested" {
+                                                    "Reopen"
+                                                } else {
+                                                    status
+                                                },
+                                                named(item)
+                                            ),
+                                            "assistant-item",
+                                            json!({"id":id,"status":status}),
+                                        )
+                                    })),
+                            );
+                        }
+                    }
+                }
+            }
+            if kind == "calendar" {
+                root.children
+                    .push(Node::new(format!("{path}/week"), Kind::Row, "").children(
+                        list(b, &["week"]).iter().enumerate().map(|(i, day)| {
+                            Node::text(
+                                format!("{path}/week/{i}"),
+                                format!(
+                                    "{} · {} events",
+                                    text(&day["date"]),
+                                    string(&day["count"])
+                                ),
+                            )
+                        }),
+                    ));
+            }
             let ask = word(b, &["ask", "run"]);
             if !ask.is_empty() {
                 root.children
@@ -690,26 +830,55 @@ fn chart(b: &Value, path: &str) -> Node {
     )
 }
 fn detail_rows(items: &[Value], path: &str) -> Vec<Node> {
+    let max = items
+        .iter()
+        .filter_map(|v| v["bar"].as_f64())
+        .fold(1., f64::max);
     items
         .iter()
         .take(100)
         .enumerate()
         .map(|(i, v)| {
-            Node::new(format!("{path}/{i}"), Kind::Column, "").children([
-                Node::text(
-                    format!("{path}/{i}/title"),
-                    format!(
-                        "{} {} {}",
-                        word(v, &["time", "start", "date"]),
-                        named(v),
-                        word(v, &["value", "amount"])
-                    ),
-                ),
-                Node::new(format!("{path}/{i}/note"), Kind::Muted, desc(v)),
-            ])
+            let key = format!("{path}/{i}");
+            let heading = format!(
+                "{} {} {}",
+                word(v, &["time", "start", "date"]),
+                named(v),
+                word(v, &["value", "amount"])
+            );
+            let mut node = Node::new(&key, Kind::Column, "").children([
+                Node::text(format!("{key}/title"), heading),
+                Node::new(format!("{key}/note"), Kind::Muted, desc(v)),
+            ]);
+            let metadata = ["end", "place", "location", "stateText", "state", "source"]
+                .iter()
+                .filter_map(|k| v[*k].as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if !metadata.is_empty() {
+                node.children
+                    .push(Node::new(format!("{key}/metadata"), Kind::Muted, metadata));
+            }
+            if let Some(bar) = v["bar"].as_f64() {
+                node.children.push(Node::new(
+                    format!("{key}/bar"),
+                    Kind::Progress {
+                        value: Some(bar),
+                        max,
+                    },
+                    text(&v["value"]),
+                ));
+            }
+            let ask = word(v, &["ask", "run"]);
+            if !ask.is_empty() {
+                node.children
+                    .push(send_button(&format!("{key}/ask"), ask.clone(), ask, false));
+            }
+            node
         })
         .collect()
 }
+
 fn checklist_items(b: &Value) -> Vec<Value> {
     let mut items = list(b, &["items", "tasks", "steps"]).to_vec();
     for group in list(b, &["groups"]) {
@@ -747,16 +916,11 @@ fn ticked(view: &View, b: &Value, path: &str, items: &[Value]) -> Vec<u64> {
 }
 /// Positional keys retain the original board wire contract. Updated boards use
 /// an own-content identity so a new occupant cannot inherit another block's ticks.
-fn state_key(view: &View, b: &Value, path: &str) -> String {
+fn state_key(view: &View, _b: &Value, path: &str) -> String {
     if view.data["version"].as_u64().unwrap_or(1) < 2 {
         return path.into();
     }
-    // The identity is deterministic across native reopen/reorder and independent of title siblings.
-    let bytes = serde_json::to_vec(b).unwrap_or_default();
-    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-    });
-    format!("native:{hash:016x}")
+    identity::key(view, path)
 }
 fn find_block<'a>(blocks: &'a Value, path: &str) -> Option<&'a Value> {
     let mut parts = path.split('.');

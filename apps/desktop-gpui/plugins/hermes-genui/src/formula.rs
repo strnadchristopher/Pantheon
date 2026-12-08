@@ -1,10 +1,17 @@
-//! Bounded expression interpreter. Never executes Rust/Python/JavaScript from a board.
+//! Bounded arithmetic grammar shared by calculator and simulation blocks.
 use super::*;
 use std::collections::BTreeMap;
+#[derive(Debug)]
+enum Expr {
+    Number(f64),
+    Name(String),
+    Neg(Box<Expr>),
+    Binary(String, Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+}
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
-    vars: &'a BTreeMap<String, f64>,
     fuel: usize,
 }
 impl Parser<'_> {
@@ -22,14 +29,14 @@ impl Parser<'_> {
             false
         }
     }
-    fn expr(&mut self, min: u8) -> Result<f64, ()> {
+    fn expr(&mut self, min: u8) -> Result<Expr, ()> {
         if self.fuel == 0 {
             return Err(());
         }
         self.fuel -= 1;
         self.ws();
         let mut left = if self.take(b'-') {
-            -self.expr(4)?
+            Expr::Neg(Box::new(self.expr(4)?))
         } else if self.take(b'+') {
             self.expr(4)?
         } else if self.take(b'(') {
@@ -39,40 +46,76 @@ impl Parser<'_> {
             }
             n
         } else {
-            self.ws();
             let start = self.at;
-            while self
+            let number = self
                 .s
                 .get(self.at)
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.')
-            {
-                self.at += 1;
-            }
-            if start == self.at {
-                return Err(());
-            }
-            let token = std::str::from_utf8(&self.s[start..self.at]).map_err(|_| ())?;
-            if let Ok(n) = token.parse::<f64>() {
-                n
-            } else if self.take(b'(') {
-                let mut args = vec![];
-                if !self.take(b')') {
-                    loop {
-                        args.push(self.expr(0)?);
-                        if args.len() > 8 {
-                            return Err(());
-                        }
-                        if self.take(b')') {
-                            break;
-                        }
-                        if !self.take(b',') {
-                            return Err(());
-                        }
+                .is_some_and(|b| b.is_ascii_digit() || *b == b'.');
+            if number {
+                while self
+                    .s
+                    .get(self.at)
+                    .is_some_and(|c| c.is_ascii_digit() || *c == b'.')
+                {
+                    self.at += 1;
+                }
+                if self
+                    .s
+                    .get(self.at)
+                    .is_some_and(|c| *c == b'e' || *c == b'E')
+                {
+                    self.at += 1;
+                    if self
+                        .s
+                        .get(self.at)
+                        .is_some_and(|c| *c == b'+' || *c == b'-')
+                    {
+                        self.at += 1;
+                    }
+                    while self.s.get(self.at).is_some_and(u8::is_ascii_digit) {
+                        self.at += 1;
                     }
                 }
-                helper(token, &args)?
+                Expr::Number(
+                    std::str::from_utf8(&self.s[start..self.at])
+                        .map_err(|_| ())?
+                        .parse()
+                        .map_err(|_| ())?,
+                )
             } else {
-                *self.vars.get(token).ok_or(())?
+                while self
+                    .s
+                    .get(self.at)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    self.at += 1;
+                }
+                if start == self.at {
+                    return Err(());
+                }
+                let token = std::str::from_utf8(&self.s[start..self.at])
+                    .map_err(|_| ())?
+                    .to_owned();
+                if self.take(b'(') {
+                    let mut args = vec![];
+                    if !self.take(b')') {
+                        loop {
+                            args.push(self.expr(0)?);
+                            if args.len() > 10 {
+                                return Err(());
+                            }
+                            if self.take(b')') {
+                                break;
+                            }
+                            if !self.take(b',') {
+                                return Err(());
+                            }
+                        }
+                    }
+                    Expr::Call(token, args)
+                } else {
+                    Expr::Name(token)
+                }
             }
         };
         loop {
@@ -81,41 +124,84 @@ impl Parser<'_> {
                 break;
             };
             let prec = match op {
-                b'+' | b'-' => 1,
-                b'*' | b'/' => 2,
-                b'^' => 3,
+                b'<' | b'>' | b'=' | b'!' => 1,
+                b'+' | b'-' => 2,
+                b'*' | b'/' => 3,
+                b'^' => 4,
                 _ => break,
             };
             if prec < min {
                 break;
             }
             self.at += 1;
+            let mut token = (op as char).to_string();
+            if matches!(op, b'<' | b'>' | b'=' | b'!') && self.s.get(self.at) == Some(&b'=') {
+                token.push('=');
+                self.at += 1;
+            }
+            if matches!(token.as_str(), "=" | "!") {
+                return Err(());
+            }
             let right = self.expr(if op == b'^' { prec } else { prec + 1 })?;
-            left = match op {
-                b'+' => left + right,
-                b'-' => left - right,
-                b'*' => left * right,
-                b'/' => left / right,
-                b'^' => left.powf(right),
-                _ => unreachable!(),
-            };
+            left = Expr::Binary(token, Box::new(left), Box::new(right));
         }
-        if left.is_finite() { Ok(left) } else { Err(()) }
+        Ok(left)
     }
 }
-fn helper(name: &str, a: &[f64]) -> Result<f64, ()> {
+fn eval(e: &Expr, vars: &BTreeMap<String, f64>, fuel: &mut usize) -> Option<f64> {
+    if *fuel == 0 {
+        return None;
+    }
+    *fuel -= 1;
+    let n = match e {
+        Expr::Number(n) => *n,
+        Expr::Name(n) => *vars.get(n)?,
+        Expr::Neg(n) => -eval(n, vars, fuel)?,
+        Expr::Binary(op, a, b) => {
+            let a = eval(a, vars, fuel)?;
+            let b = eval(b, vars, fuel)?;
+            match op.as_str() {
+                "+" => a + b,
+                "-" => a - b,
+                "*" => a * b,
+                "/" if b != 0. => a / b,
+                "^" => a.powf(b),
+                "<" => u8::from(a < b) as f64,
+                "<=" => u8::from(a <= b) as f64,
+                ">" => u8::from(a > b) as f64,
+                ">=" => u8::from(a >= b) as f64,
+                "==" => u8::from(a == b) as f64,
+                "!=" => u8::from(a != b) as f64,
+                _ => return None,
+            }
+        }
+        Expr::Call(name, args) if name == "if" && args.len() == 3 => {
+            let at = if eval(&args[0], vars, fuel)? != 0. {
+                1
+            } else {
+                2
+            };
+            eval(&args[at], vars, fuel)?
+        }
+        Expr::Call(name, args) => {
+            let a: Option<Vec<_>> = args.iter().map(|e| eval(e, vars, fuel)).collect();
+            helper(name, &a?, fuel)?
+        }
+    };
+    n.is_finite().then_some(n)
+}
+fn helper(name: &str, a: &[f64], fuel: &mut usize) -> Option<f64> {
     let n = match (name, a) {
-        ("min", [x, y]) => x.min(*y),
-        ("max", [x, y]) => x.max(*y),
+        ("min", a) if !a.is_empty() => a.iter().copied().reduce(f64::min)?,
+        ("max", a) if !a.is_empty() => a.iter().copied().reduce(f64::max)?,
         ("abs", [x]) => x.abs(),
         ("round", [x]) => x.round(),
-        ("floor", [x]) => x.floor(),
-        ("ceil", [x]) => x.ceil(),
-        ("sqrt", [x]) => x.sqrt(),
-        ("pow", [x, y]) => x.powf(*y),
-        ("log", [x]) => x.ln(),
-        ("exp", [x]) => x.exp(),
-        ("emi", [p, r, n]) => {
+        ("round", [x, d]) => {
+            let p = 10f64.powf(d.round());
+            (x * p).round() / p
+        }
+        ("pct", [a, b]) if *b != 0. => a / b * 100.,
+        ("emi", [p, r, n]) if *n > 0. && *n <= 100. => {
             let m = r / 1200.;
             let months = n * 12.;
             if m == 0. {
@@ -124,21 +210,64 @@ fn helper(name: &str, a: &[f64]) -> Result<f64, ()> {
                 p * m * (1. + m).powf(months) / ((1. + m).powf(months) - 1.)
             }
         }
-        ("balance", [p, r, n, y]) => {
-            let m = r / 1200.;
-            let pay = helper("emi", &[*p, *r, *n])?;
-            if m == 0. {
-                (p - pay * y * 12.).max(0.)
+        ("sip" | "sip_value", [m, r, y]) if *y >= 0. && *y <= 100. => {
+            let i = r / 1200.;
+            let n = y * 12.;
+            if i == 0. {
+                m * n
             } else {
-                (p * (1. + m).powf(y * 12.) - pay * ((1. + m).powf(y * 12.) - 1.) / m).max(0.)
+                m * ((1. + i).powf(n) - 1.) / i * (1. + i)
             }
         }
-        ("interest_paid", [p, r, n, y]) => {
-            helper("emi", &[*p, *r, *n])? * y * 12. - (p - helper("balance", a)?)
+        ("balance", [p, r, n, y]) => {
+            if *y <= 0. {
+                *p
+            } else if y >= n {
+                0.
+            } else {
+                let m = r / 1200.;
+                let pay = helper("emi", &[*p, *r, *n], fuel)?;
+                if m == 0. {
+                    (p - pay * y * 12.).max(0.)
+                } else {
+                    (p * (1. + m).powf(y * 12.) - pay * ((1. + m).powf(y * 12.) - 1.) / m).max(0.)
+                }
+            }
         }
-        _ => return Err(()),
+        ("principal_paid", [p, _, _, _]) => p - helper("balance", a, fuel)?,
+        ("interest_paid", [p, r, n, y]) => {
+            helper("emi", &[*p, *r, *n], fuel)? * y.clamp(0., *n) * 12.
+                - (p - helper("balance", a, fuel)?)
+        }
+        ("prepay_years" | "prepay_interest", [p, r, n, extra])
+            if *extra >= 0. && *n > 0. && *n <= 100. =>
+        {
+            let monthly = helper("emi", &[*p, *r, *n], fuel)?;
+            let mut owed = *p;
+            let mut interest = 0.;
+            let mut months = 0;
+            while owed > 0.005 && months < (n * 12.).ceil() as usize {
+                if *fuel == 0 {
+                    return None;
+                }
+                *fuel -= 1;
+                months += 1;
+                let cost = owed * r / 1200.;
+                interest += cost;
+                owed = (owed + cost - monthly).max(0.);
+                if months % 12 == 0 {
+                    owed = (owed - extra).max(0.);
+                }
+            }
+            if name == "prepay_years" {
+                months as f64 / 12.
+            } else {
+                interest
+            }
+        }
+        _ => return None,
     };
-    if n.is_finite() { Ok(n) } else { Err(()) }
+    n.is_finite().then_some(n)
 }
 pub fn evaluate(s: &str, vars: &BTreeMap<String, f64>) -> Option<f64> {
     if s.len() > 2048 {
@@ -147,12 +276,14 @@ pub fn evaluate(s: &str, vars: &BTreeMap<String, f64>) -> Option<f64> {
     let mut p = Parser {
         s: s.as_bytes(),
         at: 0,
-        vars,
         fuel: 256,
     };
-    let n = p.expr(0).ok()?;
+    let e = p.expr(0).ok()?;
     p.ws();
-    (p.at == p.s.len()).then_some(n)
+    if p.at != p.s.len() {
+        return None;
+    }
+    eval(&e, vars, &mut 5000)
 }
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let mut vars: BTreeMap<String, f64> = b["values"]

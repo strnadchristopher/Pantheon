@@ -29,6 +29,13 @@ fn values(b: &Value, path: &str, view: &View) -> Value {
         );
     }
     if let Some(draft) = view
+        .saved
+        .get(&format!("{}~v", identity::key(view, path)))
+        .and_then(Value::as_object)
+    {
+        values.extend(draft.clone());
+    }
+    if let Some(draft) = view
         .local
         .get(&format!("{path}/draft"))
         .and_then(Value::as_object)
@@ -203,7 +210,10 @@ pub(super) fn change(view: &View, a: &Value) -> Result<Vec<Effect>, String> {
         .ok_or("Field no longer exists")?;
     let mut vals = values(b, path, view);
     vals[id] = normalized(field, a["value"].clone())?;
-    Ok(vec![local(&format!("{path}/draft"), vals)])
+    Ok(vec![
+        local(&format!("{path}/draft"), &vals),
+        save(&format!("{}~v", identity::key(view, path)), vals),
+    ])
 }
 fn answer(f: &Value, v: &Value) -> String {
     if v.is_null() || v == "" || v.as_array().is_some_and(Vec::is_empty) {

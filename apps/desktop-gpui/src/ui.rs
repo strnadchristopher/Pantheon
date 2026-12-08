@@ -244,6 +244,7 @@ impl Workspace {
                         frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
                     })
                     .child(self.stage(palette, size, cx))
+                    .children(self.native_pane(palette,cx))
                     .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
                     .when(self.sidebar_sheet_open() && !docked, |frame| {
                         frame
@@ -562,7 +563,10 @@ impl Workspace {
                 .w_full()
                 .overflow_hidden()
                 .text_ellipsis()
+                .relative()
+                .children(probe::region(&self.probe,format!("stored:{sid}"),None))
                 .when(selected, |item| item.bg(palette.selected))
+                .children(self.native_session_control(&sid,state==ActivityState::Idle,palette,cx))
                 .child(
                     div()
                         .ml_auto()
@@ -1092,7 +1096,7 @@ impl Workspace {
                                     .iter()
                                     .filter(|item| item.display_kind.as_deref() != Some("hidden"))
                                     .map(|item| {
-                                        render_message(
+                                        self.native_directive(item,tile.key,palette,cx).unwrap_or_else(|| render_message(
                                             item,
                                             palette,
                                             (tile.key == self.active)
@@ -1100,7 +1104,7 @@ impl Workspace {
                                                 .flatten(),
                                             self.highlighting.as_ref().map(|model| (model, &**cx)),
                                             tile.running,
-                                        )
+                                        ))
                                     }),
                             )
                             .when_some(
@@ -1201,6 +1205,7 @@ impl Workspace {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
             Boot::Ready => "ready", Boot::Reconnecting => "reconnecting", Boot::Offline => "offline",
         }, "overlay": self.current_overlay().map(|overlay| match overlay {
+            Overlay::NativePlugin => "native-plugin",
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
             Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
@@ -1212,6 +1217,7 @@ impl Workspace {
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
+            "nativePlugins": self.native_observation(),
             "paletteInventory": (self.current_overlay() == Some(Overlay::Palette)).then(|| self.palette_inventory()),
             "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
             "overlayFocused": self.current_overlay().is_some_and(|mode| {
@@ -1321,6 +1327,7 @@ impl Workspace {
 
     fn overlay(&self, mode: Overlay, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = match mode {
+            Overlay::NativePlugin => "Plugin",
             Overlay::Palette => "Command palette",
             Overlay::History => "History",
             Overlay::Appearance => "Settings / Appearance",
@@ -1350,9 +1357,10 @@ impl Workspace {
                 })
                 .occlude()
                 .min_h_0()
-                .w(px(match mode { Overlay::Palette => 544., Overlay::Tray => 344., _ => 520. }))
+                .w(px(match mode { Overlay::NativePlugin => 920., Overlay::Palette => 544., Overlay::Tray => 344., _ => 520. }))
                 .max_w_full()
                 .max_h(relative(0.86))
+                .when(mode==Overlay::NativePlugin,|card|card.h(px(f32::from(size.height)*0.86)))
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.line)
@@ -1361,7 +1369,7 @@ impl Workspace {
                 .when(mode == Overlay::Tray, |card| {
                     card.child(div().px(px(16.)).pt(px(12.)).font_weight(FontWeight::SEMIBOLD).child(label))
                 })
-                .when(!matches!(mode, Overlay::Palette | Overlay::Tray), |card| card.child(
+                .when(!matches!(mode, Overlay::Palette | Overlay::Tray | Overlay::NativePlugin), |card| card.child(
                     row()
                         .justify_between()
                         .p(px(20.))
@@ -1410,6 +1418,7 @@ impl Workspace {
                         .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).px(px(5.)).pb(px(0.)))
                         .gap(px(4.))
                         .children(match mode {
+                            Overlay::NativePlugin => vec![self.native_page(palette,cx)],
                             Overlay::Palette => self.palette_rows(palette, cx),
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Appearance => self.appearance_rows(palette, cx),
@@ -1482,6 +1491,8 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        options.extend(self.native_port_settings(palette,cx));
+        options.extend(self.native_nav(hermes_desktop_gpui::native_plugins::Area::Settings,palette,cx));
         options.push(self.writing_style_rows(palette, cx));
         options.extend(self.usage_preference(palette, cx));
         options.push(
@@ -1960,7 +1971,8 @@ impl Render for Workspace {
                                         .children(probe::region(&self.probe, "statusWorkspace", None))
                                 }))
                                 .children(self.approval_chip(true, palette, cx))
-                                .children(self.fork_quota_row(palette)),
+                                .children(self.fork_quota_row(palette))
+                                .children(self.native_status(palette,cx)),
                         )
                     })
             })

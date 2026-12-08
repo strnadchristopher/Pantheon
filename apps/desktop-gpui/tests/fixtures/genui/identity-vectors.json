@@ -1,0 +1,84 @@
+[
+  {
+    "board": {
+      "blocks": [
+        {
+          "type": "checklist",
+          "items": [
+            "One",
+            "Two"
+          ]
+        }
+      ]
+    },
+    "slots": [
+      {
+        "kind": "checklist",
+        "key": "k:917e08c8:0"
+      }
+    ]
+  },
+  {
+    "board": {
+      "blocks": [
+        {
+          "type": "form",
+          "id": "trip",
+          "fields": [
+            {
+              "id": "name",
+              "kind": "text",
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    "slots": [
+      {
+        "kind": "form",
+        "key": "k:8441e10b:0"
+      }
+    ]
+  },
+  {
+    "board": {
+      "blocks": [
+        {
+          "type": "section",
+          "title": "Tasks",
+          "children": [
+            {
+              "type": "checklist",
+              "items": [
+                "One",
+                "Two"
+              ]
+            },
+            {
+              "type": "form",
+              "id": "trip",
+              "fields": [
+                {
+                  "id": "name",
+                  "kind": "text",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "slots": [
+      {
+        "kind": "checklist",
+        "key": "k:aefbd352:0/917e08c8:0"
+      },
+      {
+        "kind": "form",
+        "key": "k:aefbd352:0/8441e10b:0"
+      }
+    ]
+  }
+]

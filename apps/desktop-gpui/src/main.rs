@@ -13,6 +13,7 @@ mod pages;
 mod paint_swatches;
 mod portal_background;
 mod probe;
+mod plugin_images;
 mod release_status;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
@@ -274,9 +275,12 @@ fn main() -> ExitCode {
         ),
     };
     let has_icons = !assets.prepared.is_empty();
+    let image_client=std::sync::Arc::new(plugin_images::Images::new(launch.python.clone(),matches!(launch.mode,Mode::Fixture{..})));
     Application::new()
+        .with_http_client(image_client)
         .with_assets(assets)
         .run(move |cx: &mut App| {
+            workspace::plugin_render::bind(cx);
             let primary = if cfg!(target_os = "macos") {
                 "cmd"
             } else {

@@ -91,6 +91,12 @@ impl Plugin for Appearance {
                 "Select a session to change its appearance",
             );
         };
+        if v.surface == "session-row" {
+            return Node::text(
+                "glyph",
+                glyph(session_value(v, "glyphs", sid).unwrap_or("circle-filled")),
+            );
+        }
         let mut root = Node::new("appearance", Kind::Column, "").children([Node::new(
             "title",
             Kind::Heading,
@@ -102,7 +108,11 @@ impl Plugin for Appearance {
                     |(i, c)| {
                         Node::new(
                             format!("color/{i}"),
-                            Kind::Check(session_value(v, "colors", sid) == Some(c)),
+                            Kind::Swatch {
+                                color: u32::from_str_radix(c.trim_start_matches('#'), 16)
+                                    .unwrap_or(0),
+                                selected: session_value(v, "colors", sid) == Some(c),
+                            },
                             *c,
                         )
                         .action("color", json!(c))

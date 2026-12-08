@@ -20,7 +20,7 @@ pub struct Snapshot {
 }
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Memory", Area::Page),
-    Contribution::new("open", "Open Memory", Area::Command),
+    Contribution::new("open", "Open Memory", Area::Command).opens("page", false, false),
 ];
 fn encode(s: &str) -> String {
     s.bytes()
@@ -50,9 +50,9 @@ impl Plugin for Memory {
         CONTRIBUTIONS
     }
     fn load(&self, v: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
-        let limit = field(v, "limit", "200")
+        let limit = field(v, "limit", "500")
             .parse::<u32>()
-            .unwrap_or(200)
+            .unwrap_or(500)
             .clamp(1, 2000);
         let trust = field(v, "min_trust", "0")
             .parse::<f64>()
@@ -63,7 +63,10 @@ impl Plugin for Memory {
             encode(&field(v, "category", "")),
             encode(&field(v, "search", ""))
         );
-        Ok(vec![request("data", rpc.get::<Snapshot>(&path)?)])
+        Ok(vec![request(
+            "data",
+            rpc.get::<Snapshot>(&path)?.timeout(120)?,
+        )])
     }
     fn render(&self, v: &View) -> Node {
         let mut root = Node::new("memory", Kind::Column, "").children([
@@ -76,7 +79,7 @@ impl Plugin for Memory {
         ]);
         for (key, label, default) in [
             ("search", "Search memory", ""),
-            ("limit", "Limit", "200"),
+            ("limit", "Limit", "500"),
             ("min_trust", "Minimum trust", "0"),
             ("category", "Category", ""),
         ] {
@@ -129,6 +132,25 @@ impl Plugin for Memory {
             )
             .action("field", json!({"key":"query"})),
         );
+        for (key, label, default) in [
+            ("provider_limit", "Provider result limit", "25"),
+            ("temporal_weight", "Mnemosyne temporal weight (0–1)", "0.2"),
+            ("query_timeout", "ByteRover timeout (seconds)", "60"),
+            ("session_source", "Session source (blank for all)", ""),
+            ("session_sort", "Session sort (newest / oldest)", "newest"),
+        ] {
+            root.children.push(
+                Node::new(
+                    key,
+                    Kind::Input {
+                        value: field(v, key, default),
+                        multiline: false,
+                    },
+                    label,
+                )
+                .action("field", json!({"key":key})),
+            );
+        }
         for (route, label) in [
             ("session-search", "Search sessions"),
             ("byterover/query", "Query ByteRover"),
@@ -151,7 +173,20 @@ impl Plugin for Memory {
         match a.name.as_str() {
             "field" => {
                 let key = a.value["key"].as_str().ok_or("Missing field")?;
-                if !["query", "search", "limit", "category", "min_trust"].contains(&key) {
+                if ![
+                    "query",
+                    "search",
+                    "limit",
+                    "category",
+                    "min_trust",
+                    "provider_limit",
+                    "temporal_weight",
+                    "query_timeout",
+                    "session_source",
+                    "session_sort",
+                ]
+                .contains(&key)
+                {
                     return Err("Unknown memory filter".into());
                 }
                 Ok(vec![local(key, &a.value["value"])])
@@ -178,8 +213,53 @@ impl Plugin for Memory {
                 } else {
                     "query"
                 };
-                let path = format!("/{route}?{key}={}&limit=20", encode(&field(v, "query", "")));
-                Ok(vec![request("query-result", rpc.get::<Value>(&path)?)])
+                let limit = field(v, "provider_limit", "25")
+                    .parse::<u32>()
+                    .unwrap_or(25)
+                    .clamp(1, 100);
+                let mut path = format!(
+                    "/{route}?{key}={}&limit={}",
+                    encode(&field(v, "query", "")),
+                    if route == "session-search" { 3 } else { limit }
+                );
+                if route == "mnemosyne/recall" {
+                    path.push_str(&format!(
+                        "&temporal_weight={}",
+                        field(v, "temporal_weight", "0.2")
+                            .parse::<f64>()
+                            .unwrap_or(0.2)
+                            .clamp(0., 1.)
+                    ));
+                }
+                if route == "byterover/query" {
+                    path.push_str(&format!(
+                        "&timeout={}",
+                        field(v, "query_timeout", "60")
+                            .parse::<u32>()
+                            .unwrap_or(60)
+                            .clamp(1, 120)
+                    ));
+                }
+                if route == "session-search" {
+                    let sort = if field(v, "session_sort", "newest") == "oldest" {
+                        "oldest"
+                    } else {
+                        "newest"
+                    };
+                    path.push_str(&format!(
+                        "&source={}&sort={sort}",
+                        encode(&field(v, "session_source", ""))
+                    ));
+                }
+                Ok(vec![request(
+                    "query-result",
+                    rpc.get::<Value>(&path)?
+                        .timeout(if route == "hindsight/reflect" {
+                            180
+                        } else {
+                            120
+                        })?,
+                )])
             }
             _ => Err("Unknown memory action".into()),
         }

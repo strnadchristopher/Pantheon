@@ -1,5 +1,8 @@
 //! Compiled plugin registry and owning-scope lifecycle. The host is the only
 //! authority for activation, request admission, response commits and persistence.
+#[cfg(any(test, feature = "plugin-parity"))]
+#[path = "native_plugins_fixture.rs"]
+mod fixture;
 use crate::wire::Method;
 pub use hermes_native_plugin::*;
 use serde::{Deserialize, Serialize};
@@ -17,6 +20,11 @@ pub fn registry() -> Vec<&'static dyn Plugin> {
     plugins.push(&hermes_native_memory::Memory);
     #[cfg(any(test, feature = "plugin-session-appearance"))]
     plugins.push(&hermes_native_session_appearance::Appearance);
+    #[cfg(any(test, feature = "plugin-parity"))]
+    {
+        plugins.push(&fixture::ParityBlock);
+        plugins.push(&fixture::Probe);
+    }
     plugins
 }
 #[derive(Debug, Default, Deserialize)]
@@ -61,6 +69,16 @@ impl Method for ReadInventory {
     type Reply = Inventory;
 }
 #[derive(Serialize)]
+pub struct SetEnabled {
+    pub action: &'static str,
+    pub key: String,
+    pub enable: bool,
+}
+impl Method for SetEnabled {
+    const NAME: &'static str = "plugins.manage";
+    type Reply = Value;
+}
+#[derive(Serialize)]
 pub struct Call(pub Request);
 impl Method for Call {
     const NAME: &'static str = "native.plugin";
@@ -91,12 +109,15 @@ pub struct Surface {
     pub loading: BTreeSet<String>,
     pub error: Option<String>,
     pub revision: u64,
+    pub versions: BTreeMap<String, u64>,
     pub touched: bool,
 }
 #[derive(Default)]
 pub struct Host {
     scope: Option<Scope>,
     enabled: BTreeSet<String>,
+    inventory_rows: BTreeSet<String>,
+    next_revision:u64,
     pub views: BTreeMap<ViewKey, Surface>,
     pub storage: BTreeMap<String, BTreeMap<String, Value>>,
 }
@@ -104,12 +125,14 @@ impl Host {
     pub fn bind(&mut self, scope: Scope) {
         self.scope = Some(scope);
         self.enabled.clear();
+        self.inventory_rows.clear();
         self.views.clear();
         self.storage.clear();
     }
     pub fn disconnect(&mut self) {
         self.scope = None;
         self.enabled.clear();
+        self.inventory_rows.clear();
         self.views.clear();
         self.storage.clear();
     }
@@ -117,13 +140,51 @@ impl Host {
         self.scope.as_ref()
     }
     pub fn inventory(&mut self, inventory: Inventory) {
+        self.inventory_rows = inventory
+            .plugins
+            .iter()
+            .map(|r| r.id().to_owned())
+            .collect();
         self.enabled = inventory
             .plugins
             .into_iter()
             .filter(InventoryRow::enabled)
             .map(|r| r.id().to_owned())
             .collect();
+        for id in ["hermes-memory-ui", "better-session-appearance"] {
+            if !self.inventory_rows.contains(id)
+                && self
+                    .storage
+                    .get(id)
+                    .and_then(|s| s.get("host.enabled"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            {
+                self.enabled.insert(id.into());
+            }
+        }
         self.views.retain(|k, _| self.enabled.contains(&k.plugin));
+    }
+    pub fn backend_owned(&self, id: &str) -> bool {
+        self.inventory_rows.contains(id)
+    }
+    pub fn frontend_enabled(&mut self, id: &str, on: bool) -> Result<(), String> {
+        if self.backend_owned(id)
+            || !["hermes-memory-ui", "better-session-appearance"].contains(&id)
+        {
+            return Err("Enable this plugin through the gateway inventory".into());
+        }
+        self.storage
+            .entry(id.into())
+            .or_default()
+            .insert("host.enabled".into(), Value::Bool(on));
+        if on {
+            self.enabled.insert(id.into());
+        } else {
+            self.enabled.remove(id);
+            self.views.retain(|k, _| k.plugin != id);
+        }
+        Ok(())
     }
     pub fn plugin(&self, id: &str) -> Option<&'static dyn Plugin> {
         self.enabled
@@ -178,7 +239,15 @@ impl Host {
     }
     pub fn act(&self, key: &ViewKey, action: &Action) -> Result<Vec<Effect>, String> {
         let p = self.plugin(&key.plugin).ok_or("Plugin is disabled")?;
-        let view = &self.views.get(key).ok_or("Surface was closed")?.view;
+        let surface = self.views.get(key).ok_or("Surface was closed")?;
+        if key.plugin == "hermes-genui"
+            && action.name != "refresh"
+            && (surface.loading.contains("saved")
+                || surface.view.local.get("state-unavailable") == Some(&Value::Bool(true)))
+        {
+            return Err("Wait for the board's saved state, or retry loading it".into());
+        }
+        let view = &surface.view;
         p.act(view, action, &self.handle(p.id())?)
     }
     pub fn render(&self, key: &ViewKey) -> Node {
@@ -195,18 +264,45 @@ impl Host {
         }
         if let Some(e) = &s.error {
             node.children.insert(0, Node::new("error", Kind::Error, e));
+            node.children.push(Node::button(
+                "retry-plugin",
+                "Retry loading",
+                "refresh",
+                Value::Null,
+            ));
         }
         node
     }
     pub fn start(&mut self, key: &ViewKey, slot: &str, request: &Request) -> Option<u64> {
-        if !self.admits(request) {
+        if key.plugin!=request.plugin() || !self.admits(request) {
             return None;
         }
+        self.next_revision+=1;
         let surface = self.views.get_mut(key)?;
-        surface.revision += 1;
+        surface.revision=self.next_revision;
+        surface.versions.insert(slot.into(), surface.revision);
         surface.loading.insert(slot.into());
         surface.error = None;
         Some(surface.revision)
+    }
+    pub fn finish_revision(
+        &mut self,
+        key: &ViewKey,
+        scope: &Scope,
+        slot: &str,
+        revision: u64,
+        result: Result<Value, String>,
+    ) {
+        if self
+            .views
+            .get(key)
+            .and_then(|s| s.versions.get(slot))
+            .copied()
+            != Some(revision)
+        {
+            return;
+        }
+        self.finish(key, scope, slot, result);
     }
     pub fn finish(
         &mut self,
@@ -223,10 +319,24 @@ impl Host {
         };
         s.loading.remove(slot);
         match result {
-            Err(e) => s.error = Some(e),
+            Err(e) => {
+                s.error = Some(e);
+                if slot == "saved" {
+                    s.view
+                        .local
+                        .insert("state-unavailable".into(), Value::Bool(true));
+                }
+            }
             Ok(data) => match slot {
-                "data" => s.view.data = data,
+                "data" => {
+                    if key.plugin == "hermes-genui" && key.surface == "today" && s.view.data != data
+                    {
+                        s.view.saved.clear();
+                    }
+                    s.view.data = data;
+                }
                 "saved" if !s.touched => {
+                    s.view.local.remove("state-unavailable");
                     s.view.saved = serde_json::from_value(
                         data.get("state")
                             .cloned()
@@ -251,10 +361,25 @@ impl Host {
             s.touched = true;
             s.view.saved.insert(k, value);
         }
+        if key.plugin == "hermes-genui" {
+            if let Some(saved) = self.views.get(key).map(|s| s.view.saved.clone()) {
+                for (other, surface) in &mut self.views {
+                    if other.plugin == key.plugin && other.resource == key.resource {
+                        surface.view.saved = saved.clone();
+                        surface.touched = true;
+                    }
+                }
+            }
+        }
         if key.plugin != "hermes-genui" {
             if let Some(s) = self.views.get(key) {
-                self.storage
-                    .insert(key.plugin.clone(), s.view.saved.clone());
+                let saved = s.view.saved.clone();
+                self.storage.insert(key.plugin.clone(), saved.clone());
+                for (other, surface) in &mut self.views {
+                    if other.plugin == key.plugin {
+                        surface.view.saved = saved.clone();
+                    }
+                }
             }
         }
     }
@@ -265,6 +390,9 @@ impl Host {
 pub fn directive(text: &str) -> Option<(&str, String)> {
     let s = text.trim();
     let s = s.strip_prefix("::")?;
+    if valid_id(s) {
+        return Some((s, String::new()));
+    }
     let (name, attrs) = s.split_once('{')?;
     let attrs = attrs.strip_suffix('}')?;
     if !valid_id(name) {
