@@ -130,16 +130,26 @@ impl Plugin for Appearance {
             )
             .action("custom-color", Value::Null),
         );
-        root.children.push(
-            Node::new("glyphs", Kind::Row, "").children(GLYPHS.iter().map(|g| {
-                Node::new(
-                    *g,
-                    Kind::Check(session_value(v, "glyphs", sid).unwrap_or("circle-filled") == *g),
-                    format!("{} {g}", glyph(g)),
-                )
-                .action("glyph", json!(g))
-            })),
-        );
+        root.children
+            .push(Node::new("glyphs", Kind::Column, "").children(
+                GLYPHS.chunks(4).enumerate().map(|(row, choices)| {
+                    Node::new(format!("glyph-row/{row}"), Kind::Row, "").children(
+                        choices.iter().map(|g| {
+                            Node::new(format!("glyph-cell/{g}"), Kind::Column, "").children([
+                                Node::new(
+                                    *g,
+                                    Kind::Check(
+                                        session_value(v, "glyphs", sid).unwrap_or("circle-filled")
+                                            == *g,
+                                    ),
+                                    format!("{} {g}", glyph(g)),
+                                )
+                                .action("glyph", json!(g)),
+                            ])
+                        }),
+                    )
+                }),
+            ));
         root.children.push(Node::button(
             "default",
             "Use default dot and color",
