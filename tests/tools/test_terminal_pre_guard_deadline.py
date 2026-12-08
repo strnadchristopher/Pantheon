@@ -9,30 +9,31 @@ from __future__ import annotations
 
 import json
 import time
-from types import SimpleNamespace
 
 import pytest
 
 import tools.terminal_tool as terminal_module
 
 
-def _plan(timeout: float = 0.05) -> SimpleNamespace:
-    return SimpleNamespace(
+def _plan(cwd: str, timeout: float = 0.05) -> terminal_module._ExecPlan:
+    return terminal_module._ExecPlan(
         config={},
         env_type="local",
         effective_task_id="pre-guard-deadline-test",
-        cwd="/tmp",
+        image="",
+        cwd=cwd,
+        host_cwd=None,
         effective_timeout=timeout,
         promoted_from_foreground_timeout=None,
     )
 
 
 @pytest.fixture
-def stubbed_pipeline(monkeypatch):
+def stubbed_pipeline(monkeypatch, tmp_path):
     """Stub planning/env/approval/execution; returns the list of executions that happened."""
     calls: list[str] = []
     monkeypatch.setattr(terminal_module, "_PRE_EXEC_GUARD_MIN_TIMEOUT_S", 0)
-    monkeypatch.setattr(terminal_module, "_plan_execution", lambda *_a, **_k: _plan())
+    monkeypatch.setattr(terminal_module, "_plan_execution", lambda *_a, **_k: _plan(str(tmp_path)))
     monkeypatch.setattr(terminal_module, "_acquire_env", lambda *_a, **_k: object())
     monkeypatch.setattr(
         terminal_module, "_run_approval_guards", lambda *_a, **_k: terminal_module._ApprovalVerdict(),
