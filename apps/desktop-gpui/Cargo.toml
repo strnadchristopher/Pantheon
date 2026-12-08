@@ -19,6 +19,9 @@ regex = "=1.13.2"
 gpui = { version = "=0.2.2", optional = true }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.151"
+sha2 = "=0.10.9"
+ureq = { version = "=3.0.12", default-features = false, features = ["rustls"] }
+zip = { version = "=4.2.0", default-features = false, features = ["deflate"] }
 unicode-segmentation = { version = "=1.13.3", optional = true }
 uuid = { version = "=1.26.1", features = ["v4"], optional = true }
 
@@ -33,3 +36,6 @@ objc = { version = "=0.2.7", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "=0.24.2", default-features = false, optional = true }
+
+[build-dependencies]
+embed-resource = "=3.0.12"

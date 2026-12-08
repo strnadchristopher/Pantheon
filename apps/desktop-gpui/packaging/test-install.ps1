@@ -1,0 +1,43 @@
+param([Parameter(Mandatory=$true)][string]$Package)
+$ErrorActionPreference = 'Stop'
+$Package = (Resolve-Path -LiteralPath $Package).Path
+$installer = Join-Path $PSScriptRoot 'install-gpui.ps1'
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('pantheon-install-test-' + [Guid]::NewGuid())
+New-Item -ItemType Directory -Path $temp | Out-Null
+try {
+    $root = Join-Path $temp 'Hermes-Fork\gpui'
+    $electron = Join-Path $temp 'Hermes-Fork\current'
+    New-Item -ItemType Directory -Force $electron | Out-Null
+    Set-Content (Join-Path $electron 'sentinel') 'Electron stays unchanged'
+    $commit = 'a' * 40
+    foreach ($minute in @('1200', '1201')) {
+        $build = "20261208.$minute-aaaaaaaaaaaa"
+        $fixture = Join-Path $temp $minute
+        Copy-Item -LiteralPath $Package $fixture -Recurse
+        @{buildId=$build;commit=$commit;builtAt='2026-12-08T12:00:00Z'} | ConvertTo-Json | Set-Content (Join-Path $fixture 'fork-build.json') -Encoding UTF8
+        $zip = Join-Path $temp "$minute.zip"
+        Compress-Archive -Path "$fixture\*" -DestinationPath $zip
+        $manifest = @{buildId=$build;commit=$commit;assets=@{'win32-x64-gpui'=@{
+            name="Hermes-gpui-$build-win32-x64.zip";url='https://example.invalid/native.zip';size=(Get-Item $zip).Length;sha256=(Get-FileHash $zip).Hash.ToLowerInvariant()
+        }}}
+        $json = Join-Path $temp 'latest.json'
+        $manifest | ConvertTo-Json -Depth 5 | Set-Content $json
+        & $installer -Root $root -ManifestPath $json -ArchivePath $zip -NoLaunch -NoShortcut
+        if ((Get-Item (Join-Path $root 'current')).Target -notlike "*$build") { throw 'Current junction points to wrong release' }
+    }
+    $previous = (Get-Item (Join-Path $root 'previous')).Target
+    if ($previous -notlike '*1200-aaaaaaaaaaaa') { throw 'Previous release not retained' }
+    & $installer -Root $root -Rollback -NoLaunch -NoShortcut
+    if ((Get-Item (Join-Path $root 'current')).Target -notlike '*1200-aaaaaaaaaaaa') { throw 'Rollback did not restore old release' }
+    # Exercise the same transaction with an injected shortcut/restart failure.
+    . $installer -Root $root
+    $stage = Join-Path $temp 'transaction'
+    New-Item -ItemType Directory $stage | Out-Null
+    $before = Get-GpuiLink (Join-Path $root 'current')
+    $older = Get-GpuiLink (Join-Path $root 'previous')
+    try { Switch-GpuiRelease $root $older $stage { throw 'injected restart failure' }; throw 'Expected failure' }
+    catch { if ($_.Exception.Message -ne 'injected restart failure') { throw } }
+    if ((Get-GpuiLink (Join-Path $root 'current')) -ne $before -or (Get-GpuiLink (Join-Path $root 'previous')) -ne $older) { throw 'Failed restart did not restore both pointers' }
+    if ((Get-Content (Join-Path $electron 'sentinel')) -ne 'Electron stays unchanged') { throw 'Electron install changed' }
+    Write-Output 'PASS: install, update, rollback, failed restart recovery, Electron isolation (5 checks); no GUI launch'
+} finally { Remove-Item -LiteralPath $temp -Recurse -Force }

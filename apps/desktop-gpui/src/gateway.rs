@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     thread,
     time::Instant,
 };
@@ -77,7 +77,7 @@ impl Gateway {
             Mode::Fixture { first_run: false } => (FIXTURE, "--configured"),
             Mode::Fixture { first_run: true } => (FIXTURE, "--first-run"),
         };
-        let mut child = Command::new(&launch.python)
+        let mut child = crate::local_runtime::command(&launch.python)
             .args(["-I", "-B", "-u", "-c", script, argument])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

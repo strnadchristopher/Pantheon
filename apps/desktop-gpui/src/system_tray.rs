@@ -85,7 +85,7 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
                         platform::show(hwnd);
                         cx.activate(true);
                         window.activate_window();
-                        if event.as_ref() == NOTIFICATIONS && app.overlay != Some(Overlay::Tray) {
+                        if event.as_ref() == NOTIFICATIONS && app.current_overlay() != Some(Overlay::Tray) {
                             app.show(Overlay::Tray, window, cx);
                         }
                     });
