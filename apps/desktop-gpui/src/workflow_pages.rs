@@ -1,4 +1,4 @@
-use super::{Operation, Overlay, Workspace};
+use super::{Operation, Workspace};
 use crate::pages::{Page, PageContent};
 use gpui::Context;
 use hermes_desktop_gpui::{
@@ -53,7 +53,7 @@ impl Workspace {
         &mut self, revision: u64, read: WorkflowRead, reply: Reply, cx: &mut Context<Self>,
     ) {
         let page = read.page();
-        if revision != self.workflow_revision || self.overlay != Some(Overlay::Page(page)) {
+        if revision != self.workflow_revision || self.visible_page() != Some(page) {
             return;
         }
         let result = match read {
