@@ -1,5 +1,6 @@
 import json
 import shlex
+import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -50,6 +51,7 @@ def test_inference_notice_compares_the_running_backend_commit():
 
 
 def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
     candidate = release.Release.parse("20261206.1200-aaaaaaaaaaaa", "a" * 40)
     directory = tmp_path / candidate.build
     monkeypatch.setattr(release, "_git", lambda: ["git"])
@@ -76,6 +78,152 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
     monkeypatch.setattr(release, "_version", lambda staged, env: "0.23.0")
     assert release._stage_candidate(directory, candidate) == {
         "build": candidate.build, "commit": candidate.commit, "version": "0.23.0"}
+
+
+@pytest.mark.parametrize("dependencies,fail", [(True, False), (True, True), (False, False)])
+def test_stage_installs_enabled_plugin_dependencies_before_publication(tmp_path, monkeypatch, dependencies, fail):
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [selected, denied]\n  disabled: [denied]\n", encoding="utf-8")
+    for name in ("selected", "denied", "unselected"):
+        tree = home / "plugins" / name
+        tree.mkdir(parents=True)
+        deps = ("pip_dependencies: ['httpx>=0.27; python_version >= \"3.11\"']\n"
+                "python_dependencies: [packaging>=24]\n") if dependencies else ""
+        if name != "selected":
+            deps = f"pip_dependencies: [{name}-must-not-install==999]\n"
+        (tree / "plugin.yml").write_text(f"name: {name}\n{deps}", encoding="utf-8")
+    candidate = release.Release.parse("20261206.1200-aaaaaaaaaaaa", "a" * 40)
+    root = tmp_path / "runtime"
+    directory = root / "releases" / candidate.build
+    events = []
+    monkeypatch.setattr(release, "_git", lambda: ["git"])
+
+    def run(argv, cwd, env, *, read=False):
+        assert cwd == directory / "source"
+        assert env["HERMES_HOME"] != str(home)
+        assert env["HERMES_RUNTIME_DIR"] == str(directory / "tools")
+        assert not (directory / "verified.json").exists()
+        if argv[1:2] == ["rev-parse"]:
+            return candidate.commit + "\n"
+        if argv[1:3] == ["-m", "pm.build_env"]:
+            events.append("build")
+            executable = directory / "venv/bin/hermes"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+        elif argv[0] == str(directory / "venv/bin/python"):
+            assert events == ["build"]
+            assert argv[-4] == str(directory / "venv")
+            assert json.loads(argv[-2]) == [
+                'httpx>=0.27; python_version >= "3.11"', 'packaging>=24']
+            events.append("install")
+            if fail:
+                raise subprocess.CalledProcessError(1, argv)
+
+    def dashboard(*args):
+        events.append("dashboard")
+
+    def version(*args):
+        events.append("verify")
+        return "0.23.0"
+
+    monkeypatch.setattr(release, "_run", run)
+    monkeypatch.setattr(release, "_stage_dashboard", dashboard)
+    monkeypatch.setattr(release, "_version", version)
+    if fail:
+        with pytest.raises(subprocess.CalledProcessError):
+            release.stage(root, candidate)
+        assert events == ["build", "install"]
+        assert not (directory / "verified.json").exists()
+        with pytest.raises(FileNotFoundError):
+            release._verified(root, candidate.build)
+    else:
+        release.stage(root, candidate)
+        assert events == ["build", *(["install"] if dependencies else []), "dashboard", "verify"]
+        assert (directory / "verified.json").is_file()
+    assert not (root / "selection.json").exists()
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_stage_memory_provider_uses_pyproject_pin_only_in_active_home(tmp_path, monkeypatch, disabled):
+    home = tmp_path / "profile"
+    tree = home / "plugins" / "honcho"
+    tree.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(
+        "memory:\n  provider: honcho\nplugins:\n  disabled: "
+        + ("[honcho]" if disabled else "[]") + "\n", encoding="utf-8")
+    (tree / "plugin.yml").write_text(
+        "name: honcho\npip_dependencies: [honcho-ai>=1.0]\n", encoding="utf-8")
+    (tree / "pyproject.toml").write_text(
+        '[project]\nname = "honcho-plugin"\nversion = "0.1.0"\n'
+        'dependencies = ["honcho-ai>=2.2.0,<3"]\n', encoding="utf-8")
+    # A sibling profile must never contribute dependencies to this release.
+    other = home / "profiles" / "other"
+    (other / "plugins" / "unrelated").mkdir(parents=True)
+    (other / "config.yaml").write_text("plugins:\n  enabled: [unrelated]\n", encoding="utf-8")
+    (other / "plugins" / "unrelated" / "plugin.yml").write_text(
+        "name: unrelated\npip_dependencies: [unrelated==999]\n", encoding="utf-8")
+    def reject_profile_scan():
+        pytest.fail("release staging must only read the active home")
+
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", reject_profile_scan)
+    calls = []
+    monkeypatch.setattr(release, "_run", lambda *args: calls.append(args))
+    release._stage_plugin_dependencies(tmp_path / "release", tmp_path / "source", {"HOME": str(tmp_path)})
+    assert len(calls) == (0 if disabled else 1)
+    if calls:
+        assert json.loads(calls[0][0][-2]) == ["honcho-ai>=2.2.0,<3"]
+
+
+@pytest.mark.parametrize("fail_check", [False, True])
+def test_stage_plugin_script_installs_then_checks_and_propagates_failure(tmp_path, monkeypatch, fail_check):
+    import sys
+    from pm import environment  # noqa: TID251 — replace the child script's PM boundary
+
+    home = tmp_path / "profile"
+    tree = home / "plugins" / "selected"
+    tree.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [selected]\n", encoding="utf-8")
+    (tree / "plugin.yml").write_text(
+        "name: selected\npip_dependencies: [packaging>=24]\n", encoding="utf-8")
+    directory, source = tmp_path / "release", tmp_path / "source"
+    events = []
+
+    class FakeEnvironment:
+        def install_requirements(self, requirements):
+            assert requirements == ["packaging>=24"]
+            events.append("install")
+
+        def check(self, lock):
+            assert lock == source / "uv.lock"
+            events.append("check")
+            if fail_check:
+                raise RuntimeError("inconsistent environment")
+
+    def managed(destination, *, cache, explicit):
+        assert destination == directory / "venv"
+        assert cache == tmp_path / "cache"
+        assert explicit is True
+        return FakeEnvironment()
+
+    def run(argv, cwd, env):
+        # Execute the exact child program with its real argv and a fake PM boundary.
+        with monkeypatch.context() as child:
+            child.setattr(sys, "argv", ["-c", *argv[4:]])
+            child.setattr(environment, "managed_environment", managed)
+            exec(compile(argv[3], "<plugin-dependency-child>", "exec"), {})
+
+    monkeypatch.setattr(release, "_run", run)
+    if fail_check:
+        with pytest.raises(RuntimeError, match="inconsistent environment"):
+            release._stage_plugin_dependencies(directory, source, {"HOME": str(tmp_path)})
+    else:
+        release._stage_plugin_dependencies(directory, source, {"HOME": str(tmp_path)})
+    assert events == ["install", "check"]
 
 
 @pytest.fixture
