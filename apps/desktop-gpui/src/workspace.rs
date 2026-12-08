@@ -4,6 +4,8 @@ mod cleanup;
 mod management;
 #[path = "chrome_controls.rs"]
 mod chrome;
+#[path = "workspace_outbox.rs"]
+mod outbox;
 #[path = "workspace_state.rs"]
 mod state;
 #[path = "workflow_pages.rs"]
@@ -22,9 +24,10 @@ use hermes_desktop_gpui::{
     transcript::{TurnClock, retain_elapsed},
     wire::*,
 };
+use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use std::{
     cell::Cell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -85,6 +88,7 @@ pub struct Tile {
     pub pending: Vec<PendingAdmission>,
     pub prompts: Vec<PendingPrompt>,
     pub submission: Submission,
+    pub outbox: Vec<OutboxPrompt>,
     pub notice: Option<String>,
     pub stored: Option<String>,
     pub generation: u64,
@@ -113,7 +117,7 @@ impl Tile {
     }
 
     pub fn has_thread(&self) -> bool {
-        !self.messages.is_empty() || self.running || self.submission.pending().is_some()
+        !self.messages.is_empty() || self.running || self.submission.pending().is_some() || !self.outbox.is_empty()
     }
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
@@ -138,6 +142,7 @@ impl Tile {
             pending: Vec::new(),
             prompts: Vec::new(),
             submission: Submission::Idle,
+            outbox: Vec::new(),
             notice: None,
             stored: None,
             generation: 0,
@@ -172,7 +177,11 @@ impl Tile {
         }
         self.messages = messages;
         self.turn_clock = TurnClock::default();
-        self.stream.clear();
+        if let Some(text) = snapshot.stream_text.take() {
+            self.stream = text;
+        } else if !same_session || !snapshot.running || self.generation != snapshot.execution_generation {
+            self.stream.clear();
+        }
         self.tool = None;
         self.running = snapshot.running;
         self.generation = snapshot.execution_generation;
@@ -223,6 +232,7 @@ enum Operation {
     Create(u64),
     Resume(u64),
     Submit(u64),
+    DeliverOutbox(u64, String),
     Interrupt(u64),
     Answer(u64, PromptKind),
     Detach,
@@ -239,6 +249,7 @@ pub struct Workspace {
     pub boot_recovery: crate::boot_recovery::BootRecovery,
     pub opened_chat: bool,
     reconnect_attempts: u8,
+    pub outage_since: Option<Instant>,
     pub banner: Option<String>,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -320,6 +331,7 @@ pub struct Workspace {
     next_tile: u64,
     requests: BTreeMap<u64, Operation>,
     held: VecDeque<Event>,
+    refresh_after_snapshot: BTreeSet<u64>,
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
 }
@@ -349,6 +361,7 @@ impl Workspace {
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
             opened_chat: false,
             reconnect_attempts: 0,
+            outage_since: None,
             banner: None,
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -438,6 +451,7 @@ impl Workspace {
             next_tile: 1,
             requests: BTreeMap::new(),
             held: VecDeque::new(),
+            refresh_after_snapshot: BTreeSet::new(),
             route_back: Vec::new(),
             route_forward: Vec::new(),
         };
@@ -452,6 +466,9 @@ impl Workspace {
 
     fn transition_boot(&mut self, target: Boot) {
         self.boot = self.boot.transition(target).unwrap_or_else(|error| panic!("{error}"));
+        if target == Boot::Ready {
+            self.outage_since = None;
+        }
     }
 
     pub fn current_overlay(&self) -> Option<Overlay> {
@@ -484,6 +501,7 @@ impl Workspace {
         self.requests.clear();
         self.cleanup.reset();
         self.held.clear();
+        self.refresh_after_snapshot.clear();
         self.configured = false;
         self.activity.clear();
         self.activity_rows.clear();
@@ -500,13 +518,27 @@ impl Workspace {
             Ok((gateway, frames)) => {
                 self.gateway = Some(gateway);
                 self.poll_activity(generation, cx);
+                let executor = cx.background_executor().clone();
                 cx.spawn(async move |app, cx| {
                     while let Ok(frame) = frames.recv().await {
+                        // Give adjacent stream fragments a single render budget.
+                        if matches!(frame, Incoming::Event(..)) {
+                            executor.timer(Duration::from_millis(8)).await;
+                        }
                         let result = app.update(cx, |app, cx| {
                             if app.connection != generation {
                                 return false;
                             }
                             app.frame(frame, cx);
+                            for _ in 0..255 {
+                                if app.connection != generation {
+                                    break;
+                                }
+                                let Ok(frame) = frames.try_recv() else {
+                                    break;
+                                };
+                                app.frame(frame, cx);
+                            }
                             cx.notify();
                             app.connection == generation
                         });
@@ -532,6 +564,7 @@ impl Workspace {
         self.requests.clear();
         self.cleanup.reset();
         self.held.clear();
+        self.refresh_after_snapshot.clear();
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
@@ -543,6 +576,11 @@ impl Workspace {
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
+            if let Some(entry) = tile.outbox.first_mut()
+                && let Some(failed) = entry.delivery.transition(OutboxDelivery::Failed { retry_on_attach: true })
+            {
+                entry.delivery = failed;
+            }
             if let Some(sent) = tile.submission.pending() {
                 tile.transition_submission(Submission::Recovery(Recovery {
                     text: sent.text.clone(),
@@ -563,12 +601,19 @@ impl Workspace {
 
     fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
         self.disconnected(reason);
-        if !self.opened_chat || self.reconnect_attempts >= 5 {
+        if !self.opened_chat {
             return;
         }
-        let delay = Duration::from_millis(350 << self.reconnect_attempts);
-        self.reconnect_attempts += 1;
-        self.transition_boot(Boot::Reconnecting);
+        if self.outage_since.is_none() {
+            self.outage_since = Some(Instant::now());
+            let timer = cx.background_executor().timer(Duration::from_secs(15));
+            cx.spawn(async move |app, cx| {
+                timer.await;
+                let _ = app.update(cx, |_, cx| cx.notify());
+            }).detach();
+        }
+        let delay = Duration::from_millis(350 << self.reconnect_attempts.min(5));
+        self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
         self.banner = None;
         let connection = self.connection;
         let timer = cx.background_executor().timer(delay);
@@ -600,28 +645,25 @@ impl Workspace {
                             return;
                         }
                         match this.requests.remove(&id) {
-                            Some(Operation::Workflow(revision, read)) => {
-                                this.finish_workflow(revision, read, Reply::Refused("Gateway read timed out".into()), cx);
+                            // The socket independently detects loss. Retry read-only handshake steps
+                            // on the same transport, and settle other operations by their own rules.
+                            Some(Operation::Capabilities) => {
+                                this.call(Operation::Capabilities, Capabilities { desktop_local: true }, cx);
                             }
-                            Some(Operation::Manage(revision, request)) => {
-                                this.finish_management(revision, request,
-                                    Reply::Refused("Gateway operation timed out".into()), cx);
+                            Some(Operation::Describe) => {
+                                this.call(Operation::Describe, Describe {}, cx);
                             }
-                            Some(Operation::Activity(_) | Operation::ActiveList) => {}
-                            Some(Operation::ReadWritingStyle) => {
-                                this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
-                                this.chrome.writing_style = Some(Err("Writing style request timed out".into()));
+                            Some(Operation::Setup) => {
+                                this.call(Operation::Setup, SetupStatus {}, cx);
                             }
-                            Some(Operation::WriteWritingStyle) => {
-                                this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
-                                this.banner = Some("Writing style update timed out".into());
+                            Some(Operation::Resume(key)) => {
+                                if let Some(tile) = this.tile_mut(key) {
+                                    tile.refreshing = false;
+                                }
+                                this.resume(key, cx);
                             }
-                            Some(Operation::Cleanup(action)) => {
-                                this.finish_cleanup(action, Err("Cleanup request timed out".into()), cx);
-                            }
-                            Some(Operation::ReadForkQuotas) => this.models.quotas.clear(),
-                            Some(Operation::ReadModelCatalog) => this.models.catalog = Some(Err("Model catalog did not answer".into())),
-                            Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
+                            Some(operation) => this.response(operation,
+                                Reply::Refused(format!("Gateway did not answer {}", M::NAME)), cx),
                             None => return,
                         }
                         cx.notify();
@@ -830,6 +872,7 @@ impl Workspace {
             }
             Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
             Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
+            Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::Submit(key) => self.submitted(key, reply, cx),
             Operation::Interrupt(key) => {
                 if let Some(tile) = self.tile_mut(key) {
@@ -922,6 +965,7 @@ impl Workspace {
         created: bool,
         cx: &mut Context<Self>,
     ) {
+        let replay_overflowed = self.refresh_after_snapshot.remove(&key);
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(reason) => {
@@ -929,6 +973,9 @@ impl Workspace {
                     tile.refreshing = false;
                     tile.creating = None;
                     tile.notice = Some(reason);
+                }
+                if !self.tabs.iter().any(|tile| tile.refreshing) {
+                    self.held.clear();
                 }
                 return;
             }
@@ -944,7 +991,7 @@ impl Workspace {
         }
         let sid = snapshot.session_id.clone();
         if let Some(tile) = self.tile_mut(key) {
-            let first = tile.session.is_none();
+            let first = tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
             if first {
                 tile.scroll.scroll_to_bottom();
@@ -962,13 +1009,20 @@ impl Workspace {
         }
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
+        let other_refresh_pending = self.tabs.iter().any(|tile| tile.refreshing);
         for event in held {
             if event.session_id.as_deref() == Some(&sid) {
-                self.event(event, None, cx);
-            } else {
+                if !replay_overflowed {
+                    self.event(event, None, cx);
+                }
+            } else if other_refresh_pending {
                 self.held.push_back(event);
             }
         }
+        if replay_overflowed {
+            self.resume(key, cx);
+        }
+        self.drain_outbox(key, false, cx);
         if let Some((text, typed)) = self.tile_mut(key).and_then(|tile| tile.creating.take())
             && created
             && self.boot == Boot::Ready
@@ -1116,13 +1170,14 @@ impl Workspace {
             }
             "message.delta" => {
                 if let Some(text) = event.text("text") {
-                    let offset = event.payload["offset"]
-                        .as_u64()
-                        .unwrap_or(tile.stream.encode_utf16().count() as u64);
-                    if offset == tile.stream.encode_utf16().count() as u64 {
+                    if event.payload["offset"].as_u64().is_none_or(|offset| {
+                        offset == tile.stream.encode_utf16().count() as u64
+                    }) {
                         tile.stream.push_str(text);
                     }
                     tile.follow();
+                } else if event.payload.get("text").is_some_and(serde_json::Value::is_null) {
+                    tile.stream.clear();
                 }
             }
             "message.interim" => {
@@ -1211,7 +1266,12 @@ impl Workspace {
         if self.held.len() < 256 {
             self.held.push_back(event);
         } else {
-            self.disconnected("Gateway replay exceeded this viewer's buffer. Reconnect to recover the transcript.".into());
+            // A fresh snapshot from the owner repairs the gap without cycling the socket.
+            self.refresh_after_snapshot.extend(self.tabs.iter()
+                .filter(|tile| tile.refreshing && tile.session.as_ref().is_none_or(|session| {
+                    event.session_id.as_deref() == Some(&session.session_id)
+                }))
+                .map(|tile| tile.key));
         }
     }
 
@@ -1236,7 +1296,14 @@ impl Workspace {
             self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
-            self.resume_active(cx);
+            let keys = self.tabs.iter().map(|tile| (tile.key, tile.stored.is_some())).collect::<Vec<_>>();
+            for (key, stored) in keys {
+                if stored {
+                    self.resume(key, cx);
+                } else {
+                    self.drain_outbox(key, false, cx);
+                }
+            }
         }
     }
 
@@ -1467,13 +1534,15 @@ impl Workspace {
             return;
         };
         let tile = &mut self.tabs[index];
-        if tile.submission.pending().is_some() || tile.refreshing {
+        if tile.submission.pending().is_some() || tile.refreshing
+            || tile.outbox.first().is_some_and(|entry| entry.delivery == OutboxDelivery::Sending)
+        {
             tile.notice = Some("Wait for the chat request before closing this tile".into());
             cx.notify();
             return;
         }
         let tile = self.tabs.remove(index);
-        if tile.submission.recovery().is_some() || !tile.draft.read(cx).text.is_empty() {
+        if tile.submission.recovery().is_some() || !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty() {
             let saved = Self::draft_values(&tile, cx);
             if self.parked_drafts.len() >= 32 {
                 self.tabs.insert(index, tile);
@@ -1567,7 +1636,13 @@ impl Workspace {
         self.can_send_tile(self.tile())
     }
 
+    fn can_queue_offline(&self, tile: &Tile) -> bool {
+        self.opened_chat && matches!(self.boot, Boot::Offline | Boot::Reconnecting)
+            && self.current_overlay().is_none() && tile.creating.is_none()
+    }
+
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
+        self.can_queue_offline(tile) ||
         self.boot == Boot::Ready
             && self.current_overlay().is_none()
             && !tile.refreshing
@@ -1580,6 +1655,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|owner| owner.session_create.allows("reasoning")))
             && !tile.running
+            && tile.outbox.is_empty()
             && tile.submission.pending().is_none()
             && tile.submission.recovery().is_none()
             && (tile.session.is_some() || tile.stored.is_none())
@@ -1626,6 +1702,10 @@ impl Workspace {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
+        if self.can_queue_offline(tile) {
+            self.enqueue_offline(key, cx);
+            return;
+        }
         let draft = tile.draft.read(cx);
         if draft.is_composing()
             || draft.text.trim().is_empty()

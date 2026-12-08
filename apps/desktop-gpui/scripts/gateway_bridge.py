@@ -6,20 +6,109 @@ WebSocket dependency. The GPUI process owns all RPC, state, and presentation.
 import asyncio
 from http.client import HTTPConnection, HTTPException
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import queue
 import re
 import sys
 import threading
+import time
 from urllib.parse import urlsplit
 
 FRAME_LIMIT = 8 * 1024 * 1024
+OUTPUT_LIMIT = 64 * 1024 * 1024
+OUTPUT_FRAMES = 8192
 
 
-def write(frame):
-    body = json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n"
-    sys.stdout.buffer.write(body.encode("utf-8", errors="backslashreplace"))
-    sys.stdout.buffer.flush()
+class OutputBacklogFull(Exception):
+    pass
+
+
+class PipeOutput:
+    """The WebSocket reader can service control frames while the UI stops reading."""
+
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+        self.frames = queue.SimpleQueue()
+        self.lock = threading.Lock()
+        self.depth = 0
+        self.bytes = 0
+        self.finished = asyncio.Event()
+        threading.Thread(target=self._write, daemon=True).start()
+
+    def send(self, frame):
+        body = json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n"
+        self.send_text(body)
+
+    def send_text(self, body):
+        encoded = body.encode("utf-8", errors="backslashreplace")
+        with self.lock:
+            if (len(encoded) > FRAME_LIMIT or self.depth >= OUTPUT_FRAMES
+                    or self.bytes + len(encoded) > OUTPUT_LIMIT):
+                raise OutputBacklogFull
+            self.depth += 1
+            self.bytes += len(encoded)
+            self.frames.put(encoded)
+
+    def _write(self):
+        try:
+            while (body := self.frames.get()) is not None:
+                sys.stdout.buffer.write(body)
+                sys.stdout.buffer.flush()
+                with self.lock:
+                    self.depth -= 1
+                    self.bytes -= len(body)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.loop.call_soon_threadsafe(self.finished.set)
+            except RuntimeError:
+                pass
+
+    async def finish(self):
+        self.frames.put(None)
+        await self.finished.wait()
+
+
+class ConnectionStats:
+    def __init__(self):
+        self.started = self.last_frame = time.monotonic()
+        self.messages = 0
+        self.running = set()
+
+    def observe(self, message):
+        self.last_frame = time.monotonic()
+        self.messages += 1
+        frame = json.loads(message)
+        payload = frame.get("params") if frame.get("method") == "event" else frame.get("result")
+        if not isinstance(payload, dict):
+            return
+        sid = payload.get("session_id")
+        if not isinstance(sid, str):
+            return
+        kind = payload.get("type")
+        if kind == "message.start" or payload.get("running") is True:
+            self.running.add(sid)
+        elif kind == "message.complete" or payload.get("running") is False:
+            self.running.discard(sid)
+
+
+def connection_log(home):
+    logger = logging.getLogger("hermes.desktop-gpui.bridge")
+    try:
+        logs = Path(home) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(logs / "desktop-gpui.log", maxBytes=256 * 1024,
+                                      backupCount=1, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+    except OSError:
+        pass
+    return logger
 
 
 def read():
@@ -29,7 +118,7 @@ def read():
     return line
 
 
-async def receive_input(ws, reads):
+async def receive_input(ws, reads, output):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
     incoming = queue.Queue(maxsize=1)
@@ -62,7 +151,10 @@ async def receive_input(ws, reads):
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
-                    write(workflow_reply(frame["id"], error="gateway_busy"))
+                    output.send({
+                        "jsonrpc": "2.0", "id": frame["id"],
+                        "error": {"code": -32603, "message": "gateway_busy"},
+                    })
             else:
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
 
@@ -107,15 +199,56 @@ def read_workflow(frame, endpoint):
         connection.close()
 
 
-async def receive_reads(reads, endpoint):
+async def receive_reads(reads, endpoint, output):
     while True:
-        write(await asyncio.to_thread(read_workflow, await reads.get(), endpoint))
+        output.send(await asyncio.to_thread(read_workflow, await reads.get(), endpoint))
 
 
-async def receive_gateway(ws):
+async def receive_gateway(ws, output, stats):
     async for message in ws:
         if isinstance(message, str):
-            write(json.loads(message))
+            stats.observe(message)
+            # Keep the pipe framing independent of WebSocket whitespace.
+            if "\n" in message:
+                output.send(json.loads(message))
+            else:
+                output.send_text(message + "\n")
+
+
+async def relay(ws, endpoint, output, logger):
+    stats = ConnectionStats()
+    reason = "gateway_closed"
+    reads = asyncio.Queue(maxsize=4)
+    tasks = {
+        asyncio.create_task(receive_input(ws, reads, output)): "ui_input_closed",
+        asyncio.create_task(receive_gateway(ws, output, stats)): "gateway_closed",
+        asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed",
+        asyncio.create_task(output.finished.wait()): "ui_output_closed",
+    }
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task, task_reason in tasks.items():
+            if task in done:
+                reason = task_reason
+                task.result()
+    except OutputBacklogFull:
+        reason = "ui_output_backlog_full"
+    except Exception as exc:  # health: allow BLE001 -- bridge diagnostics must exclude payloads and handshake headers
+        reason = type(exc).__name__
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        now = time.monotonic()
+        close_reason = ws.close_reason or ""
+        if not re.fullmatch(r"[a-zA-Z0-9 _-]{0,80}", close_reason):
+            close_reason = "[redacted]"
+        logger.info(
+            "ws closed reason=%s code=%s close_reason=%r age_s=%.3f in_flight_turn=%s "
+            "messages=%d frame_backlog=%d last_frame_age_s=%.3f",
+            reason, ws.close_code, close_reason, now - stats.started, bool(stats.running),
+            stats.messages, output.depth, now - stats.last_frame,
+        )
 
 
 def local_target(url):
@@ -125,7 +258,7 @@ def local_target(url):
             and not (target.username or target.password or target.query or target.fragment))
 
 
-async def connect(start):
+async def connect(start, output):
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
     from hermes_cli.gateway_runtime_attach import attach_gateway, scrub_client_launch_env
     from hermes_constants import get_hermes_home
@@ -141,38 +274,36 @@ async def connect(start):
     if attached.ticket is None:
         reason = attached.receipt.reason_code or attached.receipt.state
         safe_reason = reason if re.fullmatch(r"[a-z0-9_]{1,80}", reason) else "unavailable"
-        write({"bridge": "error", "reason": safe_reason})
+        output.send({"bridge": "error", "reason": safe_reason})
         return
 
     endpoint = attached.receipt.endpoint
     url, protocols = gateway_ws_target(endpoint, attached.ticket)
     if not local_target(url):
-        write({"bridge": "error", "reason": "local_endpoint_required"})
+        output.send({"bridge": "error", "reason": "local_endpoint_required"})
         return
     async with LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5,
                          close_timeout=1, max_size=FRAME_LIMIT) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
-            write({"bridge": "error", "reason": "protocol_mismatch"})
+            output.send({"bridge": "error", "reason": "protocol_mismatch"})
             return
-        write({"bridge": "connected", "instance_id": endpoint.instance_id,
-               "profile_id": endpoint.profile_id})
-        reads = asyncio.Queue(maxsize=4)
-        tasks = [asyncio.create_task(part) for part in (
-            receive_input(ws, reads), receive_gateway(ws), receive_reads(reads, endpoint),
-        )]
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        for task in done:
-            task.result()
+        output.send({"bridge": "connected", "instance_id": endpoint.instance_id,
+                     "profile_id": endpoint.profile_id})
+        await relay(ws, endpoint, output, connection_log(endpoint.profile_id))
+
+
+async def main():
+    output = PipeOutput()
+    try:
+        await connect(sys.argv[1:] == ["--start"], output)
+    except ImportError:
+        output.send({"bridge": "error", "reason": "hermes_runtime_missing"})
+    except Exception:  # health: allow BLE001 -- startup failure is returned without private headers or paths
+        # Exception strings can include request headers and local profile paths.
+        output.send({"bridge": "error", "reason": "connection_failed"})
+    finally:
+        await output.finish()
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(connect(sys.argv[1:] == ["--start"]))
-    except ImportError:
-        write({"bridge": "error", "reason": "hermes_runtime_missing"})
-    except Exception:
-        # Exception strings can include request headers and local profile paths.
-        write({"bridge": "error", "reason": "connection_failed"})
+    asyncio.run(main())

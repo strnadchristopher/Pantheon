@@ -127,6 +127,11 @@ method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
 });
+method!(EventsSince, "session.events.since", Replay, {
+    pub session_id: String,
+    pub last_sequence: u64,
+    pub replay_epoch: String,
+});
 method!(Detach, "session.detach", Value, { pub session_id: String, pub subscription_id: String });
 method!(Submit, "prompt.submit", SubmitReply, {
     pub session_id: String,
@@ -343,6 +348,7 @@ pub struct Snapshot {
     pub stored_session_id: String,
     pub messages: Vec<Message>,
     pub display_messages: Option<Vec<Message>>,
+    pub stream_text: Option<String>,
     pub running: bool,
     pub authority_epoch: u64,
     pub replay_epoch: String,
@@ -353,6 +359,12 @@ pub struct Snapshot {
     pub pending: Vec<PendingAdmission>,
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Replay {
+    pub events: Vec<Event>,
+    pub snapshot_required: bool,
 }
 
 #[derive(Debug, Deserialize)]

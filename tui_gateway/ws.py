@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 from typing import Any, Callable
+from weakref import WeakSet
 
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
@@ -434,6 +435,47 @@ def _start_backend_liveness() -> None:
             _log.warning("%s failed", what, exc_info=True)
 
 
+_monitored_loops: WeakSet = WeakSet()
+
+
+def _monitor_event_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """One lag timer per serving loop, including a native-only gateway listener."""
+    if loop in _monitored_loops:
+        return
+    _monitored_loops.add(loop)
+    interval = 0.5
+
+    def tick(expected: float) -> None:
+        now = loop.time()
+        lag = now - expected
+        if lag > 1.0:
+            tasks = asyncio.all_tasks(loop)
+            task = next(iter(tasks), None)
+            # A blocking coroutine may already have yielded. This is a sample of
+            # what remains on the loop today, not attribution for the delay.
+            coroutine = getattr(task.get_coro(), "__qualname__", None) if task is not None else None
+            _log.warning("ws event-loop lag seconds=%.3f pending_tasks=%d sample_coro=%s", lag, len(tasks), coroutine)
+        deadline = now + interval
+        loop.call_at(deadline, tick, deadline)
+
+    deadline = loop.time() + interval
+    loop.call_at(deadline, tick, deadline)
+
+
+async def _connection_in_flight(authority, transport) -> bool:
+    canonical_turn = getattr(authority, "has_in_flight_turn", None)
+    return bool(canonical_turn and canonical_turn()) or await asyncio.to_thread(_legacy_turn_in_flight, transport)
+
+
+def _legacy_turn_in_flight(transport) -> bool:
+    if transport is None:
+        return False
+    # The legacy server owns this registry in worker threads.
+    with server._sessions_lock:
+        return any(row.get("running") and server._session_transport_contains(row, transport)
+                   for row in server._sessions.values())
+
+
 class _SendFailed(Exception):
     """Raised by handle_ws._reply when a reply could not be written: ends the read loop."""
 
@@ -447,6 +489,10 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     authority_connection = None
     messages = parse_errors = dispatch_crashes = send_failures = 0
     disconnect_reason = "not_connected"
+    connected_at = None
+    close_code = None
+    close_reason = ""
+    loop = asyncio.get_running_loop()
 
     async def _reply(frame: dict, reason: str, msg: str, *args: Any) -> None:
         """write_async; on failure record *reason*, log *msg* and end the read loop."""
@@ -651,6 +697,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
 
     try:
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
+        connected_at = loop.time()
+        _monitor_event_loop(loop)
         disconnect_reason = "connected"
         # Mark the client attached before the (possibly slow) ready/skin setup so scale-to-zero sees it.
         _note_dashboard_client_activity(force=True)
@@ -697,7 +745,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except _SendFailed:
                 raise
             except _WebSocketDisconnect as exc:
-                disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
+                close_code = exc.code
+                close_reason = getattr(exc, "reason", "") or ""
+                disconnect_reason = "client_disconnect"
                 break
             except Exception:
                 disconnect_reason = "receive_failed"
@@ -723,8 +773,13 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             await _queue_request(req)
     except _SendFailed:
         pass
+    except asyncio.CancelledError:
+        disconnect_reason = "server_shutdown"
+        raise
     finally:
+        disconnected_at = loop.time()
         _client_left()
+        in_flight = await _connection_in_flight(authority_connection, transport)
         if dispatcher is not None:
             # Finish the in-flight handler and the frames read before the disconnect (as the serial read loop
             # did) before the teardown below parks this transport's sessions. A cancelled connection (server
@@ -767,7 +822,10 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         except Exception as exc:
             _log.debug("ws close failed peer=%s error=%s", peer, exc)
         _log.info(
-            "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
+            "ws closed peer=%s route=%s reason=%s code=%s close_reason=%r age_s=%.3f in_flight_turn=%s messages=%d parse_errors=%d "
             "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
-            peer, disconnect_reason, messages, parse_errors, dispatch_crashes, send_failures, reaped_sessions, detached_sessions,
+            peer, "native" if (auth_identity or {}).get("native_bootstrap") else "dashboard",
+            disconnect_reason, close_code, close_reason[:123],
+            disconnected_at - connected_at if connected_at is not None else 0.0, in_flight,
+            messages, parse_errors, dispatch_crashes, send_failures, reaped_sessions, detached_sessions,
         )
