@@ -424,6 +424,13 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
   return content
 }
 
+function hydratedMessageId(role: ChatMessage['role'], rowId: number | undefined, timestamp: number | undefined, index: number): string {
+  // A new page can move a stored assistant row while its keyed subscriber is still mounted.
+  return role === 'assistant' && rowId !== undefined
+    ? `stored-${rowId}-assistant`
+    : `${timestamp || Date.now()}-${index}-${role}`
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -785,13 +792,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     // Gateway resume names the durable row id `row_id`; the REST transcript
     // prefetch ships the same messages.id as a numeric `id`. Either one lets
-    // reactions address this exact row later. Use it for assistant lookups as
-    // well: a new page or turn-end refresh can move the same row to a different
-    // index while the previous assistant-ui subscriber is still mounted.
+    // reactions address this exact row later.
     result.push({
-      id: displayRole === 'assistant' && rowId !== undefined
-        ? `stored-${rowId}-assistant`
-        : `${message.timestamp || Date.now()}-${index}-${displayRole}`,
+      id: hydratedMessageId(displayRole, rowId, message.timestamp, index),
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),

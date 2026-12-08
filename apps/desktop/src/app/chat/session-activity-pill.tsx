@@ -1,11 +1,12 @@
+import type { ConnectionState } from '@hermes/shared'
 import type { SessionActivityEvent, SessionActivityResult } from '@hermes/shared/gateway-types'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import type { HermesGateway } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import type { HermesGateway } from '@/hermes'
 
 type Request = <T>(method: string, params: Record<string, unknown>, timeout?: number) => Promise<T>
 
@@ -25,15 +26,57 @@ function evidenceLines(event: SessionActivityEvent, copy: Translations['activity
 }
 
 interface PillProps {
-  enabled: boolean
+  connectionState: ConnectionState
   gateway: HermesGateway | null
   requestForOwner?: Request
   routeMismatch: boolean
   sessionId: string | null
+  storedSessionId: string | null
 }
 
-export function SessionActivityPill({ enabled, gateway, requestForOwner, routeMismatch, sessionId }: PillProps) {
-  if (!enabled || routeMismatch || !sessionId) return null
+export const SUSTAINED_OUTAGE_MS = 15_000
+type SessionConnectionActivity = 'connected' | 'disconnected' | 'reconnecting'
+
+export function sessionConnectionActivity(state: ConnectionState): SessionConnectionActivity {
+  if (state === 'open') {return 'connected'}
+  if (state === 'connecting') {return 'reconnecting'}
+  return 'disconnected'
+}
+
+export function SessionActivityPill({ connectionState, gateway, requestForOwner, routeMismatch, sessionId, storedSessionId }: PillProps) {
+  const { t } = useI18n()
+  const transport = sessionConnectionActivity(connectionState)
+  const offline = transport !== 'connected' && !routeMismatch && Boolean(sessionId || storedSessionId)
+  const [sustained, setSustained] = useState(false)
+
+  useEffect(() => {
+    setSustained(false)
+    if (!offline) {return}
+    const timer = window.setTimeout(() => setSustained(true), SUSTAINED_OUTAGE_MS)
+    return () => window.clearTimeout(timer)
+  }, [offline, storedSessionId])
+
+  if (offline) {
+    return (
+      <>
+        <div className="relative z-10 self-start px-2" data-slot="session-connection-activity" role="status">
+          <span className="inline-flex items-center gap-2 rounded-full bg-muted px-2 py-0.5 text-xs">
+            <span aria-hidden className={cn('size-1.5 rounded-full', transport === 'disconnected' ? 'bg-destructive' : 'animate-pulse bg-(--ui-accent)')} />
+            {t.activity[transport]}
+          </span>
+        </div>
+        {sustained && (
+          <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3" role="status">
+            <span className="rounded-md border bg-popover px-3 py-2 text-sm shadow-sm">
+              {t.activity.connectionOutage}
+            </span>
+          </div>
+        )}
+      </>
+    )
+  }
+
+  if (transport !== 'connected' || routeMismatch || !sessionId) {return null}
 
   return <ActivityPill gateway={gateway} key={sessionId} requestForOwner={requestForOwner} sessionId={sessionId} />
 }
@@ -63,9 +106,9 @@ function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, '
           }
         }
       } catch {
-        if (!disposed) setSnapshot(undefined)
+        if (!disposed) {setSnapshot(undefined)}
       } finally {
-        if (!disposed) timer = setTimeout(() => void refresh(), 3_000)
+        if (!disposed) {timer = setTimeout(() => void refresh(), 3_000)}
       }
     }
 
@@ -79,7 +122,7 @@ function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, '
     }
   }, [gateway, requestForOwner, sessionId])
 
-  if (!snapshot || snapshot.gateway !== gateway || snapshot.requester !== requestForOwner) return null
+  if (!snapshot || snapshot.gateway !== gateway || snapshot.requester !== requestForOwner) {return null}
 
   const { activity } = snapshot
   const copy = t.activity
@@ -122,7 +165,7 @@ function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, '
             )}
             {activity.waiting.length > 1 && <p>{activity.waiting.join(' · ')}</p>}
             {[...activity.background, ...recent].map((event, index) => (
-              <div key={`${event.ref}:${event.at}:${index}`} className="break-words">
+              <div className="break-words" key={`${event.ref}:${event.at}:${index}`}>
                 <p className="font-medium">{event.name} · {timeLabel(event.at)}</p>
                 {evidenceLines(event, copy).map(line => <p className="text-muted-foreground" key={line}>{line}</p>)}
               </div>

@@ -33,6 +33,12 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
   activity: {
+    queued: "送信待ち",
+    sending: "送信中",
+    failed: "送信に失敗しました",
+    disconnected: "切断",
+    reconnecting: "再接続中",
+    connectionOutage: "接続が切断されました。Hermes は再接続を試み続けます。",
     working: '作業中',
     waiting: name => `待機中 ${name}`,
     idle: 'アイドル',

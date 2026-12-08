@@ -51,6 +51,7 @@ interface ThreadProps {
   sessionId?: string | null
   sessionKey?: string | null
   scrollProfile?: string
+  transcriptTail?: React.ReactNode
 }
 
 // memo'd on purpose, and load-bearing for session-switch cost. ChatView
@@ -72,7 +73,8 @@ export const Thread = memo(function Thread({
   onRestoreToMessage,
   sessionId = null,
   scrollProfile,
-  sessionKey
+  sessionKey,
+  transcriptTail
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
@@ -202,6 +204,7 @@ export const Thread = memo(function Thread({
               sessionId={sessionId}
               sessionKey={sessionKey}
               sessionLoading={loading === 'session'}
+              transcriptTail={transcriptTail}
             />
             {loading === 'session' && <CenteredThreadSpinner />}
             <ThreadTimeline />

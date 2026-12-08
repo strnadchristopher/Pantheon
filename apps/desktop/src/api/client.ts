@@ -4,6 +4,7 @@ import {
   type ConnectionState,
   type GatewayEvent,
   type GatewayEventName,
+  type GatewaySocketClose,
   JsonRpcGatewayClient,
   type ServerRequest,
   type ServerRequestHandler
@@ -241,7 +242,19 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  override close(): void {
+  private outageSince: number | null = null
+  private lastServerEpoch: string | null = null
+
+  protected override didCloseSocket(close: GatewaySocketClose): void {
+    if (close.ageMs !== null) {
+      this.outageSince ??= Date.now()
+    }
+
+    const cause = close.initiatedBy ?? (globalThis.navigator?.onLine === false ? 'network-offline' : 'peer-close')
+    globalThis.window?.hermesDesktop?.diagnostics?.log('gateway', JSON.stringify({ ...close, cause }))
+  }
+
+  override close(cause?: string): void {
     this.readiness.fail()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
@@ -252,7 +265,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.reconciledEpochs.clear()
     this.parkedFrames.clear()
     this.attached.clear()
-    super.close()
+    super.close(cause)
   }
 
   // An epoch's owner qualifies the shared client's retained replay cursor, not this socket's
@@ -773,6 +786,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.canonical = event.payload?.session_authority === true
       })
     )
+    super.on('gateway.ready', event => {
+      const epoch = event.payload?.replay_epoch
+      const restarted = typeof epoch === 'string' && this.lastServerEpoch !== null && epoch !== this.lastServerEpoch
+
+      if (this.outageSince !== null) {
+        globalThis.window?.hermesDesktop?.diagnostics?.log('gateway', JSON.stringify({
+          cause: restarted ? 'server-restart' : 'recovered',
+          outageMs: Date.now() - this.outageSince
+        }))
+        this.outageSince = null
+      }
+
+      this.lastServerEpoch = typeof epoch === 'string' ? epoch : null
+    })
     super.onState(state => this.readiness.trackTransport(state))
     this.onEvent(event => {
       if (!this.canonical) {

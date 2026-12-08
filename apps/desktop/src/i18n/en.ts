@@ -41,6 +41,12 @@ import type { Translations } from './types'
 
 export const en: Translations = {
   activity: {
+    queued: "Queued",
+    sending: "Sending",
+    failed: "Send failed",
+    disconnected: "Disconnected",
+    reconnecting: "Reconnecting",
+    connectionOutage: "Connection lost. Hermes will keep trying to reconnect.",
     working: 'Working',
     waiting: name => `Waiting on ${name}`,
     idle: 'Idle',

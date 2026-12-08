@@ -1,6 +1,6 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
+import { LIVENESS_REPROBE_DELAY_MS, shouldCloseAfterLivenessFailure } from '@/lib/gateway-liveness-policy'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.
@@ -33,7 +33,6 @@ export type ReconnectFinishAction = 'backoff' | 'none' | 'prompt'
 export interface WakeRecoveryOptions {
   canProbe: () => boolean
   canReconnect: () => boolean
-  getWorkingSessionCount: () => number
   onReprobeForceClose: () => void
   probe: () => Promise<unknown>
 }
@@ -161,12 +160,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
 
     consecutiveFailures += 1
 
-    const decision = decideLivenessForceClose({
-      consecutiveFailures,
-      workingSessionCount: options.getWorkingSessionCount()
-    })
-
-    if (!decision.close) {
+    if (!shouldCloseAfterLivenessFailure(consecutiveFailures)) {
       scheduleReprobe(token)
 
       return { status: 'deferred', token }

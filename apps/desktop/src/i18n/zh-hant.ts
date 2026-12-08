@@ -17,6 +17,12 @@ import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
   activity: {
+    queued: "已排入佇列",
+    sending: "正在傳送",
+    failed: "傳送失敗",
+    disconnected: "已中斷連線",
+    reconnecting: "正在重新連線",
+    connectionOutage: "連線已中斷。Hermes 將繼續嘗試重新連線。",
     working: '工作中',
     waiting: name => `等待 ${name}`,
     idle: '閒置',

@@ -18,6 +18,22 @@ describe('session read authentication backoff', () => {
     expect(backoff.get('first')).toBeUndefined()
   })
 
+  it('lets only one session read retry after backoff expires', async () => {
+    let now = 0
+    const backoff = new SessionAuthBackoff(() => now)
+    backoff.record('gateway', 'Sign in')
+    now += SESSION_AUTH_BACKOFF_MS
+
+    const release = await backoff.acquireRetry('gateway')
+    expect(release).toBeTypeOf('function')
+    const waiting = backoff.acquireRetry('gateway')
+    backoff.record('gateway', 'Still signed out')
+    release?.()
+
+    expect(await waiting).toBeUndefined()
+    expect(backoff.get('gateway')).toBe('Still signed out')
+  })
+
   it('preserves the renderer rejection without rejecting the main process IPC handler', () => {
     expect(() => unwrapSessionSignIn({ [HERMES_API_SESSION_SIGN_IN]: 'Sign in' })).toThrow('Sign in')
     const response = { messages: [] }
