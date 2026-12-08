@@ -1236,11 +1236,13 @@ impl Workspace {
                     match mode {
                         Overlay::Palette => "palette",
                         Overlay::Workspaces => "workspaces",
-                        Overlay::Tray => "notifications",
                         _ => "dialog",
                     },
                     None,
                 ))
+                .when(mode == Overlay::Tray, |card| {
+                    card.children(probe::region(&self.probe, "notifications", None))
+                })
                 .occlude()
                 .min_h_0()
                 .w(px(match mode { Overlay::Palette => 544., Overlay::Tray => 344., _ => 520. }))
