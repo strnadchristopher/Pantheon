@@ -41,6 +41,8 @@ const webappInputs = [
   'scripts/build/webapp.mjs', 'scripts/build/node-deps.mjs', 'scripts/build/node-deps-lock.mjs',
   'scripts/build/node-deps-heartbeat.mjs', 'scripts/build/node-deps-watcher.mjs', 'scripts/build/node-deps-relay.mjs',
   'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  // Bundled plugin renderers the desktop source imports from outside apps/.
+  'plugins/hermes-genui/desktop',
 ]
 
 function productInputs(product) {
