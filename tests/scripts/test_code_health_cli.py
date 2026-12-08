@@ -30,9 +30,9 @@ _GUARD_SCRIPTS = (
     "scripts/check_config_yaml_writers.py", "scripts/check_config_yaml_readers.py",
     "scripts/check_profile_create_entry.py", "scripts/ci/check_os_marker_fakes.py", "scripts/check-case-collisions.py",
     "scripts/ci/check_lazy_deps_imports.py", "scripts/ci/check_profile_archive_boundary.py",
-    "scripts/ci/check_agents_md_size.py", "scripts/ci/check_blob_size.py", "scripts/ci/check_line_endings.py",
-    "scripts/check_desktop_design_tokens.py",
-    "scripts/ci/check_dockerfile_downloads.py", "scripts/check_tool_discovery.py",
+    "scripts/ci/agent_text_inventory.py", "scripts/ci/check_blob_size.py", "scripts/ci/check_line_endings.py",
+    "scripts/check_desktop_design_tokens.py", "scripts/ci/check_development_filenames.py",
+    "scripts/ci/check_release_age_exemptions.py", "scripts/ci/check_dockerfile_downloads.py", "scripts/check_tool_discovery.py",
     "scripts/check_packaged_imports.py", "scripts/ci/check_backend_imports.py",
 )
 _SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
