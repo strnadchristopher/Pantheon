@@ -38,6 +38,7 @@ import {
   $stalledSessionIds,
   $workingSessionIds
 } from './session-states'
+import { $liveSessionActivity } from './session-activity'
 import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
 import { $subagentsBySession, activeSubagentCount } from './subagents'
 
@@ -177,7 +178,8 @@ export const $sessionDotStateById = computed(
     $messagingSessions,
     $cronSessions,
     $unreadWriteGuard,
-    $pausedQueueSessionIds
+    $pausedQueueSessionIds,
+    $liveSessionActivity
   ],
   (
     attention,
@@ -191,7 +193,8 @@ export const $sessionDotStateById = computed(
     messaging,
     cron,
     unreadWriteGuard,
-    paused
+    paused,
+    activity
   ) => {
     const next: Record<string, SessionDotState> = {}
 
@@ -260,6 +263,19 @@ export const $sessionDotStateById = computed(
       }
     }
 
+    if (activity) {
+      const rows = new Map([...sessions, ...messaging, ...cron].map(row => [row.id, row]))
+      for (const [id, state] of activity.byId) {
+        for (const alias of lineageAliases(id, sessions)) {
+          const row = rows.get(alias)
+          if (row?.connection_id && row.connection_id !== activity.connectionId) continue
+          if (row?.profile && row.profile !== activity.profile) continue
+          if (state === 'stalled') next[alias] = 'stalled'
+          if (state === 'waiting_on_background') next[alias] = 'background'
+          if (state === 'working') next[alias] = 'working'
+        }
+      }
+    }
     claim(attention, 'needs-input')
 
     return (dotStates = stableRecord(dotStates, next))

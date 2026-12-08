@@ -213,6 +213,8 @@ enum Operation {
     ReadForkQuotas,
     WriteMetrics(chrome::MetricsOrigin),
     List(bool),
+    Activity(String),
+    ActiveList,
     History { append: bool, revision: u64 },
     Inbox,
     Read,
@@ -258,6 +260,9 @@ pub struct Workspace {
     pub close_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
+    pub activity: BTreeMap<String, (SessionActivity, Instant)>,
+    pub activity_rows: BTreeMap<String, ActivitySummary>,
+    pub activity_open: Option<u64>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
     pub palette_input: Entity<Editor>,
@@ -369,6 +374,9 @@ impl Workspace {
             close_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
+            activity: BTreeMap::new(),
+            activity_rows: BTreeMap::new(),
+            activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
             palette_input: cx.new(|cx| {
@@ -452,6 +460,9 @@ impl Workspace {
         self.requests.clear();
         self.held.clear();
         self.configured = false;
+        self.activity.clear();
+        self.activity_rows.clear();
+        self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
         self.inbox_loading = false;
@@ -463,6 +474,7 @@ impl Workspace {
         match Gateway::launch(&self.launch) {
             Ok((gateway, frames)) => {
                 self.gateway = Some(gateway);
+                self.poll_activity(generation, cx);
                 cx.spawn(async move |app, cx| {
                     while let Ok(frame) = frames.recv().await {
                         let result = app.update(cx, |app, cx| {
@@ -499,6 +511,9 @@ impl Workspace {
         self.history_loading = false;
         self.boot = Boot::Offline;
         self.banner = Some(reason);
+        self.activity.clear();
+        self.activity_rows.clear();
+        self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
@@ -566,6 +581,7 @@ impl Workspace {
                                 this.finish_management(revision, request,
                                     Reply::Refused("Gateway operation timed out".into()), cx);
                             }
+                            Some(Operation::Activity(_) | Operation::ActiveList) => {}
                             Some(Operation::ReadForkQuotas) => this.models.quotas.clear(),
                             Some(Operation::ReadModelCatalog) => this.models.catalog = Some(Err("Model catalog did not answer".into())),
                             Some(_) => this.transport_lost(format!("Gateway did not answer {}", M::NAME), cx),
@@ -578,7 +594,7 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..)) {
+                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList) {
                     self.banner = Some(reason);
                 }
                 false
@@ -701,6 +717,20 @@ impl Workspace {
                     .ok().filter(|quota| quota.enabled).map(|quota| quota.accounts).unwrap_or_default();
             }
             Operation::WriteMetrics(origin) => self.metrics_written(origin, reply),
+            Operation::Activity(session_id) => {
+                if let Ok(activity) = reply.decode::<ReadActivity>() {
+                    self.activity.insert(session_id, (activity, Instant::now()));
+                } else {
+                    self.activity.remove(&session_id);
+                }
+            }
+            Operation::ActiveList => {
+                if let Ok(page) = reply.decode::<ReadActiveList>() {
+                    self.activity_rows = page.sessions.into_iter()
+                        .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
+                        .collect();
+                }
+            }
             Operation::List(append) => {
                 self.listing = false;
                 let result = reply.decode::<List>();
@@ -1165,6 +1195,45 @@ impl Workspace {
         self.resume_active(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    fn poll_activity(&self, generation: u64, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |app, cx| {
+            loop {
+                executor.timer(Duration::from_secs(3)).await;
+                let result = app.update(cx, |app, cx| {
+                    if app.connection != generation {
+                        return false;
+                    }
+                    if app.boot == Boot::Ready {
+                        app.refresh_activity(cx);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+            }
+        }).detach();
+    }
+
+    fn refresh_activity(&mut self, cx: &mut Context<Self>) {
+        let session_ids: Vec<_> = self.tabs.iter()
+            .filter_map(|tile| tile.session.as_ref().map(|session| session.session_id.clone()))
+            .collect();
+        self.activity.retain(|id, _| session_ids.contains(id));
+        for session_id in session_ids {
+            if !self.requests.values().any(|operation| {
+                matches!(operation, Operation::Activity(id) if id == &session_id)
+            }) {
+                self.call(Operation::Activity(session_id.clone()), ReadActivity { session_id }, cx);
+            }
+        }
+        if !self.requests.values().any(|operation| matches!(operation, Operation::ActiveList)) {
+            self.call(Operation::ActiveList, ReadActiveList {}, cx);
+        }
     }
 
     pub fn refresh_list(&mut self, append: bool, cx: &mut Context<Self>) {
@@ -1771,6 +1840,10 @@ impl Workspace {
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activity_open.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.boot == Boot::Welcome && self.overlay.is_none() {
             self.close_welcome(cx);
             return;

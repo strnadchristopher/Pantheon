@@ -40,6 +40,21 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
+  activity: {
+    working: 'Working',
+    waiting: name => `Waiting on ${name}`,
+    idle: 'Idle',
+    stalled: 'Stalled',
+    age: seconds => `Last activity · ${seconds}s ago`,
+    evidence: 'Activity evidence',
+    model: 'Model',
+    tool: 'Tool',
+    output: 'Last output',
+    cpu: 'CPU delta',
+    bytes: 'Bytes written',
+    files: 'Files changed',
+    commits: 'Commits'
+  },
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   sharedMetrics: enSharedMetrics,

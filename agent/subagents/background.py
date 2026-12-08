@@ -14,6 +14,7 @@ import contextvars
 import logging
 import os
 import threading
+import sqlite3
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -748,6 +749,27 @@ def _session_records(statuses, session_key: str, origin_ui_session_id: str, pare
 def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> bool:
     """Whether a session still owns any live (running/stalling/finalizing) delegation."""
     return bool(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
+
+
+def live_delegations_by_parent() -> dict[str, tuple[str, ...]]:
+    """Live units with an owner proof, including units in a separate managed worker."""
+    home = hermes_home_key(get_hermes_home())
+    with _records_lock:
+        units = {r["delegation_id"]: r["parent_session_id"] for r in _records.values()
+                 if r.get("_home") == home and r.get("parent_session_id") and r.get("status") in _LIVE_STATES}
+    alive = _owner_liveness()
+    if alive is not None and _ledger_exists():
+        try:
+            with _ledger_reader() as reader:
+                for row in reader.coordination.list_inflight_delegations():
+                    if row.parent_session_id and alive(row.owner_pid, row.owner_started_at):
+                        units.setdefault(row.delegation_id, row.parent_session_id)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            logger.debug("Could not read live delegation ownership", exc_info=True)
+    by_parent: dict[str, list[str]] = {}
+    for unit, parent in units.items():
+        by_parent.setdefault(parent, []).append(unit)
+    return {parent: tuple(ids) for parent, ids in by_parent.items()}
 
 
 def _new_delegation_id() -> str:

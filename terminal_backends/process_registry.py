@@ -33,7 +33,10 @@ from gateway.systemd_scope import (
     _systemd_run_user_scope_available, systemd_user_bus_env)
 
 from agent.completion_notices.rendering import (
-    format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
+    format_process_notification, is_child_process_notification, should_surface_notification)
+from terminal_backends.process_registry_activity import (
+    ProcessActivity, ProcessActivityMixin, finish_process_activity, rebind_process_activity, track_process_activity,
+)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
@@ -199,6 +202,10 @@ class ProcessSession:
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
 
+    activity_home: str = ""
+    activity: ProcessActivity | None = field(default=None, repr=False)
+    last_output_at: float | None = None
+
     def __post_init__(self):
         # A session built without an explicit owner is owned by its own task, so ownership checks compare
         # ``owner_task_id`` alone instead of repeating an ``or task_id`` fallback at every call site.
@@ -221,6 +228,8 @@ class ProcessSession:
         return True
 
     def _append_locked(self, text: str, *, final: bool = False) -> None:
+        if text:
+            self.last_output_at = time.time()
         text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
         self.output_buffer += text
         self.total_output_chars += len(text)
@@ -247,7 +256,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log", "activity_home")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -262,7 +271,7 @@ _WSL_CHAIN_NOTE = (
 )
 
 
-class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin):
+class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -312,64 +321,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self.on_close = None
         self._heartbeat_thread: Optional[threading.Thread] = None
 
-    # ── heartbeat ───────────────────────────────────────────────────────────
-    def arm_heartbeat(self, session: ProcessSession, seconds: int) -> int:
-        """Enable periodic heartbeat events for ``session``; returns the effective interval."""
-        seconds = max(int(seconds), HEARTBEAT_MIN_SECONDS)
-        session.heartbeat_seconds = seconds
-        session._heartbeat_last = time.time()
-        # The output baseline stays at spawn (field default 0), never here: the spawn call
-        # arms the heartbeat only after its bookkeeping, and a fast-starting process has
-        # already written its first lines by then. Those lines belong to the first heartbeat.
-        self._ensure_heartbeat_thread()
-        return seconds
-
-    def _ensure_heartbeat_thread(self) -> None:
-        with self._lock:
-            if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
-                return
-            self._heartbeat_thread = threading.Thread(
-                target=self._heartbeat_loop, name="process-heartbeat", daemon=True)
-            self._heartbeat_thread.start()
-
-    def _heartbeat_loop(self) -> None:
-        """One daemon thread for every heartbeat session: reader threads block on the pipe and
-        cannot keep time, and a per-process timer would leak one thread per job."""
-        while True:
-            time.sleep(HEARTBEAT_TICK_SECONDS)
-            now = time.time()
-            with self._lock:
-                due = [s for s in self._running.values()
-                       if s.heartbeat_seconds > 0 and not s.exited
-                       and now - s._heartbeat_last >= s.heartbeat_seconds]
-            for session in due:
-                self._emit_heartbeat(session, now)
-
-    def _emit_heartbeat(self, session: ProcessSession, now: float) -> None:
-        """Queue a heartbeat carrying the output since the last one. A tick with nothing new is
-        skipped outright: every queued event costs the owner a full model turn, and "still running,
-        no output" is already visible on the process surfaces (status stack, /agents dock)."""
-        session._heartbeat_last = now
-        with session._lock:
-            delta = session.total_output_chars - session._heartbeat_total_at_last
-            output = session.output_buffer[-delta:] if delta > 0 else ""
-            session._heartbeat_total_at_last = session.total_output_chars
-        if not output:
-            return
-        output, omitted = heartbeat_output_tail(output)
-        session._heartbeat_seq += 1
-        notification = {
-            **self._watch_event_base(session),
-            "type": "heartbeat",
-            "seq": session._heartbeat_seq,
-            "interval": session.heartbeat_seconds,
-            "elapsed": int(now - session.started_at) if session.started_at else 0,
-            "output": output,
-            "omitted": omitted,
-            "started_at": session.started_at,
-        }
-        _redact_process_result(notification)
-        self.completion_queue.put(notification)
+    @staticmethod
+    def _redact_liveness_event(event: dict) -> None:
+        _redact_process_result(event)
 
     @staticmethod
     def _clean_shell_noise(text: str) -> str:
@@ -619,6 +573,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             if session.id in self._running:
                 session.exited_at = time.time()
+                finish_process_activity(session)
                 self._running.pop(session.id, None)
             self._finished[session.id] = session
         self._write_checkpoint()
@@ -634,7 +589,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session._append_locked("", final=True)
             session.exited = True
         with self._lock:
-            self._running.pop(session.id, None)
+            if self._running.pop(session.id, None) is not None:
+                finish_process_activity(session)
             if session.systemd_unit:
                 self._finished[session.id] = session
             else:
@@ -741,7 +697,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Completion takes this lock too. Starting here also leaves no
             # ghost entry if the interpreter cannot start another thread.
             reader.start()
+            track_process_activity(session)
             self._running[session.id] = session
+        if session.activity is not None:
+            self._ensure_heartbeat_thread()
         self._write_checkpoint()
 
     def _spawn_local_pty(self, session: ProcessSession, safe_command: str, env_vars: dict) -> ProcessSession:
@@ -1134,6 +1093,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if was_running:
                 session._finish_claimed = True
                 session.exited_at = time.time()
+                finish_process_activity(session)
                 # Keep the session tracked until its result is durable. A finite
                 # parent must not observe completion and exit during this write.
                 save_completed_result(session)
@@ -1589,6 +1549,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         result = {
             **self._status_head(session), "pid": session.pid,
             "uptime_seconds": int(time.time() - session.started_at), "output_preview": output_preview}
+        if session.activity and (evidence := session.activity.evidence) and evidence.stalled and not exited:
+            result.update(stalled=True, liveness=evidence.detail)
         if exited:
             result.update(self._exit_fields(session))
             # Read-only unless acknowledged: _poll_observed is CLI inline dedup only; a plain status check must
@@ -2003,6 +1965,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 entry["completion_reason"] = s.completion_reason
             if s.detached:
                 entry["detached"] = True
+            if s.activity and (evidence := s.activity.evidence) and evidence.stalled and not s.exited:
+                entry.update(stalled=True, liveness=evidence.detail)
             result.append(entry)
         return result
 
@@ -2053,6 +2017,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session.owner_task_id = to_owner
             session.task_id = to_task_id
             session.session_key = to_session_key
+            rebind_process_activity(session, to_session_key)
             session.handoff_note = note
             return session
 

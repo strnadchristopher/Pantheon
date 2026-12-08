@@ -1,3 +1,4 @@
+mod activity_ui;
 mod boot_recovery;
 mod classic;
 mod composer_ui;

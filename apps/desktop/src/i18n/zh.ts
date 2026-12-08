@@ -31,6 +31,21 @@ import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 
 export const zhOverrides = {
+  activity: {
+    working: '工作中',
+    waiting: name => `等待 ${name}`,
+    idle: '空闲',
+    stalled: '停滞',
+    age: seconds => `上次活动 · ${seconds} 秒前`,
+    evidence: '活动证据',
+    model: '模型',
+    tool: '工具',
+    output: '上次输出',
+    cpu: 'CPU 时间增量',
+    bytes: '写入字节数',
+    files: '更改的文件',
+    commits: '提交'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh'],
   gatewayGroupOpen: {
     opening: '正在打开群聊…',

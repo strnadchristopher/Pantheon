@@ -695,4 +695,5 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  # The classic CLI dock's elapsed / exit-age / verdict and its 32k tail view.
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
+                 'stalled': bool(not p.exited and p.activity and p.activity.evidence and p.activity.evidence.stalled),
                  'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]

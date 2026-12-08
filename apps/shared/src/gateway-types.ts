@@ -11,6 +11,8 @@ import type {
 } from './gateway-events.js'
 import type { HermesSkin } from './skin.js'
 
+export type { SessionActivityEvent, SessionActivityResult, SessionActivitySummary } from './gateway-contract.generated.js'
+
 /** The gateway's `session.info` / resume `info` block — generated from `tui_gateway/contracts`,
  *  plus the canonical-authority fields the legacy contract does not carry yet
  *  (`gateway/session_events.py` owner stamps and the durable admission FIFO). */

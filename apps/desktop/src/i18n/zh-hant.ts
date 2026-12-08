@@ -16,6 +16,21 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  activity: {
+    working: '工作中',
+    waiting: name => `等待 ${name}`,
+    idle: '閒置',
+    stalled: '停滯',
+    age: seconds => `上次活動 · ${seconds} 秒前`,
+    evidence: '活動證據',
+    model: '模型',
+    tool: '工具',
+    output: '上次輸出',
+    cpu: 'CPU 時間增量',
+    bytes: '寫入位元組數',
+    files: '變更的檔案',
+    commits: '提交'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {
