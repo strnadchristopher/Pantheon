@@ -54,6 +54,16 @@ export const frOverrides = {
     missing: 'Cette discussion de groupe n’existe plus.'
   },
   sharedMetrics: frSharedMetrics,
+  deliverables: {
+    title: 'Livrables',
+    show: 'Afficher les livrables',
+    hide: 'Masquer les livrables',
+    unseen: 'Nouveau livrable',
+    updating: 'Mise à jour',
+    done: 'Terminé',
+    target: value => `Objectif ${value}`,
+    frame: (index, total) => `Image ${index} sur ${total}`
+  },
   inbox: frInbox,
   firstRun: frFirstRun,
   intro: introFr,

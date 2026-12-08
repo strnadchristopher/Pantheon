@@ -58,6 +58,16 @@ export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   sharedMetrics: enSharedMetrics,
+  deliverables: {
+    title: 'Deliverables',
+    show: 'Show deliverables',
+    hide: 'Hide deliverables',
+    unseen: 'New deliverable',
+    updating: 'Updating',
+    done: 'Done',
+    target: value => `Target ${value}`,
+    frame: (index, total) => `Frame ${index} of ${total}`
+  },
   sandbox: enSandbox,
   appTour: enAppTour,
   inbox: enInbox,

@@ -54,6 +54,16 @@ export const deOverrides = {
     missing: 'Dieser Gruppenchat existiert nicht mehr.'
   },
   sharedMetrics: deSharedMetrics,
+  deliverables: {
+    title: 'Ergebnisse',
+    show: 'Ergebnisse anzeigen',
+    hide: 'Ergebnisse ausblenden',
+    unseen: 'Neues Ergebnis',
+    updating: 'Wird aktualisiert',
+    done: 'Fertig',
+    target: value => `Ziel ${value}`,
+    frame: (index, total) => `Bild ${index} von ${total}`
+  },
   inbox: deInbox,
   firstRun: deFirstRun,
   intro: introDe,
