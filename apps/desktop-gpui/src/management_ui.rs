@@ -421,7 +421,6 @@ impl Workspace {
         };
         let focus = focus.read(cx).focus.clone();
         window.on_next_frame(move |window, _| focus.focus(window));
-        window.request_animation_frame();
         self.management.form = Some(form);
         cx.notify();
     }
@@ -538,6 +537,8 @@ impl Workspace {
             "agentNames": state.agents.iter().map(|agent| &agent.name).collect::<Vec<_>>(),
             "managementEditor": state.form.is_some(),
             "managementError": state.error,
+            "managementBusy": state.busy,
+            "managementFields": ([&state.name, &state.detail, &state.instructions].map(|field| field.read(cx).text.as_str())),
         })
     }
 
