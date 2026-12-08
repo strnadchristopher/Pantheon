@@ -1,6 +1,6 @@
 # Pantheon Desktop for GPUI
 
-Opt-in native client for the local canonical Hermes gateway, pinned to GPUI 0.2.2. The native worktree uses the supplied `Cargo.lock`.
+Opt-in native client for local and remote canonical Hermes gateways, pinned to GPUI 0.2.2. The native worktree uses the supplied `Cargo.lock`.
 
 ## Run on Archie
 
@@ -125,9 +125,62 @@ remain separate parity work.
 python3 -B "$native_dir/scripts/test_transcript_highlight.py" "$portal_assets/transcript-highlight.mjs"
 ```
 
+## Remote machines (no local Hermes or Python required)
+
+Open **Settings → Machines** (also available from startup and the command palette),
+add `https://noah.littleobelisk.com` or an HTTP URL such as `http://host:9119`,
+select **Use machine**, then **Sign in**. Sign-in opens the system browser and
+returns through an ephemeral `127.0.0.1` callback, with the same S256 PKCE,
+`/auth/native/{authorize,token,refresh}` and `/api/auth/ws-ticket` contract as
+Electron. HTTPS uses rustls and the platform trust roots; HTTP supports private
+Tailscale endpoints. Certificate validation stays enabled. Gateways must support
+native PKCE; Electron's embedded-cookie legacy login and encrypted static tokens
+are not imported.
+
+`machines.json` lives in GPUI's state directory. On its first creation, GPUI
+imports names, URLs and the active remote from Electron's `connections.json` in
+its platform userData directory (or `HERMES_DESKTOP_USER_DATA_DIR`). It never
+imports secret envelopes, cookies, SSH commands or tokens. Later GPUI changes
+are independent. Access and refresh tokens go only to Windows Credential Manager,
+macOS Keychain, or Linux Secret Service under `com.pantheon.desktop-gpui.oauth`.
+An unavailable/locked store produces an actionable error; there is no plaintext
+fallback. **Sign out** closes GPUI's socket and deletes that URL's native token
+set from the credential store. Explicit sign-in clears the auth backoff; refresh
+rotation is serialized, and transient failures keep the saved credentials.
+
+Each dial mints a new one-use ticket and offers `hermes-gateway-v1` plus
+`hermes-gateway-ticket.<ticket>`. The Rust socket runs on its own Tokio thread
+and feeds the existing typed event channel, so the window's reconnect, snapshot
+recovery, outbox IDs and batched drain share the local implementation. It bounds
+frames to 8 MiB and the delivery backlog to 8192 frames / 64 MiB, services control
+frames independently of rendering, and records payload-free transport failures
+in `remote-gateway.log` (256 KiB rotation). Remote drafts are keyed by both URL
+and verified profile, and switching machines saves the old scope before loading
+the new one.
+
+Verification:
+
+```sh
+cargo test --locked --manifest-path apps/desktop-gpui/Cargo.toml --no-default-features --lib
+HERMES_PYTHON=/path/to/repo/test/python cargo test --locked \
+  --manifest-path apps/desktop-gpui/Cargo.toml --no-default-features --test remote_gateway
+cargo xwin check --locked --manifest-path apps/desktop-gpui/Cargo.toml \
+  --no-default-features --lib --target x86_64-pc-windows-msvc
+cargo run --locked --manifest-path apps/desktop-gpui/Cargo.toml \
+  --no-default-features --example remote_probe -- https://your-gateway.example
+```
+
+The integration test starts an isolated real Hermes gateway with the repository's
+OIDC fixture, a long streaming model response and a TCP fault proxy on an interface
+address. It performs real PKCE login, drops/restores TCP during a reply, reattaches
+with a fresh ticket, retries the original input ID, and checks one persisted user
+message, one assistant reply and one streaming model invocation. All tokens are
+fixture-issued and held in a mock store. `remote_probe` is unauthenticated and
+never opens a credential store. It expects ticket 401/403 and a refused WS upgrade.
+
 ## Native state and transport
 
-The Rust client owns JSON-RPC correlation, typed method projections, window state and GPUI views. The Python transport reuses Hermes's private attach and WebSocket libraries. It dials the exact loopback endpoint without forwarding the ticket elsewhere, negotiates the canonical subprotocol, and checks the owner instance and profile before offering `gui` session creation. Approval, clarification and interrupt use the session and execution generation supplied by the owner. A submission whose outcome is unknown requires user recovery.
+The Rust client owns JSON-RPC correlation, typed method projections, window state and GPUI views. In local mode, the Python transport reuses Hermes's private attach and WebSocket libraries. It dials the exact loopback endpoint without forwarding the ticket elsewhere, negotiates the canonical subprotocol, and checks the owner instance and profile before offering `gui` session creation. Approval, clarification and interrupt use the session and execution generation supplied by the owner. A submission whose outcome is unknown requires user recovery.
 
 Drafts are private application state keyed to the verified profile. The workspace file stores open and parked text drafts, the active tile, sidebar width, layout, and saved workspace definitions. A fresh draft retains its create request identity, and keeps its editor entity as compact mode changes. Closing a dirty tile parks the draft in the sidebar. Restoring a window reconstructs tiles and resumes the selected stored session through the gateway. Active-window text selection stays local to the editor. A new focus moves a collapsed composer caret to the end, as in the fork. Attachments and session history belong to separate facilities.
 
@@ -140,7 +193,7 @@ The default native state location is the platform application-state directory. `
 | macOS | App hide on close after native tray installation, with Show Hermes and Quit actions. | Build and platform behavior pending. |
 | Windows | Process-owned window hide and restore on successful tray installation, with menu and icon activation. | Build and platform behavior pending. |
 
-Remaining parity includes full fork assets and page contents, cross-profile and remote routes, arbitrary pane sash edits and tiling preferences, Windows and macOS minimize-to-tray, Linux tray context menus, rich transcript blocks, attachment persistence, voice, masked and batch prompts, command execution, model pickers, and desktop plugins. The native editor reports its shaped layout. Native visual equality, font fallback, control accessibility through the OS, and all platform lifecycle paths require a graphical run.
+Remaining parity includes full fork assets and page contents, cross-profile routes, arbitrary pane sash edits and tiling preferences, Windows and macOS minimize-to-tray, Linux tray context menus, rich transcript blocks, attachment persistence, voice, masked and batch prompts, command execution, model pickers, and desktop plugins. The native editor reports its shaped layout. Native visual equality, font fallback, control accessibility through the OS, and all platform lifecycle paths require a graphical run.
 
 ## Intro layout and verification
 

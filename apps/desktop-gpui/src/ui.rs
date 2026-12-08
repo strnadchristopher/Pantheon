@@ -938,6 +938,11 @@ impl Workspace {
             )
             .child(heading(title, 40.))
             .child(muted(subtitle, palette))
+            .child(button("startup-machines", "Machines", palette)
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.boot_recovery.reset();
+                    app.show(Overlay::Page(Page::Machines), window, cx);
+                })))
             .when(matches!(self.boot, Boot::Offline | Boot::Setup), |view| {
                 view.child(
                     button(
@@ -1230,6 +1235,7 @@ impl Workspace {
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
+                Some(Overlay::Page(Page::Machines)) => true,
                 Some(Overlay::Page(Page::Library | Page::Routines)) => self.current_overlay().is_some_and(|overlay| {
                     matches!(overlay, Overlay::Page(page) if matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()))
                 }),
@@ -1458,6 +1464,9 @@ impl Workspace {
     fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut options = vec![div().p(px(8.)).child("Theme").into_any_element()];
         options.extend(self.archie_theme_rows(palette, cx));
+        options.push(button("settings-machines", "Machines", palette)
+            .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Page(Page::Machines), window, cx)))
+            .into_any_element());
         options.push(self.classic_setting(palette, cx));
         for (label, mode) in [
             ("System", Theme::System),

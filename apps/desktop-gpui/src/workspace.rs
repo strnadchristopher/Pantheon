@@ -6,6 +6,8 @@ mod management;
 mod chrome;
 #[path = "workspace_outbox.rs"]
 mod outbox;
+#[path = "machines_ui.rs"]
+mod machines;
 #[path = "workspace_state.rs"]
 mod state;
 #[path = "workflow_pages.rs"]
@@ -249,6 +251,7 @@ enum Operation {
 
 pub struct Workspace {
     pub launch: Launch,
+    pub machines: machines::Machines,
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     pub models: model_picker::Picker,
@@ -360,8 +363,10 @@ impl Workspace {
             cx.observe(&model, |_, _, cx| cx.notify()).detach();
             model
         });
+        let machines = machines::Machines::new(state_dir.clone(), matches!(launch.mode, Mode::Attach { .. }), cx);
         let mut app = Self {
             launch,
+            machines,
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             models: model_picker::Picker::new(cx),
@@ -470,7 +475,8 @@ impl Workspace {
         Self::watch_draft(&draft, cx);
         let palette = app.palette_input.clone();
         cx.observe(&palette, |_, _, cx| cx.notify()).detach();
-        app.connect(cx);
+        if app.machines.error.is_none() { app.connect(cx); }
+        else { app.disconnected("Machines configuration could not be loaded".into()); }
         app.watch_release_status(cx);
         app
     }
@@ -527,6 +533,10 @@ impl Workspace {
         self.transition_boot(if self.opened_chat { Boot::Reconnecting } else { Boot::Connecting });
         self.boot_recovery.reset();
         self.banner = None;
+        self.launch.remote = match self.machines.remote() {
+            Ok(remote) => remote,
+            Err(error) => { self.disconnected(error); return; }
+        };
         match Gateway::launch(&self.launch) {
             Ok((gateway, frames)) => {
                 self.gateway = Some(gateway);
@@ -662,7 +672,7 @@ impl Workspace {
                             // The socket independently detects loss. Retry read-only handshake steps
                             // on the same transport, and settle other operations by their own rules.
                             Some(Operation::Capabilities) => {
-                                this.call(Operation::Capabilities, Capabilities { desktop_local: true }, cx);
+                                this.call(Operation::Capabilities, Capabilities { desktop_local: this.launch.remote.is_none() }, cx);
                             }
                             Some(Operation::Describe) => {
                                 this.call(Operation::Describe, Describe {}, cx);
@@ -726,7 +736,7 @@ impl Workspace {
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
-                        desktop_local: true,
+                        desktop_local: self.launch.remote.is_none(),
                     },
                     cx,
                 );
@@ -748,6 +758,11 @@ impl Workspace {
                 }
             }
             Incoming::Disconnected(reason) => self.transport_lost(reason, cx),
+            Incoming::SignInRequired => {
+                self.disconnected("Sign-in required. Open Machines to sign in.".into());
+                self.machines.sign_in_required = true;
+                self.boot_recovery.reset();
+            }
         }
     }
 
@@ -1921,6 +1936,7 @@ impl Workspace {
     pub(crate) fn load_page(&mut self, page: crate::pages::Page, cx: &mut Context<Self>) {
         use crate::pages::Page;
         self.page_data.0.remove(&page);
+        if page == Page::Machines { return; }
         if page != Page::Library {
             self.open_management(page, cx);
         } else if !self.start_workflow(page, cx) {
