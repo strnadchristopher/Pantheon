@@ -1,0 +1,976 @@
+{
+ "about": "JSON blocks in order; invalid blocks skipped. Use sourced numbers only. Any block can ask for its place: align: left | center | right, and its words' reading: text_align (same three words).",
+ "icons": [
+  "mail",
+  "rupee",
+  "bell",
+  "cal",
+  "check",
+  "clock",
+  "chart",
+  "photo",
+  "spark",
+  "chat",
+  "brain",
+  "sun",
+  "moon",
+  "sunset",
+  "note",
+  "globe",
+  "search",
+  "heart",
+  "plane",
+  "bed",
+  "food",
+  "walk",
+  "pin",
+  "trophy",
+  "lock",
+  "star",
+  "leaf",
+  "flame",
+  "ticket",
+  "info",
+  "alert"
+ ],
+ "blocks": [
+  {
+   "kind": "chart",
+   "for": "A trend, a comparison, or parts of a whole.",
+   "use_when": "line: trends. bar: periods or items; bars turn sideways for long labels or rankings; time stays upright. hbar: rankings, 2-5 named items. donut, pie: parts of a whole, 3-7 parts. stacked: parts of a total over time. area: growth that builds up. combo: two measures. 2-3 items on several metrics: a table, not a chart each. scatter: two measures. waterfall: steps to a total. histogram: a distribution. range: a low-to-high band with a dot for now.",
+   "fields": "kind. title. x: labels. series: [{name, data: numbers, null=gap}], 1-3 (stacked/area 6; pie/donut 1; histogram/range 1). combo: first bars, rest lines; another unit gets a right axis. stepped holds the line at each value. sortDesc ranks bars by the first series. height 120-480. unit: \"%\", \"₹Cr\", \"$M\" or word. tone: \"change\" colours a line. caveat ≤120: a data limit. xLabel/yLabel ≤40: name axes. source: site. scatter: points [{x, y, label}], ≤2 series, ≤200 points. waterfall: points [{label, value, total: true}], null breaks. histogram: bins in x, counts in data, null draws no column. range: points [{label, low, high, now}], one series.",
+   "example": {
+    "type": "chart",
+    "kind": "bar",
+    "title": "Revenue vs profit",
+    "x": [
+     "Dec 2025",
+     "Mar 2026",
+     "Jun 2026"
+    ],
+    "unit": "₹Cr",
+    "series": [
+     {
+      "name": "Revenue",
+      "data": [
+       67087,
+       70698,
+       72275
+      ]
+     },
+     {
+      "name": "Net profit",
+      "data": [
+       10720,
+       13784,
+       13420
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "kpis",
+   "for": "2-4 headline numbers, change and trend.",
+   "use_when": "The top of a report.",
+   "fields": "items: [{label, value: number or short text, unit, previous: last period's number; the chip is computed, change, change_unit: \"%\" | \"pt\", invert_tone: true when a fall is good (churn, cost), trend: 2-60 numbers}], ≤4.",
+   "example": {
+    "type": "kpis",
+    "items": [
+     {
+      "label": "Revenue",
+      "value": 72275,
+      "unit": "₹Cr",
+      "previous": 70223
+     },
+     {
+      "label": "Churn",
+      "value": 2.4,
+      "unit": "%",
+      "previous": 3.1,
+      "invert_tone": true
+     }
+    ]
+   }
+  },
+  {
+   "kind": "timeline",
+   "for": "A plan, day by day: timed stops with place, icon and note.",
+   "use_when": "Itineraries, schedules, timed steps.",
+   "fields": "title. groups ≤14: [{label, items ≤12: [{time, title, place, note, icon}]}]; only title required.",
+   "example": {
+    "type": "timeline",
+    "groups": [
+     {
+      "label": "Day 1 · Fri 9 Oct",
+      "items": [
+       {
+        "time": "07:00",
+        "title": "Fushimi Inari",
+        "icon": "walk",
+        "note": "Go early."
+       }
+      ]
+     },
+     {
+      "label": "Day 2 · Sat 10 Oct",
+      "items": [
+       {
+        "time": "08:30",
+        "title": "Arashiyama",
+        "icon": "leaf"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "images",
+   "for": "A strip of real photos with captions.",
+   "use_when": "What a place or thing looks like.",
+   "fields": "title. images 1-12: [{url, caption, source: site name}].",
+   "example": {
+    "type": "images",
+    "title": "Kyoto",
+    "images": [
+     {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/KyotoFushimiInariLarge.jpg",
+      "caption": "Fushimi Inari",
+      "source": "Wikimedia"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "table",
+   "for": "Options compared on the same attributes.",
+   "use_when": "Phones, plans, hotels.",
+   "fields": "columns ≤8. rows ≤30. Structured: columns [{id, label, kind: text|number|currency|percent|date|badge|link|bar|sources, unit, max, align: left|right|center, tone}], rows [{cells: {id: {text, value, url, tone}}, sources ≤4: [{label, url: http(s)}]}], filterable, interactive true (a search row, a tick on each row and one send-to-chat button; structured columns only), page 1-10, aggregates ≤4 [{column, op: sum|avg|min|max|count, label}]. Legacy columns: string[] and rows: [][] still work, a cell per column. highlight: {row: n} | {column: n} from 0, badged Best. caption.",
+   "example": {
+    "type": "table",
+    "caption": "Phones compared",
+    "columns": [
+     {
+      "id": "phone",
+      "label": "Phone"
+     },
+     {
+      "id": "price",
+      "label": "Price",
+      "kind": "currency",
+      "unit": "₹",
+      "align": "right"
+     },
+     {
+      "id": "camera",
+      "label": "Camera",
+      "kind": "bar",
+      "max": 100
+     }
+    ],
+    "rows": [
+     {
+      "cells": {
+       "phone": {
+        "text": "Pixel 10a"
+       },
+       "price": {
+        "value": 44999
+       },
+       "camera": {
+        "value": 92
+       }
+      },
+      "sources": [
+       {
+        "label": "GSMArena",
+        "url": "https://www.gsmarena.com/pixel_10a"
+       }
+      ]
+     },
+     {
+      "cells": {
+       "phone": {
+        "text": "Nothing 4"
+       },
+       "price": {
+        "value": 39999
+       },
+       "camera": {
+        "value": 78
+       }
+      }
+     }
+    ],
+    "filterable": true,
+    "interactive": true,
+    "page": 1,
+    "aggregates": [
+     {
+      "column": "price",
+      "op": "avg",
+      "label": "Average"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "callout",
+   "for": "A tinted box: a warning, a tip or the takeaway.",
+   "use_when": "Warnings, tips, the verdict. One per reply.",
+   "fields": "tone: info | tip | warn. title. text.",
+   "example": {
+    "type": "callout",
+    "tone": "tip",
+    "text": "Pixel for photos; Nothing for price."
+   }
+  },
+  {
+   "kind": "source",
+   "for": "A small line naming the data's source.",
+   "use_when": "Last block, for outside data.",
+   "fields": "text, url (optional). A list: title, then items ≤32: [{label, url, kind: web|file|tool|derived, accessed: YYYY-MM-DD, note}].",
+   "example": {
+    "type": "source",
+    "title": "Sources",
+    "items": [
+     {
+      "label": "Screener",
+      "url": "https://www.screener.in/company/TCS/",
+      "kind": "web",
+      "accessed": "2026-11-17",
+      "note": "Jun 2026 quarter"
+     },
+     {
+      "label": "Export",
+      "kind": "file",
+      "accessed": "2026-11-18",
+      "note": "Screener CSV"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "list",
+   "for": "Rows: rank, icon or photo, title, subtitle, value.",
+   "use_when": "Rankings, top picks, results.",
+   "fields": "title. ranked: true numbers rows. max: the number a full bar means (default: the largest bar). items ≤12: [{title, subtitle, value, bar: number, icon or image, run: sent on tap, or url}].",
+   "example": {
+    "type": "list",
+    "title": "Cafés nearby",
+    "ranked": true,
+    "items": [
+     {
+      "title": "Third Wave",
+      "subtitle": "80 Feet Road",
+      "value": "4.5★",
+      "bar": 4.5
+     },
+     {
+      "title": "Dyu Art Café",
+      "subtitle": "Garden seats",
+      "value": "4.4★",
+      "bar": 4.4
+     }
+    ]
+   }
+  },
+  {
+   "kind": "progress",
+   "for": "A track to a goal.",
+   "use_when": "Training, savings.",
+   "fields": "title, value, goal>0, unit, shape line|circle|dashboard, show_percent, tone good|warn|bad (colours the fill; a threshold's tone colours the band that ends at its mark), steps≤6 {label,at} or thresholds≤6 {at,label,tone} (not both; segments win over steps), segments≤5 {value,label,tone}: parts of the track, adding up to the goal at most.",
+   "example": {
+    "type": "progress",
+    "title": "Budget used",
+    "value": 32000,
+    "goal": 50000,
+    "unit": "₹",
+    "steps": [
+     {
+      "label": "Half",
+      "at": 25000
+     },
+     {
+      "label": "Limit",
+      "at": 50000
+     }
+    ],
+    "segments": [
+     {
+      "value": 20000,
+      "label": "Rent",
+      "tone": "good"
+     },
+     {
+      "value": 12000,
+      "label": "Food",
+      "tone": "warn"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "streak",
+   "for": "A big count and the week, days ticked.",
+   "use_when": "Daily habits.",
+   "fields": "count. label, unit (default \"Current streak\", \"days\"). days: up to 7 [{label, date, done, today}].",
+   "example": {
+    "type": "streak",
+    "count": 2,
+    "days": [
+     {
+      "label": "Mon",
+      "done": true
+     },
+     {
+      "label": "Tue",
+      "done": true
+     },
+     {
+      "label": "Wed",
+      "today": true
+     }
+    ]
+   }
+  },
+  {
+   "kind": "heatmap",
+   "for": "A grid of cells shaded by value.",
+   "use_when": "Sectors by quarter, habits by weekday.",
+   "fields": "title. rows, cols: ≤12 labels each. values: a list per row. unit. scale: diverging (default with a value < 0) | sequential.",
+   "example": {
+    "type": "heatmap",
+    "title": "Banks, % change",
+    "rows": [
+     "JPM",
+     "GS"
+    ],
+    "cols": [
+     "Q1",
+     "Q2"
+    ],
+    "values": [
+     [
+      4.1,
+      -1.2
+     ],
+     [
+      7.5,
+      2.2
+     ]
+    ],
+    "unit": "%"
+   }
+  },
+  {
+   "kind": "flip",
+   "for": "Flash cards: question front, answer (and photo) back.",
+   "use_when": "Quizzes, revision.",
+   "fields": "title. cards: [{front (≤120 chars), back (≤240), image}], 2-12.",
+   "example": {
+    "type": "flip",
+    "title": "Asian Games",
+    "cards": [
+     {
+      "front": "Most golds?",
+      "back": "China · 201"
+     },
+     {
+      "front": "Host city?",
+      "back": "Nagoya"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "flow",
+   "for": "Boxes joined by arrows, holding chips of what's in them.",
+   "use_when": "Explainers, 4-8 stages. A chain only; branching graphs: a mermaid code block in the reply.",
+   "fields": "id (for steps). title. direction: right | down. nodes 2-10: [{id, label, icon, note ≤280, holds: ≤10 chips (text ≤16 or {text, tone: accent})}]. groups ≤3: [{label, nodes: adjacent ids, count: 2-100}] frame a repeat.",
+   "example": {
+    "type": "flow",
+    "id": "tf",
+    "nodes": [
+     {
+      "id": "tok",
+      "label": "Tokens",
+      "holds": [
+       "The",
+       "cat"
+      ]
+     },
+     {
+      "id": "attn",
+      "label": "Attention"
+     },
+     {
+      "id": "out",
+      "label": "Next word"
+     }
+    ],
+    "groups": [
+     {
+      "label": "Repeated",
+      "nodes": [
+       "attn"
+      ],
+      "count": 6
+     }
+    ]
+   }
+  },
+  {
+   "kind": "steps",
+   "for": "A walkthrough with Back / Next.",
+   "use_when": "After a flow: each step lights its node and changes the stage.",
+   "fields": "title. for: a flow id. items 2-12: [{title, text ≤600, node, image, holds: {node id: chips}, send: true (packet from the last lit node), tick: 1-20 (rerun its group)}].",
+   "example": {
+    "type": "steps",
+    "for": "tf",
+    "items": [
+     {
+      "title": "Split",
+      "text": "Into **tokens**.",
+      "node": "tok"
+     },
+     {
+      "title": "Mix",
+      "node": "attn",
+      "send": true,
+      "holds": {
+       "attn": [
+        "mixed"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "kind": "layers",
+   "for": "Slabs in light 3D, bottom first; Next pulls one out with its note.",
+   "use_when": "A stack of layers or levels (network, model, atmosphere).",
+   "fields": "title. caption. layers 2-12: [{id, label ≤24, tone: blue | amber | green | violet | accent | grey, note ≤280}].",
+   "example": {
+    "type": "layers",
+    "title": "Network stack",
+    "layers": [
+     {
+      "id": "ip",
+      "label": "Internet",
+      "tone": "blue",
+      "note": "Routes packets."
+     },
+     {
+      "id": "app",
+      "label": "Application",
+      "tone": "green"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "actions",
+   "for": "Up to 3 buttons that send a message.",
+   "use_when": "An obvious next step.",
+   "fields": "items: [{label, run: the message}].",
+   "example": {
+    "type": "actions",
+    "items": [
+     {
+      "label": "Analyze",
+      "run": "Analyze TCS: last 4 quarters"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "tiles",
+   "for": "2-8 cover cards.",
+   "use_when": "Choices to explore.",
+   "fields": "items: [{title, subtitle: a few words, image, icon, ask: fills the composer | run: sends}]. No ask/run: a static card, only for pure facts.",
+   "example": {
+    "type": "tiles",
+    "items": [
+     {
+      "title": "Arashiyama",
+      "icon": "leaf",
+      "ask": "Add Arashiyama"
+     },
+     {
+      "title": "Gion",
+      "icon": "moon",
+      "run": "Add a Gion walk"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "checklist",
+   "for": "Items to tick; ticks are saved.",
+   "use_when": "Packing lists, to-dos, steps.",
+   "fields": "title. density: expanded (default) shows every item; compact is a one-line bar of phases with NO item text on screen, never for a list people read (packing, to-dos). items ≤40: text | {text, group, state: pending|active|done|blocked|skipped, owner ≤40, note ≤120, sourceIds: ≤4 short labels for sources elsewhere in the reply, printed not linked}. numbered: true for steps.",
+   "example": {
+    "type": "checklist",
+    "title": "Packing",
+    "numbered": true,
+    "items": [
+     "Jacket",
+     {
+      "text": "ID card",
+      "group": "Papers",
+      "state": "active"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "calendar",
+   "for": "A day at a glance: big date, its events, the week.",
+   "use_when": "Today, a day's plan or agenda.",
+   "fields": "date: YYYY-MM-DD. events ≤12: [{title, start: \"09:30\", end, place}]. week ≤7: [{date, count}]. ask: fills the composer.",
+   "example": {
+    "type": "calendar",
+    "date": "2026-11-14",
+    "events": [
+     {
+      "title": "Standup",
+      "start": "09:30",
+      "place": "Zoom"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-11-14",
+      "count": 1
+     }
+    ],
+    "ask": "What's on today?"
+   }
+  },
+  {
+   "kind": "upnext",
+   "for": "What's coming, as illustrated cards.",
+   "use_when": "Upcoming events, bills, deliveries, birthdays.",
+   "fields": "items 1-12: [{date: YYYY-MM-DD, title, kind: birthday | bill | travel | delivery | meeting | medical | meal | school | general, time, amount, ask}].",
+   "example": {
+    "type": "upnext",
+    "items": [
+     {
+      "date": "2026-11-17",
+      "title": "Emma's birthday",
+      "kind": "birthday",
+      "time": "08:00"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "weather",
+   "for": "Weather now: temperature, sky, high, low.",
+   "use_when": "Top of a day or trip.",
+   "fields": "temp. place. condition. high, low.",
+   "example": {
+    "type": "weather",
+    "temp": 17,
+    "place": "Pune",
+    "condition": "Cloudy",
+    "high": 30,
+    "low": 16
+   }
+  },
+  {
+   "kind": "calculator",
+   "for": "Sliders; results update live.",
+   "use_when": "EMI, SIP, what-ifs; never do this maths in text.",
+   "fields": "inputs ≤6: [{id, label, min, max, step, value, unit}]. outputs ≤6: [{label, formula, unit}]. formula: ids, numbers, + - * / ^ ( ) < > ==, min, max, round(x, n), abs, if(c, a, b), emi(p, rate%, years), sip(monthly, rate%, years), pct(part, whole), prepay_years|prepay_interest(p, rate%, years, yearly_extra), balance|principal_paid|interest_paid(p, rate%, years, after_years), sip_value(monthly, rate%, after_years). chart (live): {kind: line|area|bar, title, unit, x: {name, from, to, step: numbers or formulas, label: \"Year {<x name>}\"}, series ≤3: [{name, formula using x's name}]}.",
+   "example": {
+    "type": "calculator",
+    "inputs": [
+     {
+      "id": "p",
+      "label": "Loan",
+      "max": 10000000,
+      "value": 4000000,
+      "unit": "₹"
+     },
+     {
+      "id": "r",
+      "label": "Rate %",
+      "min": 6,
+      "max": 12,
+      "value": 8.5
+     },
+     {
+      "id": "n",
+      "label": "Years",
+      "min": 5,
+      "max": 30,
+      "value": 20
+     }
+    ],
+    "outputs": [
+     {
+      "label": "EMI",
+      "formula": "emi(p, r, n)",
+      "unit": "₹"
+     }
+    ],
+    "chart": {
+     "kind": "line",
+     "title": "Owed vs interest paid",
+     "unit": "₹",
+     "x": {
+      "name": "y",
+      "from": 0,
+      "to": "n",
+      "step": 1
+     },
+     "series": [
+      {
+       "name": "Balance",
+       "formula": "balance(p, r, n, y)"
+      },
+      {
+       "name": "Interest",
+       "formula": "interest_paid(p, r, n, y)"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "kind": "simulate",
+   "for": "A formula played over time, as dots or a line that draws itself.",
+   "use_when": "A quantity over time; never this maths in text.",
+   "fields": "title. t: {name, to, step, unit, speed}. inputs ≤4: calculator sliders, by name. values: {name: number}. view: {kind: dots | chart, per: amount a dot is, start, piles 1-3: [{name, formula (as calculator), adds}]}. unit. source.",
+   "example": {
+    "type": "simulate",
+    "t": {
+     "name": "y",
+     "to": 30,
+     "unit": "years"
+    },
+    "inputs": [
+     {
+      "name": "r",
+      "label": "Rate %",
+      "min": 6,
+      "max": 14,
+      "value": 10
+     }
+    ],
+    "values": {
+     "P": 100000
+    },
+    "view": {
+     "per": 10000,
+     "piles": [
+      {
+       "name": "Simple",
+       "formula": "P*(1+r/100*y)"
+      },
+      {
+       "name": "Compound",
+       "formula": "P*(1+r/100)^y",
+       "adds": "compounding"
+      }
+     ]
+    },
+    "unit": "₹"
+   }
+  },
+  {
+   "kind": "form",
+   "for": "Fields to fill; Send posts one message.",
+   "use_when": "Before a big answer when two or more key choices are unknown: ask with ONE form, every field prefilled with your best guess, then build from the answer message. Not for a single yes/no (use actions).",
+   "fields": "id, title. fields ≤12: {id, kind: select|radio|checkbox|slider|text, label, value, required, group: a heading shared with the fields after it}. options for select, radio, checkbox: text or {value, label, note}. slider: min, max, step, unit, ends: [left, right]. text: placeholder, multiline.",
+   "example": {
+    "type": "form",
+    "id": "trip",
+    "title": "Weekend",
+    "fields": [
+     {
+      "id": "where",
+      "kind": "radio",
+      "label": "Where",
+      "value": "Hills",
+      "options": [
+       "Hills",
+       "Beach"
+      ]
+     },
+     {
+      "id": "spend",
+      "kind": "slider",
+      "label": "Budget",
+      "max": 30,
+      "value": 12,
+      "unit": "k"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "row",
+   "group": "container",
+   "for": "2-3 small blocks side by side; they stack when narrow.",
+   "use_when": "Two stats, a badge beside a link.",
+   "fields": "children: 2-3 of stat, kpis, callout, text, badge, button, bar, link or image.",
+   "example": {
+    "type": "row",
+    "children": [
+     {
+      "type": "stat",
+      "label": "Spent",
+      "value": 18400,
+      "unit": "₹"
+     },
+     {
+      "type": "stat",
+      "label": "Left",
+      "value": 6600
+     }
+    ]
+   }
+  },
+  {
+   "kind": "section",
+   "group": "container",
+   "for": "A titled card of blocks; collapsed: true folds it.",
+   "use_when": "A table and its verdict; a card per day; details (collapsed).",
+   "fields": "title. collapsed. children: any blocks but a section.",
+   "example": {
+    "type": "section",
+    "title": "Getting there",
+    "collapsed": true,
+    "children": [
+     {
+      "type": "text",
+      "text": "Fly to Coimbatore, then 3h by road."
+     }
+    ]
+   }
+  },
+  {
+   "kind": "grid",
+   "group": "container",
+   "for": "2-6 small blocks in two columns.",
+   "use_when": "Stats, photos or bars.",
+   "fields": "children: 2-6 small blocks.",
+   "example": {
+    "type": "grid",
+    "children": [
+     {
+      "type": "bar",
+      "label": "Food",
+      "value": 7200,
+      "max": 8000,
+      "unit": "₹"
+     },
+     {
+      "type": "bar",
+      "label": "Packed",
+      "value": 6,
+      "max": 9
+     }
+    ]
+   }
+  },
+  {
+   "kind": "columns",
+   "group": "container",
+   "for": "2-3 big blocks side by side; they stack when narrow.",
+   "use_when": "Dashboards: a chart beside a table.",
+   "fields": "children: 2-3 blocks (no section or columns).",
+   "example": {
+    "type": "columns",
+    "children": [
+     {
+      "type": "chart",
+      "kind": "bar",
+      "title": "Revenue, $B",
+      "x": [
+       "Q1",
+       "Q2"
+      ],
+      "series": [
+       {
+        "name": "Revenue",
+        "data": [
+         90.2,
+         102.3
+        ]
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "columns": [
+       "Quarter",
+       "Margin"
+      ],
+      "rows": [
+       [
+        "Q2",
+        "34%"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "tabs",
+   "group": "container",
+   "for": "2-6 labelled tabs. Top level only.",
+   "use_when": "A view per profile, stock or scenario.",
+   "fields": "tabs: [{label (≤30 chars), children: any blocks but tabs}].",
+   "example": {
+    "type": "tabs",
+    "tabs": [
+     {
+      "label": "Rent",
+      "children": [
+       {
+        "type": "stat",
+        "label": "Monthly",
+        "value": 45000,
+        "unit": "₹"
+       }
+      ]
+     },
+     {
+      "label": "Buy",
+      "children": [
+       {
+        "type": "stat",
+        "label": "EMI",
+        "value": 52000,
+        "unit": "₹"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "kind": "include",
+   "group": "container",
+   "for": "A tool's board (market_history, find_photos), placed by its id.",
+   "use_when": "Dashboards around a tool's board.",
+   "fields": "id from the tool's tag.",
+   "example": {
+    "type": "include",
+    "id": "7f3a09bc"
+   }
+  },
+  {
+   "kind": "heading",
+   "group": "atom",
+   "for": "A title line between blocks.",
+   "use_when": "Labelling a part of the reply.",
+   "fields": "text.",
+   "example": {
+    "type": "heading",
+    "text": "Day 1 · Ooty"
+   }
+  },
+  {
+   "kind": "text",
+   "group": "atom",
+   "for": "A short paragraph.",
+   "use_when": "A line of explanation in a section.",
+   "fields": "text (plain; **bold** works).",
+   "example": {
+    "type": "text",
+    "text": "Leaves at 7:10; **book early**."
+   }
+  },
+  {
+   "kind": "stat",
+   "group": "atom",
+   "for": "One big number with a change chip.",
+   "use_when": "A figure or two.",
+   "fields": "label, value, unit, previous: last period's number; the chip is computed, change, change_unit: \"%\" | \"pt\", invert_tone: true when a fall is good (churn, cost).",
+   "example": {
+    "type": "stat",
+    "label": "Saved",
+    "value": 12500,
+    "unit": "₹",
+    "change": 8
+   }
+  },
+  {
+   "kind": "divider",
+   "group": "atom",
+   "for": "A thin line.",
+   "use_when": "Separating parts of a section.",
+   "fields": "none.",
+   "example": {
+    "type": "divider"
+   }
+  },
+  {
+   "kind": "badge",
+   "group": "atom",
+   "for": "A small pill.",
+   "use_when": "A status on its own or in a row.",
+   "fields": "text. tone: good | warn.",
+   "example": {
+    "type": "badge",
+    "text": "Open now",
+    "tone": "good"
+   }
+  },
+  {
+   "kind": "link",
+   "group": "atom",
+   "for": "A line of linked text.",
+   "use_when": "A booking or official page.",
+   "fields": "text. url: https.",
+   "example": {
+    "type": "link",
+    "text": "Book on IRCTC",
+    "url": "https://www.irctc.co.in"
+   }
+  },
+  {
+   "kind": "button",
+   "group": "atom",
+   "for": "One button.",
+   "use_when": "A next step in a container.",
+   "fields": "label. run: message, or url: https.",
+   "example": {
+    "type": "button",
+    "label": "Plan day 2",
+    "run": "Plan day 2 of my Ooty trip"
+   }
+  },
+  {
+   "kind": "image",
+   "group": "atom",
+   "for": "One photo with a caption.",
+   "use_when": "Inside a section or grid.",
+   "fields": "url. caption (optional).",
+   "example": {
+    "type": "image",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/KyotoFushimiInariLarge.jpg"
+   }
+  },
+  {
+   "kind": "bar",
+   "group": "atom",
+   "for": "One progress bar.",
+   "use_when": "Budget used, items packed.",
+   "fields": "label, value, max (default 100), unit.",
+   "example": {
+    "type": "bar",
+    "label": "Budget used",
+    "value": 62
+   }
+  }
+ ]
+}

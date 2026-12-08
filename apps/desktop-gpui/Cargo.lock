@@ -2436,6 +2436,11 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "hermes-native-genui",
+ "hermes-native-memory",
+ "hermes-native-plugin",
+ "hermes-native-quota",
+ "hermes-native-session-appearance",
  "image 0.24.9",
  "objc",
  "raw-window-handle",
@@ -2446,6 +2451,50 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "x11rb",
+]
+
+[[package]]
+name = "hermes-native-genui"
+version = "0.1.0"
+dependencies = [
+ "hermes-native-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hermes-native-memory"
+version = "0.1.0"
+dependencies = [
+ "hermes-native-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hermes-native-plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hermes-native-quota"
+version = "0.1.0"
+dependencies = [
+ "hermes-native-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hermes-native-session-appearance"
+version = "0.1.0"
+dependencies = [
+ "hermes-native-plugin",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

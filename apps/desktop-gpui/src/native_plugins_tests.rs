@@ -1,0 +1,225 @@
+use super::*;
+use serde_json::json;
+fn scope() -> Scope {
+    Scope {
+        connection: "fixture".into(),
+        profile: "/fixture/home".into(),
+        epoch: 1,
+    }
+}
+fn host() -> Host {
+    let mut h = Host::default();
+    h.bind(scope());
+    h.inventory(serde_json::from_value(json!({"plugins":registry().iter().map(|p|json!({"name":p.id(),"status":"enabled"})).collect::<Vec<_>>()})).unwrap());
+    h
+}
+#[test]
+fn inventory_is_authority_and_missing_disabled_plugins_have_no_contributions() {
+    let mut h = host();
+    assert!(
+        h.contributions(Area::Directive)
+            .iter()
+            .any(|(id, c)| *id == "hermes-genui" && c.id == "blocks")
+    );
+    h.inventory(Inventory::default());
+    assert!(h.contributions(Area::Directive).is_empty());
+    assert!(h.handle("quota").is_err());
+}
+#[test]
+fn rpc_refuses_encoded_scope_escapes_and_foreign_cli() {
+    let h = host();
+    let rpc = h.handle("hermes-genui").unwrap();
+    for p in [
+        "//evil",
+        "/../config",
+        "/%2e%2e/config",
+        "/%2Fconfig",
+        "/%252e%252e",
+        "/a\\b",
+        "/a#frag",
+        "/a?profile=foreign",
+        "/a?%70rofile=foreign",
+        "/%xx",
+    ] {
+        assert!(rpc.get::<Value>(p).is_err(), "{p}");
+    }
+    assert!(rpc.quota::<Value>(false).is_err());
+    assert!(rpc.get::<Value>("/blocks/7f3a09bc").is_ok());
+}
+#[test]
+fn old_scope_and_disabled_request_cannot_commit() {
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let request = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    assert!(h.admits(&request));
+    let mut next = scope();
+    next.epoch += 1;
+    h.bind(next);
+    assert!(!h.admits(&request));
+    h.finish(&key, &scope(), "data", Ok(json!({"providers":{}})));
+    assert!(h.views.is_empty());
+}
+#[test]
+fn every_catalog_block_has_a_native_tree() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let data: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let blocks = data["blocks"].as_array().unwrap();
+    let types = hermes_native_genui::PUBLIC_TYPES
+        .iter()
+        .chain(hermes_native_genui::PAGE_TYPES);
+    for t in types {
+        let b = blocks
+            .iter()
+            .find(|b| b["type"] == *t)
+            .unwrap_or_else(|| panic!("Missing {t}"));
+        let node = p.render(&View {
+            data: json!({"blocks":[b]}),
+            ..View::default()
+        });
+        assert!(node.walk().count() > 1, "{t}");
+        assert!(
+            !node.walk().any(|n| n.text.starts_with("Unsupported block")),
+            "{t}"
+        );
+    }
+}
+#[test]
+fn checklist_saves_exact_positional_wire_state() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"checklist","items":["One","Two"]}]})),
+    );
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{"0":[1]}})));
+    let node = h.render(&key);
+    let tick = node
+        .walk()
+        .find(|n| n.kind == Kind::Check(false))
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    let effects = h.act(&key, &tick).unwrap();
+    assert!(matches!(&effects[0],Effect::Save{key,value} if key=="0"&&*value==json!([0,1])));
+}
+#[test]
+fn structured_table_tick_sends_its_rows_and_aggregates() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"table","interactive":true,"columns":[{"id":"name","label":"Name"},{"id":"price","label":"Price","kind":"currency","unit":"$"}],"rows":[{"name":"A","price":2},{"name":"B","price":3}],"aggregates":[{"column":"price","op":"sum","label":"Total"}]}]})));
+    assert!(h.render(&key).walk().any(|n| n.text == "Total: 5.00"));
+    h.local(&key, "0/selected".into(), json!([1]));
+    let effects = h
+        .act(&key, &Action::new("table-send", json!({"path":"0"})))
+        .unwrap();
+    assert!(
+        matches!(&effects[0],Effect::Send{text,force:true} if text.contains("Name: B")&&text.contains("Price: $3")&&!text.contains("Name: A"))
+    );
+}
+#[test]
+fn form_required_validation_edit_submit_and_sent_guard() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"form","id":"trip","fields":[{"id":"name","kind":"text","required":true}]}]})));
+    let submit = Action::new("form-submit", json!({"path":"0"}));
+    assert!(h.act(&key, &submit).is_err());
+    let effects = h
+        .act(
+            &key,
+            &Action::new(
+                "form-field",
+                json!({"path":"0","field":"name","value":"Asha"}),
+            ),
+        )
+        .unwrap();
+    for e in effects {
+        if let Effect::Local { key: k, value } = e {
+            h.local(&key, k, value);
+        }
+    }
+    let effects = h.act(&key, &submit).unwrap();
+    assert!(matches!(&effects[0],Effect::Send{text,..} if text=="Form: trip\nname: Asha"));
+    for e in effects {
+        if let Effect::Save { key: k, value } = e {
+            h.saved(&key, k, value);
+        }
+    }
+    assert!(h.act(&key, &submit).is_err());
+}
+#[test]
+fn quota_parses_diagnostics_preserves_unknown_and_accounts() {
+    let p = hermes_native_quota::Quota;
+    let data = json!({"code":0,"output":"diagnostic [\n{\"providers\":{\"openai-codex\":{\"accounts\":[{\"label\":\"Fixture\",\"windows\":[{\"label\":\"Weekly\",\"used_percent\":18}]},{\"unavailable_reason\":\"unsupported\"}]}}}"});
+    let n = p.render(&View {
+        data,
+        ..View::default()
+    });
+    assert!(n.walk().any(|n| n.text == "Weekly: 82% left"));
+    assert!(n.walk().any(|n| n.text == "Unavailable (unsupported)"));
+    assert!(hermes_native_quota::payload(json!({"code":1,"output":""})).is_err());
+}
+#[test]
+fn memory_filters_are_encoded_and_queries_stay_in_namespace() {
+    let h = host();
+    let p = h.plugin("hermes-memory-ui").unwrap();
+    let mut v = View::default();
+    v.local.insert("search".into(), json!("a&profile=foreign"));
+    let e = p.load(&v, &h.handle(p.id()).unwrap()).unwrap();
+    assert!(
+        matches!(&e[0],Effect::Request{request,..} if matches!(request.route(),Route::Rest{path,..} if path.contains("a%26profile%3Dforeign")))
+    );
+    let n=p.render(&View{data:json!({"builtin":{"stores":[{"entries":["Synthetic memory"]}]},"mem0":{"provider_configured":true,"entries":["Provider entry"]}}),..View::default()});
+    assert!(n.walk().any(|n| n.text == "Synthetic memory"));
+    assert!(n.walk().any(|n| n.text == "Provider entry"));
+}
+#[test]
+fn appearance_uses_session_scoped_maps_and_rejects_bad_colors() {
+    let h = host();
+    let p = h.plugin("better-session-appearance").unwrap();
+    let v = View {
+        session: Some("s1".into()),
+        ..View::default()
+    };
+    assert!(
+        p.act(
+            &v,
+            &Action::new("color", json!("red;script")),
+            &h.handle(p.id()).unwrap()
+        )
+        .is_err()
+    );
+    let e = p
+        .act(
+            &v,
+            &Action::new("glyph", json!("heart")),
+            &h.handle(p.id()).unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(&e[0],Effect::Save{key,value} if key=="glyphs"&&value["s1"]=="heart"));
+}
+#[test]
+fn directive_parser_is_literal_and_fence_parser_keeps_examples_as_code() {
+    assert_eq!(
+        directive("::blocks{id=\"7f3a09bc\"}"),
+        Some(("blocks", "7f3a09bc".into()))
+    );
+    assert!(directive("::blocks{id=../config}").is_none());
+    assert!(matches!(
+        crate::transcript::blocks("```\n::blocks{id=7f3a09bc}\n```")[0],
+        crate::transcript::Block::Code { .. }
+    ));
+}

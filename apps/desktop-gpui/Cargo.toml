@@ -5,7 +5,12 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["desktop"]
+default = ["desktop", "native-plugins"]
+native-plugins = ["plugin-genui", "plugin-quota", "plugin-memory", "plugin-session-appearance"]
+plugin-genui = ["dep:hermes-native-genui"]
+plugin-quota = ["dep:hermes-native-quota"]
+plugin-memory = ["dep:hermes-native-memory"]
+plugin-session-appearance = ["dep:hermes-native-session-appearance"]
 desktop = ["dep:gpui", "dep:image", "dep:objc", "dep:raw-window-handle", "dep:tray-icon", "dep:x11rb", "dep:unicode-segmentation", "dep:uuid"]
 
 [[bin]]
@@ -14,6 +19,11 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+hermes-native-plugin = { path = "plugins/api" }
+hermes-native-genui = { path = "plugins/hermes-genui", optional = true }
+hermes-native-quota = { path = "plugins/quota", optional = true }
+hermes-native-memory = { path = "plugins/hermes-memory-ui", optional = true }
+hermes-native-session-appearance = { path = "plugins/better-session-appearance", optional = true }
 async-channel = "=2.5.0"
 regex = "=1.13.2"
 gpui = { version = "=0.2.2", optional = true }
@@ -33,3 +43,9 @@ objc = { version = "=0.2.7", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "=0.24.2", default-features = false, optional = true }
+
+[dev-dependencies]
+hermes-native-genui = { path = "plugins/hermes-genui" }
+hermes-native-quota = { path = "plugins/quota" }
+hermes-native-memory = { path = "plugins/hermes-memory-ui" }
+hermes-native-session-appearance = { path = "plugins/better-session-appearance" }

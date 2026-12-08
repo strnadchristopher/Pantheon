@@ -1,0 +1,723 @@
+{
+  "blocks": [
+    {
+      "type": "chart",
+      "kind": "bar",
+      "title": "Revenue vs profit",
+      "x": [
+        "Dec 2025",
+        "Mar 2026",
+        "Jun 2026"
+      ],
+      "unit": "₹Cr",
+      "series": [
+        {
+          "name": "Revenue",
+          "data": [
+            67087,
+            70698,
+            72275
+          ]
+        },
+        {
+          "name": "Net profit",
+          "data": [
+            10720,
+            13784,
+            13420
+          ]
+        }
+      ]
+    },
+    {
+      "type": "kpis",
+      "items": [
+        {
+          "label": "Revenue",
+          "value": 72275,
+          "unit": "₹Cr",
+          "previous": 70223
+        },
+        {
+          "label": "Churn",
+          "value": 2.4,
+          "unit": "%",
+          "previous": 3.1,
+          "invert_tone": true
+        }
+      ]
+    },
+    {
+      "type": "timeline",
+      "groups": [
+        {
+          "label": "Day 1 · Fri 9 Oct",
+          "items": [
+            {
+              "time": "07:00",
+              "title": "Fushimi Inari",
+              "icon": "walk",
+              "note": "Go early."
+            }
+          ]
+        },
+        {
+          "label": "Day 2 · Sat 10 Oct",
+          "items": [
+            {
+              "time": "08:30",
+              "title": "Arashiyama",
+              "icon": "leaf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "images",
+      "title": "Kyoto",
+      "images": [
+        {
+          "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/KyotoFushimiInariLarge.jpg",
+          "caption": "Fushimi Inari",
+          "source": "Wikimedia"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "caption": "Phones compared",
+      "columns": [
+        {
+          "id": "phone",
+          "label": "Phone"
+        },
+        {
+          "id": "price",
+          "label": "Price",
+          "kind": "currency",
+          "unit": "₹",
+          "align": "right"
+        },
+        {
+          "id": "camera",
+          "label": "Camera",
+          "kind": "bar",
+          "max": 100
+        }
+      ],
+      "rows": [
+        {
+          "cells": {
+            "phone": {
+              "text": "Pixel 10a"
+            },
+            "price": {
+              "value": 44999
+            },
+            "camera": {
+              "value": 92
+            }
+          },
+          "sources": [
+            {
+              "label": "GSMArena",
+              "url": "https://www.gsmarena.com/pixel_10a"
+            }
+          ]
+        },
+        {
+          "cells": {
+            "phone": {
+              "text": "Nothing 4"
+            },
+            "price": {
+              "value": 39999
+            },
+            "camera": {
+              "value": 78
+            }
+          }
+        }
+      ],
+      "filterable": true,
+      "interactive": true,
+      "page": 1,
+      "aggregates": [
+        {
+          "column": "price",
+          "op": "avg",
+          "label": "Average"
+        }
+      ]
+    },
+    {
+      "type": "callout",
+      "tone": "tip",
+      "text": "Pixel for photos; Nothing for price."
+    },
+    {
+      "type": "source",
+      "title": "Sources",
+      "items": [
+        {
+          "label": "Screener",
+          "url": "https://www.screener.in/company/TCS/",
+          "kind": "web",
+          "accessed": "2026-11-17",
+          "note": "Jun 2026 quarter"
+        },
+        {
+          "label": "Export",
+          "kind": "file",
+          "accessed": "2026-11-18",
+          "note": "Screener CSV"
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "title": "Cafés nearby",
+      "ranked": true,
+      "items": [
+        {
+          "title": "Third Wave",
+          "subtitle": "80 Feet Road",
+          "value": "4.5★",
+          "bar": 4.5
+        },
+        {
+          "title": "Dyu Art Café",
+          "subtitle": "Garden seats",
+          "value": "4.4★",
+          "bar": 4.4
+        }
+      ]
+    },
+    {
+      "type": "progress",
+      "title": "Budget used",
+      "value": 32000,
+      "goal": 50000,
+      "unit": "₹",
+      "steps": [
+        {
+          "label": "Half",
+          "at": 25000
+        },
+        {
+          "label": "Limit",
+          "at": 50000
+        }
+      ],
+      "segments": [
+        {
+          "value": 20000,
+          "label": "Rent",
+          "tone": "good"
+        },
+        {
+          "value": 12000,
+          "label": "Food",
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "type": "streak",
+      "count": 2,
+      "days": [
+        {
+          "label": "Mon",
+          "done": true
+        },
+        {
+          "label": "Tue",
+          "done": true
+        },
+        {
+          "label": "Wed",
+          "today": true
+        }
+      ]
+    },
+    {
+      "type": "heatmap",
+      "title": "Banks, % change",
+      "rows": [
+        "JPM",
+        "GS"
+      ],
+      "cols": [
+        "Q1",
+        "Q2"
+      ],
+      "values": [
+        [
+          4.1,
+          -1.2
+        ],
+        [
+          7.5,
+          2.2
+        ]
+      ],
+      "unit": "%"
+    },
+    {
+      "type": "flip",
+      "title": "Asian Games",
+      "cards": [
+        {
+          "front": "Most golds?",
+          "back": "China · 201"
+        },
+        {
+          "front": "Host city?",
+          "back": "Nagoya"
+        }
+      ]
+    },
+    {
+      "type": "flow",
+      "id": "tf",
+      "nodes": [
+        {
+          "id": "tok",
+          "label": "Tokens",
+          "holds": [
+            "The",
+            "cat"
+          ]
+        },
+        {
+          "id": "attn",
+          "label": "Attention"
+        },
+        {
+          "id": "out",
+          "label": "Next word"
+        }
+      ],
+      "groups": [
+        {
+          "label": "Repeated",
+          "nodes": [
+            "attn"
+          ],
+          "count": 6
+        }
+      ]
+    },
+    {
+      "type": "steps",
+      "for": "tf",
+      "items": [
+        {
+          "title": "Split",
+          "text": "Into **tokens**.",
+          "node": "tok"
+        },
+        {
+          "title": "Mix",
+          "node": "attn",
+          "send": true,
+          "holds": {
+            "attn": [
+              "mixed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "layers",
+      "title": "Network stack",
+      "layers": [
+        {
+          "id": "ip",
+          "label": "Internet",
+          "tone": "blue",
+          "note": "Routes packets."
+        },
+        {
+          "id": "app",
+          "label": "Application",
+          "tone": "green"
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "items": [
+        {
+          "label": "Analyze",
+          "run": "Analyze TCS: last 4 quarters"
+        }
+      ]
+    },
+    {
+      "type": "tiles",
+      "items": [
+        {
+          "title": "Arashiyama",
+          "icon": "leaf",
+          "ask": "Add Arashiyama"
+        },
+        {
+          "title": "Gion",
+          "icon": "moon",
+          "run": "Add a Gion walk"
+        }
+      ]
+    },
+    {
+      "type": "checklist",
+      "title": "Packing",
+      "numbered": true,
+      "items": [
+        "Jacket",
+        {
+          "text": "ID card",
+          "group": "Papers",
+          "state": "active"
+        }
+      ]
+    },
+    {
+      "type": "calendar",
+      "date": "2026-11-14",
+      "events": [
+        {
+          "title": "Standup",
+          "start": "09:30",
+          "place": "Zoom"
+        }
+      ],
+      "week": [
+        {
+          "date": "2026-11-14",
+          "count": 1
+        }
+      ],
+      "ask": "What's on today?"
+    },
+    {
+      "type": "upnext",
+      "items": [
+        {
+          "date": "2026-11-17",
+          "title": "Emma's birthday",
+          "kind": "birthday",
+          "time": "08:00"
+        }
+      ]
+    },
+    {
+      "type": "weather",
+      "temp": 17,
+      "place": "Pune",
+      "condition": "Cloudy",
+      "high": 30,
+      "low": 16
+    },
+    {
+      "type": "calculator",
+      "inputs": [
+        {
+          "id": "p",
+          "label": "Loan",
+          "max": 10000000,
+          "value": 4000000,
+          "unit": "₹"
+        },
+        {
+          "id": "r",
+          "label": "Rate %",
+          "min": 6,
+          "max": 12,
+          "value": 8.5
+        },
+        {
+          "id": "n",
+          "label": "Years",
+          "min": 5,
+          "max": 30,
+          "value": 20
+        }
+      ],
+      "outputs": [
+        {
+          "label": "EMI",
+          "formula": "emi(p, r, n)",
+          "unit": "₹"
+        }
+      ],
+      "chart": {
+        "kind": "line",
+        "title": "Owed vs interest paid",
+        "unit": "₹",
+        "x": {
+          "name": "y",
+          "from": 0,
+          "to": "n",
+          "step": 1
+        },
+        "series": [
+          {
+            "name": "Balance",
+            "formula": "balance(p, r, n, y)"
+          },
+          {
+            "name": "Interest",
+            "formula": "interest_paid(p, r, n, y)"
+          }
+        ]
+      }
+    },
+    {
+      "type": "simulate",
+      "t": {
+        "name": "y",
+        "to": 30,
+        "unit": "years"
+      },
+      "inputs": [
+        {
+          "name": "r",
+          "label": "Rate %",
+          "min": 6,
+          "max": 14,
+          "value": 10
+        }
+      ],
+      "values": {
+        "P": 100000
+      },
+      "view": {
+        "per": 10000,
+        "piles": [
+          {
+            "name": "Simple",
+            "formula": "P*(1+r/100*y)"
+          },
+          {
+            "name": "Compound",
+            "formula": "P*(1+r/100)^y",
+            "adds": "compounding"
+          }
+        ]
+      },
+      "unit": "₹"
+    },
+    {
+      "type": "form",
+      "id": "trip",
+      "title": "Weekend",
+      "fields": [
+        {
+          "id": "where",
+          "kind": "radio",
+          "label": "Where",
+          "value": "Hills",
+          "options": [
+            "Hills",
+            "Beach"
+          ]
+        },
+        {
+          "id": "spend",
+          "kind": "slider",
+          "label": "Budget",
+          "max": 30,
+          "value": 12,
+          "unit": "k"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "children": [
+        {
+          "type": "stat",
+          "label": "Spent",
+          "value": 18400,
+          "unit": "₹"
+        },
+        {
+          "type": "stat",
+          "label": "Left",
+          "value": 6600
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Getting there",
+      "collapsed": true,
+      "children": [
+        {
+          "type": "text",
+          "text": "Fly to Coimbatore, then 3h by road."
+        }
+      ]
+    },
+    {
+      "type": "grid",
+      "children": [
+        {
+          "type": "bar",
+          "label": "Food",
+          "value": 7200,
+          "max": 8000,
+          "unit": "₹"
+        },
+        {
+          "type": "bar",
+          "label": "Packed",
+          "value": 6,
+          "max": 9
+        }
+      ]
+    },
+    {
+      "type": "columns",
+      "children": [
+        {
+          "type": "chart",
+          "kind": "bar",
+          "title": "Revenue, $B",
+          "x": [
+            "Q1",
+            "Q2"
+          ],
+          "series": [
+            {
+              "name": "Revenue",
+              "data": [
+                90.2,
+                102.3
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "columns": [
+            "Quarter",
+            "Margin"
+          ],
+          "rows": [
+            [
+              "Q2",
+              "34%"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "tabs",
+      "tabs": [
+        {
+          "label": "Rent",
+          "children": [
+            {
+              "type": "stat",
+              "label": "Monthly",
+              "value": 45000,
+              "unit": "₹"
+            }
+          ]
+        },
+        {
+          "label": "Buy",
+          "children": [
+            {
+              "type": "stat",
+              "label": "EMI",
+              "value": 52000,
+              "unit": "₹"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "include",
+      "id": "7f3a09bc"
+    },
+    {
+      "type": "heading",
+      "text": "Day 1 · Ooty"
+    },
+    {
+      "type": "text",
+      "text": "Leaves at 7:10; **book early**."
+    },
+    {
+      "type": "stat",
+      "label": "Saved",
+      "value": 12500,
+      "unit": "₹",
+      "change": 8
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "badge",
+      "text": "Open now",
+      "tone": "good"
+    },
+    {
+      "type": "link",
+      "text": "Book on IRCTC",
+      "url": "https://www.irctc.co.in"
+    },
+    {
+      "type": "button",
+      "label": "Plan day 2",
+      "run": "Plan day 2 of my Ooty trip"
+    },
+    {
+      "type": "image",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/KyotoFushimiInariLarge.jpg"
+    },
+    {
+      "type": "bar",
+      "label": "Budget used",
+      "value": 62
+    },
+    {
+      "type": "briefing",
+      "greeting": "Good morning",
+      "temp": 17,
+      "counts": {
+        "need": 2,
+        "handled": 1,
+        "overdue": 0
+      }
+    },
+    {
+      "type": "tracker",
+      "need": [
+        {
+          "id": "task-1",
+          "title": "Fixture task",
+          "state": "pending"
+        }
+      ],
+      "handled": []
+    },
+    {
+      "type": "prepared",
+      "items": [
+        {
+          "title": "Fixture preparation",
+          "text": "Ready for review"
+        }
+      ]
+    }
+  ]
+}
