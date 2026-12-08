@@ -6,13 +6,14 @@
 // and re-applied when the choice changes.
 
 import { PORTAL_SHELL_RELEASE_ENABLED } from '../../shared/src/portal-shell-flag'
+import { PORTAL_NATIVE_TITLEBAR_HEIGHT } from '../../shared/src/portal-window-chrome'
 
 /** Shared-preferences key of the redesign opt-out (src/store/shell-variant.ts). */
 export const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
 /** Classic: Electron's compact band. */
 export const CLASSIC_TITLEBAR_HEIGHT = 34
 /** Redesign: Figma's 60px header (906:19463). */
-export const PORTAL_TITLEBAR_HEIGHT = 60
+export const PORTAL_TITLEBAR_HEIGHT = PORTAL_NATIVE_TITLEBAR_HEIGHT
 /** Native traffic-light cluster height on macOS. */
 export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 

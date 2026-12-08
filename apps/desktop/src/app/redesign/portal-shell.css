@@ -9,6 +9,22 @@
   content-visibility: hidden;
 }
 
+/* Electron keeps the Portal canvas and its fixed chrome below the native traffic lights. */
+:root[data-shell='portal'][data-portal-native-titlebar] #root {
+  position: fixed;
+  inset: var(--portal-native-titlebar-height) 0 0;
+  height: auto;
+  contain: layout;
+}
+
+:root[data-shell='portal'][data-portal-native-titlebar] body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto calc(1.5 * var(--portal-native-titlebar-height));
+  block-size: var(--portal-native-titlebar-height);
+  -webkit-app-region: drag;
+}
+
 /* ── Panels ───────────────────────────────────────────────────────────────────────────────── */
 
 /* A window-top zone is canvas down to its titlebar band's bottom edge, where the panel starts —
@@ -251,7 +267,7 @@
 :root[data-shell='portal'] .portal-rail-brand {
   position: absolute;
   inset-inline: 0;
-  inset-block-start: max(var(--portal-workspace-inset-top), var(--portal-rail-lights-bottom, 0px));
+  inset-block-start: var(--portal-workspace-inset-top);
   display: grid;
   place-items: center;
   block-size: var(--portal-rail-button);

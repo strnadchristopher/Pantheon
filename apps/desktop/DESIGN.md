@@ -308,12 +308,12 @@ shows at full strength and every panel veils. Window Glass (macOS default) never
 rules are unlayered and beat the `@layer base` Glass rules, and only the canvas (rails, band) takes
 the native material, tinted with the portal canvas at the user's Glass intensity. Titlebar, rail and
 pane header buttons are chrome buttons (`--portal-surface-chrome*`); the open destination or shown
-pane wears the brand selection with a brand ring. The titlebar band is a shell property: 60px in the
-redesign (Figma's header; content starts at y 60), 34px classic (44px browser
-touch). Electron reads the shell choice from the shared UI preferences before
-creating a window and re-seats the macOS traffic lights (from x 23, over and past the rail
-column) and the Windows/Linux caption overlay when it flips
-(`electron/window-chrome.ts`); the popped-out Browser keeps the classic band.
+pane wears the brand selection with a brand ring. In windowed macOS Portal, Electron centers its
+native traffic lights in a 60px strip above the workspace and rail. The Windows/Linux caption
+overlay keeps its existing geometry. Classic uses a 34px band (44px on touch browser hosts), and
+the popped-out Browser keeps the classic band. Electron reads the shell choice from shared UI
+preferences before creating a window and updates native chrome on a shell flip
+(`electron/window-chrome.ts`).
 The band's trailing Agent settings steps `--portal-band-trail-inset` in from the cluster's end;
 over the developer rail that inset is 0 where the band runs to the window's end (macOS, the
 browser), so the button stands on the rail's column, and it stays beside native caption buttons.
@@ -347,18 +347,17 @@ in both LTR and RTL layouts.
 Checked switches use the brand-blue track and light thumb across settings
 and the capability catalog; unchecked tracks are neutral 14% fills.
 
-The global rail (rail 16292:15233) carries no brand badge: Figma hides that layer and draws the
-window's traffic lights at the top of the column, so Figma starts the destinations 90px down on a 50px pitch; the
-build starts them at 77px on a 45px pitch, the developer rail's own start and rhythm, so the two
-rails share their rows (the lights sit in the 60px band above either way): 30px navy tiles with
-16px glyphs at .4 ink, the open one a
-brighter tile with its glyph in full ink; the foot (notifications, usage, Settings) carries 20px glyphs 40px off the
-floor, and Routines draws a clock. The rail never moves between states and has no edge of its own. The redesigned chat sidebar
-(340px, "Prod - Desktop" Panel 16292:15497) opens with its header (Top 16292:15498): the "Hermes"
-wordmark in Oswald Light 30 over a mono "// NOUS RESEARCH" caption (brand marks, never translated),
-and at its end a 30px search button. Search lives behind that button: it brings out a rimmed field
-under New chat with the session-search shortcut's keycaps (hidden on touch), and the shortcut or the
-command palette bring it out too; Escape on an empty field or the button again puts it away and ends
+The 56px global rail (16292:15233) centers the Pantheon mark above its destinations. The
+40px tiles start 79px below the rail's top edge and use 20px glyphs, with a brighter fill and
+glyph on the open destination. The footer sits 40px off the floor. In windowed macOS Portal,
+the native traffic-light strip sits above the entire rail.
+
+The redesigned chat sidebar (340px, 16292:15497) opens with its header (16292:15498). The
+Pantheon wordmark sits above the shared "// A Fork of Nous Research's Hermes" caption. The
+caption ends with an ellipsis when space is tight, leaving room for the header actions. The
+search button brings out a rimmed field under New chat with the session-search shortcut's
+keycaps (hidden on touch). The shortcut and command palette also open the field. Escape on
+an empty field or pressing the button again closes it and ends
 the search. New chat (16292:15511) is a 40px radius-3 slab with rimless mono keycaps and keeps its
 agent picker at the end. The open destination's rail button folds its panel and brings it back: Chats folds the chat sidebar
 ("Hide chats" / "Show chats", `aria-expanded`), Agents, Schedules and Settings their page panel

@@ -23,6 +23,7 @@ mod workspace;
 
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::gateway::{Launch, Mode};
+use hermes_desktop_gpui::window_chrome::MACOS_TRAFFIC_LIGHT_TOP;
 use std::{borrow::Cow, ffi::OsStr, path::PathBuf, process::ExitCode};
 use workspace::Workspace;
 
@@ -300,7 +301,9 @@ fn main() -> ExitCode {
                     window_min_size: Some(size(px(400.), px(620.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some(fixture_label.into()),
-                        ..Default::default()
+                        appears_transparent: cfg!(target_os = "macos"),
+                        traffic_light_position: cfg!(target_os = "macos")
+                            .then(|| point(px(12.), px(MACOS_TRAFFIC_LIGHT_TOP))),
                     }),
                     app_id: Some(brand::APP_ID.into()),
                     ..Default::default()
