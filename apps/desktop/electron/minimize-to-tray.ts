@@ -179,19 +179,23 @@ export function createMinimizeToTray(options: Options) {
           throw new Error('No usable tray icon')
         }
 
-        tray = new Tray(
-          icon.resize({
-            width: process.platform === 'darwin' ? 18 : 24,
-            height: process.platform === 'darwin' ? 18 : 24
-          })
-        )
-        tray.setToolTip('Hermes')
+        const trayIcon = icon.resize({
+          width: process.platform === 'darwin' ? 18 : 24,
+          height: process.platform === 'darwin' ? 18 : 24
+        })
+        if (process.platform === 'darwin') {
+          trayIcon.setTemplateImage(true)
+        }
+        const appName = app.getName()
+
+        tray = new Tray(trayIcon)
+        tray.setToolTip(appName)
         tray.setContextMenu(
           Menu.buildFromTemplate([
-            { label: 'Show Hermes', click: restore },
+            { label: `Show ${appName}`, click: restore },
             { type: 'separator' },
             // Do not bypass the ordinary active-work confirmation or teardown.
-            { label: 'Quit Hermes', click: () => app.quit() }
+            { label: `Quit ${appName}`, click: () => app.quit() }
           ])
         )
 

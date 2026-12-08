@@ -75,6 +75,8 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub scroll: ScrollHandle,
     pub session: Option<Snapshot>,
+    // The workspace label stays visible while the transport reattaches.
+    pub cwd: Option<String>,
     pub messages: Vec<Message>,
     pub stream: String,
     pub running: bool,
@@ -127,6 +129,7 @@ impl Tile {
             clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
             scroll: ScrollHandle::new(),
             session: None,
+            cwd: None,
             messages: Vec::new(),
             stream: String::new(),
             running: false,
@@ -176,6 +179,7 @@ impl Tile {
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
         self.prompts = std::mem::take(&mut snapshot.prompts);
+        self.cwd = snapshot.info.cwd.take();
         self.session = Some(snapshot);
         self.draft_effort = None;
         self.refreshing = false;
@@ -1847,6 +1851,13 @@ impl Workspace {
         }
     }
 
+    pub fn visible_page(&self) -> Option<crate::pages::Page> {
+        match self.overlay_surface.background().or(self.current_overlay()) {
+            Some(Overlay::Page(page)) => Some(page),
+            _ => None,
+        }
+    }
+
     pub fn show(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.boot == Boot::Welcome {
             self.close_welcome(cx);
@@ -1859,7 +1870,13 @@ impl Workspace {
         if self.current_overlay().is_none() {
             self.return_focus = window.focused(cx);
         }
-        self.transition_overlay(OverlayAction::Show(overlay));
+        let action = match (overlay, self.current_overlay()) {
+            (Overlay::FooterApproval, Some(page @ Overlay::Page(_))) => {
+                OverlayAction::ShowOver { overlay, background: page }
+            }
+            _ => OverlayAction::Show(overlay),
+        };
+        self.transition_overlay(action);
         self.overlay_focus.focus(window);
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
@@ -1892,6 +1909,11 @@ impl Workspace {
         }
         if let Some(overlay) = self.current_overlay() {
             self.transition_overlay(OverlayAction::DismissOverlay);
+            if overlay == Overlay::FooterApproval && self.visible_page().is_some() {
+                self.footer_approval_focus.focus(window);
+                cx.notify();
+                return;
+            }
             let local_focus = self.overlay_focus.is_focused(window)
                 || self.overlay_focus.contains_focused(window, cx)
                 || window.focused(cx).is_none();

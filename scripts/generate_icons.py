@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate every app icon in the repo from the nous-girl art + platform backgrounds.
+"""Generate app icons from the Pantheon and Nous artwork and platform backgrounds.
 
 Usage (from repo root):
     node scripts/generate-icons.mjs           # write
@@ -10,6 +10,8 @@ Sources of truth — two axes, composed per target:
                       assets/nous-girl-white.svg  (white positive space)
                       straight from the Nous brand kit (Inkscape exports,
                       5487^2 viewBox, one path each).
+
+  Desktop helmet:      assets/pantheon-alpha.png (trimmed coverage mask).
 
   Backgrounds (per platform surface, light/dark):
                       assets/backgrounds/squircle-light.svg   white rounded
@@ -93,6 +95,7 @@ Outputs (99 files):
 from __future__ import annotations
 
 import argparse
+from base64 import b64encode
 import io
 import json
 import math
@@ -253,7 +256,7 @@ TARGETS: list[tuple[str, str, object]] = [
     ("apps/desktop/assets/icon-dark.png", "png_dark", 1024),
     ("apps/desktop/assets/icon-dark.ico", "ico_dark", [16, 24, 32, 48, 64, 128, 256]),
     ("apps/desktop/assets/icon-dark.icns", "icns_dark", None),
-    # The DMG volume icon: our own drive artwork with the girl on its face,
+    # The DMG volume icon: the Pantheon mark on the drive face,
     # one artwork for light and dark (volume icons have no appearance variants).
     ("apps/desktop/packaging/dmg-volume.icns", "icns_from_png", "assets/dmg-volume.png"),
     ("apps/desktop/assets/icon.icon/icon.json", "icon_manifest", None),
@@ -297,11 +300,13 @@ TARGETS: list[tuple[str, str, object]] = [
 class IconArt:
     """One generation's rendering inputs and caches; never writes to source."""
 
-    def __init__(self, source: Path, *, colors: tuple[str, str] | None = None, commit: str = ""):
+    def __init__(self, source: Path, *, colors: tuple[str, str] | None = None,
+                 commit: str = "", pantheon: bool = False):
         assets = source / "assets"
         self.source = source
         self.colors = colors
         self.commit = commit
+        self.helmet = helmet_images(assets / "pantheon-alpha.png") if pantheon else {}
         self.girls = {color: assets / f"nous-girl-{color}.svg" for color in ("black", "white")}
         self.backgrounds = assets / "backgrounds"
         self.paths: dict[str, str] = {}
@@ -458,9 +463,37 @@ def drag_bottom_nodes(path: ET.Element, *, cutoff: float, band: float, distance:
     path.set("d", " ".join(tokens))
 
 
+def helmet_images(path: Path) -> dict[str, str]:
+    """Encode both ink treatments for embedding in the existing SVG templates."""
+    with Image.open(path) as source:
+        coverage = source.convert("L")
+    images = {}
+    for ink in ("black", "white"):
+        image = Image.new("RGBA", coverage.size, ink)
+        image.putalpha(coverage)
+        with io.BytesIO() as png:
+            image.save(png, "PNG", optimize=True)
+            images[ink] = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
+    return images
+
+
+def helmet_layer(art: IconArt, ink: str, bg: str) -> ET.Element:
+    inset, side = (100.0, 824.0) if "-mac-" in bg else (0.0, 1024.0)
+    left = inset + side * 0.16
+    top = inset + side * (0.22 if bg == "icon.icon" else 0.18)
+    return ET.Element("image", {
+        "x": str(left), "y": str(top), "width": str(side * 0.68), "height": str(side * 0.78),
+        "preserveAspectRatio": "xMidYMax meet",
+        "xmlns:xlink": "http://www.w3.org/1999/xlink",
+        "xlink:href": art.helmet[ink],
+    })
+
+
 def portrait_layer(art: IconArt, girl: str, bg: str, join_bottom: float) -> ET.Element:
     """The registered girl with her lowest nodes dragged down to `join_bottom`
     (the border's inner edge) so hair meets the ring instead of floating."""
+    if art.helmet:
+        return helmet_layer(art, girl, bg)
     box = GIRL_BOXES[bg]
     portrait = ET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
     _, y, portrait_width, portrait_height = box
@@ -674,7 +707,9 @@ def icon_mono_image(art: IconArt) -> Image.Image:
         return layer
 
     out = Image.new("RGBA", (ICON_CANVAS, ICON_CANVAS), (0, 0, 0, 0))
-    paints = [(coverage(icon_art_svg(art, "black")), MONO_INK), (coverage(icon_art_svg(art, "white")), (1.0, 1.0))]
+    paints = [(coverage(icon_art_svg(art, "black")), MONO_INK)]
+    if not art.helmet:
+        paints.append((coverage(icon_art_svg(art, "white")), (1.0, 1.0)))
     if BORDER_ENABLED:
         paints.append((coverage(icon_border_svg("#ffffff")), MONO_RING))
     for alpha, (tone, opacity) in paints:
@@ -790,6 +825,16 @@ def build_logo_image(art: IconArt, dark: bool = False) -> Image.Image:
     return render_svg(svg, (W, H))
 
 
+def save_icns(image: Image.Image, buf: io.BytesIO, *, compact: bool = False) -> None:
+    frames = [image.resize((s, s), Image.LANCZOS) for s in (32, 64, 128, 256, 512, 1024)]
+    if compact:
+        # Seven-bit RGB saves space in the dark container while retaining full alpha.
+        values = [round(round(v * 127 / 255) * 255 / 127) for v in range(256)]
+        frames = [Image.merge("RGBA", (*frame.convert("RGB").point(values * 3).split(),
+                                      frame.getchannel("A"))) for frame in frames]
+    frames[-1].save(buf, format="ICNS", append_images=frames[:-1])
+
+
 def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
     """Produce the exact bytes for one target. Shared by write + check."""
     if kind == "svg":
@@ -826,20 +871,13 @@ def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
     elif kind == "ico_dark":
         img = render(art.master_dark, max(arg))
         img.save(buf, format="ICO", sizes=[(s, s) for s in arg])
-    elif kind == "icns":
-        img = render(art.master_mac, 1024)
-        frames = [img.resize((s, s), Image.LANCZOS) for s in (16, 32, 64, 128, 256, 512, 1024)]
-        img.save(buf, format="ICNS", append_images=frames[1:])
-    elif kind == "icns_dark":
-        img = render(art.master_mac_dark, 1024)
-        frames = [img.resize((s, s), Image.LANCZOS) for s in (16, 32, 64, 128, 256, 512, 1024)]
-        img.save(buf, format="ICNS", append_images=frames[1:])
+    elif kind in ("icns", "icns_dark"):
+        master = art.master_mac_dark if kind == "icns_dark" else art.master_mac
+        save_icns(render(master, 1024), buf, compact=bool(art.helmet) and kind == "icns_dark")
     elif kind == "icns_from_png":
-        # Hand-made artwork (the DMG volume: girl on a drive) shipped as ICNS.
-        img = Image.open(art.source / arg).convert("RGBA")
+        img = Image.open(art.source / arg)
         assert img.size == (1024, 1024), f"{arg} must be 1024x1024"
-        frames = [img.resize((s, s), Image.LANCZOS) for s in (16, 32, 64, 128, 256, 512, 1024)]
-        img.save(buf, format="ICNS", append_images=frames[1:])
+        save_icns(img, buf)
     elif kind == "wide":
         w, h, tile = arg
         canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -864,10 +902,10 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
             raise ValueError("Commit builds cannot also select HERMES_PAYLOAD_TAG")
         if not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError("HERMES_BUILD_COMMIT requires an exact full 40-character SHA")
-        return art, IconArt(source, colors=("#e34850", "#4a1117"), commit=commit)
+        return art, IconArt(source, colors=("#e34850", "#4a1117"), commit=commit, pantheon=True)
     if _CANARY_TAG_RE.match(tag.strip()):
-        return art, IconArt(source, colors=("#f5cc32", "#443808"))
-    return art, art
+        return art, IconArt(source, colors=("#f5cc32", "#443808"), pantheon=True)
+    return art, IconArt(source, pantheon=True)
 
 
 def cmd_write(source: Path, out: Path) -> int:
