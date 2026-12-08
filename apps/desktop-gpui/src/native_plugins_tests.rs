@@ -84,7 +84,60 @@ fn every_catalog_block_has_a_native_tree() {
             data: json!({"blocks":[b]}),
             ..View::default()
         });
-        assert!(node.walk().count() > 1, "{t}");
+        let expected = match *t {
+            "chart" => "Revenue vs profit",
+            "kpis" => "72275",
+            "timeline" => "Fushimi Inari",
+            "images" => "Fushimi Inari",
+            "table" => "Pixel 10a",
+            "callout" => "Pixel for photos",
+            "source" => "Screener",
+            "list" => "Third Wave",
+            "progress" => "32000",
+            "streak" => "Mon",
+            "heatmap" => "JPM",
+            "flip" => "Most golds?",
+            "actions" => "Analyze",
+            "tiles" => "Arashiyama",
+            "checklist" => "Jacket",
+            "calendar" => "Standup",
+            "upnext" => "Emma's birthday",
+            "weather" => "Pune",
+            "calculator" => "34712.93",
+            "simulate" => "1744940",
+            "form" => "Weekend",
+            "flow" => "Tokens",
+            "steps" => "Into",
+            "layers" => "Routes packets",
+            "row" => "18400",
+            "section" => "Getting there",
+            "grid" => "7200",
+            "columns" => "Revenue, $B",
+            "tabs" => "45000",
+            "include" => "7f3a09bc",
+            "heading" => "Ooty",
+            "text" => "Leaves at 7:10",
+            "stat" => "12500",
+            "badge" => "Open now",
+            "link" => "Book on IRCTC",
+            "button" => "Plan day 2",
+            "bar" => "62",
+            "briefing" => "2 need you",
+            "tracker" => "Fixture task",
+            "prepared" => "Park walk",
+            "divider" | "image" => "",
+            _ => panic!("Missing render contract for {t}"),
+        };
+        assert!(
+            node.walk().any(|n| n.text.contains(expected)),
+            "{t} lost its fixture content: {expected}"
+        );
+        if *t == "divider" {
+            assert!(node.walk().any(|n| n.kind == Kind::Divider));
+        }
+        if *t == "image" {
+            assert!(node.walk().any(|n| matches!(n.kind, Kind::Image { .. })));
+        }
         assert!(
             !node.walk().any(|n| n.text.starts_with("Unsupported block")),
             "{t}"
@@ -371,21 +424,211 @@ fn calculator_grammar_matches_financial_helpers_and_has_a_work_budget() {
 
 #[test]
 fn plugin_view_cannot_admit_another_plugins_handle() {
-    let mut h=host();let key=ViewKey::new("hermes-memory-ui","page","",None);h.open(key.clone()).unwrap();
-    let foreign=h.handle("quota").unwrap().quota::<Value>(false).unwrap().erase();
-    assert!(h.admits(&foreign));assert!(h.start(&key,"data",&foreign).is_none());
+    let mut h = host();
+    let key = ViewKey::new("hermes-memory-ui", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let foreign = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    assert!(h.admits(&foreign));
+    assert!(h.start(&key, "data", &foreign).is_none());
 }
 
 #[test]
 fn reopen_never_reuses_an_earlier_requests_revision() {
-    let mut h=host();let key=ViewKey::new("quota","page","",None);h.open(key.clone()).unwrap();let req=h.handle("quota").unwrap().quota::<Value>(false).unwrap().erase();
-    let old=h.start(&key,"data",&req).unwrap();h.open(key.clone()).unwrap();let new=h.start(&key,"data",&req).unwrap();assert!(new>old);
-    h.finish_revision(&key,&scope(),"data",old,Ok(json!({"providers":{"old":{}}})));assert!(h.views[&key].view.data.is_null());
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let req = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    let old = h.start(&key, "data", &req).unwrap();
+    h.open(key.clone()).unwrap();
+    let new = h.start(&key, "data", &req).unwrap();
+    assert!(new > old);
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        old,
+        Ok(json!({"providers":{"old":{}}})),
+    );
+    assert!(h.views[&key].view.data.is_null());
 }
 
 #[test]
 fn quota_balance_keeps_endpoint_decimal_precision() {
-    let p=hermes_native_quota::Quota;let tree=p.render(&View{data:json!({"providers":{"balance":{"account_balances":[{"currency":"USD","total_balance":"9007199254740993.00001"}],"api_calls_available":true}}}),..View::default()});
-    assert!(tree.walk().any(|n|n.text=="USD 9007199254740993.00001"));
-    assert!(tree.walk().any(|n|n.text=="API calls available: Yes"));
+    let p = hermes_native_quota::Quota;
+    let tree=p.render(&View{data:json!({"providers":{"balance":{"account_balances":[{"currency":"USD","total_balance":"9007199254740993.00001"}],"api_calls_available":true}}}),..View::default()});
+    assert!(tree.walk().any(|n| n.text == "USD 9007199254740993.00001"));
+    assert!(tree.walk().any(|n| n.text == "API calls available: Yes"));
+}
+
+#[test]
+fn calculator_graph_samples_the_same_financial_formula_as_its_readout() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let b = fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "calculator")
+        .unwrap();
+    let tree = p.render(&View {
+        data: json!({"blocks":[b]}),
+        ..View::default()
+    });
+    let (_, values) = tree
+        .walk()
+        .find_map(|n| {
+            if let Kind::Chart { labels, series, .. } = &n.kind {
+                Some((labels, series))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(values[0].values.len(), 21);
+    assert_eq!(values[0].values[0], Some(4_000_000.));
+    assert!(values[0].values[20].unwrap().abs() < 0.01);
+    assert!(values[1].values[20].unwrap() > 4_000_000.);
+}
+#[test]
+fn financial_change_and_file_sources_keep_their_meaning() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let tree=p.render(&View{data:json!({"blocks":[{"type":"kpis","items":[{"label":"Churn","value":2.4,"previous":3.1,"unit":"%"}]},{"type":"source","items":[{"label":"Export","kind":"file","accessed":"2026-11-18","note":"Screener CSV"}]}]}),..View::default()});
+    assert!(tree.walk().any(|n| n.text == "-0.70 pt"));
+    assert!(tree.walk().any(
+        |n| n.text.contains("Export · file · 2026-11-18 · Screener CSV") && n.action.is_none()
+    ));
+    assert!(!tree.walk().any(|n| n.kind == Kind::Error));
+}
+
+#[test]
+fn board_navigation_changes_tabs_and_the_flow_owned_by_steps() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap()),
+    );
+    for target in ["13/1", "28/tab/1"] {
+        let action = h
+            .render(&key)
+            .walk()
+            .find(|n| n.key == target)
+            .unwrap()
+            .action
+            .clone()
+            .unwrap();
+        for effect in h.act(&key, &action).unwrap() {
+            if let Effect::Local { key: k, value } = effect {
+                h.local(&key, k, value);
+            }
+        }
+    }
+    let tree = h.render(&key);
+    assert!(tree.walk().any(|n| n.text == "▶ Attention"));
+    assert!(
+        tree.walk()
+            .any(|n| n.key == "12/1/holds" && n.text == "mixed")
+    );
+    assert!(tree.walk().any(|n| n.text.contains("52000")));
+    assert!(!tree.walk().any(|n| n.text.contains("45000")));
+}
+
+#[test]
+fn structured_table_pages_keep_global_aggregates_and_selected_row_identity() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    let rows: Vec<_> = (0..12)
+        .map(|i| json!({"cells":{"name":format!("Item {i}"),"amount":i}}))
+        .collect();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"table","page":2,"interactive":true,"columns":[{"id":"name","label":"Name"},{"id":"amount","label":"Amount"}],"rows":rows,"aggregates":[{"column":"amount","op":"sum","label":"Total"}]}]})));
+    let tree = h.render(&key);
+    assert!(tree.walk().any(|n| n.text == "Item 10"));
+    assert!(!tree.walk().any(|n| n.text == "Item 0"));
+    assert!(tree.walk().any(|n| n.text == "Total: 66.00"));
+    let tick = tree
+        .walk()
+        .find(|n| n.key == "0/tick10")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    for effect in h.act(&key, &tick).unwrap() {
+        if let Effect::Local { key: k, value } = effect {
+            h.local(&key, k, value);
+        }
+    }
+    let send = h
+        .render(&key)
+        .walk()
+        .find(|n| n.key == "0/send")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    assert!(
+        matches!(&h.act(&key,&send).unwrap()[0],Effect::Send{text,force:true} if text.contains("Item 10")&&!text.contains("Item 0"))
+    );
+}
+
+#[test]
+fn preferences_are_owned_by_connection_and_profile_but_survive_reconnect_epoch() {
+    let original = scope();
+    let mut changed = original.clone();
+    changed.epoch += 1;
+    assert_eq!(storage_key(&original), storage_key(&changed));
+    changed.connection = "another-owner".into();
+    assert_ne!(storage_key(&original), storage_key(&changed));
+    changed = original.clone();
+    changed.profile = "another-profile".into();
+    assert_ne!(storage_key(&original), storage_key(&changed));
+}
+
+#[test]
+fn simulation_visualizes_compounding_over_time_with_the_same_formula_values() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let block = fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "simulate")
+        .unwrap();
+    let tree = p.render(&View {
+        data: json!({"blocks":[block]}),
+        ..View::default()
+    });
+    let series = tree
+        .walk()
+        .find_map(|n| {
+            if let Kind::Chart { series, .. } = &n.kind {
+                Some(series)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(series[0].values.first(), Some(&Some(100_000.)));
+    assert_eq!(series[0].values.last(), Some(&Some(400_000.)));
+    assert!((series[1].values.last().unwrap().unwrap() - 1_744_940.226888645).abs() < 0.01);
 }

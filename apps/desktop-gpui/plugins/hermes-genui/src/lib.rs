@@ -151,6 +151,9 @@ impl Plugin for GenUi {
             "tab" | "select" | "table-tick" | "flip" | "step" => {
                 let key = a["key"].as_str().ok_or("Missing control key")?;
                 let mut effects = vec![local(key, &a["value"])];
+                if let Some(path) = key.strip_suffix("/filter") {
+                    effects.push(local(&format!("{path}/page"), json!(1)));
+                }
                 if action.name == "step" {
                     if let Some(path) = key.strip_suffix("/step") {
                         if let Some(block) = find_block(&view.data["blocks"], path) {
@@ -372,7 +375,13 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     value: b["value"].as_f64(),
                     max: value(b, &["goal", "max"], 100.),
                 },
-                format!("{}: {} {}", title(b), string(&b["value"]), text(&b["unit"])),
+                format!(
+                    "{}: {} / {} {}",
+                    title(b),
+                    string(&b["value"]),
+                    value(b, &["goal", "max"], 100.),
+                    text(&b["unit"])
+                ),
             ));
             for (i, item) in list(b, &["steps"]).iter().enumerate() {
                 root.children.push(Node::new(
@@ -422,11 +431,18 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
         )),
         "source" => {
             for (i, s) in list(b, &["items", "sources"]).iter().enumerate() {
-                root.children.push(external(
-                    &format!("{path}/{i}"),
-                    format!("{}  {}  {}", named(s), text(&s["accessed"]), desc(s)),
-                    s["url"].as_str().unwrap_or(""),
-                ));
+                let label = format!(
+                    "{} · {} · {} · {}",
+                    named(s),
+                    text(&s["kind"]),
+                    text(&s["accessed"]),
+                    desc(s)
+                );
+                root.children.push(if let Some(url) = s["url"].as_str() {
+                    external(&format!("{path}/{i}"), label, url)
+                } else {
+                    Node::text(format!("{path}/{i}"), label)
+                });
             }
         }
         "image" => root.children.push(picture(b, &format!("{path}/image"))),
@@ -511,7 +527,20 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     ));
                 }
                 flow.children.push(
-                    Node::new(format!("{path}/{i}"), Kind::Callout, named(n)).children([
+                    Node::new(
+                        format!("{path}/{i}"),
+                        Kind::Callout,
+                        format!(
+                            "{}{}",
+                            if active == n["id"].as_str() && active.is_some() {
+                                "▶ "
+                            } else {
+                                ""
+                            },
+                            named(n)
+                        ),
+                    )
+                    .children([
                         Node::text(format!("{path}/{i}/note"), desc(n)),
                         Node::text(
                             format!("{path}/{i}/holds"),
@@ -640,10 +669,22 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     string(&b["temp"])
                 ),
             ));
-            root.children.push(Node::text(
-                format!("{path}/range"),
-                format!("High {}° · Low {}°", string(&b["high"]), string(&b["low"])),
-            ));
+            if kind == "briefing" {
+                root.children.push(Node::text(
+                    format!("{path}/counts"),
+                    format!(
+                        "{} need you · {} handled · {} overdue",
+                        string(&b["counts"]["need"]),
+                        string(&b["counts"]["handled"]),
+                        string(&b["counts"]["overdue"])
+                    ),
+                ));
+            } else if b["high"].is_number() || b["low"].is_number() {
+                root.children.push(Node::text(
+                    format!("{path}/range"),
+                    format!("High {}° · Low {}°", string(&b["high"]), string(&b["low"])),
+                ));
+            }
         }
         "prepared" => {
             for (gi, g) in list(b, &["groups"]).iter().take(2).enumerate() {
@@ -784,7 +825,9 @@ fn metric(b: &Value, path: &str) -> Node {
         .as_f64()
         .zip(b["value"].as_f64())
         .and_then(|(p, v)| {
-            if p == 0. {
+            if b["unit"] == "%" || b["change_unit"] == "pt" {
+                Some(v - p)
+            } else if p == 0. {
                 None
             } else {
                 Some((v - p) / p.abs() * 100.)
@@ -795,7 +838,14 @@ fn metric(b: &Value, path: &str) -> Node {
         root.children.push(Node::new(
             format!("{path}/change"),
             Kind::Muted,
-            format!("{change:+.2}%"),
+            format!(
+                "{change:+.2}{}",
+                if b["unit"] == "%" || b["change_unit"] == "pt" {
+                    " pt"
+                } else {
+                    "%"
+                }
+            ),
         ));
     }
     root

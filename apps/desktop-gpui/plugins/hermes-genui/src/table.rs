@@ -74,6 +74,13 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             .action("select", json!({"key":query_key})),
         );
     }
+    let structured = cols.iter().any(Value::is_object)
+        || b.get("page").is_some()
+        || b["filterable"] == true
+        || b["interactive"] == true
+        || b["aggregates"].is_array();
+    let sort_key = format!("{path}/sort");
+    let sort = view.local.get(&sort_key).unwrap_or(&Value::Null);
     let tick_key = format!("{path}/selected");
     let ticks = view
         .local
@@ -81,15 +88,31 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let mut header = Node::new(format!("{path}/header"), Kind::TableRow, "");
+    if b["interactive"] == true {
+        header.children.push(Node::new(
+            format!("{path}/selection-header"),
+            Kind::Cell,
+            "Select",
+        ));
+    }
     root.children.push(
-        Node::new(format!("{path}/header"), Kind::TableRow, "").children(
+        header.children(
             cols.iter()
                 .take(8)
                 .enumerate()
-                .map(|(i, c)| Node::new(format!("{path}/h{i}"), Kind::Cell, named(c))),
+                .map(|(i, c)| {
+                    let best=b["highlight"]["column"].as_u64()==Some(i as u64);
+                    let label=format!("{}{}",named(c),if best{" · Best"}else{""});
+                    if structured {Node::new(format!("{path}/h{i}"),Kind::Cell,label)}else{
+                        let same=sort["column"].as_u64()==Some(i as u64);
+                        let direction=sort["descending"]==true;
+                        Node::button(format!("{path}/h{i}"),format!("{label} {}",if same{if direction{"↓"}else{"↑"}}else{"↕"}),"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}}))
+                    }
+                }),
         ),
     );
-    let shown: Vec<_> = rows
+    let mut shown: Vec<_> = rows
         .iter()
         .take(30)
         .enumerate()
@@ -101,7 +124,42 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                     .any(|(i, c)| words(cell(r, c, i), c).to_lowercase().contains(&query))
         })
         .collect();
-    for (i, row) in &shown {
+    if !structured {
+        if let Some(ci) = sort["column"]
+            .as_u64()
+            .map(|n| n as usize)
+            .filter(|n| *n < cols.len())
+        {
+            shown.sort_by(|(_, a), (_, b)| {
+                let a = cell(a, &cols[ci], ci);
+                let b = cell(b, &cols[ci], ci);
+                let order = match (number(a), number(b)) {
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    _ => string(a).to_lowercase().cmp(&string(b).to_lowercase()),
+                };
+                if sort["descending"] == true {
+                    order.reverse()
+                } else {
+                    order
+                }
+            });
+        }
+    }
+    let pages = shown.len().div_ceil(10).max(1);
+    let page_key = format!("{path}/page");
+    let page = view
+        .local
+        .get(&page_key)
+        .and_then(Value::as_u64)
+        .or_else(|| b["page"].as_u64())
+        .unwrap_or(1)
+        .clamp(1, pages as u64) as usize;
+    let visible = if structured {
+        &shown[((page - 1) * 10).min(shown.len())..(page * 10).min(shown.len())]
+    } else {
+        &shown[..]
+    };
+    for (i, row) in visible {
         let mut line = Node::new(format!("{path}/r{i}"), Kind::TableRow, "");
         if b["interactive"] == true {
             let mut next = ticks.clone();
@@ -123,7 +181,15 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         }
         for (j, c) in cols.iter().take(8).enumerate() {
             let v = cell(row, c, j);
-            let label = words(v, c);
+            let label = format!(
+                "{}{}",
+                words(v, c),
+                if j == 0 && b["highlight"]["row"].as_u64() == Some(*i as u64) {
+                    " · Best"
+                } else {
+                    ""
+                }
+            );
             let key = format!("{path}/{i}/{j}");
             line.children.push(if c["kind"] == "bar" {
                 Node::new(
@@ -142,11 +208,12 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         }
         root.children.push(line);
         for (si, s) in list(row, &["sources"]).iter().enumerate() {
-            root.children.push(external(
-                &format!("{path}/{i}/source{si}"),
-                named(s),
-                s["url"].as_str().unwrap_or(""),
-            ));
+            let key = format!("{path}/{i}/source{si}");
+            root.children.push(if let Some(url) = s["url"].as_str() {
+                external(&key, named(s), url)
+            } else {
+                Node::text(key, named(s))
+            });
         }
     }
     for (i, a) in list(b, &["aggregates"]).iter().take(4).enumerate() {
@@ -179,6 +246,37 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 ),
             ));
         }
+    }
+    if structured && pages > 1 {
+        let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
+        if page > 1 {
+            navigation.children.push(Node::button(
+                format!("{path}/previous"),
+                "Previous page",
+                "select",
+                json!({"key":page_key,"value":page-1}),
+            ));
+        }
+        navigation.children.push(Node::text(
+            format!("{path}/page-label"),
+            format!("Page {page} of {pages}"),
+        ));
+        if page < pages {
+            navigation.children.push(Node::button(
+                format!("{path}/next"),
+                "Next page",
+                "select",
+                json!({"key":page_key,"value":page+1}),
+            ));
+        }
+        root.children.push(navigation);
+    }
+    if visible.is_empty() {
+        root.children.push(Node::new(
+            format!("{path}/empty"),
+            Kind::Muted,
+            "No rows match.",
+        ));
     }
     if b["interactive"] == true && !ticks.is_empty() {
         root.children.push(Node::button(

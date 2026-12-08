@@ -1,6 +1,6 @@
 # GPUI workflow parity
 
-Phase 2 passed **34 of 37 scenes** with **3 blocked-by-design**. Phase 1 recorded 13 pass and 24 fail. This phase adds **21 passes**. The native release captured 34 scenes and the Electron reference captured 36 across its full run and focused retries. [Native release log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/run.log) · [Frame validation](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-validation.log)
+Historical Phase 2 passed **34 of 37 scenes** with **3 blocked-by-design**. The native-plugin lane now supplies native producers for those three scenes; its focused checks and captures are recorded below. The complete 37-scene suite has not been re-run on this lane. Phase 1 recorded 13 pass and 24 fail. This phase adds **21 passes**. The native release captured 34 scenes and the Electron reference captured 36 across its full run and focused retries. [Native release log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/run.log) · [Frame validation](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-validation.log)
 
 | Scene | Native observed | Behavior parity and concrete check | Native screenshot | Electron screenshot |
 | --- | --- | --- | --- | --- |
@@ -18,9 +18,9 @@ Phase 2 passed **34 of 37 scenes** with **3 blocked-by-design**. Phase 1 recorde
 | overlay-routines | Y | **Pass**. New routine opens the editor. XTest enters name, schedule and prompt, saves and observes the reloaded entry. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-routines.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-routines.png) |
 | overlay-agents | Y | **Pass**. New agent opens the editor. XTest creates the profile and observes it in the roster. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-agents.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-agents.png) |
 | overlay-return | Y | **Pass**. Escape dismisses Capabilities and reveals the same chat and single completed reply. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-return.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-return.png) |
-| plugin-block | N | **Blocked-by-design**. Requires a native host for the contributed React transcript directive. The Electron activation check also failed. | — | — |
-| plugin-page | N | **Blocked-by-design**. Electron opens and closes the contributed Probe page. GPUI has no native host for it. | — | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-page.png) |
-| plugin-workspace | N | **Blocked-by-design**. Electron opens the contributed command. GPUI has no native workspace contribution host. | — | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-workspace.png) |
+| plugin-block | Y | **Native producer verified**. Tab reaches the compiled directive button; Enter increments once and preserves focus. | [Native](/home/christopher/.cache/noah-lanes/gpui-plugins/.lane/plugin-scenes-final/plugin-block/frames/plugin-block.png) | Prior Electron activation failed; see historical notes. |
+| plugin-page | Y | **Native producer verified**. Compiled Probe page mounts and Close returns to chat. | [Native](/home/christopher/.cache/noah-lanes/gpui-plugins/.lane/plugin-scenes-final/plugin-page/frames/plugin-page.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-page.png) |
+| plugin-workspace | Y | **Native producer verified**. Palette command mounts the compiled workspace pane. | [Native](/home/christopher/.cache/noah-lanes/gpui-plugins/.lane/plugin-scenes-final/plugin-workspace/frames/plugin-workspace.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-workspace.png) |
 | layout-grid | Y | **Pass**. Three Grid panes remain on the same row in the matched fixture. Body edges agree within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-grid.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-grid.png) |
 | layout-columns | Y | **Pass**. Three Columns panes remain on the same row. Body edges agree within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-columns.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-columns.png) |
 | layout-master | Y | **Pass**. Master and both stack panes match header and split placement within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-master.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-master.png) |
@@ -53,14 +53,14 @@ Phase 2 passed **34 of 37 scenes** with **3 blocked-by-design**. Phase 1 recorde
 
 - The focused intro journey exercised menu placement and switching, focus restoration, approval, stay-open reasoning effort and usage decline through XTest. [Intro controls run](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-intro/run.log)
 
-## Blocked scenes and exact errors
+## Historical blocked scenes and exact errors
 
 The native release driver exited 2 with the following output.
 
     Missing observations: plugin-block, plugin-page, plugin-workspace
 
 - The Electron transcript test reported `expect(locator).toBeVisible() failed` for `getByTestId('parity-transcript-block').getByText('Activations: 1')` after Enter. Its call log reported `Target page, context or browser has been closed`. [Reference shard 1](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-1/run.log)
-- The other two plugin journeys completed in Electron. GPUI needs an architecture decision for a contribution host before all three have native producers. [Reference shard 2](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-2/run.log)
+- The other two plugin journeys completed in Electron. At that phase GPUI needed an architecture decision; this lane implements the chosen native Rust host. [Reference shard 2](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-2/run.log)
 - The earlier portrait reference failed with TimeoutError: locator.evaluate: Timeout 30000ms exceeded while waiting for the sidebar at the medium width. The corrected portrait and sidebar drag both completed. [Reference shard 3](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-3/run.log) · [Corrected captures](/home/christopher/.cache/noah-lanes/gpui-work/phase2-portrait-wide/run.log)
 
 ## Build and reproduction
@@ -92,3 +92,23 @@ python3 -B apps/desktop-gpui/scripts/test_transcript_highlight.py "$prior/transc
 ```
 
 All 21 Rust tests, 15 native Python tests and 15 parity harness tests passed. Native Python discovery skipped the separately invoked highlight test, which also passed. [Test log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-tests.log)
+
+## Native plugin lane (2026-12-08)
+
+The decision is a compiled Rust registry, with no embedded web view. See
+[PLUGINS.md](PLUGINS.md) for the API, feature flags, scoped transport and repeatable
+porting recipe. The three former blockers now run through `parity_driver.py
+--scene <name>` with `--features plugin-parity`. These are native behavioral
+producer checks; they do not assert pixel equality with React surfaces.
+
+The ports use a synthetic board containing all 39 public GenUI block types and
+three Today-only types. The comparison host executes the actual read-only
+Electron reference modules, with synthetic gateway replies and a synthetic
+photo on a private Xvfb. GPUI runs on private headless Gamescope because this
+host's Xvfb cannot present its Vulkan surface.
+
+Native and reference screenshots, interaction observations, build/test logs,
+remaining fidelity limits and exact reproduction commands are listed in the
+lane's untracked `.lane/REPORT.md`. In particular, animated simulation drawings,
+perspective layer manipulation and the richer chart variants remain incomplete;
+the catalog coverage test does not imply complete visual parity for them.

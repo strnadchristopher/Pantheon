@@ -1792,12 +1792,12 @@ impl Workspace {
         }
     }
 
-    fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) {
+    fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) -> bool {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
-            return;
+            return false;
         };
         let Some(session) = &tile.session else {
-            return;
+            return false;
         };
         let sequence = tile.sequence;
         let session_id = session.session_id.clone();
@@ -1822,7 +1822,8 @@ impl Workspace {
             tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
             tile.notice = None;
             tile.scroll.scroll_to_bottom();
-        }
+            true
+        } else { false }
     }
 
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {

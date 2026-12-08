@@ -70,7 +70,7 @@ pub fn payload(reply: Value) -> Result<Payload, String> {
 }
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Quota", Area::Page),
-    Contribution::new("pane", "Quota", Area::Pane),
+    Contribution::new("pane", "Quota", Area::Pane).docked("showDockedPane", true),
     Contribution::new("open", "Open Quota", Area::Command).opens("pane", true, false),
     Contribution::new("settings", "Quota settings", Area::Settings),
     Contribution::new("status", "Quota", Area::Status),
@@ -177,6 +177,18 @@ impl Plugin for Quota {
                 )
                 .action("setting", json!({"key":"refreshInterval"})),
             );
+            if let Ok(data) = payload(view.data.clone()) {
+                root.children
+                    .push(Node::new("providers", Kind::Heading, "Enabled providers"));
+                for id in data.providers.keys() {
+                    let key = format!("disabled:{id}");
+                    let disabled = view.saved.get(&key) == Some(&Value::Bool(true));
+                    root.children.push(
+                        Node::new(format!("provider/{id}"), Kind::Check(!disabled), id)
+                            .action("setting", json!({"key":key,"value":!disabled})),
+                    );
+                }
+            }
             return root;
         }
         match payload(view.data.clone()) {

@@ -27,6 +27,16 @@ pub fn registry() -> Vec<&'static dyn Plugin> {
     }
     plugins
 }
+/// Stable preference owner across reconnect epochs, isolated across gateway owners.
+pub fn storage_key(scope: &Scope) -> String {
+    let owner =
+        serde_json::to_vec(&(&scope.connection, &scope.profile)).expect("string tuple serializes");
+    let hash = owner.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct Inventory {
     #[serde(default)]
@@ -117,7 +127,7 @@ pub struct Host {
     scope: Option<Scope>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
-    next_revision:u64,
+    next_revision: u64,
     pub views: BTreeMap<ViewKey, Surface>,
     pub storage: BTreeMap<String, BTreeMap<String, Value>>,
 }
@@ -274,12 +284,12 @@ impl Host {
         node
     }
     pub fn start(&mut self, key: &ViewKey, slot: &str, request: &Request) -> Option<u64> {
-        if key.plugin!=request.plugin() || !self.admits(request) {
+        if key.plugin != request.plugin() || !self.admits(request) {
             return None;
         }
-        self.next_revision+=1;
+        self.next_revision += 1;
         let surface = self.views.get_mut(key)?;
-        surface.revision=self.next_revision;
+        surface.revision = self.next_revision;
         surface.versions.insert(slot.into(), surface.revision);
         surface.loading.insert(slot.into());
         surface.error = None;

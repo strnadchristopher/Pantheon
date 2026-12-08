@@ -131,11 +131,14 @@ impl Plugin for Appearance {
             .action("custom-color", Value::Null),
         );
         root.children.push(
-            Node::new("glyphs", Kind::Row, "").children(
-                GLYPHS
-                    .iter()
-                    .map(|g| Node::button(*g, format!("{} {g}", glyph(g)), "glyph", json!(g))),
-            ),
+            Node::new("glyphs", Kind::Row, "").children(GLYPHS.iter().map(|g| {
+                Node::new(
+                    *g,
+                    Kind::Check(session_value(v, "glyphs", sid).unwrap_or("circle-filled") == *g),
+                    format!("{} {g}", glyph(g)),
+                )
+                .action("glyph", json!(g))
+            })),
         );
         root.children.push(Node::button(
             "default",

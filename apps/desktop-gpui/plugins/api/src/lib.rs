@@ -26,6 +26,12 @@ pub struct Contribution {
     pub title: &'static str,
     pub area: Area,
     pub open: Option<OpenTarget>,
+    pub dock: Option<Dock>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Dock {
+    pub preference: &'static str,
+    pub default: bool,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct OpenTarget {
@@ -34,6 +40,13 @@ pub struct OpenTarget {
     pub recent_resource: bool,
 }
 impl Contribution {
+    pub const fn docked(mut self, preference: &'static str, default: bool) -> Self {
+        self.dock = Some(Dock {
+            preference,
+            default,
+        });
+        self
+    }
     pub const fn opens(mut self, surface: &'static str, pane: bool, recent_resource: bool) -> Self {
         self.open = Some(OpenTarget {
             surface,
@@ -56,6 +69,7 @@ impl Contribution {
             title,
             area,
             open: None,
+            dock: None,
         }
     }
 }

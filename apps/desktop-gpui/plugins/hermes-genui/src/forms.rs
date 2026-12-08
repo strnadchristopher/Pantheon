@@ -126,13 +126,15 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         let v = &values[&id];
         let payload = json!({"path":path,"field":id});
         let key = format!("{path}/field/{i}");
-        root.children
-            .push(Node::new(format!("{key}/label"), Kind::Muted, label(f)));
+        let kind = f["kind"].as_str().or(f["type"].as_str()).unwrap_or("text");
+        if sent || matches!(kind, "radio" | "checkbox" | "select" | "dropdown") {
+            root.children
+                .push(Node::new(format!("{key}/label"), Kind::Muted, label(f)));
+        }
         if sent {
             root.children.push(Node::text(key, answer(f, v)));
             continue;
         }
-        let kind = f["kind"].as_str().or(f["type"].as_str()).unwrap_or("text");
         if matches!(kind, "radio" | "checkbox" | "select" | "dropdown") {
             root.children.push(
                 Node::new(key.clone(), Kind::Row, "").children(
