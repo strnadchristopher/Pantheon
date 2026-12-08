@@ -1,8 +1,7 @@
-import { ForkUpdateStatusView } from '@/components/fork-update-status'
-import { hasForkUpdates } from '@/store/fork-update'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
+import { ForkUpdateStatusView } from '@/components/fork-update-status'
 import { Button } from '@/components/ui/button'
 import {
   UpdateStatusCard,
@@ -17,6 +16,7 @@ import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
 import { shortVersion } from '@/lib/version-label'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
+import { hasForkUpdates } from '@/store/fork-update'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -33,6 +33,7 @@ import {
 } from '@/store/updates'
 
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
+import { RenderingSettingsRow } from './rendering-settings-row'
 import {
   SettingsCard,
   SettingsDisclosure,
@@ -83,7 +84,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
     void refreshDesktopVersion()
-    if (!hasForkUpdates()) void refreshPrestagePreference()
+    if (!hasForkUpdates()) {void refreshPrestagePreference()}
 
     if (showBackend) {
       void checkBackendUpdates()
@@ -116,6 +117,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
             </div>
           </>
         )}
+        <RenderingSettingsRow />
         {version && <VersionDetails version={version} />}
         {includeUninstall && <UninstallSection />}
       </div>
@@ -144,6 +146,7 @@ function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: 
         <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
           <SettingsCard>
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
+            <RenderingSettingsRow />
             {showBackend && <GatewayVersionRow />}
             {!clientOwned && <UpdateChannelRow />}
             {!clientOwned && <PrestageUpdatesRow />}
@@ -259,7 +262,7 @@ function PrestageUpdatesRow(): ReactElement | null {
       await setPrestagePreference(enabled)
     } catch (error) {
       notifyError(error, t.settings.about.prestageFailed)
-      if (!hasForkUpdates()) void refreshPrestagePreference()
+      if (!hasForkUpdates()) {void refreshPrestagePreference()}
     } finally {
       setPending(false)
     }

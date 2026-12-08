@@ -33,6 +33,12 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
   activity: {
+    queued: "En attente",
+    sending: "Envoi en cours",
+    failed: "Échec de l’envoi",
+    disconnected: "Déconnecté",
+    reconnecting: "Reconnexion en cours",
+    connectionOutage: "Connexion perdue. Hermes continuera à essayer de se reconnecter.",
     working: 'En cours',
     waiting: name => `En attente de ${name}`,
     idle: 'Inactif',

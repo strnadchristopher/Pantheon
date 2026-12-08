@@ -5,7 +5,6 @@ import type * as React from 'react'
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
-import { SessionActivityPill } from './session-activity-pill'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -75,11 +74,13 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { OfflinePromptRows } from './offline-prompt-rows'
 import { ProfileTag } from './profile-tag'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
+import { SessionActivityPill } from './session-activity-pill'
 import { useSessionView } from './session-view'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
@@ -664,6 +665,9 @@ const ChatViewContent = memo(function ChatViewContent({
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
+  const offlineRows = useMemo(() => queueSessionKey && !routeSessionMismatch
+    ? <OfflinePromptRows sessionKey={queueSessionKey} />
+    : null, [queueSessionKey, routeSessionMismatch])
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
@@ -763,8 +767,8 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      <SessionActivityPill enabled={gatewayOpen} gateway={gateway} routeMismatch={routeSessionMismatch}
-        requestForOwner={requestModelOptionsForOwner} sessionId={activeSessionId} />
+      <SessionActivityPill connectionState={gatewayState} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
+        routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={storedId} />
 
       {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
           flow above the thread — never over it — and primary-only: a switch
@@ -805,6 +809,7 @@ const ChatViewContent = memo(function ChatViewContent({
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
+            transcriptTail={offlineRows}
           />
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
@@ -826,6 +831,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 busy={busy}
                 cwd={currentCwd}
                 disabled={composerLanding.disabled}
+                disconnected={!gatewayOpen && !routeSessionMismatch}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}

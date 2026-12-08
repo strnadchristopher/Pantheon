@@ -32,6 +32,12 @@ import { zhUpdateChannel } from './zh_update_channel'
 
 export const zhOverrides = {
   activity: {
+    queued: "已排队",
+    sending: "正在发送",
+    failed: "发送失败",
+    disconnected: "已断开连接",
+    reconnecting: "正在重新连接",
+    connectionOutage: "连接已断开。Hermes 将继续尝试重新连接。",
     working: '工作中',
     waiting: name => `等待 ${name}`,
     idle: '空闲',

@@ -555,10 +555,9 @@ export function useGatewayBoot({
     const wakeRecovery = createWakeRecovery({
       canProbe: () => !cancelled && bootCompleted && gatewayOpen() && !$gatewaySwitching.get(),
       canReconnect: () => !cancelled && !primaryReauthError && !gatewayOpen() && !$gatewaySwitching.get(),
-      getWorkingSessionCount: () => $workingSessionIds.get().length,
       onReprobeForceClose: () => {
         ownCloseReason = 'timeout'
-        gateway.close()
+        gateway.close('probe-timeout')
       },
       probe: () => probeGatewayLiveness(gateway)
     })
@@ -776,7 +775,7 @@ export function useGatewayBoot({
 
       if (outcome.status === 'dead' && wakeRecovery.consumeForceClose(outcome.token)) {
         ownCloseReason = 'timeout'
-        gateway.close()
+        gateway.close('probe-timeout')
       }
     }
 

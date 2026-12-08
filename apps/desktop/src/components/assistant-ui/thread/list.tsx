@@ -265,6 +265,7 @@ interface ThreadMessageListProps {
   components: ThreadMessageComponents
   emptyPlaceholder?: ReactNode
   loadingIndicator?: ReactNode
+  transcriptTail?: ReactNode
   sessionId?: string | null
   sessionKey?: string | null
   /** A routed session is still loading into this surface (the thread spinner
@@ -517,6 +518,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   components,
   emptyPlaceholder,
   loadingIndicator,
+  transcriptTail,
   sessionId = null,
   scrollProfile,
   sessionKey,
@@ -1640,6 +1642,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             rows
           )}
           <PendingApprovalStack />
+          {transcriptTail}
           {!renderEmpty && loadingIndicator}
           {!renderEmpty && clampToComposer && (
             <div

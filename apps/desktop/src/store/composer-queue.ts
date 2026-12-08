@@ -41,6 +41,7 @@ export interface RemoveQueuedPromptOptions {
 
 export interface QueuedPromptEntry {
   id: string
+  offline?: true
   serverStatus?: string
   /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
@@ -76,6 +77,7 @@ export const queuedSubmissionId = (entry: Pick<QueuedPromptEntry, 'id' | 'submis
 export interface EnqueueQueuedPromptPayload {
   /** Stable id to reuse (a canonical submission id), else one is minted. */
   id?: string
+  offline?: true
   text: string
   attachments: ComposerAttachment[]
   displayText?: string
@@ -384,6 +386,60 @@ export const withQueueDrainClaim = <T>(sid: string, task: (queue: QueuedPromptEn
   return locks ? locks.request(`${STORAGE_KEY}.drain.${sid}`, run) : run()
 }
 
+export type OfflineDelivery = 'queued' | 'sending' | 'sent' | 'failed'
+const deliveryTransitions: Record<OfflineDelivery, readonly OfflineDelivery[]> = {
+  queued: ['sending'],
+  sending: ['sent', 'failed'],
+  sent: [],
+  failed: ['sending']
+}
+export const $offlineDelivery = atom<Readonly<Record<string, OfflineDelivery>>>({})
+
+export function transitionOfflineDelivery(current: OfflineDelivery, next: OfflineDelivery): OfflineDelivery {
+  if (!deliveryTransitions[current].includes(next)) {
+    throw new Error(`Invalid offline delivery transition: ${current} -> ${next}`)
+  }
+  return next
+}
+
+function reportOfflineDelivery(id: string, next: OfflineDelivery): void {
+  const states = $offlineDelivery.get()
+  const state = transitionOfflineDelivery(states[id] ?? 'queued', next)
+  if (state === 'sent') {
+    const { [id]: _sent, ...remaining } = states
+    $offlineDelivery.set(remaining)
+  } else {
+    $offlineDelivery.set({ ...states, [id]: state })
+  }
+}
+
+// The queue entry remains durable until admission is acknowledged. A reload
+// during "sending" retries the same submission ID against the owner's ledger.
+export async function deliverQueuedPrompt(entry: QueuedPromptEntry, submit: () => boolean | Promise<boolean>): Promise<boolean> {
+  if (!entry.offline) {return await submit()}
+  reportOfflineDelivery(entry.id, 'sending')
+  let accepted = false
+  try {
+    accepted = (await submit()) === true
+    return accepted
+  } finally {
+    reportOfflineDelivery(entry.id, accepted ? 'sent' : 'failed')
+  }
+}
+
+export function cancelOfflinePrompt(sid: string, id: string): Promise<void> {
+  const cancel = () => {
+    if ($offlineDelivery.get()[id] === 'sending' || !getQueuedPrompts(sid).some(entry => entry.id === id && entry.offline)) {return}
+    removeQueuedPrompt(sid, id)
+    const { [id]: _cancelled, ...remaining } = $offlineDelivery.get()
+    $offlineDelivery.set(remaining)
+  }
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  return locks
+    ? locks.request(`${STORAGE_KEY}.drain.${sid}`, { ifAvailable: true }, lock => { if (lock) {cancel()} })
+    : Promise.resolve(cancel())
+}
+
 export const enqueueQueuedPrompt = (
   key: string | null | undefined,
   payload: EnqueueQueuedPromptPayload
@@ -396,6 +452,7 @@ export const enqueueQueuedPrompt = (
 
   const entry: QueuedPromptEntry = {
     id: payload.id ?? nextId(),
+    ...(payload.offline ? { offline: true } : {}),
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),

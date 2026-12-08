@@ -72,6 +72,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:walglass:changed', listener)
     }
   },
+  diagnostics: {
+    log: (area, detail) => ipcRenderer.send('hermes:diagnostics:log', area, detail),
+    rendering: () => ipcRenderer.invoke('hermes:diagnostics:rendering'),
+    clearGpuFallback: () => ipcRenderer.invoke('hermes:diagnostics:clear-gpu-fallback')
+  },
   getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts),
   // Loopback origin that hosts YouTube's player for the file:// renderer.
   getEmbedHostOrigin: () => ipcRenderer.invoke('hermes:embed-host:origin'),

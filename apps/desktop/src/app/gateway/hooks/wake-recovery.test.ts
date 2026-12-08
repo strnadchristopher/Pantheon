@@ -16,8 +16,7 @@ afterEach(() => {
 })
 
 describe('createWakeRecovery', () => {
-  it('coalesces concurrent probes and rapid wakes during the 3s reprobe delay into one spaced two-strike sequence', async () => {
-    let workingSessionCount = 1
+  it('coalesces concurrent probes and rapid wakes into one spaced two-strike sequence', async () => {
     let open = true
     const probes: Array<ReturnType<typeof deferred<unknown>>> = []
 
@@ -29,7 +28,6 @@ describe('createWakeRecovery', () => {
     const recovery = createWakeRecovery({
       canProbe: () => open,
       canReconnect: () => !open,
-      getWorkingSessionCount: () => workingSessionCount,
       onReprobeForceClose,
       probe: () => {
         const next = deferred<unknown>()
@@ -49,12 +47,12 @@ describe('createWakeRecovery', () => {
     expect(o2.status).toBe('deferred')
     expect(onReprobeForceClose).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(1_500)
+    await vi.advanceTimersByTimeAsync(100)
     const duringDelay = await recovery.probeLiveness()
     expect(duringDelay.status).toBe('deferred')
     expect(probes).toHaveLength(1)
 
-    await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS - 1_500)
+    await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS - 100)
     expect(probes).toHaveLength(2)
 
     const joined = recovery.probeLiveness()
@@ -68,7 +66,6 @@ describe('createWakeRecovery', () => {
 
     open = true
     recovery.noteSocketOpen()
-    workingSessionCount = 1
 
     const fresh = recovery.probeLiveness()
     expect(probes).toHaveLength(3)
@@ -84,7 +81,6 @@ describe('createWakeRecovery', () => {
     const recovery = createWakeRecovery({
       canProbe: () => true,
       canReconnect: () => false,
-      getWorkingSessionCount: () => 1,
       onReprobeForceClose,
       probe: () => {
         const next = deferred<unknown>()
@@ -117,7 +113,6 @@ describe('createWakeRecovery', () => {
     const recovery = createWakeRecovery({
       canProbe: () => true,
       canReconnect: () => false,
-      getWorkingSessionCount: () => 0,
       onReprobeForceClose: vi.fn(),
       probe: () => {
         const next = deferred<unknown>()
@@ -153,25 +148,31 @@ describe('createWakeRecovery', () => {
   })
 
   it('consumes a dead verdict force-close at most once across coalesced callers', async () => {
-    const probe = deferred<unknown>()
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    const probe = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(second.promise)
 
     const recovery = createWakeRecovery({
       canProbe: () => true,
       canReconnect: () => false,
-      getWorkingSessionCount: () => 0,
       onReprobeForceClose: vi.fn(),
-      probe: () => probe.promise
+      probe
     })
+
+    const initial = recovery.probeLiveness()
+    first.reject(new Error('missed'))
+    expect((await initial).status).toBe('deferred')
+    vi.advanceTimersByTime(LIVENESS_REPROBE_DELAY_MS)
 
     const a = recovery.probeLiveness()
     const b = recovery.probeLiveness()
 
-    probe.reject(new Error('dead'))
+    second.reject(new Error('dead'))
     const [oa, ob] = await Promise.all([a, b])
 
     expect(oa.status).toBe('dead')
     expect(ob.status).toBe('dead')
-    expect(recovery.consumeForceClose(oa.token)).toBe(true)
+    expect(recovery.consumeForceClose(oa.token)).toBe(false)
     expect(recovery.consumeForceClose(ob.token)).toBe(false)
   })
 
@@ -181,7 +182,6 @@ describe('createWakeRecovery', () => {
     const recovery = createWakeRecovery({
       canProbe: () => true,
       canReconnect: () => false,
-      getWorkingSessionCount: () => 0,
       onReprobeForceClose: vi.fn(),
       probe: () => {
         calls += 1
@@ -195,11 +195,12 @@ describe('createWakeRecovery', () => {
     })
 
     const first = await recovery.probeLiveness()
-    expect(first.status).toBe('dead')
+    expect(first.status).toBe('deferred')
+    await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
 
     const second = await recovery.probeLiveness()
     expect(second.status).toBe('alive')
-    expect(calls).toBe(2)
+    expect(calls).toBe(3)
   })
 
   it('retains one foreground wake nudge during reconnecting and enforces route, open, reauth, and paired-wake rules', () => {
@@ -208,7 +209,6 @@ describe('createWakeRecovery', () => {
     const recovery = createWakeRecovery({
       canProbe: () => false,
       canReconnect: () => canReconnect,
-      getWorkingSessionCount: () => 0,
       onReprobeForceClose: vi.fn(),
       probe: () => Promise.resolve({ ok: true })
     })

@@ -216,19 +216,12 @@ afterEach(() => {
 })
 
 describe('useGatewayBoot tab-wake recovery', () => {
-  it('coalesces paired visibilitychange + focus events into one gateway.ping across the 3s reprobe delay', async () => {
+  it('keeps an idle socket through a 6s fake gateway stall and coalesces paired wake events', async () => {
     render(<Harness />)
     await flushAsync()
     expect($gatewayState.get()).toBe('open')
 
-    act(() => {
-      publishSessionState('rt-active-turn', {
-        ...createClientSessionState(null),
-        busy: true,
-        storedSessionId: 's-active-turn'
-      })
-    })
-    expect($workingSessionIds.get()).toContain('s-active-turn')
+    expect($workingSessionIds.get()).toEqual([])
 
     FakeWebSocket.pingMode = 'silent'
     const originalSocket = FakeWebSocket.instances[0]
@@ -245,7 +238,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(100)
       dispatchPairedTabWake()
       await vi.advanceTimersByTimeAsync(0)
     })
@@ -254,7 +247,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     FakeWebSocket.pingMode = 'pong'
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
+      await vi.advanceTimersByTimeAsync(800)
     })
 
     expect(RecordingWebSocket.pingFramesSent).toBe(2)
@@ -262,7 +255,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
-  it('closes and rebuilds an active-turn socket only after the spaced second probe also times out', async () => {
+  it('closes and rebuilds a silent active-turn socket after the second probe times out', async () => {
     render(<Harness />)
     await flushAsync()
 

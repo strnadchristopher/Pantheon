@@ -70,6 +70,7 @@ interface UseComposerSubmitArgs {
   busyInputMode?: BusyInputMode | null
   clearDraft: () => void
   disabled: boolean
+  queueOffline?: boolean
   draftScopeRef: RefObject<string | null>
   draftRef: RefObject<string>
   drainNextQueued: () => Promise<boolean>
@@ -114,6 +115,7 @@ export function useComposerSubmit({
   busyInputMode = 'interrupt',
   clearDraft,
   disabled,
+  queueOffline = false,
   draftScopeRef,
   draftRef,
   drainNextQueued,
@@ -598,13 +600,7 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  const submitDraft = () => {
-    if (disabled && !replyPaused) {
-      return
-    }
-
-    const editorHadFocus = editorHasFocus()
-
+  const readDraftForDispatch = () => {
     // Source the text from the DOM editor, not React state. The AUI composer
     // state (`draft`) and the derived `hasComposerPayload` lag the DOM by a
     // render, so on fast typing or IME composition the final keystroke(s) may
@@ -627,10 +623,35 @@ export function useComposerSubmit({
     // A path that never got its committing space (`@apps/desktop/` left by a Tab
     // descend, then Enter) is still the reference the user picked — promote it
     // on the way out so it attaches instead of submitting as inert text.
-    const text = pathifyRefs(draftRef.current)
+    return pathifyRefs(draftRef.current)
+  }
+
+  const submitOfflineDraft = (text: string, payloadPresent: boolean, editorHadFocus: boolean) => {
+    if (!queueEdit && payloadPresent && !isSlashCommandText(text)) {
+      const retry = takeDraftRetry?.(text, cloneAttachments(attachments))
+
+      queueCurrentDraft(retry?.id)
+    }
+    refocusAfterSend(editorHadFocus)
+  }
+
+  const submitDraft = () => {
+    if (disabled && !replyPaused && !queueOffline) {
+      return
+    }
+
+    const editorHadFocus = editorHasFocus()
+
+    const text = readDraftForDispatch()
     const payloadPresent = text.trim().length > 0 || attachments.length > 0
 
     if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent)) {
+      return
+    }
+
+    if (queueOffline) {
+      submitOfflineDraft(text, payloadPresent, editorHadFocus)
+
       return
     }
 

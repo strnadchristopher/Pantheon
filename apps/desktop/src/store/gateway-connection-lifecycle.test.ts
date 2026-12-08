@@ -457,7 +457,7 @@ describe('retireLocalProfileGateways', () => {
 })
 
 describe('reconnectSecondaryGateways', () => {
-  it('force-redials an open secondary whose transport may be half-open after wake', async () => {
+  it('probes an idle secondary on wake and keeps it open when it answers', async () => {
     const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
       descriptorFor(connectionId, profile)
     )
@@ -471,10 +471,10 @@ describe('reconnectSecondaryGateways', () => {
     reconnectSecondaryGateways({ forceOpenSockets: true })
 
     await vi.waitFor(() => {
-      expect(gatewayMocks.connect).toHaveBeenCalledTimes(2)
+      expect(gatewayMocks.instances[0].request).toHaveBeenCalledWith('gateway.ping', {}, 5_000)
     })
-    expect(gatewayMocks.instances[0].close).toHaveBeenCalledOnce()
-    expect(getConnectionFor).toHaveBeenCalledTimes(2)
+    expect(gatewayMocks.instances[0].close).not.toHaveBeenCalled()
+    expect(getConnectionFor).toHaveBeenCalledOnce()
     expect(gatewayMocks.instances[0].connectionState).toBe('open')
   })
 

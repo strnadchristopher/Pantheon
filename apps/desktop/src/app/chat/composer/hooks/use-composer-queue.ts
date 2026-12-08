@@ -12,6 +12,7 @@ import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
   clearQueuedPromptDrainFailures,
+  deliverQueuedPrompt,
   enqueueQueuedPrompt,
   getQueuedPrompts,
   isSteerableEntry,
@@ -87,6 +88,7 @@ interface UseComposerQueueArgs {
   /** The profile's backend is starting, stopping or restarting (store/backend-transition.ts): the queue holds until it is done. */
   backendSwitching?: boolean
   busy: boolean
+  disconnected?: boolean
   clearDraft: () => void
   draftRef: RefObject<string>
   focusInput: () => void
@@ -123,6 +125,7 @@ export function useComposerQueue({
   attachments,
   backendSwitching = false,
   busy,
+  disconnected = false,
   clearDraft,
   draftRef,
   focusInput,
@@ -452,7 +455,7 @@ export function useComposerQueue({
     // prompt between the paused reply and its continuation, and would run ahead
     // of a continuation not yet admitted. The local queue holds it until the
     // continuation has completed.
-    if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+    if (!disconnected && !replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
       return Promise.resolve(
         onSubmit(frozen.frozenTransport ?? frozen.text, {
           attachments: cloneAttachments(attachments),
@@ -483,6 +486,7 @@ export function useComposerQueue({
         ...(submissionId ? { id: submissionId } : {}),
         text: frozen.text,
         attachments,
+        ...(disconnected ? { offline: true } : {}),
         ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
         ...(frozen.frozenTransport ? { frozenTransport: frozen.frozenTransport } : {})
       })
@@ -497,7 +501,7 @@ export function useComposerQueue({
     triggerHaptic('selection')
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer])
+  }, [activeQueueSessionKey, attachments, clearDraft, disconnected, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop.slashCommandIgnoredBody, t.desktop.slashCommandIgnoredTitle])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -506,7 +510,7 @@ export function useComposerQueue({
   const runDrain = useCallback(
     async (pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined): Promise<boolean | null> => {
       // Held while the profile's backend is away on purpose: sent now, it would land on a backend going away.
-      if (backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
+      if (disconnected || backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
         return false
       }
 
@@ -537,7 +541,7 @@ export function useComposerQueue({
             return false
           }
 
-          const accepted = await Promise.resolve(
+          const accepted = await deliverQueuedPrompt(entry, () =>
             onSubmit(resolved.transportText, {
               attachments: entry.attachments,
               ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
@@ -568,7 +572,7 @@ export function useComposerQueue({
         drainingQueueRef.current = false
       }
     },
-    [activeQueueSessionKey, backendSwitching, onSubmit, sessionId, t.composer]
+    [activeQueueSessionKey, backendSwitching, disconnected, onSubmit, sessionId, t.composer]
   )
 
   const pickDrainHead = useCallback(
@@ -590,7 +594,7 @@ export function useComposerQueue({
   const sendQueuedNow = useCallback(
     (id: string) => {
       // Held like the rest of the queue while the profile's backend is in a planned transition (runDrain).
-      if (backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
+      if (disconnected || backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
         return false
       }
 
@@ -617,7 +621,7 @@ export function useComposerQueue({
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain]
+    [activeQueueSessionKey, backendSwitching, busy, disconnected, onCancel, queueEdit, runDrain]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
@@ -629,7 +633,7 @@ export function useComposerQueue({
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
-      if (backendSwitching || !onSteer || !busy || !activeQueueSessionKey || id === queueEditRef.current?.entryId) {
+      if (disconnected || backendSwitching || !onSteer || !busy || !activeQueueSessionKey || id === queueEditRef.current?.entryId) {
         return false
       }
 
@@ -670,7 +674,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, disconnected, onSteer, queueEditRef, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -730,7 +734,7 @@ export function useComposerQueue({
   const autoDrainNext = useCallback(() => {
     // A planned transition of the profile's backend holds the queue like a running turn; it drains once
     // the transition has completed.
-    if (backendSwitching || busy || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
+    if (disconnected || backendSwitching || busy || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
       return
     }
 
@@ -779,7 +783,11 @@ export function useComposerQueue({
       cancelled = true
       clearTimeout(retryTimer)
     }
-  }, [activeQueueSessionKey, backendSwitching, busy, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
+  }, [activeQueueSessionKey, backendSwitching, busy, disconnected, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
+
+  useEffect(() => {
+    if (disconnected) {drainFailuresRef.current.clear()}
+  }, [disconnected])
 
   // Re-key on a runtime session-id change. A stable stored id (queueSessionKey)
   // never churns, so a change there is a real session switch and must NOT
