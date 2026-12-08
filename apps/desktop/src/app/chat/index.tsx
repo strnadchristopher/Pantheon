@@ -26,6 +26,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts, parkQueuedPrompts } from '@/store/composer-queue'
+import { activeGatewayRoute } from '@/store/gateway'
 import { $introSplash } from '@/store/intro-splash'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile, $profiles } from '@/store/profile'
@@ -54,6 +55,8 @@ import { isAuxiliaryWindow } from '@/store/windows'
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
 import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
+import { useUpdatesCopy } from '../updates/copy'
+import { useUpdatesSession } from '../updates/use-updates'
 import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
@@ -153,7 +156,9 @@ function ChatHeader({
       sessions.find(session => sessionMatchesStoredId(session, selectedSessionId || activeSessionId || ''))) ||
     null
 
-  const title = activeStoredSession ? sessionTitle(activeStoredSession) : NEW_SESSION_TITLE
+  const updates = useUpdatesSession(activeGatewayRoute(), selectedSessionId)
+  const updatesCopy = useUpdatesCopy()
+  const title = updates ? updatesCopy.title : activeStoredSession ? sessionTitle(activeStoredSession) : NEW_SESSION_TITLE
 
   // Which agent/persona owns this chat — glanceable in the header once a
   // second profile exists, so the open session's ownership is never ambiguous
@@ -547,7 +552,7 @@ const ChatViewContent = memo(function ChatViewContent({
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
 
-  const storedId = useStore(view.$storedId)
+  const selectedSessionId = useStore(view.$storedId)
   const setupChat = useSetupChatView()
   // Multi-pane dimming: only the focused surface paints at full strength, so
   // two sessions side by side read as "this one, and that one over there".
@@ -555,12 +560,12 @@ const ChatViewContent = memo(function ChatViewContent({
   // boolean bails every other surface out of the re-render. Sole surface ⇒
   // always focused (the atom falls back to the primary's selection), so a
   // single-pane workspace never dims.
-  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === storedId)
+  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === selectedSessionId)
   const groupId = usePaneGroup()
   const surfaceHovered = useStoreSelector($hoveredTreeGroup, hovered => hovered === groupId)
   // Dock anchor for a session drop onto this surface: the workspace pane for the
   // primary, this tile's pane id for a tile. Read by the session-drop bridge.
-  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${storedId ?? ''}`
+  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${selectedSessionId ?? ''}`
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
@@ -589,7 +594,6 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
-  const selectedSessionId = useStore(view.$storedId)
   const sessions = useStore($sessions)
   const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
 
@@ -814,6 +818,7 @@ const ChatViewContent = memo(function ChatViewContent({
             onCancel={haltRun}
             onDismissError={onDismissError}
             onRestoreToMessage={onRestoreToMessage}
+            onAskUpstream={onSubmit}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}

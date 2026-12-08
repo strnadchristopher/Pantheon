@@ -1,7 +1,11 @@
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
-import { useLocation } from 'react-router'
+import { type ReactNode, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
+import { openSession } from '@/app/open-session'
+import { UpdatesBadge } from '@/app/updates/briefing'
+import { useUpdatesCopy } from '@/app/updates/copy'
+import { openUpdates, useUpdates } from '@/app/updates/use-updates'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -18,9 +22,11 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $cronJobs } from '@/store/cron'
+import { $activeGatewayRoute, $gateway, activeGatewayRoute } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { notifyError } from '@/store/notifications'
 import { openRouteTile } from '@/store/route-tiles'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -113,16 +119,17 @@ interface RailButtonProps {
   /** Something here needs the user (Routines: a failed or overdue routine), as a dot on the glyph. */
   alert?: string
   label: string
-  metric: IaAction
+  metric?: IaAction
   onNavigate: () => void
   panel: null | PanelToggle
+  disabled?: boolean
   /** Where the splash points; unset falls back to `area`, null keeps this button off the map. */
   spot?: null | string
 }
 
 /** One rail destination: a chrome button whose tooltip names it, or, while it is open with a
  *  panel, names what a click does to that panel. The open destination keeps its selection either way. */
-function RailButton({ active, alert, area, children, label, metric, onNavigate, panel, spot }: RailButtonProps) {
+function RailButton({ active, alert, area, children, disabled, label, metric, onNavigate, panel, spot }: RailButtonProps) {
   return (
     <Tip
       label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
@@ -133,11 +140,15 @@ function RailButton({ active, alert, area, children, label, metric, onNavigate, 
         aria-description={alert}
         aria-expanded={panel ? panel.shown : undefined}
         aria-label={label}
-        className="portal-chrome-button"
+        className="portal-chrome-button relative"
         // Where a splash row points at this destination (app/discovery/nav-spotlight.tsx).
         data-nav-spot={spot === null ? undefined : (spot ?? area)}
+        disabled={disabled}
         onClick={() => {
-          recordIaAction(metric)
+          if (metric) {
+            recordIaAction(metric)
+          }
+
           if (panel) {
             panel.toggle()
 
@@ -208,7 +219,38 @@ function useRoutinesAlert(): string | undefined {
 /** The Portal rail holds the window mark, destinations and footer controls. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
-  const { pathname, search } = useLocation()
+  const { pathname, search, key } = useLocation()
+  const navigate = useNavigate()
+  const gateway = useStore($gateway)
+  useStore($activeGatewayRoute)
+  const owner = activeGatewayRoute()
+  const updates = useUpdates(owner, gateway)
+  const updatesCopy = useUpdatesCopy()
+  const [openingUpdates, setOpeningUpdates] = useState(false)
+  const navigationKey = useRef(key)
+
+  navigationKey.current = key
+
+  const showUpdates = async () => {
+    setOpeningUpdates(true)
+
+    try {
+      const id = await openUpdates(owner)
+      const current = activeGatewayRoute()
+
+      if (navigationKey.current === key && current.profile === owner.profile && current.connectionId === owner.connectionId) {
+        openSession(id, navigate, 'main', {
+          workspaceMode: 'sessions',
+          ownerRoute: owner.connectionId ? { ...owner, connectionId: owner.connectionId } : undefined
+        })
+      }
+    } catch (error) {
+      notifyError(error, updatesCopy.title)
+    } finally {
+      setOpeningUpdates(false)
+    }
+  }
+
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()
@@ -220,6 +262,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       : appViewForPath(pathname)
 
   const view = focusedSessionIsTile ? 'chat' : routeView
+  const updatesSelected = view === 'chat' && Boolean(updates.sessionId && updates.sessionId === sessionId)
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const routinesAlert = useRoutinesAlert()
@@ -234,8 +277,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       label: t.simplifiedAgents.chats,
       icon: 'comment-discussion',
       area: 'chat',
-      route: sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE,
-      active: view === 'chat',
+      route: sessionId && !updatesSelected ? sessionRoute(sessionId) : NEW_CHAT_ROUTE,
+      active: view === 'chat' && !updatesSelected,
       metric: 'ia.rail.chat',
       spot: undefined
     },
@@ -404,6 +447,18 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         data-slot="rail-core"
       >
         {primaryItems.map(renderRailItem)}
+        <RailButton
+          active={updatesSelected}
+          area="updates"
+          disabled={openingUpdates}
+          label={updatesCopy.title}
+          onNavigate={() => void showUpdates()}
+          panel={null}
+          spot={null}
+        >
+          <Codicon name="cloud-download" />
+          <UpdatesBadge count={updates.briefing?.count ?? 0} />
+        </RailButton>
       </div>
       {pluginItems.length > 0 && (
         <>

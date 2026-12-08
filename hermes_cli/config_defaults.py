@@ -5,7 +5,7 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_maintenance import CLEANUP_DEFAULTS, CURATOR_DEFAULTS
+from hermes_cli.config_defaults_maintenance import MAINTENANCE_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -1439,8 +1439,7 @@ DEFAULT_CONFIG = {
         "ledger_max_bytes": 5 * 1024 * 1024,
     },
 
-    "cleanup": CLEANUP_DEFAULTS,
-    "curator": CURATOR_DEFAULTS,
+    **MAINTENANCE_DEFAULTS,
     # IANA timezone (e.g. "Asia/Kolkata", "America/New_York"). Empty = server-local time.
     "timezone": "",
 

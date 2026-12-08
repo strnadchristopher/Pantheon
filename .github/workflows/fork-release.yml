@@ -70,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           pnpm --dir apps/desktop typecheck
-          mapfile -t tests < <(bash scripts/desktop-fork/update --test-list)
+          mapfile -t tests < scripts/desktop-fork/release-test-files.txt
           HERMES_PYTHON="$(command -v python3)" pnpm --dir apps/desktop exec vitest run "${tests[@]}" --maxWorkers=3
       - name: Prepare Electron and build identity
         run: |
@@ -127,5 +127,5 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-# Publishing happens on the merger (scripts/desktop-fork/publish-release) with the
+# Publishing is a manual step (scripts/desktop-fork/publish-release) with the
 # owner's gh login: this fork's GITHUB_TOKEN gets HTTP 403 creating releases.

@@ -14,6 +14,7 @@ const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 const icons = {
   message: 'Message', robot: 'Robot', 'circle-square': 'CircleSquare', clock: 'Clock',
+  download: 'Download',
   plug: 'Plug', file: 'File', folder: 'Folder', bell: 'Bell', 'settings-cog': 'SettingsCog', search: 'Search',
   plus: 'Plus', mic: 'Mic', zap: 'Zap', 'corner-down-left': 'CornerDownLeft',
   'chevron-left': 'ChevronLeft', 'chevron-right': 'ChevronRight', 'chevron-down': 'ChevronDown',
