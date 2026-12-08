@@ -1,5 +1,5 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useReducer, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
 import { desktopSlashCommandArgumentMode } from '@/lib/desktop-slash-commands'
@@ -23,6 +23,7 @@ import {
   slashChipElement
 } from '../rich-editor'
 import { detectTrigger, textBeforeCaret, type TriggerState } from '../text-utils'
+import { suggestedHighlight, transitionComposerHighlight } from './composer-highlight-state'
 
 /**
  * Rebuild-from-text fallback for carets the range walk can't anchor (a
@@ -138,12 +139,13 @@ export function useComposerTrigger({
   slash
 }: UseComposerTriggerOptions) {
   const [trigger, setTrigger] = useState<TriggerState | null>(null)
-  const [triggerActive, setTriggerActive] = useState(0)
   // The list highlights its first row on open, which is a suggestion rather
   // than a choice. This records that the user moved the highlight themselves,
   // which is what lets Enter accept a completion in a free-text argument stage
   // without stealing prose from everyone who never touched the arrows.
-  const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
+  const [highlight, dispatchHighlight] = useReducer(transitionComposerHighlight, suggestedHighlight)
+  const triggerActive = highlight.index
+  const triggerActiveExplicit = highlight.kind === 'selected'
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // Set synchronously in keydown when the open trigger popover consumes a
   // navigation/control key (Arrow/Enter/Tab/Escape). The subsequent keyup must
@@ -155,8 +157,11 @@ export function useComposerTrigger({
   const triggerKeyConsumedRef = useRef(false)
 
   const resetTriggerActive = useCallback(() => {
-    setTriggerActive(0)
-    setTriggerActiveExplicit(false)
+    dispatchHighlight({ kind: 'reset' })
+  }, [])
+
+  const setTriggerActive = useCallback((index: number) => {
+    dispatchHighlight({ kind: 'hover', index })
   }, [])
 
   // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
@@ -271,12 +276,11 @@ export function useComposerTrigger({
 
   /** Step the highlight, marking it as the user's own deliberate pick. */
   const moveTriggerActive = (delta: number) => {
-    setTriggerActiveExplicit(true)
-    setTriggerActive(idx => (idx + delta + triggerItems.length) % triggerItems.length)
+    dispatchHighlight({ kind: 'move', delta, length: triggerItems.length })
   }
 
   useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
+    dispatchHighlight({ kind: 'resize', length: triggerItems.length })
   }, [triggerItems.length])
 
   // Commit the literally-typed `/command arg` as a directive chip — used when

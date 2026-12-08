@@ -9,3 +9,5 @@ pub mod landing;
 pub mod model_catalog;
 
 pub mod transcript;
+
+pub mod workspace_lifecycle;

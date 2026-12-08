@@ -43,6 +43,7 @@ __all__ = [
     "UnheldMedia",
     "raise_gate",
     "steer_replayed",
+    "transition_admission",
 ]
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
@@ -64,6 +65,27 @@ class AdmissionStatus(StrEnum):
     STARTED = "started"
     UNKNOWN = "unknown"
     TERMINAL = "terminal"
+
+
+_ADMISSION_TRANSITIONS = {
+    AdmissionStatus.QUEUED: {AdmissionStatus.STARTED, AdmissionStatus.TERMINAL},
+    AdmissionStatus.STARTED: {
+        AdmissionStatus.STARTED, AdmissionStatus.QUEUED, AdmissionStatus.UNKNOWN, AdmissionStatus.TERMINAL,
+    },
+    AdmissionStatus.UNKNOWN: {AdmissionStatus.STARTED, AdmissionStatus.TERMINAL},
+    AdmissionStatus.TERMINAL: set(),
+}
+
+
+def transition_admission(
+    current: AdmissionStatus, target: AdmissionStatus, *, outcome: str | None = None,
+) -> AdmissionStatus:
+    """Validate the row's next phase. Epoch, generation and ownership are transaction fences."""
+    if target in _ADMISSION_TRANSITIONS[current]:
+        return target
+    if current is AdmissionStatus.TERMINAL and target is AdmissionStatus.QUEUED and outcome == STEERING:
+        return target
+    raise ValueError(f"Invalid admission transition: {current} -> {target}")
 
 
 class AdmissionOutcome(StrEnum):
