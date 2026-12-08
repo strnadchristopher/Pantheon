@@ -55,9 +55,9 @@ import { isAuxiliaryWindow } from '@/store/windows'
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
 import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
+import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 import { useUpdatesCopy } from '../updates/copy'
 import { useUpdatesSession } from '../updates/use-updates'
-import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { dropOverlayKind, useShowChatBar } from './chat-surface-state'
@@ -778,7 +778,7 @@ const ChatViewContent = memo(function ChatViewContent({
       {/* The status row: the session's activity pill, and (once the chat has a deliverable) the panel toggle opposite. */}
       <div className="flex min-w-0 items-center justify-between">
         <SessionActivityPill connectionState={gatewayState} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
-          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={storedId} />
+          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={selectedSessionId} />
         {!routeSessionMismatch && <DeliverablesToggle />}
       </div>
 
@@ -814,11 +814,11 @@ const ChatViewContent = memo(function ChatViewContent({
             gateway={gateway}
             intro={landing.intro}
             loading={threadLoading}
+            onAskUpstream={onSubmit}
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}
             onDismissError={onDismissError}
             onRestoreToMessage={onRestoreToMessage}
-            onAskUpstream={onSubmit}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
