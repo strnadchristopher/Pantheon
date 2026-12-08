@@ -27,6 +27,11 @@ try {
     }
     $previous = (Get-Item (Join-Path $root 'previous')).Target
     if ($previous -notlike '*1200-aaaaaaaaaaaa') { throw 'Previous release not retained' }
+    $manifest.assets.'win32-x64-gpui'.sha256 = '0' * 64
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content $json
+    try { & $installer -Root $root -ManifestPath $json -ArchivePath $zip -NoLaunch -NoShortcut; throw 'Expected checksum failure' }
+    catch { if ($_.Exception.Message -ne 'Native archive checksum or size mismatch') { throw } }
+    if ((Get-Item (Join-Path $root 'current')).Target -notlike '*1201-aaaaaaaaaaaa') { throw 'Bad checksum changed current release' }
     & $installer -Root $root -Rollback -NoLaunch -NoShortcut
     if ((Get-Item (Join-Path $root 'current')).Target -notlike '*1200-aaaaaaaaaaaa') { throw 'Rollback did not restore old release' }
     # Exercise the same transaction with an injected shortcut/restart failure.
@@ -39,5 +44,5 @@ try {
     catch { if ($_.Exception.Message -ne 'injected restart failure') { throw } }
     if ((Get-GpuiLink (Join-Path $root 'current')) -ne $before -or (Get-GpuiLink (Join-Path $root 'previous')) -ne $older) { throw 'Failed restart did not restore both pointers' }
     if ((Get-Content (Join-Path $electron 'sentinel')) -ne 'Electron stays unchanged') { throw 'Electron install changed' }
-    Write-Output 'PASS: install, update, rollback, failed restart recovery, Electron isolation (5 checks); no GUI launch'
+    Write-Output 'PASS: install, update, checksum refusal, rollback, failed restart recovery, Electron isolation (6 checks); no GUI launch'
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

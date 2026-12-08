@@ -192,7 +192,10 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
     }
     Ok(Some(Options {
         launch: Launch {
-            python: python.unwrap_or_else(hermes_desktop_gpui::local_runtime::resolve_python),
+            python: python.unwrap_or_else(|| match mode {
+                Mode::Fixture { .. } => if cfg!(windows) { "python" } else { "python3" }.into(),
+                Mode::Attach { .. } => hermes_desktop_gpui::local_runtime::resolve_python(),
+            }),
             mode,
         },
         state_dir,

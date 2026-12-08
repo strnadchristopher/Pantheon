@@ -230,6 +230,7 @@ fn windows_junctions_switch_and_rollback_with_the_bundled_helper() {
     };
     activate(&mut io, &old, || Ok(())).unwrap();
     activate(&mut io, &new, || Ok(())).unwrap();
+    activate(&mut io, &new, || Ok(())).unwrap();
     assert_eq!(
         root.join("current").canonicalize().unwrap(),
         new.canonicalize().unwrap()

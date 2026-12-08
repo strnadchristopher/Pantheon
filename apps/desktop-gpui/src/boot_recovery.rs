@@ -5,7 +5,8 @@ use crate::{
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
+use hermes_desktop_gpui::local_runtime::command;
 
 const DESKTOP_DOCS: &str = "https://hermes-agent.nousresearch.com/docs/user-guide/desktop";
 
@@ -63,7 +64,7 @@ impl Workspace {
         let python = self.launch.python.clone();
         self.boot_recovery.recent_logs = Some("Loading recent logs…".into());
         let task = cx.background_spawn(async move {
-            Command::new(python)
+            command(python)
                 .args([
                     "-I",
                     "-B",
@@ -98,7 +99,7 @@ with path.open("rb") as stream:
     fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
         let python = self.launch.python.clone();
         let task = cx.background_spawn(async move {
-            let output = Command::new(python)
+            let output = command(python)
                 .args([
                     "-I",
                     "-B",

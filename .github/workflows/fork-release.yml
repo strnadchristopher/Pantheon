@@ -156,6 +156,13 @@ jobs:
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang cmake pkg-config
       - name: Select stable Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - name: Locate Windows shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK shader compiler is missing' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -188,7 +195,7 @@ jobs:
         run: |
           cp apps/desktop-gpui/target/release/hermes-desktop-gpui apps/desktop-gpui/target/package/
           cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop apps/desktop-gpui/target/package/
-          cp apps/desktop/assets/icon.png apps/desktop-gpui/target/package/pantheon.png
+          cp apps/desktop/assets/icon.png apps/desktop-gpui/target/package/ai.nous.hermes.gpui.png
           tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C apps/desktop-gpui/target/package .
       - name: Package Windows GPUI archive
         if: runner.os == 'Windows'
@@ -197,6 +204,17 @@ jobs:
           $package = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop-gpui\target\package'
           Copy-Item apps\desktop-gpui\target\fork-junction.exe $package
           Copy-Item apps\desktop-gpui\target\release\hermes-desktop-gpui.exe $package
+          $exe = Join-Path $package 'hermes-desktop-gpui.exe'
+          $version = (Get-Item $exe).VersionInfo
+          if ($version.ProductName -ne 'Pantheon' -or $version.ProductVersion -ne $env:BUILD_ID) { throw 'Native version resource is missing or wrong' }
+          $pe = [IO.File]::ReadAllBytes($exe)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, $header + 92) -ne 2) { throw 'Native release must use the Windows GUI subsystem' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$crt) { throw 'Visual C++ redistributable DLLs are missing' }
+          Copy-Item "$($crt.FullName)\*.dll" $package
           Copy-Item apps\desktop-gpui\packaging\shortcut.ps1 $package
           Compress-Archive -Path "$package\*" -DestinationPath "artifacts\Hermes-gpui-$env:BUILD_ID-win32-x64.zip"
           Copy-Item apps\desktop-gpui\packaging\install-gpui.ps1 artifacts

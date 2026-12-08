@@ -65,7 +65,7 @@ Desktop build for $sha. Electron and native Pantheon GPUI archives are separate 
 First native Windows install (PowerShell):
 \`\`\`powershell
 Invoke-WebRequest '$base/install-gpui.ps1' -OutFile "\$env:TEMP\install-gpui.ps1"
-& "\$env:TEMP\install-gpui.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$env:TEMP\install-gpui.ps1"
 \`\`\`
 
 Native installs use %LOCALAPPDATA%\\Hermes-Fork\\gpui and the Pantheon Start Menu shortcut.

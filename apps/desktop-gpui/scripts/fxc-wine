@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# GPUI_FXC_PATH wrapper: use Microsoft's compiler in an isolated Wine prefix.
+set -euo pipefail
+: "${PANTHEON_WINDOWS_SDK:?SDK directory required}"
+: "${WINEPREFIX:?private Wine prefix required}"
+export WINEDEBUG=-all
+export WINEDLLOVERRIDES='d3dcompiler_47=n'
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+converted=()
+for argument in "$@"; do
+  if [[ $argument == /*/* ]]; then
+    converted+=("Z:${argument//\//\\}")
+  else
+    converted+=("$argument")
+  fi
+done
+exec wine "$PANTHEON_WINDOWS_SDK/fxc.exe" "${converted[@]}"
