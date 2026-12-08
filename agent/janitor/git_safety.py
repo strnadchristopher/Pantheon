@@ -11,7 +11,9 @@ from urllib.parse import urlparse
 
 from agent.janitor.policy import Entry
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_repo_git_env
+from hermes_cli.github_cli_env import github_cli_env
 from hermes_cli.worktree_retention import private_worktree_refs
+from hermes_constants import get_hermes_home
 from utils.git import run_git
 
 
@@ -91,8 +93,10 @@ def _github_repository(url: str, repo: Path) -> str | None:
 
 
 def _github_query(repo: Path, args: list[str]):
+    env = github_cli_env(get_hermes_home())
+    env["GH_PROMPT_DISABLED"] = "1"
     reply = subprocess.run(
-        ["gh", *args], cwd=repo, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+        ["gh", *args], cwd=repo, env=env,
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8, check=False,
     )
     if reply.returncode:
