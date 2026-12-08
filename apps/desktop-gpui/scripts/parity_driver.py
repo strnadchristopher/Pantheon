@@ -809,6 +809,7 @@ def tile_boxes(frame):
 
 
 def three_tiles(w):
+    w.resize("tiling")
     w.ready()
     w.submit()
     w.settled()

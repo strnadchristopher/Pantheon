@@ -274,6 +274,8 @@ pub struct Workspace {
     pub sash: Option<(Pixels, f32)>,
     pub master_drag: Option<(hermes_desktop_gpui::tiling::Axis, Pixels, f32, f32)>,
     pub workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
+    pub workspace_names: Vec<Entity<Editor>>,
+    pub tiling_preferences: hermes_desktop_gpui::drafts::TilingPreferences,
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     pub probe: Option<crate::probe::Probe>,
@@ -385,6 +387,8 @@ impl Workspace {
             sash: None,
             master_drag: None,
             workspaces: Vec::new(),
+            workspace_names: Vec::new(),
+            tiling_preferences: Default::default(),
             page_data: Default::default(),
             workflow_revision: 0,
             probe,
@@ -1747,6 +1751,7 @@ impl Workspace {
             Overlay::Tray => self.refresh_inbox(cx),
             Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
             Overlay::Page(page) => self.load_page(page, cx),
+            Overlay::Workspaces => self.load_workspace_names(cx),
             Overlay::History => {
                 self.search_history(false, cx);
                 self.search.read(cx).focus.focus(window);

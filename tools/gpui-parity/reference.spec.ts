@@ -474,7 +474,8 @@ function tiles(page: Page) {
 }
 
 async function threeTiles(ref: Reference) {
-  const { page } = ref
+  const { app, page } = ref
+  await resize(app, page, 'tiling')
   await ready(ref)
   await submit(ref)
   await expect(chat(page)).toHaveCount(1)
@@ -525,8 +526,8 @@ journey(['layout-portrait'], 'window portrait columns stack all three tiles', as
   await withReference({}, async ref => {
     const { app, page } = ref
     await threeTiles(ref)
-    await resize(app, page, 'portrait')
     await selectLayout(page, 'columns')
+    await resize(app, page, 'portrait')
     await expect.poll(async () => {
       const boxes = (await tileBoxes(page)).sort((a, b) => a[1] - b[1])
       return boxes.every((box, index) =>
@@ -572,19 +573,26 @@ journey(['layout-sidebar-resized'], 'drag the sidebar sash', async () => {
   await withReference({}, async ref => {
     const { page } = ref
     await threeTiles(ref)
-    await selectLayout(page, 'grid')
+    // Two columns leave width the sash can borrow without hitting the chat floors.
+    await selectLayout(page, 'master')
     const sidebarWidth = () => sidebar(page).evaluate(node => node.getBoundingClientRect().width)
     const before = await sidebarWidth()
     const sidebarBox = await sidebar(page).boundingBox()
     assert(sidebarBox, 'sidebar is missing')
-    const separators = await page.getByRole('separator').filter({ visible: true }).all()
-    const boxes = await Promise.all(separators.map(separator => separator.boundingBox()))
     const seam = sidebarBox.x + sidebarBox.width
-    const box = boxes.find(box => box && box.height > box.width && box.x <= seam + 8 &&
-      box.x + box.width >= seam - 8)
-    assert(box, 'sidebar separator missing')
-    const x = box.x + box.width / 2
-    const y = box.y + Math.min(150, box.height / 2)
+    const target = await page.getByRole('separator', { name: /resize panes/i }).evaluateAll((nodes, seam) => {
+      for (const node of nodes) {
+        const box = node.getBoundingClientRect()
+        if (box.height <= box.width || box.left > seam + 8 || box.right < seam - 8) continue
+        const x = box.left + box.width / 2
+        for (const y of [box.top + box.height / 2, box.top + box.height / 4]) {
+          if (node.contains(document.elementFromPoint(x, y))) return { x, y }
+        }
+      }
+      return null
+    }, seam)
+    assert(target, 'sidebar sash has no hittable point')
+    const { x, y } = target
     await page.mouse.move(x, y)
     await page.mouse.down()
     await page.mouse.move(x + 40, y, { steps: 5 })
@@ -606,6 +614,10 @@ journey(['layout-workspaces'], 'save a workspace and open the picker by keyboard
     await page.keyboard.press('Control+Alt+o')
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
+    const name = dialog.getByRole('textbox', { name: /^Workspace name:/ })
+    await name.fill('Parity workspace')
+    await name.press('Tab')
+    await expect(dialog.getByRole('textbox', { name: 'Workspace name: Parity workspace' })).toHaveValue('Parity workspace')
     await capture(page, 'layout-workspaces', { workspaces: region(dialog) }, { keyboardOpened: true })
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
