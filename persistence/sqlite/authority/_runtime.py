@@ -14,6 +14,7 @@ import json
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
+from persistence.authority.admissions import AdmissionStatus, transition_admission
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
@@ -171,14 +172,18 @@ def _row(row):
     return result
 
 
-_CANCEL_QUEUED = "UPDATE session_admissions SET status='terminal',outcome='cancelled' WHERE admission_id=?"
+def _cancel_queued(conn, admission_id: str) -> None:
+    status = transition_admission(AdmissionStatus.QUEUED, AdmissionStatus.TERMINAL)
+    conn.execute("UPDATE session_admissions SET status=?,outcome='cancelled' WHERE admission_id=?",
+                 (status, admission_id))
 
 
 def _requeue_transfer(conn, *, admission_id: str, epoch: int, generation: int) -> bool:
     """A transfer still bound to the claim ``(epoch, generation)`` goes back to its FIFO place (``seq``)."""
-    return conn.execute("UPDATE session_admissions SET status='queued',outcome=NULL,generation=NULL "
-                        "WHERE admission_id=? AND status='terminal' AND outcome=? AND owner_epoch=? "
-                        "AND generation=?", (admission_id, STEERING, epoch, generation)).rowcount == 1
+    status = transition_admission(AdmissionStatus.TERMINAL, AdmissionStatus.QUEUED, outcome=STEERING)
+    return conn.execute("UPDATE session_admissions SET status=?,outcome=NULL,generation=NULL "
+                        "WHERE admission_id=? AND status=? AND outcome=? AND owner_epoch=? "
+                        "AND generation=?", (status, admission_id, AdmissionStatus.TERMINAL, STEERING, epoch, generation)).rowcount == 1
 
 
 def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outcome: str) -> None:
@@ -207,9 +212,9 @@ def retire_replaced_input(conn, admission_id: str, binding: str) -> None:
     """Inside the replacement's own admission write: the replaced row, still queued, is cancelled
     in the same transaction that admits its successor at the FIFO tail, which is bound to it."""
     row = _admission(conn, admission_id)
-    if row['status'] != 'queued':
+    if row['status'] != AdmissionStatus.QUEUED:
         raise AuthorityRefusal('admission_started')
-    conn.execute(_CANCEL_QUEUED, (admission_id,))
+    _cancel_queued(conn, admission_id)
     conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)', (binding, json.dumps(admission_id)))
 
 

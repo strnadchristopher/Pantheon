@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import uuid
+from enum import Enum, StrEnum, auto
 
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
@@ -23,10 +24,43 @@ from approval.human_wait import activity_heartbeat, human_wait_window
 logger = logging.getLogger("approval.gate")
 
 
+class ApprovalSettlement(Enum):
+    PENDING = auto()
+    INTERRUPTING = auto()
+    ANSWERED = auto()
+    WITHDRAWN = auto()
+    EXPIRED = auto()
+
+
+_SETTLEMENT_TRANSITIONS = {
+    ApprovalSettlement.PENDING: {
+        ApprovalSettlement.ANSWERED, ApprovalSettlement.WITHDRAWN, ApprovalSettlement.EXPIRED,
+        ApprovalSettlement.INTERRUPTING,
+    },
+    # The interrupt wakes coalesced followers before the waiter leaves the queue.
+    # Until removal, a concurrent answer can still be recorded for the followers.
+    ApprovalSettlement.INTERRUPTING: {ApprovalSettlement.ANSWERED, ApprovalSettlement.WITHDRAWN},
+    # The waiting thread can already have observed its own deadline or interrupt
+    # when another thread withdraws the prompt.
+    ApprovalSettlement.WITHDRAWN: {
+        ApprovalSettlement.WITHDRAWN, ApprovalSettlement.EXPIRED, ApprovalSettlement.INTERRUPTING,
+    },
+    ApprovalSettlement.ANSWERED: set(),
+    ApprovalSettlement.EXPIRED: set(),
+}
+
+
+class ApprovalWait(StrEnum):
+    SIGNALED = "set"
+    INTERRUPTED = "interrupted"
+    TIMEOUT = "timeout"
+    NOTIFY_FAILED = "notify_failed"
+
+
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+    __slots__ = ("_settlement", "authority", "card_deny_only", "data", "event", "identity",
+                 "observers", "owner", "reason", "settle")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -49,14 +83,35 @@ class _ApprovalEntry:
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
         self.observers = []
-        self.result: str | None = None  # "once"|"session"|"always"|"deny"
         # Free-text reason from ``/deny <reason>`` so the agent can adapt, not just hear "denied".
         self.reason: str | None = None
-        # Why the prompt was withdrawn with nobody answering (interrupt cause, session teardown);
-        # followers and teardown read it so a withdrawn prompt never renders as a user deny.
-        self.cancelled: str | None = None
-        # The prompt timed out unanswered; followers woken by its event adopt that timeout.
-        self.expired = False
+        self._settlement: tuple[ApprovalSettlement, str | None] = (ApprovalSettlement.PENDING, None)
+
+    @property
+    def result(self) -> str | None:
+        status, detail = self._settlement
+        return detail if status is ApprovalSettlement.ANSWERED else None
+
+    @result.setter
+    def result(self, choice: str) -> None:
+        """The synchronous notifier seam can supply an answer in place."""
+        self.transition(ApprovalSettlement.ANSWERED, choice)
+
+    @property
+    def cancelled(self) -> str | None:
+        status, detail = self._settlement
+        return detail if status in (ApprovalSettlement.WITHDRAWN, ApprovalSettlement.INTERRUPTING) else None
+
+    @property
+    def expired(self) -> bool:
+        return self._settlement[0] is ApprovalSettlement.EXPIRED
+
+    def transition(self, target: ApprovalSettlement, detail: str | None = None) -> None:
+        """Commit the settlement under the queue lock, before waking followers."""
+        current = self._settlement[0]
+        if target not in _SETTLEMENT_TRANSITIONS[current]:
+            raise ValueError(f"Invalid approval settlement: {current.name} -> {target.name}")
+        self._settlement = (target, detail)
 
 
 def _identity_digest(text) -> str:
@@ -75,7 +130,7 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None) -> ApprovalWait:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
     elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
@@ -97,24 +152,24 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
             # concurrent batch deadline excludes it (#79719).
             if is_interrupted():
                 logger.info(interrupt_log, session_key)
-                return "interrupted"
+                return ApprovalWait.INTERRUPTED
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return "timeout"
+                return ApprovalWait.TIMEOUT
             if event.wait(timeout=min(1.0, remaining)):
-                return "set"
+                return ApprovalWait.SIGNALED
             heartbeat()
 
 
-def _cancel_cause(state: str, entry) -> str | None:
+def _cancel_cause(state: ApprovalWait, entry) -> str | None:
     """Why the wait ended with nobody answering: the turn was interrupted (cause from the
     per-thread channel — a user /stop or a parent's delegation teardown), the entry was
     withdrawn with a stamped cause (leader interrupted, session torn down), or the turn ended
     under the prompt (notifier unregistered, result never set). ``None`` for a real answer
     or a plain timeout."""
-    if state == "interrupted":
+    if state == ApprovalWait.INTERRUPTED:
         return get_interrupt_reason() or "turn interrupted"
-    if state == "set" and entry.result is None:
+    if state == ApprovalWait.SIGNALED and entry.result is None:
         return entry.cancelled or "the turn ended before the prompt was answered"
     return None
 
@@ -148,13 +203,13 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     state = _poll_event(leader.event, session_key, timeout_s=leader.data.get("timeout_s"),
                         interrupt_log="Coalesced approval wait interrupted — "
                                       "returning deny for session %s")
-    if state == "set" and leader.result is None and leader.expired:
-        state = "timeout"
+    if state == ApprovalWait.SIGNALED and leader.expired:
+        state = ApprovalWait.TIMEOUT
     cancelled = _cancel_cause(state, leader)
-    if state == "interrupted":
+    if state == ApprovalWait.INTERRUPTED:
         # Deny only OUR follower; the leader thread handles its own signal.
         choice, resolved = "deny", True
-    elif state == "timeout":
+    elif state == ApprovalWait.TIMEOUT:
         choice, resolved = None, False
     else:
         choice = leader.result
@@ -228,7 +283,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         if adopted is not None:
             return adopted
 
-    def _drop_entry(state: str) -> str | None:
+    def _drop_entry(state: ApprovalWait) -> str | None:
         """Leave the queue and return the choice committed so far. Reading ``entry.result`` and
         removing the entry are one critical section under the approval lock: ``resolve_gateway_approval``
         commits under the same lock, so a choice that landed after the deadline check but before this
@@ -243,23 +298,26 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 _approval._gateway_queues.pop(session_key, None)
             settle, entry.settle = entry.settle, None
             observers, entry.observers = entry.observers, []
-            if choice is None and state in ("timeout", "notify_failed"):
+            if choice is None and state in (ApprovalWait.TIMEOUT, ApprovalWait.NOTIFY_FAILED, ApprovalWait.INTERRUPTED):
                 # Coalesced followers block on this event: wake them with the leader's outcome rather than
                 # leaving them waiting their own full timeout on a prompt that no longer exists.
-                entry.expired = state == "timeout"
-                if state == "notify_failed":
-                    entry.cancelled = "the approval prompt could not be delivered"
+                if state == ApprovalWait.TIMEOUT:
+                    entry.transition(ApprovalSettlement.EXPIRED)
+                else:
+                    cause = ("the approval prompt could not be delivered"
+                             if state == ApprovalWait.NOTIFY_FAILED else entry.cancelled)
+                    entry.transition(ApprovalSettlement.WITHDRAWN, cause)
                 entry.event.set()
         if settle is not None or observers:
             # ``request.cancel`` carries a RequestCancelReason: a choice committed from another surface is
             # ``resolved``; a withdrawn entry (woken with no choice — session torn down, turn ended, client
             # cannot answer) is ``session_closed``; never the raw poll-state token "set".
-            if state == "timeout" and choice is not None:
+            if state == ApprovalWait.TIMEOUT and choice is not None:
                 reason = "resolved"
-            elif state == "set":
+            elif state == ApprovalWait.SIGNALED:
                 reason = "resolved" if choice is not None else "session_closed"
             else:
-                reason = state
+                reason = str(state)
             for callback in ([settle] if settle is not None else []) + observers:
                 try:
                     callback(reason)
@@ -283,7 +341,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 entry.data.get("request_id"), session_key, surface)
         except Exception as exc:
             logger.warning("Gateway approval notify failed: %s", exc)
-            _drop_entry("notify_failed")
+            _drop_entry(ApprovalWait.NOTIFY_FAILED)
             _ctx._fire_approval_hook("post_approval_response", **payload, choice="notify_failed")
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
@@ -291,17 +349,18 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
-        if state == "interrupted":
-            # Coalesced followers wake with the cause instead of a deny nobody issued.
-            entry.cancelled = cancelled
-            entry.event.set()
+        if state == ApprovalWait.INTERRUPTED:
+            with _approval._lock:
+                if entry.result is None:
+                    entry.transition(ApprovalSettlement.INTERRUPTING, cancelled)
+                entry.event.set()
         choice = _drop_entry(state)
-        if state == "interrupted":
+        if state == ApprovalWait.INTERRUPTED:
             # Our own decision stays a fail-closed deny.
             choice = "deny"
         # A choice that landed in the gap between the deadline check and leaving the queue is an answer,
         # not a timeout (#112548) — the same first-settlement rule as server_requests.send().
-        resolved = state != "timeout" or choice is not None
+        resolved = state != ApprovalWait.TIMEOUT or choice is not None
         extra = {"cancelled": cancelled} if cancelled else {}
         human.outcome = _hook_choice(resolved, choice, extra)
         # Bounded settle trace (#138133): without this, a timeout that nobody answered leaves no

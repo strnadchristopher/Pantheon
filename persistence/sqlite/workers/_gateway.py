@@ -17,6 +17,7 @@ from persistence.authority.coordination import (
     DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
 )
 from persistence.authority.vocabulary import admission_fingerprint
+from persistence.authority.admissions import AdmissionStatus, transition_admission
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
@@ -96,7 +97,7 @@ def lose_admission_worker(holder, row, scope):
     def write(conn):
         _epoch(conn, scope['epoch'])
         current = _admission(conn, row['admission_id'])
-        if (current['status'] != 'started' or current['owner_epoch'] != scope['epoch']
+        if (current['status'] != AdmissionStatus.STARTED or current['owner_epoch'] != scope['epoch']
                 or current['generation'] != scope['generation']):
             raise AuthorityRefusal('stale_generation')
         worker = conn.execute('SELECT * FROM worker_executions WHERE execution_id=?',
@@ -105,7 +106,8 @@ def lose_admission_worker(holder, row, scope):
             raise AuthorityRefusal('stale_generation')
         conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
         compact_terminal_receipts(conn, scope['execution_id'])
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (row['admission_id'],))
+        status = transition_admission(AdmissionStatus(current['status']), AdmissionStatus.UNKNOWN)
+        conn.execute("UPDATE session_admissions SET status=? WHERE admission_id=?", (status, row['admission_id']))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (current['target_session_id'],))
     holder._execute_write(write)
 

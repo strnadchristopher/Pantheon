@@ -4,19 +4,13 @@ import path from 'node:path'
 
 import { forkExecutable, installForkRelease, pruneForkReleases, readBuild } from './fork-release-install'
 import { type ForkPlatform, type ForkRelease, isNewerBuild, parseForkRelease } from './fork-release-manifest'
+import { ForkUpdatePhase, type ForkUpdateStatus, transitionForkUpdate } from './fork-update-state'
 import { INTERNAL_ARG_PREFIXES } from './launch-arg-prefixes'
 
 const DEFAULT_FEED = 'https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json'
 const CHECK_INTERVAL_MS = 30 * 60_000
 
-export type ForkUpdateStatus =
-  | { phase: 'idle' | 'checking' }
-  | ({ buildId: string } & (
-      | { phase: 'available' }
-      | { phase: 'downloading'; progress: number }
-      | { phase: 'ready_to_restart'; waiting: boolean }
-      | { phase: 'error'; error: string }
-    ))
+export type { ForkUpdateStatus } from './fork-update-state'
 
 interface ForkUpdateOptions {
   platform: ForkPlatform
@@ -90,12 +84,11 @@ export function forkRestartTarget(
 }
 
 export class ForkUpdater {
-  private current: ForkUpdateStatus = { phase: 'idle' }
+  private current: ForkUpdateStatus = { phase: ForkUpdatePhase.Idle }
   private release?: ForkRelease
   private operation?: Promise<void>
   private timer?: ReturnType<typeof setTimeout>
-  private restartRequested = false
-  private restarted = false
+  private restart: 'idle' | 'requested' | 'restarted' = 'idle'
   private closed = false
 
   constructor(private readonly options: ForkUpdateOptions) {}
@@ -105,7 +98,7 @@ export class ForkUpdater {
   }
 
   private set(status: ForkUpdateStatus): void {
-    this.current = status
+    this.current = transitionForkUpdate(this.current, status)
     this.options.publish(status)
   }
 
@@ -114,7 +107,7 @@ export class ForkUpdater {
     this.operation = operation()
       .catch(cause => {
         this.options.log?.(cause)
-        this.set(failure ? { phase: 'error', ...failure } : { phase: 'idle' })
+        this.set(failure ? { phase: ForkUpdatePhase.Error, ...failure } : { phase: ForkUpdatePhase.Idle })
       })
       .finally(() => {
         this.operation = undefined
@@ -127,25 +120,25 @@ export class ForkUpdater {
   }
 
   check(): Promise<void> {
-    if (this.current.phase === 'ready_to_restart' || this.current.phase === 'error') {return Promise.resolve()}
+    if (this.current.phase === ForkUpdatePhase.Ready || this.current.phase === ForkUpdatePhase.Error) {return Promise.resolve()}
     return this.run(async () => {
       const { root, resources } = this.options
       this.release = undefined
-      this.set({ phase: 'checking' })
+      this.set({ phase: ForkUpdatePhase.Checking })
       const [running, installed] = await Promise.all([
         readBuild(resources),
         readBuild(path.join(root, 'current/resources'))
       ])
       await pruneForkReleases(root, undefined, path.dirname(resources)).catch(() => {})
       if (installed && isNewerBuild(installed.buildId, running?.buildId)) {
-        this.set({ phase: 'ready_to_restart', buildId: installed.buildId, waiting: false })
+        this.set({ phase: ForkUpdatePhase.Ready, buildId: installed.buildId, waiting: false })
         return
       }
       const response = await this.fetch(this.options.feed || DEFAULT_FEED, 30_000)
       if (!response.ok) {throw new Error(`Feed returned HTTP ${response.status}`)}
       this.release = parseForkRelease(await response.json())
       const { buildId } = this.release
-      this.set(isNewerBuild(buildId, running?.buildId) ? { phase: 'available', buildId } : { phase: 'idle' })
+      this.set(isNewerBuild(buildId, running?.buildId) ? { phase: ForkUpdatePhase.Available, buildId } : { phase: ForkUpdatePhase.Idle })
     })
   }
 
@@ -163,35 +156,35 @@ export class ForkUpdater {
   }
 
   async act(): Promise<void> {
-    if (this.current.phase === 'ready_to_restart' || (this.current.phase === 'error' && this.restartRequested)) {
-      this.restartRequested = true
+    if (this.current.phase === ForkUpdatePhase.Ready || (this.current.phase === ForkUpdatePhase.Error && this.restart !== 'idle')) {
+      if (this.restart === 'idle') {this.restart = 'requested'}
       await this.resumeRestart(true)
       return
     }
-    if (this.current.phase !== 'available' && this.current.phase !== 'error') {return}
+    if (this.current.phase !== ForkUpdatePhase.Available && this.current.phase !== ForkUpdatePhase.Error) {return}
     const release = this.release
     if (!release) {return}
     const { buildId } = release
     await this.run(async () => {
-      this.set({ phase: 'downloading', buildId, progress: 0 })
+      this.set({ phase: ForkUpdatePhase.Downloading, buildId, progress: 0 })
       await installForkRelease({
         ...this.options,
         release,
         fetchAsset: url => this.fetch(url, 15 * 60_000),
-        progress: progress => this.set({ phase: 'downloading', buildId, progress }),
+        progress: progress => this.set({ phase: ForkUpdatePhase.Downloading, buildId, progress }),
         runningDirectory: path.dirname(this.options.resources)
       })
-      this.set({ phase: 'ready_to_restart', buildId, waiting: false })
+      this.set({ phase: ForkUpdatePhase.Ready, buildId, waiting: false })
     }, { buildId, error: 'Could not install the update.' })
   }
 
   async resumeRestart(retry = false): Promise<void> {
     const status = this.current
-    if (!this.restartRequested || this.restarted || this.operation) {return}
-    if (status.phase !== 'ready_to_restart' && !(status.phase === 'error' && retry)) {return}
+    if (this.restart !== 'requested' || this.operation) {return}
+    if (status.phase !== ForkUpdatePhase.Ready && !(status.phase === ForkUpdatePhase.Error && retry)) {return}
     const { buildId } = status
     if (this.options.restartBlocked()) {
-      this.set({ phase: 'ready_to_restart', buildId, waiting: true })
+      this.set({ phase: ForkUpdatePhase.Ready, buildId, waiting: true })
       return
     }
     const { platform, home, root, argv } = this.options
@@ -200,11 +193,11 @@ export class ForkUpdater {
       await access(target.execPath, platform === 'linux' ? constants.X_OK : constants.F_OK)
       // A reply could have started while access was pending.
       if (this.options.restartBlocked()) {
-        this.set({ phase: 'ready_to_restart', buildId, waiting: true })
+        this.set({ phase: ForkUpdatePhase.Ready, buildId, waiting: true })
         return
       }
       this.options.restart(target)
-      this.restarted = true
+      this.restart = 'restarted'
     }, { buildId, error: 'Could not restart Hermes.' })
   }
 }

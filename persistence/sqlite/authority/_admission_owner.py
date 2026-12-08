@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused
+from persistence.authority.admissions import (
+    ActiveReplace, AdmissionStatus, CarrierRewind, RetryRewriteRefused, transition_admission,
+)
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
@@ -68,9 +70,10 @@ def authorize_admission(holder, conn, *, epoch, principal_id, session_id, reques
 def _replace_queued(conn, admission_id, session_id):
     """Write guard: cancel the replaced queued tick in the replacement's own transaction; refuse the
     replacement when that tick was claimed or settled first (its output already ran)."""
-    changed = conn.execute("UPDATE session_admissions SET status='terminal',outcome='cancelled' "
-                           "WHERE admission_id=? AND target_session_id=? AND status='queued'",
-                           (admission_id, session_id)).rowcount
+    status = transition_admission(AdmissionStatus.QUEUED, AdmissionStatus.TERMINAL)
+    changed = conn.execute("UPDATE session_admissions SET status=?,outcome='cancelled' "
+                           "WHERE admission_id=? AND target_session_id=? AND status=?",
+                           (status, admission_id, session_id, AdmissionStatus.QUEUED)).rowcount
     if changed != 1:
         raise AuthorityRefusal('stale_generation')
 
@@ -210,11 +213,12 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
         current = _admission(conn, admission_id)
         if current['owner_epoch'] != epoch or current['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
-        if current['status'] in {'terminal', 'unknown'}:
+        if current['status'] in {AdmissionStatus.TERMINAL, AdmissionStatus.UNKNOWN}:
             return current['status']
-        if current['status'] != 'started':
+        if current['status'] != AdmissionStatus.STARTED:
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (admission_id,))
+        status = transition_admission(AdmissionStatus(current['status']), AdmissionStatus.UNKNOWN)
+        conn.execute("UPDATE session_admissions SET status=? WHERE admission_id=?", (status, admission_id))
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')
@@ -230,7 +234,7 @@ def finish_result_precheck(holder, *, epoch, admission_id, generation):
         current = _admission(conn, admission_id)
         if current['owner_epoch'] != epoch or current['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
-        if current['status'] == 'terminal':
+        if current['status'] == AdmissionStatus.TERMINAL:
             saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                                  (RESULT_PREFIX + admission_id,)).fetchone()
             if saved is None:
@@ -243,7 +247,7 @@ def admission_result(holder, admission_id):
     """``(row, stored result)`` of a terminal admission with a stored result, else ``None``."""
     with holder._read_ctx() as conn:
         row = _admission(conn, admission_id)
-        if row['status'] != 'terminal':
+        if row['status'] != AdmissionStatus.TERMINAL:
             return None
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                              (RESULT_PREFIX + admission_id,)).fetchone()

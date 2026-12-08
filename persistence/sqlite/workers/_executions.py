@@ -1,5 +1,6 @@
 """Worker registration and adoption."""
 
+from persistence.authority.admissions import AdmissionStatus, transition_admission
 from persistence.core.errors import AuthorityRefusal
 
 from ..authority._runtime import (
@@ -60,10 +61,12 @@ def adopt_worker_execution(holder, *, epoch: int, execution_id: str, session_id:
         linked = _linked_worker_admission(
             conn, session_id, generation, row['owner_epoch'], ('started', 'unknown'))
         if linked is not None:
-            changed = conn.execute("""UPDATE session_admissions SET owner_epoch=?,status='started'
+            status = transition_admission(AdmissionStatus(linked['status']), AdmissionStatus.STARTED)
+            changed = conn.execute("""UPDATE session_admissions SET owner_epoch=?,status=?
                 WHERE admission_id=? AND generation=? AND owner_epoch=?
-                AND status IN ('started','unknown')""",
-                (epoch, linked['admission_id'], generation, row['owner_epoch']))
+                AND status IN (?, ?)""",
+                (epoch, status, linked['admission_id'], generation, row['owner_epoch'],
+                 AdmissionStatus.STARTED, AdmissionStatus.UNKNOWN))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
         changed = conn.execute(

@@ -15,6 +15,8 @@ use crate::editor::Editor;
 use workflow::WorkflowRead;
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::List;
+pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
+use hermes_desktop_gpui::workspace_lifecycle::{OverlayAction, OverlaySurface, Recovery, Sent, Submission};
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
     transcript::{TurnClock, retain_elapsed},
@@ -61,16 +63,6 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Boot {
-    Connecting,
-    Setup,
-    Welcome,
-    Ready,
-    Reconnecting,
-    Offline,
-}
-
 pub struct Tile {
     pub key: u64,
     pub title: String,
@@ -90,8 +82,7 @@ pub struct Tile {
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
     pub prompts: Vec<PendingPrompt>,
-    pub sending: Option<Sent>,
-    pub recovery: Option<Recovery>,
+    pub submission: Submission,
     pub notice: Option<String>,
     pub stored: Option<String>,
     pub generation: u64,
@@ -106,19 +97,21 @@ pub struct Tile {
     creating: Option<(String, bool)>,
 }
 
-pub struct Sent {
-    pub text: String,
-    sequence: u64,
-    completed: bool,
-}
-pub struct Recovery {
-    pub text: String,
-    pub uncertain: bool,
-}
-
 impl Tile {
+    fn transition_submission(&mut self, target: Submission) -> Submission {
+        self.submission.transition(target).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn take_recovery(&mut self) -> Option<Recovery> {
+        self.submission.recovery()?;
+        match self.transition_submission(Submission::Idle) {
+            Submission::Recovery(recovery) => Some(recovery),
+            _ => unreachable!("checked recovery submission"),
+        }
+    }
+
     pub fn has_thread(&self) -> bool {
-        !self.messages.is_empty() || self.running || self.sending.is_some()
+        !self.messages.is_empty() || self.running || self.submission.pending().is_some()
     }
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
@@ -141,8 +134,7 @@ impl Tile {
             refreshing: false,
             pending: Vec::new(),
             prompts: Vec::new(),
-            sending: None,
-            recovery: None,
+            submission: Submission::Idle,
             notice: None,
             stored: None,
             generation: 0,
@@ -190,7 +182,7 @@ impl Tile {
     }
 
     pub fn submission_completed(&self) -> bool {
-        self.sending.as_ref().is_some_and(|sent| sent.completed)
+        matches!(self.submission, Submission::CompletedBeforeReceipt(_))
     }
 
     fn follow(&self) {
@@ -248,8 +240,7 @@ pub struct Workspace {
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
     pub active: u64,
     pub sidebar: bool,
-    pub sheet: bool,
-    pub overlay: Option<Overlay>,
+    overlay_surface: OverlaySurface<Overlay>,
     pub theme: Theme,
     pub archie: Option<crate::theme::ArchieColors>,
     pub classic: bool,
@@ -359,8 +350,7 @@ impl Workspace {
             parked_drafts: Vec::new(),
             active: 1,
             sidebar: true,
-            sheet: false,
-            overlay: None,
+            overlay_surface: OverlaySurface::Hidden,
             theme: if probe.is_some() {
                 Theme::Dark
             } else {
@@ -456,6 +446,28 @@ impl Workspace {
         app
     }
 
+    fn transition_boot(&mut self, target: Boot) {
+        self.boot = self.boot.transition(target).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    pub fn current_overlay(&self) -> Option<Overlay> {
+        self.overlay_surface.overlay()
+    }
+
+    pub fn sidebar_sheet_open(&self) -> bool {
+        self.overlay_surface == OverlaySurface::SidebarSheet
+    }
+
+    pub fn transition_overlay(&mut self, action: OverlayAction<Overlay>) {
+        self.overlay_surface = self.overlay_surface.transition(action).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    pub fn close_overlay(&mut self) {
+        if self.current_overlay().is_some() {
+            self.transition_overlay(OverlayAction::DismissOverlay);
+        }
+    }
+
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.reconnect_attempts = 0;
         self.dial(cx);
@@ -477,7 +489,7 @@ impl Workspace {
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
-        self.boot = if self.opened_chat { Boot::Reconnecting } else { Boot::Connecting };
+        self.transition_boot(if self.opened_chat { Boot::Reconnecting } else { Boot::Connecting });
         self.boot_recovery.reset();
         self.banner = None;
         match Gateway::launch(&self.launch) {
@@ -519,7 +531,7 @@ impl Workspace {
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
-        self.boot = Boot::Offline;
+        self.transition_boot(Boot::Offline);
         self.banner = Some(reason);
         self.activity.clear();
         self.activity_rows.clear();
@@ -527,11 +539,11 @@ impl Workspace {
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
-            if let Some(sent) = tile.sending.take() {
-                tile.recovery = Some(Recovery {
-                    text: sent.text,
+            if let Some(sent) = tile.submission.pending() {
+                tile.transition_submission(Submission::Recovery(Recovery {
+                    text: sent.text.clone(),
                     uncertain: true,
-                });
+                }));
             }
             tile.creating = None;
             tile.session = None;
@@ -552,7 +564,7 @@ impl Workspace {
         }
         let delay = Duration::from_millis(350 << self.reconnect_attempts);
         self.reconnect_attempts += 1;
-        self.boot = Boot::Reconnecting;
+        self.transition_boot(Boot::Reconnecting);
         self.banner = None;
         let connection = self.connection;
         let timer = cx.background_executor().timer(delay);
@@ -671,7 +683,7 @@ impl Workspace {
                 Ok(status) => {
                     self.configured = status.provider_configured;
                     if !self.configured {
-                        self.boot = Boot::Setup;
+                        self.transition_boot(Boot::Setup);
                     }
                     self.call(
                         Operation::LandingProfile,
@@ -966,8 +978,13 @@ impl Workspace {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
-        let Some(sent) = tile.sending.take() else {
+        if tile.submission.pending().is_none() {
             return;
+        }
+        let (sent, completed) = match tile.transition_submission(Submission::Idle) {
+            Submission::AwaitingReceipt(sent) => (sent, false),
+            Submission::CompletedBeforeReceipt(sent) => (sent, true),
+            _ => unreachable!("checked pending submission"),
         };
         let result = reply.decode::<Submit>();
         match result {
@@ -983,7 +1000,7 @@ impl Workspace {
                 }) =>
             {
                 // The terminal event can beat its admission receipt.
-                if !sent.completed {
+                if !completed {
                     tile.messages.push(Message::plain("user", sent.text));
                 }
                 if tile.sequence <= sent.sequence {
@@ -993,7 +1010,7 @@ impl Workspace {
                     }
                 }
                 tile.follow();
-                if sent.completed {
+                if completed {
                     self.resume(key, cx);
                 }
             }
@@ -1009,10 +1026,10 @@ impl Workspace {
                     "Submission outcome is unknown. Check the conversation before sending again."
                         .into()
                 });
-                tile.recovery = Some(Recovery {
+                tile.transition_submission(Submission::Recovery(Recovery {
                     text: sent.text,
                     uncertain: !refused,
-                });
+                }));
             }
         }
     }
@@ -1113,12 +1130,10 @@ impl Workspace {
                 tile.prompts.clear();
                 tile.interrupting = false;
                 // Keep the user row ahead of a completion that arrived before admission receipt.
-                if let Some(sent) = &mut tile.sending
-                    && !sent.completed
-                {
-                    tile.messages
-                        .push(Message::plain("user", sent.text.clone()));
-                    sent.completed = true;
+                if let Submission::AwaitingReceipt(sent) = &tile.submission {
+                    let sent = sent.clone();
+                    tile.messages.push(Message::plain("user", sent.text.clone()));
+                    tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                 }
                 let text = event
                     .text("text")
@@ -1139,7 +1154,7 @@ impl Workspace {
                 tile.follow();
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
-                if tile.sending.is_none() {
+                if tile.submission.pending().is_none() {
                     self.resume(key, cx);
                 }
                 self.refresh_list(false, cx);
@@ -1202,11 +1217,11 @@ impl Workspace {
     fn finish_startup(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let discovery_fixture = !matches!(self.launch.mode, Mode::Fixture { first_run: false });
         if fresh && discovery_fixture && !self.welcome_seen && !self.opened_chat {
-            self.boot = Boot::Welcome;
+            self.transition_boot(Boot::Welcome);
             self.newcomer = true;
             self.discovery_step = Default::default();
         } else {
-            self.boot = Boot::Ready;
+            self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
             self.resume_active(cx);
@@ -1214,11 +1229,11 @@ impl Workspace {
     }
 
     pub fn close_welcome(&mut self, cx: &mut Context<Self>) {
-        self.boot = Boot::Ready;
+        self.transition_boot(Boot::Ready);
         self.opened_chat = true;
         self.welcome_seen = true;
         self.welcome_place = None;
-        self.focus_on_landing = self.overlay.is_none();
+        self.focus_on_landing = self.current_overlay().is_none();
         self.resume_active(cx);
         self.schedule_save(cx);
         cx.notify();
@@ -1358,9 +1373,8 @@ impl Workspace {
             self.route_forward.clear();
             self.active = key;
         }
-        self.overlay = None;
+        self.transition_overlay(OverlayAction::Reset);
         self.return_focus = None;
-        self.sheet = false;
         self.schedule_save(cx);
         self.focus.focus(window);
         self.resume_active(cx);
@@ -1368,7 +1382,7 @@ impl Workspace {
     }
 
     pub fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_some() {
+        if self.current_overlay().is_some() {
             self.dismiss(window, cx);
             return;
         }
@@ -1441,13 +1455,13 @@ impl Workspace {
             return;
         };
         let tile = &mut self.tabs[index];
-        if tile.sending.is_some() || tile.refreshing {
+        if tile.submission.pending().is_some() || tile.refreshing {
             tile.notice = Some("Wait for the chat request before closing this tile".into());
             cx.notify();
             return;
         }
         let tile = self.tabs.remove(index);
-        if tile.recovery.is_some() || !tile.draft.read(cx).text.is_empty() {
+        if tile.submission.recovery().is_some() || !tile.draft.read(cx).text.is_empty() {
             let saved = Self::draft_values(&tile, cx);
             if self.parked_drafts.len() >= 32 {
                 self.tabs.insert(index, tile);
@@ -1543,7 +1557,7 @@ impl Workspace {
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
         self.boot == Boot::Ready
-            && self.overlay.is_none()
+            && self.current_overlay().is_none()
             && !tile.refreshing
             && !tile.editing_effort
             && !self.chrome.saving_approval
@@ -1554,17 +1568,17 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|owner| owner.session_create.allows("reasoning")))
             && !tile.running
-            && tile.sending.is_none()
-            && tile.recovery.is_none()
+            && tile.submission.pending().is_none()
+            && tile.submission.recovery().is_none()
             && (tile.session.is_some() || tile.stored.is_none())
     }
 
     pub fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay == Some(Overlay::History) && self.search.read(cx).focus.is_focused(window) {
+        if self.current_overlay() == Some(Overlay::History) && self.search.read(cx).focus.is_focused(window) {
             self.search_history(false, cx);
             return;
         }
-        if self.overlay.is_some() {
+        if self.current_overlay().is_some() {
             return;
         }
         if let Some(focused) = self
@@ -1604,8 +1618,8 @@ impl Workspace {
         if draft.is_composing()
             || draft.text.trim().is_empty()
             || tile.running
-            || tile.sending.is_some()
-            || tile.recovery.is_some()
+            || tile.submission.pending().is_some()
+            || tile.submission.recovery().is_some()
             || tile.refreshing
         {
             return;
@@ -1646,11 +1660,7 @@ impl Workspace {
                     editor.set_text(String::new(), cx);
                 }
             });
-            tile.sending = Some(Sent {
-                text,
-                sequence,
-                completed: false,
-            });
+            tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
             tile.notice = None;
             tile.scroll.scroll_to_bottom();
         }
@@ -1659,7 +1669,7 @@ impl Workspace {
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {
         let key = self.active;
         let tile = self.tile_mut(key).expect("active tile");
-        if let Some(recovery) = tile.recovery.take() {
+        if let Some(recovery) = tile.take_recovery() {
             tile.draft.update(cx, |editor, cx| {
                 let mut text = recovery.text;
                 if !editor.text.is_empty() {
@@ -1675,7 +1685,7 @@ impl Workspace {
     pub fn copy_uncertain(&mut self, cx: &mut Context<Self>) {
         let key = self.active;
         let tile = self.tile_mut(key).expect("active tile");
-        if let Some(recovery) = tile.recovery.take() {
+        if let Some(recovery) = tile.take_recovery() {
             cx.write_to_clipboard(ClipboardItem::new_string(recovery.text));
         }
         cx.notify();
@@ -1760,7 +1770,7 @@ impl Workspace {
     }
 
     pub fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.overlay.is_some() {
+        if self.boot != Boot::Ready || self.current_overlay().is_some() {
             return;
         }
         self.tile().draft.update(cx, |editor, cx| {
@@ -1842,15 +1852,14 @@ impl Workspace {
             self.close_welcome(cx);
         }
         self.focus_on_landing = false;
-        if self.overlay == Some(overlay) {
+        if self.current_overlay() == Some(overlay) {
             self.dismiss(window, cx);
             return;
         }
-        if self.overlay.is_none() {
+        if self.current_overlay().is_none() {
             self.return_focus = window.focused(cx);
         }
-        self.overlay = Some(overlay);
-        self.sheet = false;
+        self.transition_overlay(OverlayAction::Show(overlay));
         self.overlay_focus.focus(window);
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
@@ -1877,11 +1886,12 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.boot == Boot::Welcome && self.overlay.is_none() {
+        if self.boot == Boot::Welcome && self.current_overlay().is_none() {
             self.close_welcome(cx);
             return;
         }
-        if let Some(overlay) = self.overlay.take() {
+        if let Some(overlay) = self.current_overlay() {
+            self.transition_overlay(OverlayAction::DismissOverlay);
             let local_focus = self.overlay_focus.is_focused(window)
                 || self.overlay_focus.contains_focused(window, cx)
                 || window.focused(cx).is_none();
@@ -1895,7 +1905,8 @@ impl Workspace {
                 _ if local_focus => opener.as_ref().unwrap_or(&self.focus).focus(window),
                 _ => {}
             }
-        } else if std::mem::take(&mut self.sheet) {
+        } else if self.sidebar_sheet_open() {
+            self.transition_overlay(OverlayAction::DismissSidebarSheet);
             self.focus.focus(window);
         } else if self.tile().draft.read(cx).expanded {
             self.toggle_expanded(window, cx);

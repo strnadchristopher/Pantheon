@@ -36,7 +36,7 @@ from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
     _user_deny_block_result,
 )
-from approval.gateway_wait import _await_gateway_decision
+from approval.gateway_wait import ApprovalSettlement, _await_gateway_decision
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -141,6 +141,7 @@ def unregister_gateway_notify(session_key: str) -> None:
             # A background child's wait stays answerable when its lease can still deliver prompts.
             if entry.owner is None or entry.owner.callback is None:
                 queue.remove(entry)
+                entry.transition(ApprovalSettlement.WITHDRAWN)
                 entry.event.set()
         if not queue:
             _gateway_queues.pop(session_key, None)
@@ -181,7 +182,7 @@ def resolve_gateway_approval(session_key: str, choice: str,
         # ``_drop_entry`` reads ``entry.result`` under this same lock after its deadline check, so a
         # choice acked to the client here can never be popped-and-lost as a timeout (#112548).
         for entry in targets:
-            entry.result = choice
+            entry.transition(ApprovalSettlement.ANSWERED, choice)
             if reason:
                 entry.reason = reason
             entry.event.set()
@@ -248,7 +249,7 @@ def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> 
         queue.remove(entry)
         if not queue:
             _gateway_queues.pop(session_key, None)
-        entry.cancelled = cause
+        entry.transition(ApprovalSettlement.WITHDRAWN, cause)
         entry.event.set()
     return True
 
@@ -369,7 +370,7 @@ def clear_session(session_key: str) -> None:
         for entry in _gateway_queues.pop(session_key, []):
             # Cancel blocked waits now so the old run unwinds instead of idling until timeout;
             # the prompt was withdrawn, nobody denied it.
-            entry.cancelled = "the session ended before the prompt was answered"
+            entry.transition(ApprovalSettlement.WITHDRAWN, "the session ended before the prompt was answered")
             entry.event.set()
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a

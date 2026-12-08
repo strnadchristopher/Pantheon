@@ -128,7 +128,7 @@ impl Workspace {
             && !tile.running
             && !tile.refreshing
             && !tile.editing_effort
-            && tile.sending.is_none()
+            && tile.submission.pending().is_none()
             && match &tile.session {
                 Some(snapshot) => snapshot.revision.is_some(),
                 None => {
@@ -211,7 +211,7 @@ impl Workspace {
     }
 
     fn show_usage_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let from_tray = self.overlay == Some(Overlay::Tray);
+        let from_tray = self.current_overlay() == Some(Overlay::Tray);
         self.show(Overlay::UsageDetails, window, cx);
         // Review closes the tray. The removed row cannot take focus back.
         self.return_focus = Some(if from_tray {
@@ -242,15 +242,15 @@ impl Workspace {
             Ok(consent) if consent.decided => {
                 self.chrome.metrics = Some(consent);
                 match origin {
-                    MetricsOrigin::Details if self.overlay == Some(Overlay::UsageDetails) => {
+                    MetricsOrigin::Details if self.current_overlay() == Some(Overlay::UsageDetails) => {
                         let from_tray =
                             self.return_focus.as_ref() == Some(&self.notifications_focus);
-                        self.overlay = None;
+                        self.close_overlay();
                         self.return_focus = None;
                         self.chrome.focus_notifications = from_tray;
                         self.chrome.focus_new_chat = !from_tray;
                     }
-                    MetricsOrigin::Card | MetricsOrigin::Details if self.overlay.is_none() => {
+                    MetricsOrigin::Card | MetricsOrigin::Details if self.current_overlay().is_none() => {
                         self.chrome.restore_usage_card_focus = true;
                     }
                     _ => {}
@@ -398,7 +398,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show(mode, window, cx);
-        if self.overlay == Some(mode) && matches!(event, ClickEvent::Keyboard(_)) {
+        if self.current_overlay() == Some(mode) && matches!(event, ClickEvent::Keyboard(_)) {
             self.chrome_choice_focus[0].focus(window);
         }
     }
@@ -412,7 +412,7 @@ impl Workspace {
     }
 
     pub(super) fn chrome_menu_trigger(&self, mode: Overlay) -> Option<Canvas<()>> {
-        (self.overlay == Some(mode)).then(|| {
+        (self.current_overlay() == Some(mode)).then(|| {
             let anchor = self.chrome_menu_anchor.clone();
             canvas(
                 move |bounds, _, _| anchor.set(Some(bounds)),
@@ -439,7 +439,7 @@ impl Workspace {
             .children(self.chrome_menu_trigger(Overlay::TilingMenu))
             .on_click(cx.listener(|app, event, window, cx| {
                 app.show_chrome_menu(Overlay::TilingMenu, event, window, cx);
-                if app.overlay == Some(Overlay::TilingMenu) {
+                if app.current_overlay() == Some(Overlay::TilingMenu) {
                     app.return_focus = Some(app.tiling_menu_focus.clone());
                 }
             }))

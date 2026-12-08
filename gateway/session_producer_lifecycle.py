@@ -19,8 +19,28 @@ admission's own adapter task already brackets it):
 """
 import asyncio
 from contextlib import asynccontextmanager
+from enum import Enum, auto
 
 from gateway.platforms.event import ProcessingOutcome
+
+
+class ProducerTurnPhase(Enum):
+    EXECUTING = auto()
+    AWAITING_DELIVERY = auto()
+    CLOSED = auto()
+
+
+_TRANSITIONS = {
+    ProducerTurnPhase.EXECUTING: {ProducerTurnPhase.AWAITING_DELIVERY, ProducerTurnPhase.CLOSED},
+    ProducerTurnPhase.AWAITING_DELIVERY: {ProducerTurnPhase.CLOSED},
+    ProducerTurnPhase.CLOSED: set(),
+}
+
+
+def transition_producer_turn(current: ProducerTurnPhase, target: ProducerTurnPhase) -> ProducerTurnPhase:
+    if target not in _TRANSITIONS[current]:
+        raise ValueError(f"Invalid producer turn transition: {current.name} -> {target.name}")
+    return target
 
 
 def _turns(authority):
@@ -59,7 +79,7 @@ class _Bracket:
             adapter, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata_for_event(event))
         self.stop = asyncio.Event()
         self.typing = None
-        self.closed = False
+        self.phase = ProducerTurnPhase.EXECUTING
 
     async def stop_typing(self):
         task, self.typing = self.typing, None
@@ -68,9 +88,9 @@ class _Bracket:
             await self.adapter._stop_typing_refresh(self.event.source.chat_id, task, metadata=self.metadata)
 
     async def close(self, outcome):
-        if self.closed:
+        if self.phase is ProducerTurnPhase.CLOSED:
             return
-        self.closed = True
+        self.phase = transition_producer_turn(self.phase, ProducerTurnPhase.CLOSED)
         await self.stop_typing()
         if self.hooks:
             await self.adapter._run_processing_hook('on_processing_complete', self.event, outcome)
@@ -136,6 +156,9 @@ async def producer_turn(authority, row, event, captured):
         await bracket.stop_typing()
         if outcome is not ProcessingOutcome.SUCCESS:
             await close_producer_turn(authority, row['admission_id'], outcome)
+        elif bracket.phase is ProducerTurnPhase.EXECUTING:
+            # An observer can close the bracket during the stop-typing await.
+            bracket.phase = transition_producer_turn(bracket.phase, ProducerTurnPhase.AWAITING_DELIVERY)
 
 
 async def close_producer_turn(authority, admission_id, outcome):
@@ -172,7 +195,7 @@ def drop_producer_turn(authority, admission_id):
     """The admission settled without its reply (unknown, discarded) or was cancelled before it ran:
     a started turn reports FAILURE, off the caller's path."""
     bracket = _turns(authority).pop(admission_id, None)
-    if bracket is None or bracket.closed:
+    if bracket is None or bracket.phase is ProducerTurnPhase.CLOSED:
         return
     task = asyncio.get_running_loop().create_task(bracket.close(ProcessingOutcome.FAILURE))
     bracket.adapter._background_tasks.add(task)
