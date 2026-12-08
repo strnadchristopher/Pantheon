@@ -281,33 +281,28 @@ def manifest_fills(package):
 
 
 def test_layered_macos_icon_mono_layer_and_flavor_stays_in_the_fill(generate, monkeypatch):
-    """macOS 26 masks the layers itself. The girl is dragged past the plate edge
-    so the mask crops her (no gap below), the mono layer is one image of two
-    materials — near-black frosted ink and white — so nothing stacks, and build
-    flavors recolour the fill in icon.json only; the layers never change."""
+    """The inverted helmet layers share one silhouette for all macOS appearances."""
     module = load_generator(monkeypatch)
     stable = generate("v1.2.3") / "apps/desktop/assets" / LAYERED_ICON
     canary = generate("canary.20260911T010203Z-v1.2.3") / "apps/desktop/assets" / LAYERED_ICON
     commit = generate(commit="0123456" + "a" * 33) / "apps/desktop/assets" / LAYERED_ICON
 
     canvas = module.ICON_CANVAS
-    for name in ("art-light.png", "art-dark.png"):
-        layer = Image.open(stable / "Assets" / name).convert("RGBA")
-        assert layer.size == (canvas, canvas)
-        bottom_row = layer.crop((0, canvas - 1, canvas, canvas)).getchannel("A").getbbox()
-        assert bottom_row is not None, f"{name}: the girl must reach the plate edge"
-    mono = Image.open(stable / "Assets" / "mono.png").convert("RGBA")
-    ink_tone = round(module.MONO_INK[0] * 255)
-    tones = {px[0] for px in mono.getdata() if px[3] > 127}
-    assert tones == {ink_tone, 255}, tones
     light_art = Image.open(stable / "Assets" / "art-light.png").convert("RGBA")
     dark_art = Image.open(stable / "Assets" / "art-dark.png").convert("RGBA")
-    for x, y in ((canvas // 2, canvas // 2), (canvas // 3, canvas // 3), (2 * canvas // 3, canvas // 2)):
-        px = mono.getpixel((x, y))
-        if dark_art.getpixel((x, y))[3] > 200:      # the girl's white parts stay white and opaque
-            assert px[:3] == (255, 255, 255) and px[3] == 255, (x, y, px)
-        elif light_art.getpixel((x, y))[3] > 200:   # her black parts become the frosted ink
-            assert px[0] == ink_tone and abs(px[3] - round(module.MONO_INK[1] * 255)) <= 1, (x, y, px)
+    assert light_art.size == dark_art.size == (canvas, canvas)
+    alpha = light_art.getchannel("A")
+    assert dark_art.getchannel("A").tobytes() == alpha.tobytes()
+    assert alpha.getbbox()[3] == canvas, "the helmet must reach the Icon Composer plate edge"
+    for image, ink in ((light_art, 0), (dark_art, 255)):
+        assert {(r, g, b) for r, g, b, a in image.getdata() if a == 255} == {(ink, ink, ink)}
+
+    mono = Image.open(stable / "Assets" / "mono.png").convert("RGBA")
+    ink_tone = round(module.MONO_INK[0] * 255)
+    assert {(r, g, b) for r, g, b, a in mono.getdata() if a > 127} == {(ink_tone,) * 3}
+    for source, painted in zip(alpha.getdata(), mono.getchannel("A").getdata(), strict=True):
+        expected = round(source * module.MONO_INK[1]) if source > 127 else 0
+        assert painted == expected
 
     for name in ("art-light.png", "art-dark.png", "mono.png"):
         assert (stable / "Assets" / name).read_bytes() == (canary / "Assets" / name).read_bytes(), name

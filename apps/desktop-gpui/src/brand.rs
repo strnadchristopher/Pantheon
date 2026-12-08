@@ -1,6 +1,7 @@
 use gpui::{ImageSource, Img, Resource, Result, Styled, Window, img, px};
 
 pub const NAME: &str = "Pantheon";
+pub const APP_ID: &str = "ai.nous.hermes.gpui";
 const APP_ICON: &[u8] = include_bytes!("../../desktop/assets/icon.png");
 
 pub fn mark(dark: bool, size: f32) -> Img {
@@ -13,21 +14,52 @@ pub fn mark(dark: bool, size: f32) -> Img {
 }
 
 #[cfg(target_os = "linux")]
-pub fn set_window_icon(window: &Window) -> Result<()> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub fn set_window_icon(_: &Window) -> Result<()> {
+    use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
     use x11rb::wrapper::ConnectionExt as _;
 
-    let id = match HasWindowHandle::window_handle(window)
-        .map_err(|error| std::io::Error::other(error.to_string()))?
-        .as_raw()
-    {
-        RawWindowHandle::Xcb(handle) => handle.window.get(),
-        RawWindowHandle::Xlib(handle) => handle.window as u32,
-        // Wayland resolves the icon from the desktop entry matching the existing app_id.
-        _ => return Ok(()),
-    };
-    let (connection, _) = x11rb::connect(None)?;
+    // Wayland resolves the icon through the desktop entry. GPUI 0.2.2's
+    // X11 WindowHandle is unimplemented, so find our client by its PID and class.
+    if gpui::guess_compositor() != "X11" {
+        return Ok(());
+    }
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let pid = connection.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    let clients = connection
+        .intern_atom(false, b"_NET_CLIENT_LIST")?
+        .reply()?
+        .atom;
+    let managed = connection
+        .get_property(false, root, clients, AtomEnum::WINDOW, 0, u32::MAX)?
+        .reply()?;
+    let trees = connection.query_tree(root)?.reply()?;
+    let own_window = trees
+        .children
+        .into_iter()
+        .chain(managed.value32().into_iter().flatten())
+        .find(|id| {
+            let owner = connection
+                .get_property(false, *id, pid, AtomEnum::CARDINAL, 0, 1)
+                .ok()
+                .and_then(|request| request.reply().ok());
+            if owner.and_then(|reply| reply.value32()?.next()) != Some(std::process::id()) {
+                return false;
+            }
+            connection
+                .get_property(false, *id, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+                .ok()
+                .and_then(|request| request.reply().ok())
+                .is_some_and(|reply| {
+                    reply
+                        .value
+                        .split(|byte| *byte == 0)
+                        .any(|class| class == APP_ID.as_bytes())
+                })
+        });
+    let id = own_window
+        .ok_or_else(|| std::io::Error::other("Pantheon X11 client window was not found"))?;
     let property = connection
         .intern_atom(false, b"_NET_WM_ICON")?
         .reply()?
