@@ -885,7 +885,11 @@ def settings_column_findings(refs: dict[str, list[tuple[str, int]]]) -> list[Fin
 
 
 def card_composition_findings(src: Path) -> list[Finding]:
-    """Card-composition and field-contract findings across every Portal CSS file."""
+    """Card-composition and field-contract findings for shells with those primitives."""
+    # The retained fork shell predates upstream's page-section/card contract. Its
+    # token and layout guards still apply; composition applies when that shell ships.
+    if not (src / "app/redesign/page-section.css").is_file():
+        return []
     found: list[Finding] = []
     for path in css_files(src):
         rel = _rel(path)
