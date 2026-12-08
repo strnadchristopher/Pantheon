@@ -332,7 +332,7 @@ COMPONENT_PREFIXES = {
     # ``gateway/platforms/`` into bundled plugins (#41112) are still gateway
     # components and belong in gateway.log. ``agent.memory_caller_scope``: a multiplexed gateway's
     # memory-provider profile refusals (#140058), which the operator reads in gateway.log.
-    "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
+    "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope", "tui_gateway.ws"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
     # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
     # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.

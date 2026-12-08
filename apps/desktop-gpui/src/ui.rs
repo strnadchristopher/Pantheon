@@ -614,10 +614,6 @@ impl Workspace {
                         .text_color(palette.error),
                 )
             })
-            .when(self.opened_chat && self.boot == Boot::Offline, |stage| {
-                stage.child(button("reconnect", "Reconnect now", palette)
-                    .on_click(cx.listener(|app, _, _, cx| app.connect(cx))))
-            })
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
                     self.tile_area(palette, size, cx).into_any_element()
@@ -648,6 +644,13 @@ impl Workspace {
             .when(has_thread, |body| body.bg(palette.stage))
             .when(!has_thread && self.tabs.len() > 1, |body| {
                 body.bg(palette.landing)
+            })
+            .when(self.outage_since.is_some_and(|at| at.elapsed().as_secs() >= 15), |body| {
+                body.child(row().absolute().top(px(44.)).right(px(12.)).gap(px(8.))
+                    .items_center().px(px(8.)).bg(palette.elevated).rounded(px(6.))
+                    .child(muted("Connection lost. Hermes will keep trying to reconnect.", palette))
+                    .child(button(("reconnect", key), "Reconnect now", palette)
+                        .on_click(cx.listener(|app, _, _, cx| app.connect(cx)))))
             })
             .when(key == self.active, |body| {
                 body.children(probe::region(&self.probe, "chat", None))
@@ -1101,6 +1104,31 @@ impl Workspace {
                                     true,
                                 ))
                             })
+                            .children(tile.outbox.iter().enumerate().map(|(index, entry)| {
+                                use hermes_desktop_gpui::drafts::OutboxDelivery;
+                                let key = tile.key;
+                                let status = match entry.delivery {
+                                    OutboxDelivery::Queued => "Queued",
+                                    OutboxDelivery::Sending => "Sending…",
+                                    OutboxDelivery::Sent => "Sent",
+                                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
+                                };
+                                column().items_end()
+                                    .child(render_message(
+                                        &Message::plain("user", entry.text.clone()),
+                                        palette, None, None, false,
+                                    ))
+                                    .child(row().gap(px(4.)).child(muted(status, palette))
+                                        .when(index == 0 && matches!(entry.delivery, OutboxDelivery::Failed { .. })
+                                            && self.boot == Boot::Ready, |actions| {
+                                            actions.child(button(("outbox-retry", index), "Retry", palette)
+                                                .on_click(cx.listener(move |app, _, _, cx| app.drain_outbox(key, true, cx))))
+                                        })
+                                        .when(entry.delivery != OutboxDelivery::Sending, |actions| {
+                                            actions.child(button(("outbox-cancel", index), "Cancel", palette)
+                                                .on_click(cx.listener(move |app, _, _, cx| app.cancel_outbox(key, index, cx))))
+                                        }))
+                            }))
                             .when(tile.running && (tile.stream.is_empty() || tile.tool.is_some()), |thread| {
                                 thread.child(
                                     muted(
