@@ -1,0 +1,14 @@
+manifest_version: 2
+name: hermes-deliverables
+version: "0.1.0"
+description: >-
+  A live Deliverables panel beside each Hermes Desktop chat. When a request has an outcome you can count or see
+  (tests removed, lines of code, frame rate, a page being built), the model declares it with the deliverable tool and
+  updates it as it works; Desktop draws each one as a widget grouped by domain, with its history. The tool stores
+  nothing and makes no network calls: the calls in the transcript are the record, so a resumed chat redraws the
+  panel. Surfaces that can't draw are told not to call it.
+author: NousResearch
+license: MIT
+tags: [desktop, progress, metrics, screenshots]
+requires_hermes: ">=0.20.3"
+provides_tools: [deliverable]
