@@ -112,6 +112,16 @@ export const arOverrides = {
     }
   },
   sharedMetrics: arCommon.sharedMetrics,
+  deliverables: {
+    title: 'المخرجات',
+    show: 'إظهار المخرجات',
+    hide: 'إخفاء المخرجات',
+    unseen: 'مُخرَج جديد',
+    updating: 'جارٍ التحديث',
+    done: 'تم',
+    target: value => `الهدف ${value}`,
+    frame: (index, total) => `الإطار ${index} من ${total}`
+  },
   inbox: arInbox,
   firstRun: arFirstRun,
   externalOpenFailed: arChrome.externalOpenFailed,

@@ -60,6 +60,16 @@ export const zhOverrides = {
     close: '关闭'
   },
   sharedMetrics: zhSharedMetrics,
+  deliverables: {
+    title: '交付成果',
+    show: '显示交付成果',
+    hide: '隐藏交付成果',
+    unseen: '新的交付成果',
+    updating: '更新中',
+    done: '已完成',
+    target: value => `目标 ${value}`,
+    frame: (index, total) => `第 ${index} 帧，共 ${total} 帧`
+  },
   inbox: zhInbox,
   firstRun: zhFirstRun,
   intro: introZh,

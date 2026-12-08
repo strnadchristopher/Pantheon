@@ -130,6 +130,16 @@ export const zhHantOverrides = {
     copyUrl: '複製連結',
     close: '關閉'
   },
+  deliverables: {
+    title: '交付成果',
+    show: '顯示交付成果',
+    hide: '隱藏交付成果',
+    unseen: '新的交付成果',
+    updating: '更新中',
+    done: '已完成',
+    target: value => `目標 ${value}`,
+    frame: (index, total) => `第 ${index} 張，共 ${total} 張`
+  },
   sharedMetrics: {
     consentTitle: '分享使用統計？',
     dialogTitle: '使用統計',

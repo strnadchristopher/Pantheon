@@ -54,6 +54,16 @@ export const ruOverrides = {
   catalog: ruCatalog,
   connectors: ruConnectors.connectors,
   sharedMetrics: ruSharedMetrics,
+  deliverables: {
+    title: 'Результаты',
+    show: 'Показать результаты',
+    hide: 'Скрыть результаты',
+    unseen: 'Новый результат',
+    updating: 'Обновляется',
+    done: 'Готово',
+    target: value => `Цель ${value}`,
+    frame: (index, total) => `Кадр ${index} из ${total}`
+  },
   inbox: ruInbox,
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,

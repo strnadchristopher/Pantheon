@@ -65,6 +65,16 @@ export const jaOverrides = {
     close: '閉じる'
   },
   sharedMetrics: jaSharedMetrics,
+  deliverables: {
+    title: '成果物',
+    show: '成果物を表示',
+    hide: '成果物を隠す',
+    unseen: '新しい成果物',
+    updating: '更新中',
+    done: '完了',
+    target: value => `目標 ${value}`,
+    frame: (index, total) => `${total} 枚中 ${index} 枚目`
+  },
   inbox: jaInbox,
   firstRun: jaFirstRun,
   intro: introJa,

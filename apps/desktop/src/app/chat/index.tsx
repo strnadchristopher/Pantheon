@@ -5,7 +5,6 @@ import type * as React from 'react'
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
-import { SessionActivityPill } from './session-activity-pill'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -70,6 +69,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { DeliverablesLayout, DeliverablesToggle } from './deliverables'
 import { useHistoryWindow } from './history-window'
 import { type DroppedFile } from './hooks/use-composer-actions'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
@@ -80,6 +80,7 @@ import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
+import { SessionActivityPill } from './session-activity-pill'
 import { useSessionView } from './session-view'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
@@ -487,9 +488,12 @@ export function ChatRuntimeBoundary({
 export const ChatView = memo(function ChatView(props: ChatViewProps) {
   const composerSurfaceId = useId()
 
+  // The Deliverables panel sits beside each chat surface (primary and tiles alike), inside its SessionView.
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
-      <ChatViewContent {...props} />
+      <DeliverablesLayout>
+        <ChatViewContent {...props} />
+      </DeliverablesLayout>
     </ComposerSurfaceProvider>
   )
 })
@@ -763,8 +767,12 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      <SessionActivityPill enabled={gatewayOpen} gateway={gateway} routeMismatch={routeSessionMismatch}
-        requestForOwner={requestModelOptionsForOwner} sessionId={activeSessionId} />
+      {/* The status row: the session's activity pill, and (once the chat has a deliverable) the panel toggle opposite. */}
+      <div className="flex min-w-0 items-center justify-between">
+        <SessionActivityPill enabled={gatewayOpen} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
+          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} />
+        {!routeSessionMismatch && <DeliverablesToggle />}
+      </div>
 
       {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
           flow above the thread — never over it — and primary-only: a switch

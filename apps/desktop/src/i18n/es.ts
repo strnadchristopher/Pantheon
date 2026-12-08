@@ -54,6 +54,16 @@ export const esOverrides = {
     missing: 'Este chat de grupo ya no existe.'
   },
   sharedMetrics: esSharedMetrics,
+  deliverables: {
+    title: 'Entregables',
+    show: 'Mostrar entregables',
+    hide: 'Ocultar entregables',
+    unseen: 'Entregable nuevo',
+    updating: 'Actualizando',
+    done: 'Hecho',
+    target: value => `Objetivo ${value}`,
+    frame: (index, total) => `Imagen ${index} de ${total}`
+  },
   inbox: esInbox,
   firstRun: esFirstRun,
   intro: introEs,
