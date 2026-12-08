@@ -208,6 +208,7 @@ def _stage_candidate(directory, release):
         _run([*git, "checkout", "--quiet", "--detach", commit], source, env)
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
               "--out", str(directory / "venv"), "--extra", "web", "--cache", str(scratch / "cache")], source, env)
+        _stage_plugin_dependencies(directory, source, env)
         _stage_dashboard(directory, source, env)
     with tempfile.TemporaryDirectory() as scratch:
         receipt = {**asdict(release), "version": _version(directory, _environment(Path(scratch)))}
@@ -215,6 +216,35 @@ def _stage_candidate(directory, release):
         raise ValueError("Fork runtime executable is missing")
     _atomic_json(directory / "verified.json", receipt)
     return receipt
+
+
+def _stage_plugin_dependencies(directory, source, env):
+    from hermes_constants import get_hermes_home
+    from pm.plugin_declarations import read_python_declaration
+    from pm.plugins_state import _enabled_from_config, _provider_from_config, read_home_selection
+    from pm.workspace import selected_plugin_dir
+
+    home = get_hermes_home()
+    requirements = []
+    config = read_home_selection(home) or {}
+    selected = _enabled_from_config(config, home / "plugins")
+    provider = _provider_from_config(home, config)
+    if provider and provider not in {name for name, _tree in selected}:
+        selected.append((provider, None))
+    for name, tree in selected:
+        tree = tree or selected_plugin_dir(home / "plugins", name)
+        if tree is not None:
+            requirements.extend(read_python_declaration(tree).install_requirements)
+    if not requirements:
+        return
+    # Resolve tools in the release-owned store, with the same isolated build home.
+    _run([str(directory / "venv/bin/python"), "-I", "-c",
+          "import json, sys; from pathlib import Path; from pm.environment import managed_environment; "
+          "environment = managed_environment(Path(sys.argv[1]), cache=Path(sys.argv[2]), explicit=True); "
+          "environment.install_requirements(json.loads(sys.argv[3])); "
+          "environment.check(Path(sys.argv[4]))",
+          str(directory / "venv"), str(Path(env["HOME"]) / "cache"),
+          json.dumps(list(dict.fromkeys(requirements))), str(source / "uv.lock")], source, env)
 
 
 def _stage_dashboard(directory, source, env):
