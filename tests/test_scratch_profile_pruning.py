@@ -1,4 +1,4 @@
-"""Each profile gets its own boot-time scratch prune (#134896)."""
+"""Boot and profile switches preserve unrecorded scratch; explicit sweeps stay profile-scoped."""
 
 import os
 import subprocess
@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from tests.waiting import wait_until
+
 
 
 def _seed_scratch(home: Path) -> tuple[Path, Path]:
@@ -31,7 +31,7 @@ def _boot(home: Path, code: str, *args: Path) -> None:
     )
 
 
-def test_bootstrap_then_profile_rehome_prunes_each_home(tmp_path: Path) -> None:
+def test_bootstrap_then_profile_rehome_preserves_unrecorded_scratch(tmp_path: Path) -> None:
     homes = [tmp_path / "default", tmp_path / "profiles" / "one", tmp_path / "profiles" / "two"]
     entries = [_seed_scratch(home) for home in homes]
     _boot(homes[0], """
@@ -44,8 +44,5 @@ for home in sys.argv[1:]:
     assert export_scratch_tmp_env()
     assert Path(os.environ['TMPDIR']) == Path(home) / 'cache' / 'scratch'
 """, *homes[1:])
-    # the due pass runs in a detached child, so wait for it instead of the boot process
-    for idle, _ in entries:
-        wait_until(lambda idle=idle: not idle.exists(), timeout=60, what="the detached prune removing the idle entry")
-    for _, fresh in entries:
-        assert fresh.exists()
+    for idle, fresh in entries:
+        assert idle.exists() and fresh.exists()

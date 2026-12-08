@@ -27014,6 +27014,17 @@
             "default": null,
             "title": "Can Disable Reasoning"
           },
+          "switchboard_controls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SwitchboardControls"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "reasoning_efforts": {
             "anyOf": [
               {

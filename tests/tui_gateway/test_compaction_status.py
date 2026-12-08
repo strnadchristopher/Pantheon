@@ -9,29 +9,16 @@ were sent with: a client shown one as ``compacting`` draws a compaction that nev
 
 from __future__ import annotations
 
-import importlib
-
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 
 @pytest.fixture()
 def server():
-    # Mocks are scoped to the initial import only (see
-    # tests/tui_gateway/test_protocol.py for the rationale).
-    with patch.dict(
-        "sys.modules",
-        {
-            "hermes_constants": MagicMock(
-                get_hermes_home=MagicMock(return_value="/tmp/hermes_test_compaction")
-            ),
-            "hermes_cli.env_loader": MagicMock(),
-            "hermes_cli.banner": MagicMock(),
-            "hermes_state": MagicMock(),
-        },
-    ):
-        mod = importlib.import_module("tui_gateway.server")
+    # tests/conftest.py binds a real disposable home before importing the server.
+    import importlib
+    mod = importlib.import_module("tui_gateway.server")
+
     yield mod
 
 
