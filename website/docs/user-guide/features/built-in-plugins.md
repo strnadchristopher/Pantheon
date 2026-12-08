@@ -56,7 +56,6 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
-| `hermes-deliverables` | tool | `deliverable` tool behind Hermes Desktop's per-chat Deliverables panel: live metrics, multi-stat telemetry and screenshots, grouped by domain. Off by default: `hermes plugins enable hermes-deliverables` |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
@@ -147,7 +146,7 @@ environment variables and capture modes:
 hermes plugins install langfuse
 ```
 
-Profiles that had `observability/langfuse` enabled get the plugin installed and
+Agents that had `observability/langfuse` enabled get the plugin installed and
 enabled automatically by `hermes update` (or on the first start after updating),
 and keep tracing to the same Langfuse project. Setup, tuning and capture modes
 are documented in the [plugin's README](https://github.com/NousResearch/hermes-official-plugins/tree/main/langfuse).
@@ -165,7 +164,7 @@ hermes plugins install google-meet --enable      # meet_join / meet_status / mee
 hermes plugins install teams-pipeline --enable   # Graph-backed Teams meeting summaries
 ```
 
-Profiles that had `google_meet` or `teams_pipeline` enabled get the matching
+Agents that had `google_meet` or `teams_pipeline` enabled get the matching
 plugin installed and enabled automatically by `hermes update` (or on the next
 agent or gateway start). The old names keep working as aliases in
 `plugins.enabled` / `plugins.disabled`. Tool names, the `google_meet` toolset,
@@ -207,7 +206,7 @@ Configure Relay middleware or exporters through a standard Relay `plugins.toml`.
 
 The old `HERMES_NEMO_RELAY_ATOF_*` and `HERMES_NEMO_RELAY_ATIF_*` settings no longer configure exporters. When `HERMES_NEMO_RELAY_PLUGINS_TOML` is unset, the gateway warns about remaining legacy variables and `hermes doctor` reports them. Independently discovered Relay user or system exporters still apply.
 
-**Automatic migration.** `hermes update` (and `hermes migrate relay`, or `hermes migrate relay --all-profiles` for every profile home) converts the legacy variables into `<hermes home>/relay-plugins.toml`, sets `HERMES_NEMO_RELAY_PLUGINS_TOML` in that profile's `.env`, and comments the legacy lines out (nothing is deleted). Under a multiplexed gateway every profile home gets its own file. The generated file is validated through Relay before it is written; this is the shape it produces (note the `type = "file"` sink discriminator — a sink without it is rejected):
+**Automatic migration.** `hermes update` (and `hermes migrate relay`, or `hermes migrate relay --all-profiles` for every agent home) converts the legacy variables into `<hermes home>/relay-plugins.toml`, sets `HERMES_NEMO_RELAY_PLUGINS_TOML` in that agent's `.env`, and comments the legacy lines out (nothing is deleted). Under a multiplexed gateway every agent home gets its own file. The generated file is validated through Relay before it is written; this is the shape it produces (note the `type = "file"` sink discriminator — a sink without it is rejected):
 
 ```toml
 version = 1

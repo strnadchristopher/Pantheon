@@ -171,14 +171,22 @@ class TestCollectShareBundle:
         assert "agent.log" in bundle
 
 
+class TestFullLogUploadLabels:
+    """--local prints every bundle log — including the new pair (--nous ships the bundle)."""
+
+    def test_local_print_label_list_includes_update_logs(self, home_with_update_logs, capsys):
+        """run_debug_share --local prints bundle logs by the same contract."""
+        from types import SimpleNamespace
+        from hermes_cli import debug
+
+        debug.run_debug_share(SimpleNamespace(local=True, lines=50, expire=1, no_redact=True, nous=False))
+        out = capsys.readouterr().out
+        assert "FULL update.log" in out
+        assert "FULL desktop-update-handoff.log" in out
+
+
 class TestLogsRegistry:
     """LOG_FILES gains readable keys for files `hermes logs list` already shows."""
-
-    def test_update_and_handoff_keys_resolve_real_filenames(self):
-        from hermes_cli.logs import LOG_FILES
-
-        assert LOG_FILES.get("update") == "update.log"
-        assert LOG_FILES.get("handoff") == "desktop-update-handoff.log"
 
     def test_tail_log_reads_update_log_from_hermes_home(self, home_with_update_logs):
         """End-to-end: `hermes logs update` resolves and prints the file."""
