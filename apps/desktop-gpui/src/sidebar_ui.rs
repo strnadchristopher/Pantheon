@@ -60,7 +60,7 @@ impl Workspace {
                             .child(
                                 column()
                                     .gap(px(10.))
-                                    .child(heading("Hermes", 30.).line_height(px(36.)))
+                                    .child(heading(crate::brand::NAME, 30.).line_height(px(36.)))
                                     .child(
                                         muted("// Nous Research", palette)
                                             .text_size(px(12.))
