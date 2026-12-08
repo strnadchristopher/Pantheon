@@ -467,6 +467,23 @@ def intro_layout(frame, stage_id):
             and 0 <= sidebar[1] < stage[1] < stage[3] == sidebar[3] <= bottom)
 
 
+
+def assert_rail_alignment(frame):
+    anchors = frame["anchors"]
+    left, _, right, _ = apply_rect(anchors["rail"])
+    require(right - left == 56, f"expected a 56 px rail, measured {right - left}")
+    center = (left + right) / 2
+    mark_left, _, mark_right, _ = apply_rect(anchors["windowMark"])
+    mark_center = (mark_left + mark_right) / 2
+    require(abs(mark_center - center) <= 1, f"mark center {mark_center} differs from rail center {center}")
+    buttons = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
+               "nav-routines", "rail-notifications", "rail-status", "rail-settings")
+    for key in buttons:
+        button_left, _, button_right, _ = apply_rect(anchors[key])
+        require(abs((button_left + button_right) / 2 - mark_center) <= 1,
+                f"{key} and window mark have different horizontal centers")
+
+
 def streaming(runner):
     with Window(runner, first=True, gate=True) as w:
         def welcome_visible(frame):
@@ -489,6 +506,7 @@ def streaming(runner):
                     and anchors["chat"]["rect"] == welcome["anchors"]["welcome"]["rect"])
 
         welcome = w.wait(welcome_visible, "the first-time places surface or reference icon pack did not paint")
+        assert_rail_alignment(welcome)
         w.capture("welcome", {"welcomeVisible": welcome_visible(welcome)}, ready=welcome_visible)
         w.ids.key("Escape")
         empty = w.wait(compact_empty, "Escape did not reveal and focus the compact empty chat")

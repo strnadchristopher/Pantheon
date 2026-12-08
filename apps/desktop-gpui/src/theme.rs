@@ -6,6 +6,10 @@ use std::{fs, io::Read, path::PathBuf};
 // Fork references: themes/portal.ts and app/redesign/tokens/{space,shape,raw,color,sidebar}.css.
 pub const RAIL: f32 = hermes_desktop_gpui::landing::RAIL_WIDTH;
 pub const RAIL_BUTTON: f32 = 40.;
+pub const RAIL_MARK: f32 = 24.;
+pub const RAIL_NAV_TOP: f32 = 79.;
+// Leave the native titlebar controls above the first rail tile on macOS.
+pub const RAIL_MAC_CHROME_CLEARANCE: f32 = 38.;
 pub const ARCHIE_RAIL: f32 = RAIL_BUTTON + 8.;
 pub const SIDEBAR: f32 = 340.;
 pub const FRAME_RADIUS: f32 = 15.;

@@ -192,8 +192,19 @@ impl Workspace {
         self.select(self.tabs[next].key, window, cx);
     }
 
-    fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+    fn workspace(
+        &self,
+        palette: Palette,
+        size: Size<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let width = size.width;
+        let mark_top = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            RAIL_MAC_CHROME_CLEARANCE
+        } else {
+            landing::FRAME_INSET
+        };
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
         let sheet_panel = px(SIDEBAR).min(width - px(RAIL + 56.));
@@ -214,7 +225,7 @@ impl Workspace {
         frame.style().align_items = Some(AlignItems::Stretch);
         layout
             .when(shell.rail > 0., |layout| {
-                layout.child(self.rail(palette, shell.rail, cx))
+                layout.child(self.rail(palette, shell.rail, mark_top, cx))
             })
             .child(
                 frame
@@ -262,7 +273,7 @@ impl Workspace {
                                     .bottom_0()
                                     .occlude()
                                     .when(width < px(COMPACT), |sheet| {
-                                        sheet.child(self.rail(palette, RAIL, cx).h_full())
+                                        sheet.child(self.rail(palette, RAIL, mark_top, cx).h_full())
                                     })
                                     .child(self.sidebar(palette, sheet_panel, cx).h_full()),
                             )
@@ -296,7 +307,7 @@ impl Workspace {
             }))
     }
 
-    fn rail(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, palette: Palette, width: f32, mark_top: f32, cx: &mut Context<Self>) -> Div {
         let welcome = self.boot == Boot::Welcome;
         let rail_color = palette.ink.opacity(0.6);
         let icon_button = |id: &'static str,
@@ -344,11 +355,27 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .pt(px(79.))
+            .pt(px(RAIL_NAV_TOP))
             .pb(px(40.))
             .bg(palette.canvas)
             .relative()
             .children(probe::region(&self.probe, "rail", None))
+            .child(
+                row()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(mark_top))
+                    .h(px(RAIL_BUTTON))
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(RAIL_MARK))
+                            .children(probe::region(&self.probe, "windowMark", None))
+                            .child(crate::brand::mark(palette.dark, RAIL_MARK)),
+                    ),
+            )
             .child(
                 icon_button(
                     "rail-chat",
@@ -357,6 +384,7 @@ impl Workspace {
                     !welcome && self.overlay.is_none(),
                     self.welcome_rail_spot(Place::Chats),
                 )
+                .children(probe::region(&self.probe, "rail-chat", None))
                 .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
             )
             .children(nav.into_iter().map(|(page, glyph, fallback, place)| {
@@ -428,6 +456,7 @@ impl Workspace {
             )
             .child(
                 icon_button("rail-status", "status-toggle", "▥", false, false)
+                    .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
                         cx.notify();
@@ -441,6 +470,7 @@ impl Workspace {
                     self.overlay == Some(Overlay::Appearance),
                     false,
                 )
+                .children(probe::region(&self.probe, "rail-settings", None))
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -1794,7 +1824,7 @@ impl Render for Workspace {
             } else if self.classic {
                 self.classic_workspace(palette, size, cx).into_any_element()
             } else {
-                self.workspace(palette, size, cx).into_any_element()
+                self.workspace(palette, size, window, cx).into_any_element()
             })
             .on_action(cx.listener(|app, _: &FlipLayout, _, cx| app.flip_tiles(cx)))
 
@@ -1834,14 +1864,16 @@ impl Render for Workspace {
                     root
                 }
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(px(14.))
-                    .top(px(if self.classic { 7. } else { 16. }))
-                    .children(probe::region(&self.probe, "windowMark", None))
-                    .child(crate::brand::mark(palette.dark, if self.classic { 20. } else { 24. })),
-            )
+            .when(self.classic, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(px(14.))
+                        .top(px(7.))
+                        .children(probe::region(&self.probe, "windowMark", None))
+                        .child(crate::brand::mark(palette.dark, 20.)),
+                )
+            })
             .when(status_available && !self.boot_recovery.visible, |root| {
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {

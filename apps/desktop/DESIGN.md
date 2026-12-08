@@ -930,16 +930,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-rail-width` | `5rem` | ″ | The global rail and the developer rail: 74px, 15px either side of a 44px button, the inset the band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts mirrors the number for the band's lead. |
-| `--portal-developer-rail-width` | `3.25rem` | ″ | The right developer rail holds 30px chrome buttons (no macOS lights): 52px gives 11px each side. |
-| `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | What the rail takes from the layout: its width, none on compact, where it rides the sheet. `(max-width: 639.98px)`: `0px`. |
-| `--portal-rail-top` | `4.9375rem` | ″ | The global rail's destinations start clear of the macOS traffic lights, which the native window seats at the top of the rail's own column. The workspace frame is no longer held down by a band, so this inset alone keeps the lights out of the rail's buttons. |
+| `--portal-rail-width` | `3.5rem` | ″ | The left rail fits a 40px tile with 8px on each side. titlebar.ts mirrors its width. |
+| `--portal-developer-rail-width` | `3.25rem` | ″ | The developer rail fits a 30px tile with 11px on each side. |
+| `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | Compact keeps the rail in the sidebar sheet, outside the workspace layout. `(max-width: 639.98px)`: `0px`. |
+| `--portal-rail-top` | `4.9375rem` | ″ | The mark sits above the first destination in the window's rail drag strip. |
 | `--portal-rail-button` | `2.5rem` | ″ |  |
 | `--portal-rail-glyph` | `1.25rem` | ″ |  |
 | `--portal-rail-gap` | `0.5rem` | ″ |  |
 | `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |
-| `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. |
+| `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail popover starts one tight gap past the rail edge, measured from the tile. |
 | `--portal-panel-reveal-width` | `2.75rem` | ″ | The way back to a folded sidebar or page panel in Simple mode (1061:7816): a 44×40 floating button at the stage's top-leading corner, clear of the band. Advanced keeps it in the band. |
 | `--portal-panel-reveal-height` | `2.5rem` | ″ |  |
 | `--portal-panel-reveal-inset` | `1rem` | ″ |  |

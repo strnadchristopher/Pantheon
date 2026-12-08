@@ -214,6 +214,32 @@ async function parkPointer(page: Page) {
   await page.mouse.move(0, 0)
 }
 
+if (!focusedScene) {
+  test('Portal rail shares a 56px column with its window mark', async () => {
+    await withReference({}, async ref => {
+      await ready(ref)
+      const nav = slot(ref.page, 'global-nav')
+      const railBox = await nav.boundingBox()
+      assert(railBox)
+      expect(railBox.width).toBe(56)
+
+      const mark = nav.locator('[data-slot="pantheon-window-mark"]')
+      const markBox = await mark.boundingBox()
+      assert(markBox)
+      const markCenter = markBox.x + markBox.width / 2
+      expect(Math.abs(markCenter - (railBox.x + railBox.width / 2))).toBeLessThanOrEqual(1)
+
+      const buttons = await nav.locator('.portal-chrome-button:visible').all()
+      expect(buttons.length).toBeGreaterThan(0)
+      for (const button of buttons) {
+        const box = await button.boundingBox()
+        assert(box)
+        expect(Math.abs(markCenter - (box.x + box.width / 2))).toBeLessThanOrEqual(1)
+      }
+    })
+  })
+}
+
 journey(['welcome'], 'first-time welcome on a settled renderer', async () => {
   await withReference({}, async ref => {
     const { page } = ref
