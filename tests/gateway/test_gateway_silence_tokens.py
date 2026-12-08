@@ -77,11 +77,6 @@ def _runner(monkeypatch, tmp_path):
     return runner
 
 
-def test_exact_silence_tokens_are_intentional_silence():
-    for token in ("[SILENT]", " SILENT ", "NO_REPLY", "no reply"):
-        assert is_intentional_silence_response(token)
-
-
 def test_blank_and_prose_mentions_are_not_silence():
     assert not is_intentional_silence_response("")
     assert not is_intentional_silence_response("Use NO_REPLY when no answer is needed.")

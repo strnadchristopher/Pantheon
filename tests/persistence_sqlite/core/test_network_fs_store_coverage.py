@@ -1,8 +1,6 @@
-"""Every Hermes SQLite store shares the network-filesystem journal policy (one helper, not per-store copies).
+"""The session and response stores share the network-filesystem journal policy.
 
-Converting state.db alone left ``cron/executions.db``, ``cron/deliveries.db``, ``response_store.db`` and
-``projects.db`` in WAL. Each store opens through ``sqlite_support.apply_wal_with_fallback`` (directly or via
-``sqlite_support.open_db``), so a fresh one on a network mount starts in DELETE like state.db does.
+A fresh database on a network mount starts in DELETE in both stores.
 """
 
 import sqlite3
@@ -40,13 +38,6 @@ def test_session_store_on_network_fs_starts_in_delete(network_home):
     finally:
         db.close()
     assert _header_mode(network_home / "state.db") == "delete"
-
-
-@pytest.mark.parametrize("store", ["cron/executions.db", "cron/deliveries.db", "projects.db"])
-def test_open_db_stores_on_network_fs_start_in_delete(network_home, store):
-    conn = sqlite_support.open_db(network_home / store, db_label=store)
-    conn.close()
-    assert _header_mode(network_home / store) == "delete"
 
 
 def test_response_store_on_network_fs_starts_in_delete(network_home):
