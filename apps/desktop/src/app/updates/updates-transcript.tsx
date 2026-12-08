@@ -10,7 +10,7 @@ type Ask = (message: string) => Promise<boolean> | boolean
 export function useUpdatesTranscript(sessionId: string | null, gateway: HermesGateway | null, onAsk?: Ask) {
   const chat = useChatOwner(sessionId)
   const owner = chat.profile ? { profile: chat.profile, connectionId: chat.connectionId ?? null } : activeGatewayRoute()
-  const opened = useUpdatesSession(owner, sessionId)
+  const opened = useUpdatesSession(owner, chat.row?._lineage_root_id ?? sessionId)
 
   if (!onAsk || !sessionId || (!opened && chat.row?.source !== 'updates')) {
     return undefined
@@ -27,8 +27,8 @@ function UpdatesTranscript({ owner, gateway, onAsk }: {
   const updates = useUpdates(owner, gateway)
 
   return (
-    <UpdatesBriefing briefing={updates.briefing} unavailable={Boolean(updates.error)}
-      onAsk={group => onAsk(`Tell me about upstream group ${group} and what it would change in Pantheon.`)}
-      onDecide={params => decideUpdate(owner, params)} />
+    <UpdatesBriefing briefing={updates.briefing} onAsk={group => onAsk(`Tell me about upstream group ${group} and what it would change in Pantheon.`)}
+      onDecide={params => decideUpdate(owner, params)}
+      unavailable={Boolean(updates.error)} />
   )
 }

@@ -5,7 +5,7 @@ docs of config.yaml.
 """
 
 from hermes_cli.config_defaults_auxiliary import _aux
-from hermes_cli.config_defaults_maintenance import CLEANUP_DEFAULTS, CURATOR_DEFAULTS
+from hermes_cli.config_defaults_maintenance import MAINTENANCE_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -24,11 +24,6 @@ DEFAULT_CONFIG = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    "upstream": {
-        "checkout": "",
-        "url": "https://github.com/NousResearch/hermes-agent",
-        "branch": "main",
-    },
     # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
@@ -1444,8 +1439,7 @@ DEFAULT_CONFIG = {
         "ledger_max_bytes": 5 * 1024 * 1024,
     },
 
-    "cleanup": CLEANUP_DEFAULTS,
-    "curator": CURATOR_DEFAULTS,
+    **MAINTENANCE_DEFAULTS,
     # IANA timezone (e.g. "Asia/Kolkata", "America/New_York"). Empty = server-local time.
     "timezone": "",
 

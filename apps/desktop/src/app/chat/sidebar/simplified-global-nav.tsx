@@ -23,10 +23,10 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $cronJobs } from '@/store/cron'
 import { $activeGatewayRoute, $gateway, activeGatewayRoute } from '@/store/gateway'
-import { notifyError } from '@/store/notifications'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { notifyError } from '@/store/notifications'
 import { openRouteTile } from '@/store/route-tiles'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -148,6 +148,7 @@ function RailButton({ active, alert, area, children, disabled, label, metric, on
           if (metric) {
             recordIaAction(metric)
           }
+
           if (panel) {
             panel.toggle()
 
@@ -229,11 +230,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const navigationKey = useRef(key)
 
   navigationKey.current = key
+
   const showUpdates = async () => {
     setOpeningUpdates(true)
+
     try {
       const id = await openUpdates(owner)
       const current = activeGatewayRoute()
+
       if (navigationKey.current === key && current.profile === owner.profile && current.connectionId === owner.connectionId) {
         openSession(id, navigate, 'main', {
           workspaceMode: 'sessions',
@@ -246,6 +250,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       setOpeningUpdates(false)
     }
   }
+
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()

@@ -22,6 +22,7 @@ class UpstreamGroup(Result):
 
 
 class UpstreamStatus(Result):
+    session_id: str | None = None
     count: int
     scanned_at: str | None
     groups: list[UpstreamGroup]

@@ -10,8 +10,8 @@ import { $gateway, requestGatewayForAgent } from '@/store/gateway'
 
 import { UpdatesBriefing } from './briefing'
 
-vi.mock('@/store/gateway', async importOriginal => {
-  const actual = await importOriginal<typeof import('@/store/gateway')>()
+vi.mock(import('@/store/gateway'), async importOriginal => {
+  const actual = await importOriginal()
 
   return { ...actual, requestGatewayForAgent: vi.fn() }
 })
@@ -27,6 +27,7 @@ const group: UpstreamGroup = {
   title: 'fix: recover a provider',
   why: 'Recovers a crashed provider.'
 }
+
 const briefing: UpstreamStatus = { count: 1, groups: [group], scanned_at: null }
 
 afterEach(() => {

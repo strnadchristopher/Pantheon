@@ -478,7 +478,7 @@ def assert_rail_alignment(frame):
     mark_center = (mark_left + mark_right) / 2
     require(abs(mark_center - center) <= 1, f"mark center {mark_center} differs from rail center {center}")
     buttons = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
-               "nav-routines", "rail-notifications", "rail-status", "rail-settings")
+               "nav-routines", "rail-updates", "rail-notifications", "rail-status", "rail-settings")
     for key in buttons:
         button_left, _, button_right, _ = apply_rect(anchors[key])
         require(abs((button_left + button_right) / 2 - mark_center) <= 1,

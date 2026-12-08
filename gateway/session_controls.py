@@ -532,6 +532,8 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        if params.get('source') == 'updates':
+            raise AuthorityRefusal('invalid_params', field='source', detail='Open Updates with upstream.open')
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
         if title is None:
@@ -621,8 +623,8 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1'],
-                'session_create': {'sources': sorted(SURFACES),
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1'],
+                'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}

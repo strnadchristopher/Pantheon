@@ -10,8 +10,12 @@ from pydantic import ValidationError
 from gateway.session_config import _authorize
 from hermes_cli.upstream.intake import Intake
 from hermes_cli.upstream.ledger import State
+from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.contracts.upstream import UpstreamAction
+
+
+UPDATES_REQUEST_ID = "pantheon-updates-v1"
 
 
 def handlers(connection):
@@ -32,7 +36,10 @@ def _intake(connection, ref, params):
 async def status(connection, ref, params):
     intake = _intake(connection, ref, params)
     try:
-        return await asyncio.to_thread(intake.status)
+        briefing = await asyncio.to_thread(intake.status)
+        return {**briefing, "session_id": local_session_id(
+            connection.authority.profile_id, connection.actor.subject, UPDATES_REQUEST_ID,
+        )}
     except (ValueError, OSError) as exc:
         raise AuthorityRefusal("upstream_unavailable", detail=str(exc)) from exc
 
@@ -52,10 +59,14 @@ async def decide(connection, ref, params):
 
 async def open_chat(connection, ref, params):
     intake = _intake(connection, ref, params)
-    repo = await asyncio.to_thread(intake.checkout)
+    try:
+        repo = await asyncio.to_thread(intake.checkout)
+    except (ValueError, OSError) as exc:
+        raise AuthorityRefusal("upstream_unavailable", detail=str(exc)) from exc
     snapshot = await connection._create({
-        "request_id": "pantheon-updates-v1",
+        "request_id": UPDATES_REQUEST_ID,
         "source": "updates",
+        "toolsets": ["upstream"],
         "cwd": str(repo),
         "hidden": True,
         "follow_profile_config": True,

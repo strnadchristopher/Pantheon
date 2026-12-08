@@ -533,6 +533,14 @@ function transcriptRows(
   ))
 }
 
+function useThreadScroll(prefix: ReactNode) {
+  return useStickToBottom({
+    initial: prefix ? false : 'instant',
+    resize: 'instant',
+    targetScrollTop: resolveThreadScrollTarget
+  })
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -573,11 +581,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // spring can't tell live-token growth from a session-switch bulk relayout, and
   // chasing the latter reads as the view scrolling to random spots before
   // settling.
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
-    initial: 'instant',
-    resize: 'instant',
-    targetScrollTop: resolveThreadScrollTarget
-  })
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useThreadScroll(prefix)
 
   // #115464: explicit snaps go through the same selection pin as the resize
   // follow above — without this a snap still flips isAtBottom and kicks an

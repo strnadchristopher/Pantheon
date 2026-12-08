@@ -303,6 +303,14 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
+def _authorize_local_create(authority, actor, params):
+    if actor.profile_id != authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    capabilities = actor.capabilities
+    if 'session:create' not in capabilities or (params.get('source') == 'updates' and 'session:operator' not in capabilities):
+        raise AuthorityRefusal('permission_denied')
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False, hidden=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
@@ -311,10 +319,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
     records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``)."""
-    if actor.profile_id != authority.profile_id:
-        raise AuthorityRefusal('profile_mismatch')
-    if 'session:create' not in actor.capabilities:
-        raise AuthorityRefusal('permission_denied')
+    _authorize_local_create(authority, actor, params)
     from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace

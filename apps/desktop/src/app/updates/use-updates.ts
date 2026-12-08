@@ -1,4 +1,4 @@
-import type { UpstreamAction, UpdatesSession, UpstreamStatus } from '@hermes/shared/gateway-canonical'
+import type { UpdatesSession, UpstreamAction, UpstreamStatus } from '@hermes/shared/gateway-canonical'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect } from 'react'
@@ -43,8 +43,9 @@ export async function refreshUpdates(owner: UpdatesOwner): Promise<void> {
 
   try {
     const briefing = await requestGatewayForAgent<UpstreamStatus>(owner.connectionId, owner.profile, 'upstream.status')
+
     if (revisions.get(key) === revision) {
-      publish(key, { briefing, error: undefined })
+      publish(key, { briefing, error: undefined, sessionId: briefing.session_id ?? $updates.get()[key]?.sessionId })
     }
   } catch (error) {
     if (revisions.get(key) === revision) {
@@ -63,11 +64,13 @@ export function useUpdates(owner: UpdatesOwner, gateway: HermesGateway | null, e
     }
 
     const refresh = () => void refreshUpdates({ connectionId, profile })
+
     const offEvent = gateway.onEvent(event => {
       if (event.type === 'upstream.changed') {
         refresh()
       }
     })
+
     const offState = gateway.onState(state => {
       if (state === 'open') {
         refresh()
@@ -87,6 +90,7 @@ export async function openUpdates(owner: UpdatesOwner): Promise<string> {
   const result = await requestGatewayForAgent<UpdatesSession>(
     owner.connectionId, owner.profile, 'upstream.open', {}, undefined, undefined, { spawnPriority: 'foreground' }
   )
+
   publish(keyOf(owner), { sessionId: result.session_id })
 
   return result.session_id

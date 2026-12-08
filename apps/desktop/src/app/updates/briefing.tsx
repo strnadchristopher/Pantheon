@@ -22,6 +22,7 @@ export function UpdatesBadge({ count }: { count: number }) {
   )
 }
 
+const PAGE_SIZE = 12
 const categoryStyles = { recommended: 'success', consider: 'muted', conflicts: 'warn' } as const
 
 function GroupCard({ group, onAsk, onDecide }: Pick<BriefingProps, 'onAsk' | 'onDecide'> & { group: UpstreamGroup }) {
@@ -34,6 +35,7 @@ function GroupCard({ group, onAsk, onDecide }: Pick<BriefingProps, 'onAsk' | 'on
   const run = async (callback: () => Promise<unknown>) => {
     setWorking(true)
     setError(null)
+
     try {
       await callback()
       setReason(null)
@@ -77,6 +79,7 @@ function GroupCard({ group, onAsk, onDecide }: Pick<BriefingProps, 'onAsk' | 'on
       {pending && reason !== null && (
         <form className="flex flex-wrap items-center gap-2" onSubmit={event => {
           event.preventDefault()
+
           if (reason.trim() && !working) {
             void run(() => onDecide({ action: 'skip', group: group.id, reason: reason.trim() }))
           }
@@ -94,6 +97,8 @@ function GroupCard({ group, onAsk, onDecide }: Pick<BriefingProps, 'onAsk' | 'on
 
 export function UpdatesBriefing({ briefing, unavailable, onAsk, onDecide }: BriefingProps) {
   const copy = useUpdatesCopy()
+  const [visible, setVisible] = useState(PAGE_SIZE)
+  const groups = briefing?.groups ?? []
 
   return (
     <section aria-label={copy.heading} className="flex flex-col gap-3 py-4">
@@ -103,7 +108,12 @@ export function UpdatesBriefing({ briefing, unavailable, onAsk, onDecide }: Brie
           {unavailable ? copy.unavailable : briefing ? copy.empty : copy.loading}
         </p>
       )}
-      {briefing?.groups.map(group => <GroupCard group={group} key={group.id} onAsk={onAsk} onDecide={onDecide} />)}
+      {groups.slice(0, visible).map(group => <GroupCard group={group} key={group.id} onAsk={onAsk} onDecide={onDecide} />)}
+      {groups.length > visible && (
+        <Button className="self-start" onClick={() => setVisible(visible + PAGE_SIZE)} size="sm" variant="ghost">
+          {copy.more}
+        </Button>
+      )}
     </section>
   )
 }

@@ -4,7 +4,12 @@ Pantheon reviews upstream changes through `hermes upstream scan` and the Updates
 workspace. Use `hermes upstream register-weekly` in the profile that owns the checkout
 to schedule a local briefing on Sunday at 09:00 America/Chicago. The briefing reports
 new groups and is silent when there are none. Each `hermes upstream take` creates a
-local review branch and worktree.
+local review branch and worktree based on the checkout that was scanned. The owner can
+record a manual adaptation with `hermes upstream adapt GROUP --commit SHA --reason TEXT`.
+
+The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, and
+`branch`. The defaults use the running checkout and NousResearch's `main`. The
+`--repo`, `--url`, and `--branch` options override those settings for one command.
 
 GitHub Actions builds the Linux x64 and Windows x64 releases on pushes to `main` or
 by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256

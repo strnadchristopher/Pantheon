@@ -374,11 +374,21 @@ impl Workspace {
                     "rail-chat",
                     "message",
                     "▤",
-                    !welcome && self.current_overlay().is_none(),
+                    !welcome && self.current_overlay().is_none() && !self.tile().is_updates(),
                     self.welcome_rail_spot(Place::Chats),
                 )
                 .children(probe::region(&self.probe, "rail-chat", None))
-                .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
+                .on_click(cx.listener(|app, _, window, cx| {
+                    if app.tile().is_updates() {
+                        if let Some(key) = app.tabs.iter().find(|tile| !tile.is_updates()).map(|tile| tile.key) {
+                            app.select(key, window, cx);
+                        } else {
+                            app.new_chat(window, cx);
+                        }
+                    } else {
+                        app.dismiss(window, cx);
+                    }
+                })),
             )
             .children(nav.into_iter().map(|(page, glyph, fallback, place)| {
                 icon_button(

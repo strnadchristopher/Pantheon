@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.auth import _file_lock
 from hermes_cli.upstream.ledger import PENDING, Briefing, Group, Ledger, Patch, State, timestamp
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home
 
 DEFAULT_URL = "https://github.com/NousResearch/hermes-agent"
 logger = logging.getLogger(__name__)
@@ -156,14 +156,16 @@ class Intake:
         return Path(saved_repo) if saved_repo else Path(project_root_str())
 
     def _config(self) -> dict:
+        from agent.runtime_scope import bind_profile_scope
         from hermes_cli.config import load_config_readonly
+        from hermes_cli.config_backend import ConfigBackendUnavailable
 
-        token = set_hermes_home_override(self.directory.parent)
         try:
-            config = load_config_readonly().get("upstream")
-            return config if isinstance(config, dict) else {}
-        finally:
-            reset_hermes_home_override(token)
+            with bind_profile_scope(self.directory.parent, hydrate_secrets=False):
+                config = load_config_readonly().get("upstream")
+        except ConfigBackendUnavailable as exc:
+            raise ValueError(str(exc)) from exc
+        return config if isinstance(config, dict) else {}
 
     def target(self) -> tuple[str, str]:
         config = self._config()
