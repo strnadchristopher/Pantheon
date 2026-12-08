@@ -25,6 +25,7 @@ ITEM_XML = b"""<node><interface name="org.kde.StatusNotifierItem">
  <property name="Title" type="s" access="read"/>
  <property name="Status" type="s" access="read"/>
  <property name="IconName" type="s" access="read"/>
+ <property name="IconPixmap" type="a(iiay)" access="read"/>
  <property name="ItemIsMenu" type="b" access="read"/>
 </interface></node>"""
 
@@ -65,6 +66,7 @@ class Bus:
             ("g_main_context_iteration", I, [P, I]),
             ("g_variant_new_string", P, [S]),
             ("g_variant_new_boolean", P, [I]),
+            ("g_variant_parse", P, [P, S, P, P, P]),
             ("g_variant_new_uint32", P, [U]),
             ("g_variant_get_uint32", U, [P]),
             ("g_variant_new_tuple", P, [c.POINTER(P), c.c_size_t]),
@@ -127,7 +129,7 @@ class Bus:
 def find_owned_window(x11, pid):
     import re
     for line in command("xwininfo", "-root", "-tree").splitlines():
-        if not re.search(r'"Hermes(?: · Synthetic fixture)?"', line):
+        if not re.search(r'"Pantheon(?: · Synthetic fixture)?"', line):
             continue
         match = re.search(r"(0x[\da-f]+)", line)
         if match and re.search(rf"=\s*{pid}\s*$", command("xprop", "-id", match[1], "_NET_WM_PID")):
@@ -140,7 +142,11 @@ class Tray:
         self.x11 = X11()
         self.window = eventually(lambda: find_owned_window(self.x11, parent), bool, "GPUI window missing")
         self.pid = parent
-        self.icon = icon.encode()
+        pixels = bytes.fromhex(icon)
+        if len(pixels) != 24 * 24 * 4:
+            raise ValueError("expected 24×24 ARGB tray pixels")
+        values = ", ".join(str(pixel) for pixel in pixels)
+        self.icon = f"[(24, 24, [byte {values}])]".encode()
         for fn in ("XMapRaised", "XUnmapWindow"):
             getattr(self.x11.lib, fn).argtypes = [P, c.c_ulong]
         self.hidden = False
@@ -181,9 +187,11 @@ class Tray:
     def read_property(self, _connection, _sender, _path, _interface, name, _error, _user):
         if name == b"ItemIsMenu":
             return self.bus.glib.g_variant_new_boolean(False)
+        if name == b"IconPixmap":
+            return self.bus.glib.g_variant_parse(None, self.icon, None, None, None)
         value = {b"Category": b"ApplicationStatus", b"Id": b"hermes-desktop-gpui",
-                 b"Title": b"Hermes", b"Status": b"Active", b"IconName": self.icon}.get(name)
-        return self.bus.glib.g_variant_new_string(value) if value else None
+                 b"Title": b"Pantheon", b"Status": b"Active", b"IconName": b""}.get(name)
+        return self.bus.glib.g_variant_new_string(value) if value is not None else None
 
     def register(self):
         owner = self.bus.watcher()

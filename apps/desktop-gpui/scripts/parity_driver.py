@@ -102,7 +102,7 @@ class X11:
     def close(self):
         self.lib.XCloseDisplay(self.display)
 
-    def find(self, pid, title="Hermes · Synthetic fixture"):
+    def find(self, pid, title="Pantheon · Synthetic fixture"):
         try:
             tree = command("xwininfo", "-root", "-tree")
             for line in tree.splitlines():

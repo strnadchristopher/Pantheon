@@ -3,7 +3,7 @@ interface ProductIdentity {
   light: boolean
   /** True for a Store-submission build (Windows Store packaging identity). */
   store: boolean
-  /** Display name. e.g. "Hermes Light" */
+  /** Display name. e.g. "Pantheon Light" */
   displayName: string
   /** OS-level app identity. e.g. "com.nousresearch.hermes-light" */
   appId: string
@@ -11,6 +11,8 @@ interface ProductIdentity {
   appNamePascal: string
   /** Artifact prefix stays compatible with release archive consumers. */
   artifactNamePascal: string
+  /** Existing Mac and Linux executable stem. Older custom channel requests omit it. */
+  executableName?: string
   /** Windows GUI executable stem; not the payload CLI launcher path. */
   windowsExecutableName: string
   /** Exposed payload CLI command. */
