@@ -10,7 +10,7 @@ import random
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
+from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar, cast
 
 from hermes_constants import get_hermes_home
 
@@ -28,7 +28,7 @@ probe_atomic_write = getattr(
 )
 
 if TYPE_CHECKING:
-    from agent.credential_pool import PooledCredential
+    from agent.credential_pool import CredentialPool, PooledCredential
 
 # The pool's own logger: rotation lines read as one subsystem in the log.
 logger = logging.getLogger("agent.credential_pool")
@@ -63,6 +63,7 @@ def borrowed_pool_root(provider: str) -> Optional[Path]:
 
 
 class CredentialPoolSelectionMixin:
+    provider: str
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
@@ -140,7 +141,7 @@ class CredentialPoolSelectionMixin:
         if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
             return True
         root = borrowed_pool_root(self.provider)
-        singleton = _singleton_target_for_entry(self, entry)
+        singleton = _singleton_target_for_entry(cast("CredentialPool", self), entry)
         if singleton is None and self.provider == "anthropic" and entry.source == "hermes_pkce":
             from agent.anthropic_credentials import _get_hermes_oauth_file
             singleton = _get_hermes_oauth_file()  # where _write_hermes_oauth_credentials writes with no target

@@ -61,7 +61,7 @@ def _pkg_module(sub: str):
                 sys.modules[name] = package
                 spec.loader.exec_module(package)
             _MODULES[sub] = importlib.import_module(f"{name}.{sub}")
-        except Exception:  # noqa: BLE001
+        except Exception:
             _MODULES[sub] = None
     return _MODULES[sub]
 
@@ -161,7 +161,7 @@ def run_job(job_id: str, root: Path, done=None) -> None:
             if done:
                 try:
                     done(code, text)
-                except Exception:  # noqa: BLE001 - a page that can't be updated keeps its 15-minute timeout
+                except Exception:
                     pass
         threading.Thread(target=wait, name=f"hermes-genui-refresh-{job_id}", daemon=True).start()
         return

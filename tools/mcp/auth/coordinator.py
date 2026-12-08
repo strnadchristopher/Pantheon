@@ -286,7 +286,6 @@ def google_offline_access_params(context: Any) -> dict[str, str]:
 def bind_issuer_from_context(context: Any) -> None:
     """Record the discovered issuer so the next ``storage.set_tokens`` (exchange or refresh) carries
     it. No-op when metadata is not discovered yet or storage is not Hermes'."""
-    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     issuer = _metadata_issuer(context)
     if isinstance(storage, HermesTokenStorage) and issuer:
@@ -302,7 +301,6 @@ def enforce_refresh_token_issuer(context: Any) -> None:
     access token stays usable; full re-authorization happens at expiry. Token files predating the field
     adopt the current issuer once rather than forcing a re-login. Runs after ``_initialize`` restored
     tokens + metadata, before the SDK's ``can_refresh_token()`` decision."""
-    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     tokens = getattr(context, "current_tokens", None)
     if not isinstance(storage, HermesTokenStorage) or tokens is None or not getattr(tokens, "refresh_token", None):
@@ -457,7 +455,6 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         grants = getattr(info, "grant_types", None) or []
         if (getattr(self, "_hermes_oauth_flow", "browser") == "device"
                 or ("urn:ietf:params:oauth:grant-type:device_code" in grants and "authorization_code" not in grants)):
-            from tools.mcp.auth.flows import OAuthNonInteractiveError
             raise OAuthNonInteractiveError(
                 "MCP device authorization requires `hermes mcp login <server> --flow device`; "
                 "background reconnects cannot start a device login")
@@ -675,8 +672,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         info = self.context.client_info
         if not info:
             return
-        from mcp.shared.auth import OAuthClientInformationFull
-        from tools.mcp.auth.storage import HermesTokenStorage
+        from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         data = info.model_dump(mode="json", exclude_none=True)
         if HermesTokenStorage._coerce_secret_auth_method(data):
             self.context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -738,22 +734,20 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         be POSTed. A stale fence from an aborted attempt is replaced rather
         than stacked, so a crashed generator cannot leak ownership.
         """
-        from tools.mcp.auth.storage import acquire_refresh_fence
 
         await self._hermes_release_refresh_fence()
         storage = self.context.storage
         tokens_path = getattr(storage, "_tokens_path", None)
         if tokens_path is None:  # pragma: no cover - non-Hermes storage
             return
-        self._hermes_fence = await acquire_refresh_fence(tokens_path())
+        self._hermes_fence = await _auth_storage.acquire_refresh_fence(tokens_path())
 
     async def _hermes_release_refresh_fence(self) -> None:
         """Release the fence if held. Idempotent and never raises."""
-        from tools.mcp.auth.flows import release_refresh_fence
 
         fd, self._hermes_fence = self._hermes_fence, None
         if fd is not None:
-            release_refresh_fence(fd)
+            _auth_flows.release_refresh_fence(fd)
 
     async def _hermes_rotated_candidate(self):
         """The on-disk pair, if a peer rotated it past the one we hold.
@@ -800,12 +794,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         A non-2xx body carries no tokens and is the only clue to WHY the exchange failed — a WAF's
         HTML "Request blocked" page vs the issuer's ``invalid_grant`` JSON (#115329) — so a short,
         tag-stripped, redacted excerpt rides along with the status."""
-        from mcp.client.auth.oauth2 import OAuthTokenError
+        from mcp.client.auth.oauth2 import OAuthTokenError  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         if not (200 <= response.status_code < 300):
             excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
-        from httpx import HTTPError
-        from mcp.client.auth.utils import handle_token_response_scopes
+        from httpx import HTTPError  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
+        from mcp.client.auth.utils import handle_token_response_scopes  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         try:
             token_response = await handle_token_response_scopes(response)
         except (HTTPError, OAuthTokenError):
@@ -833,7 +827,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 return True
             self.context.clear_tokens()
             return False
-        from httpx import HTTPError
+        from httpx import HTTPError  # health: allow PLC0415 -- keep optional MCP auth dependencies lazy on CLI startup
         from mcp.shared.auth import OAuthToken
         from pydantic import ValidationError
         try:
@@ -1163,11 +1157,10 @@ class MCPOAuthManager:
         if _HERMES_PROVIDER_CLS is None:
             logger.warning("MCP OAuth '%s': SDK auth module unavailable", server_name)
             return None
-        from tools.mcp.auth.flows import get_dashboard_oauth_flow
         if not _auth_storage._OAUTH_AVAILABLE:
             return None
         cfg, storage = prepare_oauth_config(server_name, entry.server_url, entry.oauth_config)
-        if get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
+        if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
             raise OAuthNonInteractiveError(
                 f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found. "
                 f"Run `hermes mcp login {server_name}` interactively first to complete initial authorization."

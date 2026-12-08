@@ -6,6 +6,12 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+from types import ModuleType
+
+if TYPE_CHECKING:
+    # Installed into the serving module by methods_tools before this topic is bound.
+    def _tools_mod(module: str) -> ModuleType: ...
 
 from .method_ctx import bind_module
 

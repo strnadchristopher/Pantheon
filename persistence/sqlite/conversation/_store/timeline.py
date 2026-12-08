@@ -247,6 +247,7 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         if tool_preview_chars is not None:
             cols_sql, preview_params = build_tool_preview_select(
                 conn, "m", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, named=True)
+            assert isinstance(preview_params, dict)  # named=True returns named SQL parameters.
             row_params = {**params, **preview_params}
         else:
             cols_sql, row_params = "m.*", params

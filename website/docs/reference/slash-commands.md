@@ -361,3 +361,9 @@ A renamed command runs nothing: typing the old name answers one line pointing at
 | `/density` (TUI) | `/verbose density` |
 | `/heartbeat`, `/hb` | `/loop … --later --forever` (`/heartbeat every 10m <prompt>` → `/loop 10m <prompt> --later --forever`; `/heartbeat clear` → `/loop stop`) |
 | `/proactive` | `/loop` |
+
+### Profile writing style
+
+| Command | Description |
+|---|---|
+| `/talk-like-me [view\|reset]` | View or reset your profile-local learned writing style. New chats use the updated profile. |

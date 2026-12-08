@@ -277,7 +277,8 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     runtime resolver chose it, mirrors and env included) while the session's model and provider are still
     the ones it ran, else the route *config* names (a switch not sent on yet)."""
     from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
-    model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
+    model_cfg = config.get('model')
+    model_cfg = model_cfg if isinstance(model_cfg, dict) else {}
     provider = str(model_cfg.get('provider') or '')
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
     # The endpoint the call actually used wins over any reading of config: the runtime resolver ranks env

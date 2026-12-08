@@ -7,10 +7,10 @@ import logging
 import os
 import shlex
 import subprocess
-import threading
 import time
 from typing import Callable, Iterable
 
+from agent.memory_provider import spawn_context_thread
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
 from terminal_backends.local_env_policy import _is_hermes_internal_secret, _is_provider_env_blocklisted
 
@@ -160,7 +160,7 @@ def launch_remote_kill(argv: list[str], *, timeout: float = REMOTE_KILL_TIMEOUT_
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.wait(timeout=1)
 
-    threading.Thread(target=_reap, name=f"hermes-{label}", daemon=True).start()
+    spawn_context_thread(_reap, name=f"hermes-{label}").start()
     return proc
 
 

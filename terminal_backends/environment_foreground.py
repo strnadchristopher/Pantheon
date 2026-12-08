@@ -93,7 +93,10 @@ def _finish_graceful_pending(pending: list) -> None:
         by_type.setdefault(type(token), []).append(token)
     for token_cls, tokens in by_type.items():
         try:
-            token_cls.finish_batch(tokens)
+            finish = getattr(token_cls, "finish_batch", None)
+            if not callable(finish):
+                raise TypeError("graceful kill token has no finish_batch")
+            finish(tokens)
         except Exception:
             logger.debug("exit-time graceful kill finish failed", exc_info=True)
 

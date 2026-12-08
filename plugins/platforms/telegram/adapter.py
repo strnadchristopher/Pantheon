@@ -5964,7 +5964,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         existing = self._pending_text_batches.get(self._text_batch_key(event))
         before, merged = getattr(existing, "text", None), merged_typed_text(existing, event)
         super()._enqueue_text_event(event)
-        if merged is not None and existing.text != before:  # merged (not dropped)
+        if merged is not None and existing is not None and existing.text != before:  # merged (not dropped)
             record_typed_text(existing, merged)
         self._accept_update()
 

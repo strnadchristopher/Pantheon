@@ -231,7 +231,8 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
-            result = receipt.get("result") or {}
+            result = receipt.get("result")
+            result = result if isinstance(result, dict) else {}
             # A full disk ended it: the warning its completion frame carried rides in the result.
             warned = {"warning": result["storage_warning"], "failure_reason": "disk_full"} \
                 if result.get("storage_warning") else {}

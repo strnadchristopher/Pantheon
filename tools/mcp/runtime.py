@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.async_utils import safe_schedule_threadsafe
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
@@ -357,7 +359,7 @@ def _ensure_mcp_loop():
             return
         loop = _store.loop = asyncio.new_event_loop()
         loop.set_exception_handler(_mcp_loop_exception_handler)
-        _store.thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
+        _store.thread = spawn_context_thread(loop.run_forever, name="mcp-event-loop")
         _store.thread.start()
 
 
@@ -587,14 +589,13 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         with _store.lock:
             loop = _store.loop
         if loop is not None and loop.is_running():
-            from agent.async_utils import safe_schedule_threadsafe
 
             future = safe_schedule_threadsafe(_shutdown(), loop, logger=logger, log_message="MCP shutdown: failed to schedule")
             if future is not None:
                 try:
                     future.result(timeout=timeout)
                 except BaseException as exc:
-                    logger.debug("Error during MCP shutdown: %s", exc)
+                    logger.debug("Error during MCP shutdown: %s", exc, exc_info=True)
 
     with _store.lock:
         if not servers_snapshot:
@@ -602,7 +603,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         _clear_connect_cooldowns(None if wildcard else selected_status)
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
-        from tools.mcp.transport import _close_mcp_stderr_logs
+        from tools.mcp.transport import _close_mcp_stderr_logs  # health: allow PLC0415 -- transport imports runtime for process ownership
 
         _close_mcp_stderr_logs(scope=scope)
 

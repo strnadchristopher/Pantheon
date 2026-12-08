@@ -492,20 +492,21 @@ def _probe_single_server(
                     details["annotations"] = annotations
                 tools_filter = config.get("tools") or {}
                 advertised_caps = getattr(getattr(server, "initialize_result", None), "capabilities", None)
+                session = server.session
 
                 def _wanted(cap: str) -> bool:
                     if not _parse_boolish(tools_filter.get(cap), default=True):
                         return False
                     return advertised_caps is None or getattr(advertised_caps, cap, None) is not None
 
-                if _wanted("prompts"):
+                if _wanted("prompts") and session is not None:
                     try:
-                        details["prompts"] = len((await server.session.list_prompts()).prompts)
+                        details["prompts"] = len((await session.list_prompts()).prompts)
                     except Exception:
                         pass
-                if _wanted("resources"):
+                if _wanted("resources") and session is not None:
                     try:
-                        details["resources"] = len((await server.session.list_resources()).resources)
+                        details["resources"] = len((await session.list_resources()).resources)
                     except Exception:
                         pass
         finally:
@@ -726,7 +727,8 @@ def save_mcp_server_enabled(name: str, enabled: bool) -> bool:
             tools_map = plugins_cfg.get("mcp_tools")
             if not isinstance(tools_map, dict):
                 tools_map = {}
-            entry = dict(tools_map.get(name)) if isinstance(tools_map.get(name), dict) else {}
+            saved_entry = tools_map.get(name)
+            entry = dict(saved_entry) if isinstance(saved_entry, dict) else {}
             if desired:
                 entry.pop("enabled", None)
             else:
