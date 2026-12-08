@@ -1,3 +1,4 @@
+import { Connection, type ConnectionState, transitionConnection } from './gateway-connection-state.js'
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 import {
@@ -12,7 +13,7 @@ import {
 } from './json-rpc-channel.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
-export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
+export type { ConnectionState } from './gateway-connection-state.js'
 
 export type WebSocketLike = WebSocket
 
@@ -149,7 +150,7 @@ const replaySessionGone = (error: unknown): boolean =>
 
 export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
-  private state: ConnectionState = 'idle'
+  private state: ConnectionState = Connection.Idle
   private readonly channel: JsonRpcRequestChannel
   private readonly events = new GatewayEventHub()
   /** Last observed event seq per session_id — drives lossless reconnect replay. */
@@ -257,11 +258,11 @@ export class JsonRpcGatewayClient {
       throw invalidUrl()
     }
 
-    if ((this.socket && this.socket.readyState === WebSocket.OPEN) || this.state === 'connecting') {
+    if ((this.socket && this.socket.readyState === WebSocket.OPEN) || this.state === Connection.Connecting) {
       return
     }
 
-    this.setState('connecting')
+    this.setState(Connection.Connecting)
 
     const socket = this.options.socketFactory?.(wsUrl) ?? new WebSocket(wsUrl)
     const transport = socketTransport(socket)
@@ -317,7 +318,7 @@ export class JsonRpcGatewayClient {
         // Install session barriers before open listeners can start history
         // reads. Replay stays fire-and-forget; connect latency is unchanged.
         this.fetchReplay()
-        this.setState('open')
+        this.setState(Connection.Open)
         resolve()
       }
 
@@ -331,7 +332,7 @@ export class JsonRpcGatewayClient {
 
         settled = true
         cleanup()
-        this.setState('error')
+        this.setState(Connection.Error)
         // A browser/renderer 'error' event carries no detail; the class is the message.
         reject(this.connectFailure('WebSocket error before open'))
       }
@@ -353,7 +354,7 @@ export class JsonRpcGatewayClient {
 
         if (this.socket === socket) {
           this.socket = null
-          this.setState('error')
+          this.setState(Connection.Error)
         }
 
         reject(
@@ -386,7 +387,7 @@ export class JsonRpcGatewayClient {
             }
 
             this.socket = null
-            this.setState('error')
+            this.setState(Connection.Error)
           }
 
           reject(this.connectFailure(`no WebSocket open within ${this.options.connectTimeoutMs} ms`))
@@ -861,7 +862,7 @@ export class JsonRpcGatewayClient {
     this.cancelReplay(false)
     this.socket = null
     this.channel.detach(error)
-    this.setState('closed')
+    this.setState(Connection.Closed)
   }
 
   private dispatchEvent(event: GatewayEvent): void {
@@ -876,7 +877,7 @@ export class JsonRpcGatewayClient {
       return
     }
 
-    this.state = state
+    this.state = transitionConnection(this.state, state)
 
     for (const handler of this.stateHandlers) {
       handler(state)

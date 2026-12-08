@@ -96,7 +96,7 @@ impl Workspace {
             .when(enabled, |pill| {
                 pill.on_click(cx.listener(|app, event, window, cx| {
                     app.show_chrome_menu(Overlay::ModelPicker, event, window, cx);
-                    if app.overlay != Some(Overlay::ModelPicker) {
+                    if app.current_overlay() != Some(Overlay::ModelPicker) {
                         return;
                     }
                     app.return_focus = Some(app.models.trigger.clone());
@@ -164,7 +164,7 @@ impl Workspace {
             tile.draft_model = model;
         }
         self.schedule_save(cx);
-        self.overlay = None;
+        self.close_overlay();
         self.return_focus = None;
         self.focus_draft(window, cx);
         cx.notify();

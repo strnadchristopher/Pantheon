@@ -35,6 +35,7 @@ from gateway.systemd_scope import (
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
+from terminal_backends.process_registry_completion import ProcessPublication, claim_publication, release_publication
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
@@ -185,7 +186,7 @@ class ProcessSession:
     _completion_event: threading.Event = field(default_factory=threading.Event, repr=False)
     # Set by the _move_to_finished call that moved the session out of _running; only that call
     # publishes the completion, so a duplicate finisher must not release waiters early.
-    _finish_claimed: bool = field(default=False, repr=False)
+    _publication: ProcessPublication = field(default=ProcessPublication.UNCLAIMED, init=False, repr=False)
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
@@ -1132,7 +1133,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             was_running = session.id in self._running
             if was_running:
-                session._finish_claimed = True
+                claim_publication(session)
                 session.exited_at = time.time()
                 # Keep the session tracked until its result is durable. A finite
                 # parent must not observe completion and exit during this write.
@@ -1152,10 +1153,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         try:
             self._publish_finished(session, was_running)
         finally:
-            # The owner releases waiters only after its notice is queued (or its publish
-            # failed, so a waiter never parks forever). A duplicate leaves the event to it.
-            if was_running or not session._finish_claimed:
-                session._completion_event.set()
+            with self._lock:
+                release_publication(session, was_running)
         return was_running
 
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:

@@ -55,7 +55,7 @@ class Rule:
     id: str
     title: str
     fix: str
-    source: str  # "ruff" | "ast" | "regex"
+    source: str  # "ruff" | "ast" | "regex" | "ts"
     exclude: tuple[str, ...] = TESTS
     blocking: bool = True
     include: tuple[str, ...] = ()  # when set, the rule applies only to these paths
@@ -194,6 +194,27 @@ RULES: tuple[Rule, ...] = (
          "ast", include=("utils/__init__.py",)),
     Rule("HX020", "PEP 695 type statement or type parameters", "Use Python 3.11-compatible"
          " typing.TypeAlias, TypeVar, and Generic declarations.", "ast", exclude=()),
+    Rule("HX021", "raw approval wait state", "Compare with ApprovalWait members and use"
+         " _ApprovalEntry.transition to commit a settlement.", "ast", include=("approval/gateway_wait.py",)),
+    Rule("HX022", "raw cron execution status", "Compare with ExecutionStatus members and use"
+         " transition_execution or execution_sources for ledger writes.", "ast", include=("cron/executions.py",)),
+    Rule("HX023", "raw producer turn phase", "Compare with ProducerTurnPhase members and use"
+         " transition_producer_turn for writes.", "ast", include=("gateway/session_producer_lifecycle.py",)),
+    Rule("HX024", "raw gateway connection state", "Compare with Connection members from"
+         " gateway-connection-state.ts and use transitionConnection for writes.", "ts",
+         include=("apps/shared/src/json-rpc-gateway.ts",)),
+    Rule("HX025", "raw fork update phase", "Compare with ForkUpdatePhase members and use"
+         " transitionForkUpdate for writes.", "ts", include=("apps/desktop/electron/fork-update.ts",)),
+    Rule("HX026", "raw connecting overlay phase", "Compare with ConnectingOverlayPhase members and use"
+         " transitionConnectingOverlay to advance the animation.", "ts",
+         include=("apps/desktop/src/components/gateway-connecting-overlay.tsx",)),
+    Rule("HX027", "raw admission status", "Compare with AdmissionStatus members and use"
+         " transition_admission inside the fenced write.", "ast",
+         include=("persistence/sqlite/authority/_admission_store.py",
+                  "persistence/sqlite/authority/_admission_owner.py", "persistence/sqlite/authority/_runtime.py")),
+    Rule("HX028", "raw process publication state", "Compare with ProcessPublication members and use"
+         " transition_process_publication for writes.", "ast",
+         include=("tools/process_registry.py", "terminal_backends/process_registry_completion.py")),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}

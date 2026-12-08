@@ -1,3 +1,4 @@
+use hermes_desktop_gpui::workspace_lifecycle::Submission;
 use super::{Recovery, Tile, Workspace};
 use crate::{editor::Editor, theme};
 use gpui::{AppContext, Context, Entity};
@@ -94,10 +95,9 @@ impl Workspace {
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
         }
-        tile.recovery = saved.unsettled.map(|text| Recovery {
-            text,
-            uncertain: true,
-        });
+        if let Some(text) = saved.unsettled {
+            tile.transition_submission(Submission::Recovery(Recovery { text, uncertain: true }));
+        }
         tile.draft.update(cx, |editor, cx| {
             editor.expanded = saved.expanded;
             editor.set_text(saved.text, cx);
@@ -147,10 +147,10 @@ impl Workspace {
     pub(super) fn draft_values(tile: &Tile, cx: &gpui::App) -> TileDraft {
         let editor = tile.draft.read(cx);
         let unsettled = tile
-            .sending
-            .as_ref()
+            .submission
+            .pending()
             .map(|sent| sent.text.clone())
-            .or_else(|| tile.recovery.as_ref().map(|recovery| recovery.text.clone()));
+            .or_else(|| tile.submission.recovery().map(|recovery| recovery.text.clone()));
         TileDraft {
             key: tile.key,
             create_id: tile.create_id.clone(),

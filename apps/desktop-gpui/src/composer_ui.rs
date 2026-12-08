@@ -83,7 +83,7 @@ impl Workspace {
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(muted(notice, palette).text_color(palette.error))
             })
-            .when_some(tile.recovery.as_ref(), |view, recovery| {
+            .when_some(tile.submission.recovery(), |view, recovery| {
                 view.child(
                     row()
                         .justify_between()

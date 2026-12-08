@@ -1,0 +1,206 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boot {
+    Connecting,
+    Setup,
+    Welcome,
+    Ready,
+    Reconnecting,
+    Offline,
+}
+
+impl Boot {
+    pub fn transition(self, target: Self) -> Result<Self, String> {
+        use Boot::*;
+        match (self, target) {
+            // Redial can be triggered manually from any screen. Transport loss
+            // can also be reported while a previously opened chat is visible.
+            (_, Connecting | Reconnecting | Offline)
+            | (Connecting | Reconnecting, Setup | Welcome | Ready)
+            | (Welcome, Ready) => Ok(target),
+            _ => Err(format!(
+                "Invalid workspace boot transition: {self:?} -> {target:?}"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlaySurface<T> {
+    Hidden,
+    SidebarSheet,
+    Overlay(T),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAction<T> {
+    Show(T),
+    ToggleSidebarSheet,
+    DismissOverlay,
+    DismissSidebarSheet,
+    Reset,
+}
+
+impl<T: Copy> OverlaySurface<T> {
+    pub fn overlay(self) -> Option<T> {
+        match self {
+            Self::Overlay(overlay) => Some(overlay),
+            _ => None,
+        }
+    }
+
+    pub fn transition(self, action: OverlayAction<T>) -> Result<Self, &'static str> {
+        use OverlayAction::*;
+        use OverlaySurface::*;
+        match (self, action) {
+            (_, Show(overlay)) => Ok(Overlay(overlay)),
+            (SidebarSheet, ToggleSidebarSheet | DismissSidebarSheet)
+            | (Overlay(_), DismissOverlay)
+            | (_, Reset) => Ok(Hidden),
+            (_, ToggleSidebarSheet) => Ok(SidebarSheet),
+            (_, DismissOverlay) => Err("Cannot dismiss an overlay when none is open"),
+            (_, DismissSidebarSheet) => Err("Cannot dismiss the sidebar sheet when it is closed"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub text: String,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    pub text: String,
+    pub uncertain: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum Submission {
+    #[default]
+    Idle,
+    AwaitingReceipt(Sent),
+    CompletedBeforeReceipt(Sent),
+    Recovery(Recovery),
+}
+
+impl Submission {
+    pub fn pending(&self) -> Option<&Sent> {
+        match self {
+            Self::AwaitingReceipt(sent) | Self::CompletedBeforeReceipt(sent) => Some(sent),
+            _ => None,
+        }
+    }
+
+    pub fn recovery(&self) -> Option<&Recovery> {
+        match self {
+            Self::Recovery(recovery) => Some(recovery),
+            _ => None,
+        }
+    }
+
+    pub fn transition(&mut self, target: Self) -> Result<Self, &'static str> {
+        use Submission::*;
+        match (&*self, &target) {
+            (Idle, AwaitingReceipt(_) | Recovery(_))
+            | (AwaitingReceipt(_), CompletedBeforeReceipt(_) | Recovery(_) | Idle)
+            | (CompletedBeforeReceipt(_), Recovery(_) | Idle)
+            | (Recovery(_), Idle) => Ok(std::mem::replace(self, target)),
+            _ => Err("Invalid composer submission transition"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_checks_every_source_and_target() {
+        use Boot::*;
+        let dialog_targets = [Connecting, Reconnecting, Offline];
+        let all = [Connecting, Reconnecting, Offline, Setup, Ready, Welcome];
+        for (source, extra_targets) in [
+            (Connecting, &[Setup, Welcome, Ready][..]),
+            (Reconnecting, &[Setup, Welcome, Ready][..]),
+            (Welcome, &[Ready][..]),
+            (Ready, &[][..]),
+            (Offline, &[][..]),
+            (Setup, &[][..]),
+        ] {
+            for target in all {
+                let result = source.transition(target);
+                if dialog_targets.contains(&target) || extra_targets.contains(&target) {
+                    assert_eq!(result, Ok(target));
+                } else {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .contains("Invalid workspace boot transition")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_actions_preserve_exclusive_sidebar_and_overlay_presentations() {
+        use OverlayAction::*;
+        use OverlaySurface::*;
+        for source in [Hidden, SidebarSheet, Overlay("history")] {
+            assert_eq!(source.transition(Show("palette")), Ok(Overlay("palette")));
+            assert_eq!(source.transition(Reset), Ok(Hidden));
+            let toggled = if source == SidebarSheet {
+                Hidden
+            } else {
+                SidebarSheet
+            };
+            assert_eq!(source.transition(ToggleSidebarSheet), Ok(toggled));
+            assert_eq!(
+                source.transition(DismissOverlay).ok(),
+                source.overlay().map(|_| Hidden)
+            );
+            assert_eq!(
+                source.transition(DismissSidebarSheet).ok(),
+                (source == SidebarSheet).then_some(Hidden)
+            );
+        }
+    }
+
+    fn submission(index: usize) -> Submission {
+        let sent = Sent {
+            text: "synthetic".into(),
+            sequence: 42,
+        };
+        match index {
+            0 => Submission::Idle,
+            1 => Submission::AwaitingReceipt(sent),
+            2 => Submission::CompletedBeforeReceipt(sent),
+            3 => Submission::Recovery(Recovery {
+                text: sent.text,
+                uncertain: true,
+            }),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn composer_preserves_previous_payload_on_settlement_or_transport_loss() {
+        for (source, targets) in [&[1, 3][..], &[0, 2, 3], &[0, 3], &[0]]
+            .into_iter()
+            .enumerate()
+        {
+            for target in 0..4 {
+                let mut current = submission(source);
+                let result = current.transition(submission(target));
+                if targets.contains(&target) {
+                    assert_eq!(result, Ok(submission(source)));
+                    assert_eq!(current, submission(target));
+                } else {
+                    assert_eq!(result, Err("Invalid composer submission transition"));
+                    assert_eq!(current, submission(source));
+                }
+            }
+        }
+    }
+}
