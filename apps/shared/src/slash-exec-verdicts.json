@@ -87,6 +87,7 @@
   "/stop": false,
   "/suggest": true,
   "/suggestions": true,
+  "/talk-like-me": true,
   "/tasks": false,
   "/timestamps": false,
   "/title": true,
