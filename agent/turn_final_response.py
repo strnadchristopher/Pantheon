@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable, Dict, Literal, Optional
 
+from agent.continuation_liveness import NUDGE, check_false_continuation
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
@@ -176,6 +177,35 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
     return _join_truncated_parts([*parts, (final_response, False)]), True
 
 
+def _response_continuation_kind(agent, final_response, messages, user_message, retries, promoted):
+    from agent.agent_runtime_helpers import (
+        intent_ack_continuation_mode, looks_like_degenerate_final, promoted_reasoning_announces_action,
+        tool_results_this_turn,
+    )
+
+    text = agent._strip_think_blocks(final_response or "")
+    if not promoted:
+        verdict = check_false_continuation(agent, text)
+        if verdict is not None:
+            return "stall" if verdict == "nudge" else None
+    if retries >= 2:
+        return None
+    guards = getattr(agent, "_stall_guards", True)
+    mode = intent_ack_continuation_mode(agent)
+    if promoted and guards and agent.valid_tool_names and promoted_reasoning_announces_action(text):
+        return "ack"
+    if mode == "off":
+        return None
+    if guards and tool_results_this_turn(messages) and looks_like_degenerate_final(text, user_message=user_message):
+        return "degenerate"
+    if agent.valid_tool_names and agent._looks_like_codex_intermediate_ack(
+        user_message=user_message, assistant_content=final_response, messages=messages,
+        require_workspace=(mode == "codex_only"),
+    ):
+        return "ack"
+    return None
+
+
 def finish_text_response(
     agent: Any, *, assistant_message: Any, response: Any, finish_reason: Any, messages: Any,
     api_messages: Any, conversation_history: Any, api_call_count: Any, user_message: Any,
@@ -189,6 +219,7 @@ def finish_text_response(
     continuation path sets ``final_response = None`` so an acknowledgment never suppresses
     iteration-limit summarization; the final message is appended and flushed only after the
     stop gates accept it."""
+    from agent.agent_runtime_helpers import tool_results_this_turn as _tool_results_this_turn
     from agent.conversation_loop import (
         _CODEX_ACK_CONTINUATION_NUDGE, _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT,
     )
@@ -242,80 +273,18 @@ def finish_text_response(
             agent, final_response, _verdict, truncated_parts=truncated_response_parts, promoted=_promoted):
         return marker_verdict
 
-    # Defensive: repair malformed role-alternation before API call. Catches cases where the history got
-    # wedged into a ``tool → user`` or ``user → user`` tail (e.g. after empty- response scaffolding was
-    # stripped and a new user message landed after an orphan tool result). Most providers return empty
-    # content on malformed sequences, which would otherwise retrigger the empty-retry loop indefinitely.
-    # repair_message_sequence_with_cursor also recomputes the SessionDB flush cursor (_last_flushed_db_idx)
-    # when repair compacts the list, so the turn-end flush doesn't skip the assistant/tool chain (#44837).
-    # One-time repeated-heal escalation notice (#96870): if the sanitizer above just crossed the per-session
-    # heal threshold, deliver the queued notice through the status/warning callback — the normal out-of-band
-    # delivery channel (gateway status message / CLI print). NEVER appended to messages/api_messages:
-    # conversation context and the cached prompt prefix stay byte-identical.
-    from agent.agent_runtime_helpers import (
-        intent_ack_continuation_mode, looks_like_degenerate_final, promoted_reasoning_announces_action,
-        tool_results_this_turn, trailing_continue_intent,
+    _continuation_kind = _response_continuation_kind(
+        agent, final_response, messages, user_message, codex_ack_continuations, bool(_promoted),
     )
-
-    _ack_mode = intent_ack_continuation_mode(agent)
-    # Said-continue-but-stopped guard: no tool calls but the short reply TAILS with an
-    # announced next action. Reuses the SAME bounded continuation counter (max 2 per turn).
-    # Promoted reasoning gets the broader first-person-plan tail detector: with tools offered
-    # and zero tool calls, chain-of-thought ending on "Let me batch the terminal calls..." is a
-    # stalled model, and returning it as the answer aborts the tool loop while reporting
-    # "complete" (#111761). Same cap, so a model that never acts still ends after 2 nudges.
-    _stall_text = agent._strip_think_blocks(final_response or "")
-    _stall_continue_intent = (
-        bool(getattr(agent, "_stall_guards", True))
-        and agent.valid_tool_names
-        and codex_ack_continuations < 2
-        and (
-            trailing_continue_intent(_stall_text)
-            or (bool(_promoted) and promoted_reasoning_announces_action(_stall_text))
-        )
-    )
-    # Degenerate-final guard (#103483): the turn did real tool work and then stopped on a
-    # fragment. Same scope knob and the SAME bounded counter as the ack continuation; the nudge
-    # row itself closes the tool-work window, so a second fragment ends the turn as the answer.
-    _tool_rows = tool_results_this_turn(messages)
-    _degenerate_final = (
-        bool(getattr(agent, "_stall_guards", True))
-        and _ack_mode != "off"
-        and codex_ack_continuations < 2
-        and _tool_rows > 0
-        and looks_like_degenerate_final(_stall_text, user_message=user_message)
-    )
-    # Precedence: an announced next action outranks the fragment shape; the codex ack is last.
-    if _stall_continue_intent:
-        _continuation_kind = "stall"
-    elif _degenerate_final:
-        _continuation_kind = "degenerate"
-    elif (
-        _ack_mode != "off"
-        and agent.valid_tool_names
-        and codex_ack_continuations < 2
-        and agent._looks_like_codex_intermediate_ack(
-            user_message=user_message, assistant_content=final_response, messages=messages,
-            require_workspace=(_ack_mode == "codex_only"),
-        )
-    ):
-        _continuation_kind = "ack"
-    else:
-        _continuation_kind = None
     if _continuation_kind:
-        if _continuation_kind == "stall":
-            logger.info(
-                "Stall guard: turn ending on trailing continue-"
-                "intent with no tool calls — re-prompting to act "
-                "(%d/2)", codex_ack_continuations + 1,
-            )
-        elif _continuation_kind == "degenerate":
+        if _continuation_kind == "degenerate":
             logger.warning(
                 "Degenerate final: %d-char fragment %r ended the turn after %d tool result(s) — "
-                "re-prompting (%d/2)", len(_stall_text), _stall_text[:40], _tool_rows,
+                "re-prompting (%d/2)", len(final_response), final_response[:40], _tool_results_this_turn(messages),
                 codex_ack_continuations + 1,
             )
-        codex_ack_continuations += 1
+        if _continuation_kind != "stall":
+            codex_ack_continuations += 1
         interim_msg = agent._build_assistant_message(assistant_message, "incomplete")
         if _promoted:
             # Same sidecar as the final row: the wire copy must carry the promoted text, not only
@@ -325,10 +294,12 @@ def finish_text_response(
         agent._emit_interim_assistant_message(interim_msg)
         append_message(messages, {
             "role": "user",
-            "content": (
-                _DEGENERATE_FINAL_NUDGE if _continuation_kind == "degenerate"
-                else _CODEX_ACK_CONTINUATION_NUDGE
-            ),
+            **({"display_kind": "hidden"} if _continuation_kind == "stall" else {}),
+            "content": {
+                "degenerate": _DEGENERATE_FINAL_NUDGE,
+                "stall": NUDGE,
+                "ack": _CODEX_ACK_CONTINUATION_NUDGE,
+            }[_continuation_kind],
         })
         agent._session_messages = messages
         # An acknowledgment is non-final: its text must not suppress iteration-limit

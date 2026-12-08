@@ -87,6 +87,22 @@ def resolve_turn_liveness_settings(
     return timeout_s, poll_s
 
 
+def activity_policy() -> dict[str, Any]:
+    """Read the owning profile's settings for model, tool, and process evidence."""
+    from hermes_cli.config import load_config_readonly
+
+    config = load_config_readonly()
+    agent_cfg = config.get("agent")
+    settings = agent_cfg.get("turn_liveness") if isinstance(agent_cfg, dict) else None
+    return settings if isinstance(settings, dict) else {}
+
+
+def activity_bound(key: str, default: float) -> float:
+    return max(0.0, _resolve_finite_seconds(
+        activity_policy().get(key, default), default=default, key=f"agent.turn_liveness.{key}",
+    ))
+
+
 class TurnLivenessWatchdog:
     """Sampled-idle watchdog bound to one conversation turn (via the shared
     periodic scheduler; timer thread orders, body runs on its own worker).

@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
+from hermes_constants import get_hermes_home
+from terminal_backends.process_registry_activity import track_process_activity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -104,7 +106,10 @@ class ProcessCheckpointMixin:
             return 0
         recovered = 0
         unresolved_scope_entries: list[dict[str, Any]] = []
+        active_home = str(get_hermes_home())
         for entry in entries:
+            if entry.get("activity_home") not in (None, "", active_home):
+                continue
             pid, pid_scope = entry.get("pid"), entry.get("pid_scope", "host")
             if not pid:
                 continue
@@ -159,7 +164,10 @@ class ProcessCheckpointMixin:
                 self._track_started(session, self._log_reader_loop, f"proc-log-reader-{session.id}")
             else:
                 with self._lock:
+                    track_process_activity(session)
                     self._running[session.id] = session
+                if session.activity is not None or session.heartbeat_seconds:
+                    self._ensure_heartbeat_thread()
             recovered += 1
             logger.info("Recovered detached process: %s (pid=%d)", session.command[:60], pid)
             # Re-enqueue watcher so gateway can resume notifications

@@ -5,6 +5,8 @@ listing/browsing stored rows, spawn-tree snapshots, event replay and the statele
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -268,9 +270,49 @@ class SessionActiveListParams(ProfileParams):
     current_session_id: str | None = None
 
 
+class SessionActivitySummary(Result):
+    state: Literal["working", "waiting_on_background", "idle", "stalled"]
+    name: str
+    reason: str
+    last_activity_at: float | None
+
+
+class SessionActivityEvent(Result):
+    kind: Literal["model_started", "model_finished", "tool_started", "tool_finished",
+                  "call_stalled", "false_continuation", "process", "workspace"]
+    name: str
+    at: float
+    ref: str
+    detail: str
+    last_output_at: float | None
+    cpu_seconds_delta: float | None
+    bytes_written: int | None
+    files_changed: list[str]
+    commits: list[str]
+    pid: int | None
+    birth: float | None
+    stalled: bool
+    turn_id: str
+    notifying: bool
+
+
+class SessionActivityResult(SessionActivitySummary):
+    seconds_since_activity: float | None
+    last_model_call: SessionActivityEvent | None
+    last_tool_call: SessionActivityEvent | None
+    background: list[SessionActivityEvent]
+    waiting: list[str]
+    events: list[SessionActivityEvent]
+
+
+method("session.activity", params=SessionParams, result=SessionActivityResult,
+       doc="Read recent work evidence and current liveness for a session you can access.")
+
+
 class SessionActiveItem(Result):
     """``server._session_live_item``."""
 
+    activity: SessionActivitySummary | None = None
     current: bool
     id: str
     last_active: float

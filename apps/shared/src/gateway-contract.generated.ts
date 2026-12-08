@@ -3493,6 +3493,35 @@ export interface SessionMostRecentResult {
   started_at?: number | null
   source?: string | null
 }
+export interface SessionActivityResult {
+  state: 'working' | 'waiting_on_background' | 'idle' | 'stalled'
+  name: string
+  reason: string
+  last_activity_at: number | null
+  seconds_since_activity: number | null
+  last_model_call: SessionActivityEvent | null
+  last_tool_call: SessionActivityEvent | null
+  background: SessionActivityEvent[]
+  waiting: string[]
+  events: SessionActivityEvent[]
+}
+export interface SessionActivityEvent {
+  kind: 'model_started' | 'model_finished' | 'tool_started' | 'tool_finished' | 'call_stalled' | 'false_continuation' | 'process' | 'workspace'
+  name: string
+  at: number
+  ref: string
+  detail: string
+  last_output_at: number | null
+  cpu_seconds_delta: number | null
+  bytes_written: number | null
+  files_changed: string[]
+  commits: string[]
+  pid: number | null
+  birth: number | null
+  stalled: boolean
+  turn_id: string
+  notifying: boolean
+}
 export interface SessionActiveListParams {
   profile?: string | null
   current_session_id?: string | null
@@ -3502,6 +3531,7 @@ export interface SessionActiveListResult {
 }
 /** ``server._session_live_item``. */
 export interface SessionActiveItem {
+  activity?: SessionActivitySummary | null
   current: boolean
   id: string
   last_active: number
@@ -3513,6 +3543,12 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+}
+export interface SessionActivitySummary {
+  state: 'working' | 'waiting_on_background' | 'idle' | 'stalled'
+  name: string
+  reason: string
+  last_activity_at: number | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
 /** ``session_id`` is the STORED id. */
@@ -3959,6 +3995,8 @@ export interface ProcessEntry {
   started_at?: string | null
   uptime_seconds?: number | null
   status?: string
+  stalled?: boolean
+  liveness?: string | null
   output_preview?: string
   output_tail?: string | null
   session_scoped?: boolean | null
@@ -6887,6 +6925,8 @@ export interface RpcMethods {
   'session.activate': { params: SessionActivateParams; result: SessionActivateResult }
   /** Live sessions in this process, insertion order (not a DB browser). */
   'session.active_list': { params: SessionActiveListParams; result: SessionActiveListResult }
+  /** Read recent work evidence and current liveness for a session you can access. */
+  'session.activity': { params: SessionParams; result: SessionActivityResult }
   /** Set/clear archived (soft-hide, messages kept) on a session + lineage; Desktop PATCH parity. */
   'session.archive': { params: SessionArchiveParams; result: SessionArchiveResult }
   /** Fork a live session into a new stored child that shares the parent's history so far. */
@@ -7241,6 +7281,7 @@ export const RPC_METHODS = [
   'rollback.restore',
   'session.activate',
   'session.active_list',
+  'session.activity',
   'session.archive',
   'session.branch',
   'session.branch_stored',

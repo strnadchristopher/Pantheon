@@ -46,7 +46,7 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
   // because nothing is coming out of it right now.
   stalled: {
     ariaLabel: r => r.sessionRunning,
-    className: `${DOT_BASE} border border-(--ui-accent)`,
+    className: `${DOT_BASE} bg-destructive`,
     role: 'status',
     title: r => r.sessionRunning
   },
@@ -177,10 +177,10 @@ export function SessionStatusDotView({ state: dotState, color, branchStem, class
         <span aria-hidden="true" className={variant.className} style={color ? { backgroundColor: color } : undefined} />
       ) : (
         <span
-          aria-label={variant.ariaLabel?.(r)}
+          aria-label={dotState === 'stalled' ? t.activity.stalled : variant.ariaLabel?.(r)}
           className={variant.className}
           role={variant.role}
-          title={variant.title?.(r)}
+          title={dotState === 'stalled' ? t.activity.stalled : variant.title?.(r)}
         />
       )}
     </span>

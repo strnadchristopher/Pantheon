@@ -312,6 +312,9 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
+        from agent.activity_ledger import format_activity
+        from agent.session_liveness import session_activity
+        from hermes_cli.gateway_tools import process_view
         from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
         session_meta = {}
         if self._session_db:
@@ -370,6 +373,11 @@ class CLISessionMixin:
             if value:
                 lines.append(t("cli.shared.label_value", label=label, value=value))
         lines.extend(status_lines(fields, "created", "last_activity", "tokens", "agent_running"))
+        view = process_view()
+        activity = (view.activity_snapshot() if view is not None
+                    else session_activity(self.session_id, session_key=getattr(self, "session_key", ""), agent=agent))
+        if activity:
+            lines.append(format_activity(activity))
         lines.extend(egress_status_lines())
         self._console_print("\n".join(lines), highlight=False, markup=False)
 

@@ -40,6 +40,15 @@ def _finite(v):
     return None if v is None or v != v or v < 0 or v > 1e6 else v
 
 
+def _liveness_segments(activity: dict | None, *, width: int, visible: bool) -> list:
+    if not visible or not activity:
+        return []
+    from agent.activity_ledger import format_activity
+
+    style = "class:status-bar-bad" if activity["state"] == "stalled" else _DIM
+    return [[(style, format_activity(activity, show_age=width >= 76))]]
+
+
 class CLIStatusBarMixin:
     """Status bar, spinner, turn-summary, pet pane, and prompt-stash rendering for the
     interactive CLI."""
@@ -1096,6 +1105,7 @@ class CLIStatusBarMixin:
                 segs.append([(_SB, " ☤ "), (_STRONG, model_short)])
             else:
                 segs.append([("", f"☤ {model_short}")])
+        segs.extend(_liveness_segments(snapshot.get("liveness"), width=width, visible=_ok("liveness")))
         narrow, wide = width < 52, width >= 76
         if narrow:
             # Narrow bars put duration ahead of the goal segment; the other tiers reverse it.

@@ -15,6 +15,21 @@ import { defineLocale, type TranslationOverrides } from './define-locale'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  activity: {
+    working: 'يعمل',
+    waiting: name => `في انتظار ${name}`,
+    idle: 'خامل',
+    stalled: 'متوقف',
+    age: seconds => `آخر نشاط · ${seconds} ث مضت`,
+    evidence: 'أدلة النشاط',
+    model: 'النموذج',
+    tool: 'الأداة',
+    output: 'آخر مخرجات',
+    cpu: 'تغير وقت المعالج',
+    bytes: 'البايتات المكتوبة',
+    files: 'الملفات المعدلة',
+    commits: 'عمليات الإيداع'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
