@@ -90,16 +90,18 @@ class Ledger:
         self.path = path
         self.scanned_at: str | None = None
         self.repo: str | None = None
+        self.take_branches: dict[str, str] = {}
         self.items: dict[str, Item] = {}
         self.groups: dict[str, Group] = {}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return
         if data["version"] != 1:
             raise ValueError("Unsupported upstream ledger version")
         self.repo = data["repo"]
         self.scanned_at = data["scanned_at"]
+        self.take_branches = data.get("take_branches", {})
         for sha, fields in data["items"].items():
             self.items[sha] = Item(**{**fields, "state": State(fields["state"])})
         for group_id, fields in data["groups"].items():
@@ -137,6 +139,7 @@ class Ledger:
     def save(self) -> None:
         atomic_json_write(self.path, {
             "version": 1, "repo": self.repo, "scanned_at": self.scanned_at,
+            "take_branches": self.take_branches,
             "items": {sha: asdict(item) for sha, item in self.items.items()},
             "groups": {key: asdict(group) for key, group in self.groups.items()},
-        }, mode=0o600)
+        }, mode=0o600, fsync_dir=True)

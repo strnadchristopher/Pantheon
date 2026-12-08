@@ -357,6 +357,7 @@ pub struct Snapshot {
 
 #[derive(Debug, Deserialize)]
 pub struct SessionInfo {
+    pub source: Option<String>,
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
     pub model: Option<String>,
@@ -552,4 +553,82 @@ pub struct ProfileRow {
     pub path: Option<String>,
     pub display_name: Option<String>,
     pub model: Option<String>,
+}
+
+method!(ReadUpstream, "upstream.status", UpstreamStatus, {});
+method!(OpenUpdates, "upstream.open", UpdatesSession, {});
+method!(DecideUpstream, "upstream.decide", UpstreamStatus, {
+    pub group: String,
+    pub action: &'static str,
+    pub reason: String,
+});
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatesSession {
+    pub session_id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpstreamStatus {
+    pub count: usize,
+    pub groups: Vec<UpstreamGroup>,
+}
+
+impl UpstreamStatus {
+    pub fn badge(&self) -> Option<String> {
+        (self.count > 0).then(|| self.count.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpstreamGroup {
+    pub id: String,
+    pub title: String,
+    pub category: UpstreamState,
+    pub why: String,
+    pub files: Vec<String>,
+    pub conflict: bool,
+    pub state: UpstreamState,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamState {
+    New,
+    Recommended,
+    Consider,
+    Conflicts,
+    Taken,
+    Adapted,
+    Skipped,
+}
+
+impl UpstreamState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Recommended => "Take now",
+            Self::Consider => "Consider",
+            Self::Conflicts => "Conflicts",
+            Self::Taken => "Taken",
+            Self::Adapted => "Adapted",
+            Self::Skipped => "Skipped",
+        }
+    }
+}
+
+#[cfg(test)]
+mod updates_tests {
+    use super::{Method, ReadUpstream, UpstreamStatus};
+    use serde_json::json;
+
+    #[test]
+    fn upstream_rail_badge_shows_only_a_nonzero_undecided_count() {
+        for (count, expected) in [(0, None), (12, Some("12"))] {
+            let status: <ReadUpstream as Method>::Reply =
+                serde_json::from_value(json!({"count": count, "groups": []})).unwrap();
+            assert_eq!(status.badge().as_deref(), expected);
+        }
+    }
 }

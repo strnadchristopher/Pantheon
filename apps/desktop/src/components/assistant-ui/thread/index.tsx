@@ -3,6 +3,7 @@ import './redesign.css'
 import { useStore } from '@nanostores/react'
 import { createContext, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
 
+import { useUpdatesTranscript } from '@/app/updates/updates-transcript'
 import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
@@ -47,6 +48,7 @@ interface ThreadProps {
   onBranchInNewChat?: (messageId: string) => void
   onCancel?: () => Promise<void> | void
   onDismissError?: (messageId: string) => void
+  onAskUpstream?: (message: string) => Promise<boolean> | boolean
   onRestoreToMessage?: (messageId: string, target?: RestoreMessageTarget) => Promise<void> | void
   sessionId?: string | null
   sessionKey?: string | null
@@ -70,12 +72,14 @@ export const Thread = memo(function Thread({
   onCancel,
   onDismissError,
   onRestoreToMessage,
+  onAskUpstream,
   sessionId = null,
   scrollProfile,
   sessionKey
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
+  const prefix = useUpdatesTranscript(sessionId, gateway, onAskUpstream)
   const { isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // messages mount again from the session once the tab signs back in.
@@ -170,7 +174,7 @@ export const Thread = memo(function Thread({
   // nothing in it yet gets whichever plugin owns it. The slot often renders
   // nothing, which costs an empty container — harmless, since there is no
   // content to lay out until the first message swaps this branch out.
-  const emptyBody = intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
+  const emptyBody = prefix ? null : intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
 
   const emptyPlaceholder = emptyBody ? (
     <div className="flex min-h-0 w-full flex-col items-center justify-center pt-[var(--composer-measured-height)]">
@@ -198,6 +202,7 @@ export const Thread = memo(function Thread({
               components={messageComponents}
               emptyPlaceholder={emptyPlaceholder}
               loadingIndicator={loadingIndicator}
+              prefix={prefix}
               scrollProfile={scrollProfile}
               sessionId={sessionId}
               sessionKey={sessionKey}
