@@ -21,7 +21,7 @@ import { sessionCompacting } from '@/store/compaction'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
-import { parkQueuedPrompts } from '@/store/composer-queue'
+import { parkQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { hasNativeDrafts } from '@/store/fork-drafts'
 import { $hudMode } from '@/store/hud'
 import { notifyError } from '@/store/notifications'
@@ -156,6 +156,7 @@ export function ChatBar({
   busy,
   cwd,
   disabled: gatewayDisabled,
+  disconnected = false,
   focusKey,
   freshDraftKey,
   gateway,
@@ -338,6 +339,8 @@ export function ChatBar({
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
+  const queueOffline = disconnected && gatewayDisabled && !backendTransition && Boolean(queueSessionKey) &&
+    serverOwnsComposerQueue(sessionId ?? queueSessionKey)
 
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
@@ -411,6 +414,7 @@ export function ChatBar({
     backendSwitching: backendTransition !== null,
     busy,
     clearDraft,
+    disconnected,
     draftRef,
     focusInput,
     loadIntoComposer,
@@ -499,6 +503,7 @@ export function ChatBar({
     onSubmit,
     queueCurrentDraft,
     queueEdit,
+    queueOffline,
     queuedPrompts,
     sessionId,
     setComposerText,
@@ -1091,6 +1096,11 @@ export function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
+      if (queueOffline) {
+        submitDraft()
+        return
+      }
+
       if (enterLocked(disabled, replyPaused)) {
         return
       }
@@ -1207,7 +1217,7 @@ export function ChatBar({
       autoSpeak={autoSpeak}
       busy={busy}
       {...pausedReplyControls(replyPaused, busyAction, canSteer ? () => steerDraft('steer') : undefined)}
-      canSubmit={canSubmit}
+      canSubmit={queueOffline ? hasComposerPayload : canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
       conversation={{
@@ -1220,7 +1230,7 @@ export function ChatBar({
         onToggleMute: conversation.toggleMute,
         status: conversation.status
       }}
-      disabled={controlsDisabled(disabled, backendTransition)}
+      disabled={controlsDisabled(disabled && !queueOffline, backendTransition)}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}

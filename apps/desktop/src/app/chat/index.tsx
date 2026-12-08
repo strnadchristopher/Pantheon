@@ -75,6 +75,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { OfflinePromptRows } from './offline-prompt-rows'
 import { ProfileTag } from './profile-tag'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
@@ -668,6 +669,9 @@ const ChatViewContent = memo(function ChatViewContent({
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
+  const offlineRows = useMemo(() => queueSessionKey && !routeSessionMismatch
+    ? <OfflinePromptRows sessionKey={queueSessionKey} />
+    : null, [queueSessionKey, routeSessionMismatch])
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
@@ -769,8 +773,8 @@ const ChatViewContent = memo(function ChatViewContent({
 
       {/* The status row: the session's activity pill, and (once the chat has a deliverable) the panel toggle opposite. */}
       <div className="flex min-w-0 items-center justify-between">
-        <SessionActivityPill enabled={gatewayOpen} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
-          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} />
+        <SessionActivityPill connectionState={gatewayState} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
+          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={storedId} />
         {!routeSessionMismatch && <DeliverablesToggle />}
       </div>
 
@@ -813,6 +817,7 @@ const ChatViewContent = memo(function ChatViewContent({
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
+            transcriptTail={offlineRows}
           />
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
@@ -834,6 +839,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 busy={busy}
                 cwd={currentCwd}
                 disabled={composerLanding.disabled}
+                disconnected={!gatewayOpen && !routeSessionMismatch}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}

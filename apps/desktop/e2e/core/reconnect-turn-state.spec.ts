@@ -24,11 +24,13 @@
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import { expect, type Page, test } from '@playwright/test'
 
 import {
   backendProcesses,
+  composer,
   coreAppEnv,
   createCoreSandbox,
   currentSessionId,
@@ -283,6 +285,14 @@ function setup(label: string) {
     const { app, page } = await launchCoreApp(coreAppEnv(sandbox))
     const ws = recordWebSockets(page)
     const timeline = recordTimeline(page)
+    // Pantheon enables the portal welcome screen, which owns the foreground
+    // until a first-run choice. The core fixture needs the classic composer.
+    await Promise.race([
+      page.getByRole('button', { name: 'Switch back to classic', exact: true })
+        .waitFor({ state: 'visible', timeout: 90_000 })
+        .then(() => page.getByRole('button', { name: 'Switch back to classic', exact: true }).click()),
+      composer(page).waitFor({ state: 'visible', timeout: 90_000 })
+    ])
 
     const finished = (marker: string, step = 0, timeout = 120_000) =>
       expect
@@ -295,6 +305,71 @@ function setup(label: string) {
     return { provider, sandbox, app, page, ws, finished, timeline }
   }
 }
+
+test('long markdown keeps its socket at turn end and through an idle gateway stall', async () => {
+  const { provider, sandbox, app, page, ws, finished } = await setup('nf2-stall')()
+
+  try {
+    await waitForInteractive(app, page)
+    const clientCloses: string[] = []
+    await page.exposeBinding('recordGatewayClose', (_source, stack: string) => void clientCloses.push(stack))
+    await page.evaluate(() => {
+      const close = WebSocket.prototype.close
+      WebSocket.prototype.close = function (code, reason) {
+        if (this.url.includes('/api/ws')) {
+          const recorded = window as typeof window & { recordGatewayClose: (stack: string) => Promise<void> }
+          void recorded.recordGatewayClose(new Error('Renderer closed a gateway socket').stack ?? '')
+        }
+        return close.call(this, code, reason)
+      }
+    })
+
+    const longReply = [
+      `${A(1)} long reply\n\n`,
+      ...Array.from({ length: 80 }, (_, i) => {
+        const code = Array.from({ length: 12 }, (_, j) => `print("sample ${i * 12 + j}: finished")`).join('\n')
+
+        return `## Results ${i}\n\n\`\`\`python\n${code}\n\`\`\`\n\n`
+      }),
+      'END1'
+    ]
+    provider.script(U(1), [{ text: longReply }])
+    await send(page, `${U(1)} hello`, 'Enter', ws)
+    await finished(U(1))
+    await expect(viewport(page)).toContainText('END1')
+    await expect(stopButton(page)).toHaveCount(0)
+    expect(clientCloses).toEqual([])
+
+    if (process.platform === 'linux') {
+      await test.step('a stalled idle gateway survives a focus probe', async () => {
+        const [backend] = backendProcesses(sandbox)
+        const socket = ws.sockets.find(entry => !entry.closed)
+        expect(socket).toBeTruthy()
+        expect(backend).toBeTruthy()
+        const sentBefore = ws.sent.length
+
+        process.kill(backend!.pid, 'SIGSTOP')
+        try {
+          await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+          await expect.poll(() => ws.sent.slice(sentBefore).some(frame => frame.method === 'gateway.ping'), {
+            timeout: 4_000
+          }).toBe(true)
+          await delay(6_000)
+        } finally {
+          process.kill(backend!.pid, 'SIGCONT')
+        }
+
+        expect(clientCloses).toEqual([])
+        expect(socket!.closed).toBe(false)
+        await expect(viewport(page)).toContainText('END1')
+      })
+    }
+  } finally {
+    await app.close().catch(() => undefined)
+    await provider.close()
+    sandbox.cleanup()
+  }
+})
 
 test('socket drop mid-turn: the finished reply shows once on reconnect, and a follow-up right after runs', async () => {
   const { provider, sandbox, app, page, ws, finished, timeline } = await setup('nf2-drop')()
@@ -332,17 +407,45 @@ test('socket drop mid-turn: the finished reply shows once on reconnect, and a fo
       await provider.streamStarted(U(2))
       await expect(viewport(page)).toContainText(A(2))
       // Block the socket: the turn finishes on the gateway while no connection can exist.
+      const threadBefore = await viewport(page).elementHandle()
+      const composerBefore = await composer(page).elementHandle()
+      const droppedAt = Date.now()
       proxy.block()
       await expect.poll(() => proxy.connections()).toBe(0)
+      const marker = page.locator('[data-slot="session-connection-activity"]')
+      await expect(marker).toHaveText('Disconnected')
+      await dump(page, 'a-disconnected')
+      provider.script(U(5), [{ text: words(A(5), 'queued', 'while', 'offline', 'END5') }])
+      await send(page, `${U(5)} deliver after reconnect`, 'Enter', ws)
+      const queued = viewport(page).locator('[data-slot="offline-prompt"]')
+      await expect(queued).toContainText('Queued')
+      await expect(queued).toContainText(U(5))
+      await dump(page, 'a-offline-outbox')
+      await send(page, 'Cancel this queued message', 'Enter', ws)
+      const cancelled = queued.filter({ hasText: 'Cancel this queued message' })
+      await cancelled.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(cancelled).toHaveCount(0)
+      // Keep the TCP route down for at least three seconds, then verify that the
+      // original transcript viewport and composer editor are still attached.
+      await expect.poll(() => Date.now() - droppedAt).toBeGreaterThanOrEqual(3_000)
+      expect(await threadBefore?.evaluate(node => node.isConnected)).toBe(true)
+      expect(await composerBefore?.evaluate(node => node.isConnected)).toBe(true)
+      await expect(viewport(page)).toContainText(A(1))
       hold.open()
       await finished(U(2))
       await dump(page, 'a-while-disconnected', { stop: await stopButton(page).count() })
+      // Restart the renderer while the socket is still down. The queued entry
+      // must load from storage and keep the same admission identity.
       const acceptedBefore = proxy.accepted()
+      await page.reload()
       proxy.unblock()
       await expect.poll(() => proxy.accepted(), { timeout: 90_000, message: 'renderer redialled' }).toBeGreaterThan(acceptedBefore)
       await expect(viewport(page)).toContainText('END2', { timeout: 60_000 })
+      await finished(U(5))
+      await expect(viewport(page)).toContainText('END5')
+      await expect(queued).toHaveCount(0)
       await dump(page, 'a-after-reconnect', { stop: await stopButton(page).count() })
-      session.expectUserMarkers.push(U(2))
+      session.expectUserMarkers.push(U(2), U(5))
       session.lossyWire = [U(2)]
       await assertTranscriptOracle(page, ws, provider, session, 'drop: completed while away')
       await expect(stopButton(page)).toHaveCount(0, { timeout: 30_000 })
@@ -373,6 +476,25 @@ test('socket drop mid-turn: the finished reply shows once on reconnect, and a fo
       await expect(stopButton(page)).toHaveCount(0, { timeout: 30_000 })
       await settledFor(page, timeline)
       await dump(page, 'b-done')
+    })
+
+    await test.step('(c) reconnects automatically when TCP drops at turn end', async () => {
+      const finish = gate()
+      provider.script(U(6), [{ text: words(A(6), 'ends', 'during', 'redial', 'END6'), holdBeforeFinish: finish }])
+      await send(page, `${U(6)} finishing`, 'Enter', ws)
+      await expect(viewport(page)).toContainText('END6')
+      const acceptedBefore = proxy.accepted()
+
+      proxy.block()
+      finish.open()
+      await finished(U(6))
+      proxy.unblock()
+      await expect.poll(() => proxy.accepted()).toBeGreaterThan(acceptedBefore)
+      session.expectUserMarkers.push(U(6))
+      session.lossyWire = [U(2), U(3), U(6)]
+      await assertTranscriptOracle(page, ws, provider, session, 'drop: end of turn')
+      await expect(stopButton(page)).toHaveCount(0)
+      await settledFor(page, timeline)
     })
   } finally {
     await app.close().catch(() => undefined)

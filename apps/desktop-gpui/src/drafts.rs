@@ -24,6 +24,37 @@ pub struct TileDraft {
     #[serde(default)]
     pub model: Option<crate::model_catalog::ModelChoice>,
     pub unsettled: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outbox: Vec<OutboxPrompt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutboxPrompt {
+    pub id: String,
+    pub text: String,
+    pub typed: bool,
+    // A recovered entry retries its original input ID, even if the prior
+    // process exited after admission was committed.
+    #[serde(skip)]
+    pub delivery: OutboxDelivery,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutboxDelivery {
+    #[default]
+    Queued,
+    Sending,
+    Sent,
+    Failed { retry_on_attach: bool },
+}
+
+impl OutboxDelivery {
+    pub fn transition(self, next: Self) -> Option<Self> {
+        use OutboxDelivery::*;
+        matches!((self, next),
+            (Queued | Failed { .. }, Sending) | (Sending, Sent | Failed { .. })
+        ).then_some(next)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +219,25 @@ pub fn app_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_outbox_reloads_the_in_flight_prompt_with_its_original_input_id() {
+        let prompt = OutboxPrompt {
+            id: "reliable-input".into(),
+            text: "queued while disconnected".into(),
+            typed: true,
+            delivery: OutboxDelivery::Queued.transition(OutboxDelivery::Sending).unwrap(),
+        };
+        let saved = serde_json::to_string(&TileDraft {
+            outbox: vec![prompt.clone()],
+            ..TileDraft::default()
+        }).unwrap();
+        let restored: TileDraft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.outbox[0].id, prompt.id);
+        assert_eq!(restored.outbox[0].delivery, OutboxDelivery::Queued);
+        assert_eq!(prompt.delivery.transition(OutboxDelivery::Sent), Some(OutboxDelivery::Sent));
+        assert_eq!(OutboxDelivery::Sent.transition(OutboxDelivery::Sending), None);
+    }
+
     #[test]
     fn saved_draft_is_reopened_only_in_its_scope() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

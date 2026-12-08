@@ -111,6 +111,33 @@ class SessionEvents:
             # delivery (a detached finite viewer reads nothing until it reattaches).
             return delivered
 
+    def stream_text_at(self, epoch, sequence, generation):
+        """Return the active display segment at a snapshot's replay watermark."""
+        with self.lock:
+            if self.watermark()[0] != epoch:
+                return None
+            frames = event_replay.events_since(self._key, 0)
+        chunks, offset, anchored = [], 0, False
+        for frame in frames:
+            if frame['seq'] > sequence:
+                break
+            if frame.get('execution_generation') != generation:
+                continue
+            kind, payload = frame['type'], frame['payload']
+            if kind in ('message.start', 'message.interim') or (kind == 'message.delta' and payload.get('text') is None):
+                chunks, offset, anchored = [], 0, True
+            elif kind == 'message.delta':
+                text = payload.get('text')
+                start = payload.get('offset')
+                if start == 0:
+                    chunks, offset, anchored = [], 0, True
+                if not isinstance(text, str) or not anchored or (start is not None and start != offset):
+                    anchored = False
+                    continue
+                chunks.append(text)
+                offset += len(text.encode('utf-16-le', errors='surrogatepass')) // 2
+        return ''.join(chunks) if anchored else None
+
     def catch_up(self, transport, epoch, sequence):
         """Caller holds ``lock``, before *transport* joins ``fanout``: write it the frames after the
         cursor its connection's replay answered. A reconnect asks ``session.events.since`` and then

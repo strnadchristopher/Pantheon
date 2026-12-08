@@ -38,6 +38,7 @@ import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { installClipboardShim } from './lib/clipboard'
+import { sampleFrameTimes } from './lib/frame-time-sample'
 import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
@@ -110,6 +111,10 @@ if (winParam === 'overlay') {
   // main window's visibility state to :root so decorative infinite
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
+
+  if (window.hermesDesktop?.diagnostics && winParam !== 'hud') {
+    void sampleFrameTimes('startup')
+  }
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

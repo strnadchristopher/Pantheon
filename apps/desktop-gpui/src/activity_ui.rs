@@ -5,6 +5,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::{ActivityEvent, ActivityState};
+use hermes_desktop_gpui::workspace_lifecycle::Boot;
 
 pub(crate) fn activity_color(state: ActivityState, palette: Palette) -> Hsla {
     match state {
@@ -22,6 +23,15 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some((label, color)) = match self.boot {
+            Boot::Offline => Some(("Disconnected", palette.error)),
+            Boot::Reconnecting => Some(("Reconnecting", palette.brand_ink)),
+            _ => None,
+        } {
+            return row().px(px(8.)).py(px(4.)).child(
+                muted(label, palette).text_color(color)
+            );
+        }
         let Some((activity, observed)) = tile
             .session
             .as_ref()

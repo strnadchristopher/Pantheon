@@ -12,10 +12,18 @@ import {
   wireFrameText
 } from './json-rpc-channel.js'
 
-export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 export type { ConnectionState } from './gateway-connection-state.js'
+export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 
 export type WebSocketLike = WebSocket
+
+export interface GatewaySocketClose {
+  ageMs: number | null
+  code: number
+  reason: string
+  initiatedBy?: string
+  stack?: string
+}
 
 export interface GatewayClientOptions {
   closedErrorMessage?: string
@@ -189,6 +197,10 @@ export class JsonRpcGatewayClient {
     return false
   }
 
+  private readonly localCloses = new WeakMap<WebSocketLike, { initiatedBy: string; stack?: string }>()
+
+  protected didCloseSocket(_close: GatewaySocketClose): void {}
+
   /** Which client this is, announced once per connection on its first `gateway.ready` (`JsonRpcRequestChannelOptions.clientIdentity`); none by default. */
   protected clientIdentity(): CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null> {
     return null
@@ -223,7 +235,7 @@ export class JsonRpcGatewayClient {
       // deadline.
       heartbeatLiveness: 'any-inbound',
       onEvent: event => this.handleEvent(event),
-      onHeartbeatFailure: error => this.invalidate(error.message),
+      onHeartbeatFailure: error => this.invalidate(error.message, 'heartbeat-failure'),
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
@@ -285,7 +297,15 @@ export class JsonRpcGatewayClient {
       }
     })
 
+    let openedAt: number | null = null
     socket.addEventListener('close', event => {
+      this.didCloseSocket({
+        ageMs: openedAt === null ? null : Math.round(performance.now() - openedAt),
+        code: event.code,
+        reason: event.reason,
+        ...this.localCloses.get(socket)
+      })
+
       if (this.socket !== socket) {
         return
       }
@@ -318,6 +338,7 @@ export class JsonRpcGatewayClient {
 
         settled = true
         cleanup()
+        openedAt = performance.now()
         this.channel.attach(transport)
         // Install session barriers before open listeners can start history
         // reads. Replay stays fire-and-forget; connect latency is unchanged.
@@ -385,6 +406,7 @@ export class JsonRpcGatewayClient {
           // instead of short-circuiting on a zombie 'connecting' state.
           if (this.socket === socket) {
             try {
+              this.localCloses.set(socket, { initiatedBy: 'connect-timeout' })
               socket.close()
             } catch {
               // ignore
@@ -404,15 +426,15 @@ export class JsonRpcGatewayClient {
     return new Error(`${this.options.connectErrorMessage} (${detail})`)
   }
 
-  close(): void {
-    this.invalidate()
+  close(cause = 'client-close'): void {
+    this.invalidate(this.options.closedErrorMessage, cause)
   }
 
   /**
    * Invalidate the current socket generation after an ambiguous transport
    * outcome. The outer connection owner decides whether/when to reconnect.
    */
-  invalidate(message = this.options.closedErrorMessage): void {
+  invalidate(message = this.options.closedErrorMessage, cause = 'client-invalidate'): void {
     const socket = this.socket
 
     if (!socket) {
@@ -422,10 +444,15 @@ export class JsonRpcGatewayClient {
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default
     // closed-path a second time on top of whatever the owner redialed.
+    this.localCloses.set(socket, {
+      initiatedBy: cause,
+      stack: new Error().stack?.split('\n').slice(1, 9).join('\n')
+    })
     this.dropSocket(new Error(message))
 
     try {
-      socket.close()
+      // Diagnostic reason travels on the close frame, including on the server.
+      socket.close(1000, cause)
     } catch {
       // The generation was already invalidated; the reconnect owner can redial.
     }

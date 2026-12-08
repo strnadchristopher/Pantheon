@@ -424,6 +424,13 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
   return content
 }
 
+function hydratedMessageId(role: ChatMessage['role'], rowId: number | undefined, timestamp: number | undefined, index: number): string {
+  // A new page can move a stored assistant row while its keyed subscriber is still mounted.
+  return role === 'assistant' && rowId !== undefined
+    ? `stored-${rowId}-assistant`
+    : `${timestamp || Date.now()}-${index}-${role}`
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -787,7 +794,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // prefetch ships the same messages.id as a numeric `id`. Either one lets
     // reactions address this exact row later.
     result.push({
-      id: `${message.timestamp || Date.now()}-${index}-${displayRole}`,
+      id: hydratedMessageId(displayRole, rowId, message.timestamp, index),
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),

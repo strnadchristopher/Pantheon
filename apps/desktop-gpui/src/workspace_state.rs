@@ -92,6 +92,7 @@ impl Workspace {
         tile.stored = saved.stored;
         tile.draft_effort = saved.reasoning;
         tile.draft_model = saved.model;
+        tile.outbox = saved.outbox;
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
         }
@@ -161,6 +162,7 @@ impl Workspace {
             reasoning: tile.draft_effort,
             model: tile.draft_model.clone(),
             unsettled,
+            outbox: tile.outbox.clone(),
         }
     }
 
