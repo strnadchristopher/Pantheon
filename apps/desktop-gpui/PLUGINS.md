@@ -44,12 +44,15 @@ enable it.
 
 ## API
 
-`Plugin` has five methods plus metadata:
+`Plugin` exposes metadata and three lifecycle methods:
 
 - `id`, `name`, `contributions`: stable identity and static contribution points.
   `Contribution::new(local_id, title, Area::...)` names a directive, page, pane,
   command, settings section, status item or session row slot. The host attributes
-  every surface, action and state entry to the plugin id.
+  every surface, action and state entry to the plugin id. A command can call
+  `.opens(surface, pane, recent_resource)` to declare navigation without adding
+  plugin-specific routing to the shell. A pane can use
+  `.docked(preference_key, default)` to opt into a persisted automatic dock.
 - `load(&View, &ScopedRpc) -> Result<Vec<Effect>, String>` requests initial data.
 - `render(&View) -> Node` returns native presentation without I/O. Nodes include
   headings, text, containers, metrics, checks, inputs, swatches, tables, images,
@@ -60,7 +63,7 @@ enable it.
 persisted values and transient values. View state belongs to the plugin host;
 there is no process-global active plugin or renderer singleton. A view key
 includes plugin, surface, resource and session. Preferences are isolated by
-profile and plugin; session appearance maps are additionally keyed by session.
+gateway owner, profile and plugin; session appearance maps are additionally keyed by session.
 GenUI state uses its existing gateway board-state store.
 
 Effects describe a scoped request, transient update, persistent update,
@@ -145,7 +148,8 @@ nested controls. It is checked by native tests.
 
 The calculator evaluates a bounded arithmetic grammar, comparisons, lazy `if`
 and financial helpers. It never evaluates a formula as host-language code.
-Unknown readings remain unknown rather than becoming zero.
+Calculator charts sample those same formulas at the declared x interval, with a
+500-point budget. Unknown readings remain unknown rather than becoming zero.
 
 ## Port an Electron plugin
 
@@ -203,9 +207,41 @@ native parity driver now accepts `--scene plugin-block`, `plugin-page` and
 activation. Use the existing private display runner in `README.md`; on this
 host GPUI's Vulkan renderer needs private Gamescope because Xvfb lacks DRI3.
 
+The isolated reference harness in [reference harness](../../tools/gpui-parity/native-plugin-reference/README.md)
+builds the actual Electron modules with a synthetic SDK adapter and captures
+all board viewports plus each main surface on a private display.
+
 `scripts/native_plugin_probe.py` captures the four ports against synthetic board,
 quota and memory fixtures. `--on-private-gamescope` requires an explicitly
 marked private launcher and supports a compositor PNG command. All state,
 observations, screenshots and build output belong in a new private output
 folder. Preserve failed captures and distinguish implementation coverage from
 accepted visual parity.
+
+## Current fidelity limits
+
+All 39 catalog types and three Today types have native producers and fixture
+content assertions. Native controls cover action/table sends, checklist state,
+forms, tabs, sections, steps, provider queries and session appearance. This is
+not a claim that every Electron presentation variant has visual parity.
+
+- Charts implement native line and grouped bar drawings. Other catalog chart
+  variants currently use those drawings; hover tooltips and the richer chart
+  variants still need native canvas ports.
+- Simulations expose time, sampled line charts and formula values through native controls. Animated
+  dot piles and playback are not yet ported. Layers use a selectable native
+  stack outline instead of Electron's draggable perspective drawing.
+- Heatmaps retain the complete matrix values but do not yet shade by value.
+  Source icons, decorative motion, KPI sparklines and all block-specific tone
+  rules are not reproduced.
+- Structured tables preserve filtering, row selection, ten-row pagination,
+  sources, bars and global filtered aggregates. Legacy tables provide sorting
+  and Best labels. Rich cell tones and all reader coercions are not exhaustive.
+- Version-2 control identity has reference-generated compatibility vectors;
+  automatic archive-state migration and all permissive reader aliases are not
+  exhaustively verified. Existing version-1 positional board state is retained.
+
+These limits are recorded explicitly because a complete block catalog fixture
+is broader than the interaction and visual acceptance evidence. Installed
+backends, credentials, private boards and external provider services are not
+part of the synthetic verification.

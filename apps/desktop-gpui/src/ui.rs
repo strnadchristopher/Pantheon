@@ -1411,9 +1411,8 @@ impl Workspace {
                     column()
                         .id("overlay-content")
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .px(px(20.))
-                        .pb(px(20.))
+                        .when(mode==Overlay::NativePlugin,|list|list.flex_1())
+                        .when(mode!=Overlay::NativePlugin,|list|list.overflow_y_scroll().px(px(20.)).pb(px(20.)))
                         .when(mode == Overlay::Tray, |list| list.px(px(12.)).pt(px(12.)).pb(px(12.)))
                         .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).px(px(5.)).pb(px(0.)))
                         .gap(px(4.))
@@ -1593,6 +1592,55 @@ impl Workspace {
     }
 }
 
+pub(crate) fn render_transcript_block(
+    block: Block<'_>,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+) -> Div {
+    let (value, language) = match block {
+        Block::Paragraph(value) => (value, None),
+        Block::Code { text, language } => (text, Some(language)),
+    };
+    let request = highlighting
+        .zip(language)
+        .and_then(|((model, cx), language)| {
+            HighlightRequest::bounded(value, language, palette.dark)
+                .map(|key| (model, cx, key))
+        });
+    let paint = request
+        .as_ref()
+        .and_then(|(model, cx, key)| model.read(*cx).paint(key));
+    let code =
+        language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
+    let target = if language.is_some() {
+        Some("code")
+    } else if probe.is_some_and(|probe| probe.reply_target(value)) {
+        Some("reply")
+    } else {
+        None
+    };
+    div()
+        .w_full()
+        .when(code, |element| {
+            element
+                .font_family("JetBrains Mono")
+                .bg(palette.bubble)
+                .rounded(px(6.))
+                .px(px(12.))
+                .py(px(10.))
+                .text_color(palette.ink.opacity(0.9))
+        })
+        .child(transcript_text::TranscriptText {
+            value: value.into(),
+            code,
+            highlighting: request.map(|(model, _, key)| (model.clone(), key)),
+            paint,
+            observe: probe.cloned().zip(target.map(str::to_owned)),
+        })
+
+}
+
 fn render_message(
     message: &Message,
     palette: Palette,
@@ -1626,46 +1674,7 @@ fn render_message(
                 .w_full()
                 .gap(px(12.))
                 .children(blocks.into_iter().map(|block| {
-                    let (value, language) = match block {
-                        Block::Paragraph(value) => (value, None),
-                        Block::Code { text, language } => (text, Some(language)),
-                    };
-                    let request = highlighting
-                        .zip(language)
-                        .and_then(|((model, cx), language)| {
-                            HighlightRequest::bounded(value, language, palette.dark)
-                                .map(|key| (model, cx, key))
-                        });
-                    let paint = request
-                        .as_ref()
-                        .and_then(|(model, cx, key)| model.read(*cx).paint(key));
-                    let code =
-                        language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
-                    let target = if language.is_some() {
-                        Some("code")
-                    } else if probe.is_some_and(|probe| probe.reply_target(value)) {
-                        Some("reply")
-                    } else {
-                        None
-                    };
-                    div()
-                        .w_full()
-                        .when(code, |element| {
-                            element
-                                .font_family("JetBrains Mono")
-                                .bg(palette.bubble)
-                                .rounded(px(6.))
-                                .px(px(12.))
-                                .py(px(10.))
-                                .text_color(palette.ink.opacity(0.9))
-                        })
-                        .child(transcript_text::TranscriptText {
-                            value: value.into(),
-                            code,
-                            highlighting: request.map(|(model, _, key)| (model.clone(), key)),
-                            paint,
-                            observe: probe.cloned().zip(target.map(str::to_owned)),
-                        })
+                    render_transcript_block(block, palette, probe, highlighting)
                 }));
             column()
                 .w_full()
@@ -1861,6 +1870,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Compose, w, cx| {
                 if a.current_overlay().is_none() && a.boot == Boot::Ready {
                     a.focus_draft(w, cx);
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
@@ -1886,6 +1896,7 @@ impl Render for Workspace {
                     a.overlay_focus.focus(w);
                     w.focus_next();
                 }
+                cx.notify();
             }))
             .on_action(cx.listener(|a, _: &PreviousFocus, w, cx| {
                 if a.current_overlay().is_some_and(Overlay::is_chrome_menu) {
@@ -1896,6 +1907,7 @@ impl Render for Workspace {
                     a.overlay_focus.focus(w);
                     w.focus_next();
                 }
+                cx.notify();
             }))
             .child(if self.boot_recovery.visible {
                 self.boot_recovery_panel(palette, window, cx).into_any_element()

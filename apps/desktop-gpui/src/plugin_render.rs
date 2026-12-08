@@ -7,13 +7,6 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Kind, Node, Series, ViewKey};
-actions!(native_plugin, [Activate]);
-pub(crate) fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", Activate, Some("NativePluginControl")),
-        KeyBinding::new("space", Activate, Some("NativePluginControl")),
-    ]);
-}
 impl Workspace {
     pub(super) fn native_node(
         &self,
@@ -23,17 +16,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let node_id = SharedString::from(format!(
-            "native/{}/{}/{}/{}",
+            "native/{}/{}/{}/{}/{}",
             key.plugin,
+            key.surface,
             key.resource,
             key.session.as_deref().unwrap_or(""),
             node.key
         ));
+        let active_probe = self.current_overlay() != Some(super::Overlay::NativePlugin)
+            || self.native.selected.as_ref() == Some(key);
+        let prefix = if active_probe {
+            String::new()
+        } else {
+            format!("inactive/{}/{}/{}/", key.plugin, key.surface, key.resource)
+        };
+        let observed_name = |name: String| format!("{prefix}{name}");
         let child_nodes = node.children.clone();
         let owner = key.clone();
         let key = key.clone();
         let mut root = match &node.kind {
-            Kind::Row | Kind::TableRow => row().flex_wrap().items_start().gap(px(12.)).w_full(),
+            Kind::Row => row().flex_wrap().items_start().gap(px(12.)).w_full(),
+            Kind::TableRow => row().items_start().gap(px(12.)).w_full(),
             Kind::Column => column().gap(px(8.)).w_full(),
             _ => column().gap(px(4.)).min_w_0(),
         }
@@ -59,10 +62,31 @@ impl Workspace {
                         },
                     );
                 if let Some(action) = action {
-                    let key = key.clone();
-                    swatch =
-                        swatch.on_click(cx.listener(move |app, _, w, cx| {
-                            app.native_action(&key, &action, w, cx)
+                    let focus = self
+                        .native
+                        .controls
+                        .get(&(key.clone(), node.key.clone()))
+                        .cloned();
+                    let control = focus.as_ref().map(|f| probe::Control {
+                        role: "button",
+                        name: format!("Color {}", node.text),
+                        focus: f.clone(),
+                        disabled: false,
+                    });
+                    swatch = swatch
+                        .relative()
+                        .when_some(focus.clone(), |s, f| s.track_focus(&f))
+                        .children(probe::region(
+                            &self.probe,
+                            observed_name(format!("plugin-control/{}", node.key)),
+                            control,
+                        ))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if let Some(f) = &focus {
+                                f.focus(w);
+                            }
+                            app.native_action(&key, &action, w, cx);
+                            cx.stop_propagation();
                         }));
                 }
                 root = root.child(swatch);
@@ -70,8 +94,18 @@ impl Workspace {
             Kind::Input { .. } => {
                 root = root.w_full().child(muted(node.text.clone(), palette));
                 if let Some(e) = self.native.editors.get(&(key.clone(), node.key.clone())) {
+                    let focus = e.read(cx).focus.clone();
                     root = root.child(
                         div()
+                            .id(node_id.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_, _, w, cx| {
+                                    focus.focus(w);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .w_full()
                             .min_h(px(34.))
                             .p(px(5.))
@@ -80,7 +114,7 @@ impl Workspace {
                             .relative()
                             .children(probe::region(
                                 &self.probe,
-                                format!("plugin-input/{}", node.key),
+                                observed_name(format!("plugin-input/{}", node.key)),
                                 Some(probe::Control {
                                     role: "textbox",
                                     name: node.text.clone(),
@@ -99,8 +133,6 @@ impl Workspace {
                     node.text.clone()
                 };
                 let action = node.action.clone().unwrap();
-                let keyboard = action.clone();
-                let key2 = key.clone();
                 let focus = self
                     .native
                     .controls
@@ -118,15 +150,14 @@ impl Workspace {
                     .h_auto()
                     .min_h(px(32.))
                     .py(px(4.))
-                    .key_context("NativePluginControl")
                     .when_some(focus.clone(), |button, focus| button.track_focus(&focus))
                     .children(probe::region(
                         &self.probe,
-                        if parity {
+                        observed_name(if parity {
                             "blockAction".into()
                         } else {
                             format!("plugin-control/{}", node.key)
-                        },
+                        }),
                         control,
                     ))
                     .on_click(cx.listener(move |app, _, w, cx| {
@@ -134,10 +165,6 @@ impl Workspace {
                             f.focus(w);
                         }
                         app.native_action(&key, &action, w, cx);
-                        cx.stop_propagation();
-                    }))
-                    .on_action(cx.listener(move |app, _: &Activate, w, cx| {
-                        app.native_action(&key2, &keyboard, w, cx);
                         cx.stop_propagation();
                     }));
                 if parity {
@@ -222,20 +249,22 @@ impl Workspace {
         }
         let parallel = matches!(node.kind, Kind::Row | Kind::TableRow);
         root = root.children(child_nodes.into_iter().map(|n| {
-            let fill = parallel
-                && matches!(
-                    n.kind,
-                    Kind::Column
-                        | Kind::Metric
-                        | Kind::Chart { .. }
-                        | Kind::Image { .. }
-                        | Kind::Cell
-                );
+            let table = node.kind == Kind::TableRow;
+            let fill = table
+                || parallel
+                    && matches!(
+                        n.kind,
+                        Kind::Column
+                            | Kind::Metric
+                            | Kind::Chart { .. }
+                            | Kind::Image { .. }
+                            | Kind::Cell
+                    );
             let element = self.native_node(&owner, n, palette, cx);
             if fill {
                 div()
                     .flex_1()
-                    .min_w(px(140.))
+                    .min_w(if table { px(0.) } else { px(140.) })
                     .max_w_full()
                     .child(element)
                     .into_any_element()
@@ -246,7 +275,7 @@ impl Workspace {
         root.relative()
             .children(probe::region(
                 &self.probe,
-                format!("plugin-node/{}", node.key),
+                observed_name(format!("plugin-node/{}", node.key)),
                 None,
             ))
             .into_any_element()

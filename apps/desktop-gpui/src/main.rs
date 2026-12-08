@@ -280,7 +280,6 @@ fn main() -> ExitCode {
         .with_http_client(image_client)
         .with_assets(assets)
         .run(move |cx: &mut App| {
-            workspace::plugin_render::bind(cx);
             let primary = if cfg!(target_os = "macos") {
                 "cmd"
             } else {

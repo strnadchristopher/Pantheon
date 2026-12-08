@@ -334,7 +334,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 v.as_f64()
                     .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
             })
-            .unwrap_or(0.)
+            .unwrap_or(value(&b["t"], &["to"], 30.))
             .clamp(0., value(&b["t"], &["to"], 30.));
         vars.insert(name, t);
         root.children.push(
@@ -348,6 +348,10 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             )
             .action("select", json!({"key":key})),
         );
+        let time = word(&b["t"], &["name"]);
+        let curve = json!({"kind":"line","title":format!("{} over time",title(b)),"x":{"name":time,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
+        root.children
+            .push(sample_chart(&curve, &format!("{path}/simulation"), &vars));
         for (i, pile) in list(&b["view"], &["piles"]).iter().enumerate() {
             root.children
                 .push(output(pile, &format!("{path}/pile/{i}"), &vars));
@@ -358,7 +362,52 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 .push(output(o, &format!("{path}/output/{i}"), &vars));
         }
     }
+    if b["chart"].is_object() {
+        root.children
+            .push(sample_chart(&b["chart"], &format!("{path}/chart"), &vars));
+    }
     root
+}
+fn reading(value: &Value, vars: &BTreeMap<String, f64>) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|s| evaluate(s, vars)))
+}
+fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node {
+    let x = &chart["x"];
+    let name = word(x, &["name"]);
+    let from = reading(&x["from"], vars).unwrap_or(0.);
+    let to = reading(&x["to"], vars).unwrap_or(from);
+    let step = reading(&x["step"], vars).filter(|n| *n > 0.).unwrap_or(1.);
+    let count = (((to - from) / step).floor() + 1.).clamp(0., 500.) as usize;
+    let samples: Vec<_> = (0..count).map(|i| from + i as f64 * step).collect();
+    let series = list(chart, &["series"])
+        .iter()
+        .take(8)
+        .map(|s| Series {
+            name: named(s),
+            values: samples
+                .iter()
+                .map(|n| {
+                    let mut vars = vars.clone();
+                    vars.insert(name.clone(), *n);
+                    evaluate(&word(s, &["formula", "expr"]), &vars)
+                })
+                .collect(),
+        })
+        .collect();
+    Node::new(key, Kind::Column, "").children([
+        Node::new(format!("{key}/title"), Kind::Heading, title(chart)),
+        Node::new(
+            format!("{key}/plot"),
+            Kind::Chart {
+                kind: word(chart, &["kind"]),
+                labels: samples.iter().map(|n| format!("{n}")).collect(),
+                series,
+            },
+            "",
+        ),
+    ])
 }
 fn output(o: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node {
     Node::new(

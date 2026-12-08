@@ -45,6 +45,16 @@ class PluginRoutes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "capability_denied"):
             self.route(frame)
 
+    def test_plugin_timeouts_are_bounded(self):
+        for seconds in (0, 181, -1, "120", True):
+            frame = request()
+            frame["native_plugin"]["timeout_secs"] = seconds
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                self.route(frame)
+        frame = request()
+        frame["native_plugin"]["timeout_secs"] = 180
+        self.assertEqual(self.route(frame)[0], "GET")
+
     def test_invalid_plugin_ids_and_verbs_and_large_bodies(self):
         for plugin in ("../quota", "a/b", "a..b", "", "x" * 129):
             with self.subTest(plugin=plugin), self.assertRaises(ValueError):

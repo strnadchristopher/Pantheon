@@ -21,7 +21,10 @@ pub(crate) struct Native {
     pub host: Host,
     pub selected: Option<ViewKey>,
     pub pane: Option<ViewKey>,
+    closed_docks: BTreeSet<String>,
     pub(super) editors: BTreeMap<(ViewKey, String), Entity<Editor>>,
+    editor_models: BTreeMap<(ViewKey, String), String>,
+    editor_sync: BTreeMap<(ViewKey, String), String>,
     pub(super) controls: BTreeMap<(ViewKey, String), FocusHandle>,
     saving: BTreeSet<ViewKey>,
     dirty: BTreeSet<ViewKey>,
@@ -90,7 +93,9 @@ impl Workspace {
                         app.native.host.handle("quota"),
                     ) {
                         let view = &app.native.host.views[&key].view;
-                        if let Ok(effects) = p.load(view, &rpc) {
+                        if let Ok(effects) =
+                            p.act(view, &plugins::Action::new("refresh", Value::Null), &rpc)
+                        {
                             app.native_effects(&key, effects, None, cx);
                         }
                     }
@@ -120,15 +125,39 @@ impl Workspace {
                 self.banner = Some(format!("Native plugins: {e}"));
             }
         }
-        let stale = |k: &ViewKey| self.native.host.plugin(&k.plugin).is_none();
-        if self.native.selected.as_ref().is_some_and(stale) {
+        let selected_stale = self
+            .native
+            .selected
+            .as_ref()
+            .is_some_and(|k| self.native.host.plugin(&k.plugin).is_none());
+        let pane_stale = self
+            .native
+            .pane
+            .as_ref()
+            .is_some_and(|k| self.native.host.plugin(&k.plugin).is_none());
+        if selected_stale {
             self.native.selected = None;
+            if self.current_overlay() == Some(Overlay::NativePlugin) {
+                self.transition_overlay(
+                    hermes_desktop_gpui::workspace_lifecycle::OverlayAction::DismissOverlay,
+                );
+                self.focus_on_landing = true;
+            }
         }
-        if self.native.pane.as_ref().is_some_and(stale) {
+        if pane_stale {
             self.native.pane = None;
         }
         self.native
             .editors
+            .retain(|(k, _), _| self.native.host.plugin(&k.plugin).is_some());
+        self.native
+            .editor_models
+            .retain(|(k, _), _| self.native.host.plugin(&k.plugin).is_some());
+        self.native
+            .editor_sync
+            .retain(|(k, _), _| self.native.host.plugin(&k.plugin).is_some());
+        self.native
+            .controls
             .retain(|(k, _), _| self.native.host.plugin(&k.plugin).is_some());
         if self.native.host.plugin("quota").is_some() {
             let key = ViewKey::new("quota", "status", "", None);
@@ -136,7 +165,43 @@ impl Workspace {
                 self.open_native_key(key, cx);
             }
         }
+        self.sync_native_docks(cx);
         self.scan_native(cx);
+    }
+    fn sync_native_docks(&mut self, cx: &mut Context<Self>) {
+        let docks: Vec<_> = self
+            .native
+            .host
+            .contributions(Area::Pane)
+            .into_iter()
+            .filter_map(|(id, c)| c.dock.map(|d| (id, c.id, d)))
+            .collect();
+        for (id, surface, dock) in docks {
+            let enabled = self
+                .native
+                .host
+                .storage
+                .get(id)
+                .and_then(|v| v.get(dock.preference))
+                .and_then(Value::as_bool)
+                .unwrap_or(dock.default);
+            if !enabled {
+                if self
+                    .native
+                    .pane
+                    .as_ref()
+                    .is_some_and(|k| k.plugin == id && k.surface == surface)
+                {
+                    self.native.pane = None;
+                }
+            } else if self.native.pane.is_none() && !self.native.closed_docks.contains(id) {
+                let key = ViewKey::new(id, surface, "", None);
+                if !self.native.host.views.contains_key(&key) {
+                    self.open_native_key(key.clone(), cx);
+                }
+                self.native.pane = Some(key);
+            }
+        }
     }
     pub(super) fn scan_native(&mut self, cx: &mut Context<Self>) {
         if self.native.host.scope().is_none() {
@@ -323,7 +388,18 @@ impl Workspace {
             .collect();
         for (key, node, value, multiline, action) in inputs {
             let editor_key = (key.clone(), node);
-            if self.native.editors.contains_key(&editor_key) {
+            let previous = self
+                .native
+                .editor_models
+                .insert(editor_key.clone(), value.clone());
+            if let Some(editor) = self.native.editors.get(&editor_key).cloned() {
+                let text = editor.read(cx).text.clone();
+                if text != value && previous.as_ref() == Some(&text) {
+                    self.native
+                        .editor_sync
+                        .insert(editor_key.clone(), value.clone());
+                    editor.update(cx, |e, cx| e.set_text(value, cx));
+                }
                 continue;
             }
             let editor = cx.new(|cx| {
@@ -331,9 +407,14 @@ impl Workspace {
                 e.set_text(value, cx);
                 e
             });
+            let observed_key = editor_key.clone();
             cx.observe(&editor, move |app, e, cx| {
                 let mut action = action.clone();
                 let text = e.read(cx).text.clone();
+                if app.native.editor_sync.get(&observed_key) == Some(&text) {
+                    return;
+                }
+                app.native.editor_sync.remove(&observed_key);
                 if !action.value.is_object() {
                     action.value = json!({});
                 }
@@ -368,6 +449,19 @@ impl Workspace {
             }
         }
         self.prepare_native_inputs(cx);
+        let live: BTreeSet<_> = self
+            .native
+            .host
+            .render(key)
+            .walk()
+            .map(|n| n.key.clone())
+            .collect();
+        let removed_focus = self.native.controls.iter().any(|((owner, node), focus)| {
+            owner == key && focus.is_focused(window) && !live.contains(node)
+        });
+        if removed_focus {
+            self.overlay_focus.focus(window);
+        }
         cx.notify();
     }
     fn native_effects(
@@ -388,11 +482,23 @@ impl Workspace {
                 Effect::Request { slot, request } => self.native_request(key, slot, request, cx),
                 Effect::Local { key: k, value } => self.native.host.local(key, k, value),
                 Effect::Save { key: k, value } => {
+                    if self
+                        .native
+                        .host
+                        .contributions(Area::Pane)
+                        .iter()
+                        .any(|(id, c)| {
+                            *id == key.plugin && c.dock.is_some_and(|d| d.preference == k)
+                        })
+                    {
+                        self.native.closed_docks.remove(&key.plugin);
+                    }
                     self.native.host.saved(key, k, value);
                     if key.plugin == "hermes-genui" {
                         self.save_native_board(key, cx);
                     } else {
                         self.write_native_storage();
+                        self.sync_native_docks(cx);
                     }
                 }
                 Effect::Send { text, force } => {
@@ -438,7 +544,13 @@ impl Workspace {
             }
             return false;
         };
-        let draft = &self.tabs.iter().find(|t| t.key == tile_key).unwrap().draft;
+        let draft = self
+            .tabs
+            .iter()
+            .find(|t| t.key == tile_key)
+            .unwrap()
+            .draft
+            .clone();
         // Same last guard as GenUI composerActions: commands/file expansions are
         // always drafted, long model-authored messages require explicit Send.
         let guarded = text.trim_start().starts_with('/')
@@ -457,9 +569,8 @@ impl Workspace {
                         && t.submission.pending().is_none()
                         && t.draft.read(cx).text.is_empty()
                 });
-        if can_submit {
-            self.submit_text(tile_key, text, false, cx);
-        } else {
+        let submitted = can_submit && self.submit_text(tile_key, text.clone(), false, cx);
+        if !submitted {
             draft.update(cx, |editor, cx| {
                 let next = if editor.text.is_empty() {
                     text
@@ -476,7 +587,7 @@ impl Workspace {
             s.error = None;
             s.view.local.insert(
                 "delivery".into(),
-                json!(if can_submit {
+                json!(if submitted {
                     "Sent to chat"
                 } else {
                     "In the composer: press Send"
@@ -683,6 +794,11 @@ impl Workspace {
             .size_full()
             .bg(palette.panel)
             .children(probe::region(&self.probe, "plugin-page", None))
+            .children(probe::region(
+                &self.probe,
+                format!("native-page/{}/{}", key.plugin, key.surface),
+                None,
+            ))
             .children(probe::region(&self.probe, "page", None))
             .child(
                 row()
@@ -740,11 +856,18 @@ impl Workspace {
                 .h_full()
                 .bg(palette.panel)
                 .children(probe::region(&self.probe, "plugin-workspace", None))
+                .children(probe::region(
+                    &self.probe,
+                    format!("native-pane/{}/{}", key.plugin, key.surface),
+                    None,
+                ))
                 .children(probe::region(&self.probe, "pluginContent", None))
                 .child(
                     button("native-pane-close", "Close pane", palette).on_click(cx.listener(
                         |app, _, _, cx| {
-                            app.native.pane = None;
+                            if let Some(key) = app.native.pane.take() {
+                                app.native.closed_docks.insert(key.plugin);
+                            }
                             cx.notify();
                         },
                     )),
@@ -775,10 +898,21 @@ impl Workspace {
         let text = message.text();
         let mut found = false;
         let mut nodes = vec![];
+        let normal = |block, cx: &Context<Self>| {
+            crate::ui::render_transcript_block(
+                block,
+                palette,
+                self.probe.as_ref(),
+                self.highlighting.as_ref().map(|model| (model, &**cx)),
+            )
+            .into_any_element()
+        };
         for block in transcript::blocks(&text) {
             match block {
                 Block::Paragraph(prose) => {
-                    for line in prose.lines() {
+                    let mut remaining = prose;
+                    for segment in prose.split_inclusive('\n') {
+                        let line = segment.trim_end_matches('\n');
                         if let Some((name, id)) = plugins::directive(line) {
                             if let Some((plugin, _)) = self
                                 .native
@@ -787,6 +921,14 @@ impl Workspace {
                                 .iter()
                                 .find(|(_, c)| c.id == name)
                             {
+                                let before_len = remaining.find(segment).unwrap_or(0);
+                                if before_len > 0 {
+                                    nodes.push(normal(
+                                        Block::Paragraph(&remaining[..before_len]),
+                                        cx,
+                                    ));
+                                }
+                                remaining = &remaining[before_len + segment.len()..];
                                 let key = ViewKey::new(plugin, name, &id, sid.clone());
                                 nodes.push(
                                     div()
@@ -803,18 +945,30 @@ impl Workspace {
                                 continue;
                             }
                         }
-                        nodes.push(div().child(line.to_owned()).into_any_element());
+                    }
+                    if !remaining.is_empty() {
+                        nodes.push(normal(Block::Paragraph(remaining), cx));
                     }
                 }
-                Block::Code { text, .. } => nodes.push(
-                    div()
-                        .font_family("JetBrains Mono")
-                        .child(text.to_owned())
-                        .into_any_element(),
-                ),
+                block @ Block::Code { .. } => nodes.push(normal(block, cx)),
             }
         }
-        found.then(|| column().w_full().gap(px(12.)).children(nodes))
+        found.then(|| {
+            column().w_full().gap(px(12.)).children(nodes).when_some(
+                message.duration_s,
+                |turn, duration| {
+                    turn.child(
+                        row()
+                            .h(px(26.))
+                            .px(px(2.))
+                            .text_size(px(12.))
+                            .line_height(px(20.))
+                            .text_color(palette.muted)
+                            .child(format!("⏱ {}", transcript::elapsed_label(duration))),
+                    )
+                },
+            )
+        })
     }
     pub(crate) fn render_native(
         &self,
@@ -839,7 +993,8 @@ impl Workspace {
         {
             if bytes.len() <= 1024 * 1024 {
                 if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                    if value["profile"] == scope.profile {
+                    if value["profile"] == scope.profile && value["connection"] == scope.connection
+                    {
                         if let Ok(storage) = serde_json::from_value(value["plugins"].clone()) {
                             self.native.host.storage = storage;
                         }
@@ -851,10 +1006,7 @@ impl Workspace {
     fn native_storage_path(&self) -> Option<std::path::PathBuf> {
         let dir = self.state_dir.as_ref()?;
         let scope = self.native.host.scope()?;
-        let hash = scope.profile.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
-        Some(dir.join(format!("plugins-{hash:016x}.json")))
+        Some(dir.join(format!("plugins-{}.json", plugins::storage_key(scope))))
     }
     fn write_native_storage(&mut self) {
         let Some(path) = self.native_storage_path() else {
@@ -877,7 +1029,7 @@ impl Workspace {
             let result = (|| {
                 let mut f = opts.open(&tmp)?;
                 f.write_all(&serde_json::to_vec(
-                    &json!({"profile":scope.profile,"plugins":self.native.host.storage}),
+                    &json!({"connection":scope.connection,"profile":scope.profile,"plugins":self.native.host.storage}),
                 )?)?;
                 f.sync_all()?;
                 std::fs::rename(&tmp, path)

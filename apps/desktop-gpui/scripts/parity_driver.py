@@ -1197,7 +1197,7 @@ def tray(runner):
 def native_plugins(runner):
     with Window(runner,native_plugins=True) as w:
         w.ready()
-        w.submit(keyboard=True)
+        w.click("stored:fixture-seed",from_edge=(18,20))
         w.settled()
         def views(f):
             return f["state"].get("nativePlugins",[])
@@ -1208,8 +1208,10 @@ def native_plugins(runner):
                 current=w.read()
                 if current and current["anchors"].get("blockAction",{}).get("ax",{}).get("focused"):
                     break
+                previous=w.observe.stat().st_mtime_ns
                 w.ids.key("Tab")
-                time.sleep(0.04)
+                w.wait(lambda _f:w.observe.stat().st_mtime_ns!=previous,"Tab did not refresh the focus observation")
+                time.sleep(0.06)
             else:
                 raise Unavailable("Tab did not reach the native plugin button")
             w.ids.key("Return")
@@ -1228,7 +1230,7 @@ def native_plugins(runner):
             w.state(overlay="palette")
             w.ids.type_ascii("Probe: open workspace")
             w.ids.key("Return")
-            w.wait(lambda f:"plugin-workspace" in f["anchors"] and "pluginContent" in f["anchors"],"native workspace command did not mount its pane")
+            w.wait(lambda f:"native-pane/contract-probe/workspace" in f["anchors"] and "pluginContent" in f["anchors"],"native workspace command did not mount its pane")
             w.capture("plugin-workspace",{"paletteCommandMounted":True})
 
 

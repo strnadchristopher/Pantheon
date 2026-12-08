@@ -27,8 +27,9 @@ class Fixture:
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
         self.native_fixtures = Path(native_dir) if native_dir else None
         self.native_state_path = Path(os.environ["PARITY_NATIVE_PLUGIN_STATE"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_PLUGIN_STATE") else None
-        self.native_state = json.loads(self.native_state_path.read_text()) if self.native_state_path and self.native_state_path.is_file() else {}
-        self.native_enabled = {name: True for name in ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")}
+        self.native_state = json.loads(self.native_state_path.read_text(encoding="utf-8-sig")) if self.native_state_path and self.native_state_path.is_file() else {}
+        names = ("parity-block", "contract-probe") if os.environ.get("PARITY_NATIVE_PROBE_ONLY") else ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")
+        self.native_enabled = dict.fromkeys(names, True)
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -41,11 +42,8 @@ class Fixture:
             ],
             "running": False, "seq": 0, "generation": 0, "prompts": [],
         }}
-        if self.native_fixtures and not os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
-            self.sessions[SEED] = {"title": "Native plugin fixture", "messages": [
-                {"role": "assistant", "content": "::blocks{id=7f3a09bc}"},
-                {"role": "assistant", "content": "::parity"}],
-                "running": False, "seq": 0, "generation": 0, "prompts": []}
+        if self.native_fixtures:
+            self.seed_native_session()
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -57,6 +55,16 @@ class Fixture:
         self.connections = {}
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
+
+    def seed_native_session(self):
+        if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
+            messages = [{"role": "user", "content": self.parity["prompt"]},
+                        {"role": "assistant", "content": self.parity["tail"] + "\n\n::parity"}]
+        else:
+            messages = [{"role": "assistant", "content": "::blocks{id=7f3a09bc}"},
+                        {"role": "assistant", "content": "::parity"}]
+        self.sessions[SEED] = {"title": "Native plugin fixture", "messages": messages,
+            "running": False, "seq": 0, "generation": 0, "prompts": []}
 
     def plugin_inventory(self, params):
         if not self.native_fixtures:
@@ -75,7 +83,7 @@ class Fixture:
         if not self.native_enabled.get(plugin):
             raise ValueError("plugin_disabled")
         if plugin == "quota" and route["kind"] == "quota":
-            data = json.loads((self.native_fixtures / "quota.json").read_text())
+            data = json.loads((self.native_fixtures / "quota.json").read_text(encoding="utf-8-sig"))
             return {"code": 0, "output": json.dumps(data)}
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
@@ -83,13 +91,13 @@ class Fixture:
                 if route["verb"] == "PUT":
                     self.native_state = route["body"]["state"]
                     if self.native_state_path:
-                        self.native_state_path.write_text(json.dumps(self.native_state))
+                        self.native_state_path.write_text(json.dumps(self.native_state), encoding="utf-8")
                     return {"ok": True}
                 return {"state": self.native_state}
-            return json.loads((self.native_fixtures / "genui" / "all-blocks.json").read_text())
+            return json.loads((self.native_fixtures / "genui" / "all-blocks.json").read_text(encoding="utf-8-sig"))
         if plugin == "hermes-memory-ui":
             if path == "/snapshot":
-                return json.loads((self.native_fixtures / "memory.json").read_text())
+                return json.loads((self.native_fixtures / "memory.json").read_text(encoding="utf-8-sig"))
             return {"results": [{"text": "Synthetic query result"}]}
         raise ValueError("unknown native fixture request")
 
