@@ -4,12 +4,15 @@ Tests _wrap_command(), _parse_cwd_marker(), _embed_stdin_heredoc(),
 init_session() failure handling, and the CWD marker contract.
 """
 
+import io
 import os
 import shutil
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from terminal_backends import environment
 from terminal_backends import sudo as terminal_tool_sudo
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.environment_output import _BoundedOutputCollector
@@ -28,6 +31,38 @@ class _TestableEnv(BaseEnvironment):
 
     def cleanup(self):
         pass
+
+
+@pytest.mark.parametrize(
+    ("eof_at", "finished_at", "expected"),
+    [(0.0015, 0.0015, "tail"), (2.0015, 2.0015, "tail"), (2.003, 2.002, "")],
+    ids=["early-eof", "tail-before-original-cutoff", "tail-after-original-cutoff"],
+)
+def test_exit_wakeup_preserves_pipe_drain_deadline(monkeypatch, eof_at, finished_at, expected):
+    """Exit at 1 ms interrupts a 2 ms poll, leaving 1 ms of the original drain budget."""
+    now = 0.0
+    output = _BoundedOutputCollector(100)
+
+    def wait_for_exit(timeout):
+        nonlocal now
+        now = min(now + timeout, 0.001)
+        return now >= 0.001
+
+    def join(timeout):
+        nonlocal now
+        now = min(now + timeout, eof_at)
+        if now == eof_at:
+            output.append("tail")
+
+    proc = SimpleNamespace(stdout=io.StringIO(), returncode=0, poll=lambda: 0 if now >= 0.001 else None)
+    monkeypatch.setattr(environment, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(environment, "_start_drain_thread", lambda *_: SimpleNamespace(join=join))
+
+    result = _TestableEnv()._wait_for_process(proc, output=output, wait_for_exit=wait_for_exit)
+
+    assert result["returncode"] == 0
+    assert result["output"] == expected
+    assert now == pytest.approx(finished_at)
 
 
 def test_prepare_command_uses_selected_environment_for_nopasswd(monkeypatch):

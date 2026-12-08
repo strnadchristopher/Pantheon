@@ -17,6 +17,8 @@ import os
 import selectors
 import stat
 import sys
+import time
+from contextlib import closing, contextmanager
 
 
 class FdWaiter:
@@ -56,3 +58,33 @@ def open_fd_waiter(fd: int):
         if sys.platform == "darwin" and stat.S_ISCHR(os.fstat(fd).st_mode):
             raise
     return FdWaiter(fd, selectors.PollSelector)
+
+
+@contextmanager
+def process_exit_waiter(pid: int):
+    """Watch for Linux child exit without reaping it or touching its stdout."""
+    pidfd_open = getattr(os, "pidfd_open", None)
+    if pidfd_open is None:
+        yield None
+        return
+    try:
+        fd = pidfd_open(pid)
+    except OSError:
+        # Older kernels, syscall filters and exhausted descriptors can all refuse pidfds.
+        yield None
+        return
+    try:
+        # poll needs no second descriptor. Process exit makes a pidfd readable.
+        with closing(FdWaiter(fd, selectors.PollSelector)) as waiter:
+            def wait_for_exit(timeout: float) -> bool | None:
+                """Return readiness, or None if the interval used sleep instead."""
+                try:
+                    return waiter.wait(timeout)
+                except OSError:
+                    # A readiness failure cannot abandon a running command.
+                    time.sleep(timeout)
+                    return None
+
+            yield wait_for_exit
+    finally:
+        os.close(fd)
