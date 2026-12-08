@@ -135,3 +135,5 @@ export function canonicalEvent<T extends { type: string; payload?: any }>(event:
 
   return pending ? { ...event, payload: { ...event.payload, pending_submissions: pending } } : event
 }
+
+export type { UpstreamAction, UpstreamGroup, UpstreamStatus, UpdatesSession } from './gateway-contract.generated.js'

@@ -1,6 +1,7 @@
 """Git-backed upstream review in a profile-owned cache and worktrees."""
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -14,12 +15,13 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from hermes_cli._startup_fast import project_root_str
 from hermes_cli.auth import _file_lock
 from hermes_cli.upstream.ledger import PENDING, Briefing, Group, Ledger, Patch, State, timestamp
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
 DEFAULT_URL = "https://github.com/NousResearch/hermes-agent"
-SOURCE_ROOT = Path(__file__).resolve().parents[2]
+logger = logging.getLogger(__name__)
 UPSTREAM_REF = "refs/heads/upstream"
 _PR = re.compile(r"(?:\(#(\d+)\)|^Merge pull request #(\d+)\b)")
 _CONVENTIONAL = re.compile(r"^([\w-]+)(?:\(([^)]+)\))?!?:\s*", re.IGNORECASE)
@@ -120,6 +122,7 @@ def summarize(groups: list[Group]) -> None:
                 if isinstance(line, str) and line.strip():
                     group.why += " " + " ".join(line.split())[:180]
         except Exception:
+            logger.debug("Upstream summary unavailable; using local classification", exc_info=True)
             return
 
 
@@ -129,9 +132,9 @@ class Intake:
         self.directory = (home or get_hermes_home()) / "upstream"
         self.cache = self.directory / "cache.git"
         self.ledger_path = self.directory / "ledger.json"
-        self.repo = Path(repo or os.environ.get("HERMES_UPSTREAM_REPO") or SOURCE_ROOT).resolve()
-        self.url = url or os.environ.get("HERMES_UPSTREAM_URL") or DEFAULT_URL
-        self.branch = branch or os.environ.get("HERMES_UPSTREAM_BRANCH") or "main"
+        self._repo = repo.resolve() if repo else None
+        self._url = url
+        self._branch = branch
 
     @contextmanager
     def locked(self) -> Iterator[Ledger]:
@@ -143,15 +146,39 @@ class Intake:
     def status(self) -> Briefing:
         return Ledger(self.ledger_path).snapshot()
 
-    def _fetch(self) -> None:
-        git(self.repo, "check-ref-format", f"refs/heads/{self.branch}")
+    def checkout(self, ledger: Ledger | None = None) -> Path:
+        if self._repo is not None:
+            return self._repo
+        configured = self._config().get("checkout")
+        if isinstance(configured, str) and configured:
+            return Path(configured).expanduser().resolve()
+        saved_repo = (ledger or Ledger(self.ledger_path)).repo
+        return Path(saved_repo) if saved_repo else Path(project_root_str())
+
+    def _config(self) -> dict:
+        from hermes_cli.config import load_config_readonly
+
+        token = set_hermes_home_override(self.directory.parent)
+        try:
+            config = load_config_readonly().get("upstream")
+            return config if isinstance(config, dict) else {}
+        finally:
+            reset_hermes_home_override(token)
+
+    def target(self) -> tuple[str, str]:
+        config = self._config()
+        return self._url or str(config.get("url") or DEFAULT_URL), self._branch or str(config.get("branch") or "main")
+
+    def _fetch(self, repo: Path) -> None:
+        url, branch = self.target()
+        git(repo, "check-ref-format", f"refs/heads/{branch}")
         if not (self.cache / "HEAD").exists():
             self.cache.mkdir(parents=True, exist_ok=True)
             git(self.cache, "init", "--bare")
-        objects = git(self.repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").stdout.strip()
+        objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").stdout.strip()
         (self.cache / "objects" / "info" / "alternates").write_text(objects + "\n", encoding="utf-8")
         git(self.cache, "-c", "protocol.ext.allow=never", "-c", "fetch.negotiationAlgorithm=noop",
-            "fetch", "--no-tags", "--", self.url, f"+refs/heads/{self.branch}:{UPSTREAM_REF}")
+            "fetch", "--no-tags", "--", url, f"+refs/heads/{branch}:{UPSTREAM_REF}")
 
     def _topics(self, merge_base: str, ledger: Ledger) -> dict[str, list[Commit]]:
         log = git(self.cache, "log", "--first-parent", "--reverse", "-z",
@@ -169,18 +196,19 @@ class Intake:
 
     def scan(self, *, use_llm: bool = True) -> list[Group]:
         with self.locked() as ledger:
-            if ledger.repo not in {None, str(self.repo)}:
+            repo = self.checkout(ledger)
+            if ledger.repo not in {None, str(repo)}:
                 raise ValueError("This profile's upstream ledger belongs to a different repository")
-            self._fetch()
-            base = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+            self._fetch(repo)
+            base = git(repo, "rev-parse", "HEAD").stdout.strip()
             merge_base = git(self.cache, "merge-base", base, UPSTREAM_REF).stdout.strip()
             topics = self._topics(merge_base, ledger)
             if not topics:
                 return []
             owned = set(git(self.cache, "diff", "--name-only", "--no-renames", "-z", merge_base, base).stdout.split("\0"))
-            owned_paths = self.repo / "pm" / "pantheon-owned-paths.txt"
+            owned_paths = repo / "pm" / "pantheon-owned-paths.txt"
             patterns = [
-                line for raw in owned_paths.read_text(encoding="utf-8").splitlines()
+                line for raw in owned_paths.read_text(encoding="utf-8-sig").splitlines()
                 if (line := raw.strip()) and not line.startswith("#")
             ] if owned_paths.exists() else []
             groups: list[Group] = []
@@ -202,7 +230,7 @@ class Intake:
             for group in groups:
                 ledger.add(group)
             ledger.scanned_at = timestamp()
-            ledger.repo = str(self.repo)
+            ledger.repo = str(repo)
             ledger.save()
             return groups
 
@@ -215,39 +243,67 @@ class Intake:
             items = [ledger.items[patch.sha] for patch in group.patches]
             if any(item.state not in PENDING for item in items):
                 raise ValueError(f"Upstream group {group_id} already decided")
-            if state != State.SKIPPED and ledger.repo != str(self.repo):
+            repo = self.checkout(ledger)
+            if state != State.SKIPPED and ledger.repo != str(repo):
                 raise ValueError("This profile's upstream ledger belongs to a different repository")
             if state == State.TAKEN:
-                pantheon_commit, reason = self._take(group)
+                pantheon_commit, reason = self._take(repo, ledger, group)
             if state == State.ADAPTED:
                 if not pantheon_commit:
                     raise ValueError("Provide the Pantheon commit that adapts this group")
-                pantheon_commit = git(self.repo, "rev-parse", "--verify", "--end-of-options",
+                pantheon_commit = git(repo, "rev-parse", "--verify", "--end-of-options",
                                       f"{pantheon_commit}^{{commit}}").stdout.strip()
             for item in items:
                 item.transition(state, reason, pantheon_commit)
             ledger.save()
             return ledger.snapshot()
 
-    def _take(self, group: Group) -> tuple[str, str]:
-        slug = re.sub(r"[^a-z0-9]+", "-", group.title.lower()).strip("-")[:48].rstrip("-") or "change"
-        branch = f"upstream/{datetime.now(UTC):%Y-%m-%d}-{slug}-{group.id}"
-        git(self.repo, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head",
-            str(self.cache), UPSTREAM_REF)
+    def _take(self, repo: Path, ledger: Ledger, group: Group) -> tuple[str, str]:
+        branch = ledger.take_branches.get(group.id)
+        planned = branch is not None
+        if branch is None:
+            slug = re.sub(r"[^a-z0-9]+", "-", group.title.lower()).strip("-")[:48].rstrip("-") or "change"
+            branch = f"upstream/{datetime.now(UTC):%Y-%m-%d}-{slug}-{group.id}"
         worktree = self.directory / "takes" / branch.removeprefix("upstream/")
+        existing = git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
         worktree.parent.mkdir(parents=True, exist_ok=True)
-        git(self.repo, "worktree", "add", "-b", branch, str(worktree), group.base)
+        if existing:
+            if not planned or not worktree.is_dir():
+                raise ValueError(f"Review branch {branch} already exists outside this intake")
+            return self._finish_take(worktree, group, branch)
+        if worktree.exists():
+            raise ValueError(f"Review worktree already exists at {worktree}")
+
+        ledger.take_branches[group.id] = branch
+        ledger.save()
+        git(repo, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head",
+            str(self.cache), *(patch.sha for patch in group.patches))
+        git(repo, "worktree", "add", "-b", branch, str(worktree), group.base)
         try:
-            for patch in group.patches:
-                result = cherry_pick(worktree, patch, dry=False)
-                if result.returncode:
-                    raise ValueError(f"Cherry-pick {patch.sha} failed: {result.stderr.strip()}")
-            tests = focused_tests(worktree, group.files)
-            return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}"
+            return self._finish_take(worktree, group, branch)
         except BaseException:
-            git(self.repo, "worktree", "remove", "--force", str(worktree))
-            git(self.repo, "branch", "-D", branch)
+            git(repo, "worktree", "remove", "--force", str(worktree))
+            git(repo, "branch", "-D", branch)
             raise
+
+    def _finish_take(self, worktree: Path, group: Group, branch: str) -> tuple[str, str]:
+        if (git(worktree, "symbolic-ref", "--short", "HEAD").stdout.strip() != branch
+                or git(worktree, "status", "--porcelain", "--untracked-files=no").stdout
+                or git(worktree, "rev-parse", "--verify", "CHERRY_PICK_HEAD", check=False).returncode == 0):
+            raise ValueError(f"Review worktree has local changes or an interrupted cherry-pick: {worktree}")
+        applied = git(worktree, "log", "--reverse", "-z", "--format=%B", f"{group.base}..HEAD").stdout
+        messages = applied.removesuffix("\0").split("\0") if applied else []
+        if (len(messages) > len(group.patches)
+                or git(worktree, "merge-base", "--is-ancestor", group.base, "HEAD", check=False).returncode
+                or any(f"(cherry picked from commit {patch.sha})" not in message
+                       for message, patch in zip(messages, group.patches))):
+            raise ValueError(f"Review branch changed outside upstream intake: {branch}")
+        for patch in group.patches[len(messages):]:
+            result = cherry_pick(worktree, patch, dry=False)
+            if result.returncode:
+                raise ValueError(f"Cherry-pick {patch.sha} failed: {result.stderr.strip()}")
+        tests = focused_tests(worktree, group.files)
+        return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}"
 
 
 def focused_tests(worktree: Path, files: list[str]) -> str:
@@ -267,14 +323,19 @@ def focused_tests(worktree: Path, files: list[str]) -> str:
     if tests:
         commands.append(["bash", "scripts/run_tests.sh", *sorted(tests)])
     if any(path.startswith("apps/desktop/") for path in files):
-        commands.append(["pnpm", "--dir", "apps/desktop", "test"])
+        commands.append(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"])
+        desktop_tests = {
+            path.removeprefix("apps/desktop/") for path in files
+            if path.startswith("apps/desktop/") and ".test." in Path(path).name and (worktree / path).is_file()
+        }
+        commands.append(["pnpm", "--dir", "apps/desktop", "exec", "vitest", "run", *sorted(desktop_tests)])
     if any(path.startswith("apps/desktop-gpui/") for path in files):
         commands.append(["cargo", "test", "--manifest-path", "apps/desktop-gpui/Cargo.toml",
                          "--locked", "--no-default-features", "--lib"])
     for command in commands:
         result = subprocess.run(
             command, cwd=worktree, env={**os.environ, "HERMES_PYTHON": os.environ.get("HERMES_PYTHON", sys.executable)},
-            capture_output=True, text=True, timeout=900, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, check=False,
         )
         if result.returncode:
             raise ValueError(f"Focused tests failed ({' '.join(command)}):\n{(result.stdout + result.stderr)[-4000:]}")

@@ -10,6 +10,8 @@ mod state;
 mod workflow;
 #[path = "model_picker.rs"]
 mod model_picker;
+#[path = "updates_ui.rs"]
+mod updates;
 
 use crate::editor::Editor;
 use workflow::WorkflowRead;
@@ -113,7 +115,11 @@ impl Tile {
     }
 
     pub fn has_thread(&self) -> bool {
-        !self.messages.is_empty() || self.running || self.submission.pending().is_some()
+        self.is_updates() || !self.messages.is_empty() || self.running || self.submission.pending().is_some()
+    }
+
+    pub(super) fn is_updates(&self) -> bool {
+        self.session.as_ref().and_then(|snapshot| snapshot.info.source.as_deref()) == Some("updates")
     }
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
@@ -210,6 +216,9 @@ enum Operation {
     ReadMetrics,
     Cleanup(cleanup::Action),
     ReadWritingStyle,
+    ReadUpstream,
+    DecideUpstream,
+    OpenUpdates(u64),
     WriteWritingStyle,
     ReadModelCatalog,
     ReadForkQuotas,
@@ -233,6 +242,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     pub models: model_picker::Picker,
+    pub(super) updates: updates::Updates,
     pub library: crate::library_ui::Library,
     pub management: management::Management,
     pub boot: Boot,
@@ -343,6 +353,7 @@ impl Workspace {
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             models: model_picker::Picker::new(cx),
+            updates: updates::Updates::new(cx),
             library: crate::library_ui::Library::new(cx),
             management: management::Management::new(cx),
             boot: Boot::Connecting,
@@ -483,6 +494,8 @@ impl Workspace {
         self.gateway = None;
         self.requests.clear();
         self.cleanup.reset();
+        self.updates.busy = false;
+        self.updates.opening = false;
         self.held.clear();
         self.configured = false;
         self.activity.clear();
@@ -590,9 +603,10 @@ impl Workspace {
             .and_then(|gateway| gateway.request(params));
         match result {
             Ok(id) => {
+                let timeout_secs = if matches!(operation, Operation::DecideUpstream) { 1200 } else { 35 };
                 self.requests.insert(id, operation);
                 let generation = self.connection;
-                let timeout = cx.background_executor().timer(Duration::from_secs(35));
+                let timeout = cx.background_executor().timer(Duration::from_secs(timeout_secs));
                 cx.spawn(async move |app, cx| {
                     timeout.await;
                     let _ = app.update(cx, |this, cx| {
@@ -608,6 +622,17 @@ impl Workspace {
                                     Reply::Refused("Gateway operation timed out".into()), cx);
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(Operation::ReadUpstream) => {
+                                this.updates.error = Some("Upstream briefing request timed out".into());
+                            }
+                            Some(Operation::DecideUpstream) => {
+                                this.updates.busy = false;
+                                this.updates.error = Some("Upstream decision request timed out".into());
+                            }
+                            Some(Operation::OpenUpdates(_)) => {
+                                this.updates.opening = false;
+                                this.banner = Some("Opening Updates timed out".into());
+                            }
                             Some(Operation::ReadWritingStyle) => {
                                 this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
                                 this.chrome.writing_style = Some(Err("Writing style request timed out".into()));
@@ -631,7 +656,7 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..)) {
+                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..) | Operation::ReadUpstream) {
                     self.banner = Some(reason);
                 }
                 false
@@ -691,6 +716,9 @@ impl Workspace {
             Operation::Manage(revision, request) => self.finish_management(revision, request, reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
+            Operation::ReadUpstream => self.finish_upstream_read(reply),
+            Operation::DecideUpstream => self.finish_upstream_decision(reply, cx),
+            Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::Setup => match reply.decode::<SetupStatus>() {
                 Ok(status) => {
                     self.configured = status.provider_configured;
@@ -908,6 +936,7 @@ impl Workspace {
                 }
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
+                self.refresh_upstream(cx);
                 self.call(Operation::Setup, SetupStatus {}, cx);
             }
             Ok(_) => self.disconnected("Gateway identity changed during attachment".into()),
@@ -946,7 +975,7 @@ impl Workspace {
         if let Some(tile) = self.tile_mut(key) {
             let first = tile.session.is_none();
             tile.install(snapshot);
-            if first {
+            if first && !tile.is_updates() {
                 tile.scroll.scroll_to_bottom();
             }
         } else {
@@ -1047,6 +1076,10 @@ impl Workspace {
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        if event.kind == "upstream.changed" {
+            self.refresh_upstream(cx);
+            return;
+        }
         let Some(sid) = event.session_id.as_deref() else {
             return;
         };
@@ -1380,6 +1413,11 @@ impl Workspace {
     }
 
     pub fn select(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        self.select_key(key, cx);
+    }
+
+    fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
             self.route_back.push(self.active);
             self.route_forward.clear();
@@ -1388,7 +1426,6 @@ impl Workspace {
         self.transition_overlay(OverlayAction::Reset);
         self.return_focus = None;
         self.schedule_save(cx);
-        self.focus.focus(window);
         self.resume_active(cx);
         cx.notify();
     }
@@ -1423,8 +1460,12 @@ impl Workspace {
         if self.boot != Boot::Ready {
             return;
         }
-        let key = self
-            .tabs
+        let key = self.stored_tile(id, title, cx);
+        self.select(key, window, cx);
+    }
+
+    fn stored_tile(&mut self, id: String, title: String, cx: &mut Context<Self>) -> u64 {
+        self.tabs
             .iter()
             .find(|tile| tile.stored.as_deref() == Some(id.as_str()))
             .map(|tile| tile.key)
@@ -1446,8 +1487,7 @@ impl Workspace {
                 Self::watch_draft(&tile.draft, cx);
                 self.tabs.push(tile);
                 self.next_tile
-            });
-        self.select(key, window, cx);
+            })
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {

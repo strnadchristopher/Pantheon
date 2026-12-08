@@ -33,6 +33,7 @@ const PORTAL_ICONS: &[&str] = &[
     "robot",
     "circle-square",
     "clock",
+    "download",
     "plug",
     "file",
     "folder",
