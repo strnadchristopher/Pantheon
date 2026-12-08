@@ -1,0 +1,94 @@
+# GPUI workflow parity
+
+Phase 2 passed **34 of 37 scenes** with **3 blocked-by-design**. Phase 1 recorded 13 pass and 24 fail. This phase adds **21 passes**. The native release captured 34 scenes and the Electron reference captured 36 across its full run and focused retries. [Native release log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/run.log) · [Frame validation](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-validation.log)
+
+| Scene | Native observed | Behavior parity and concrete check | Native screenshot | Electron screenshot |
+| --- | --- | --- | --- | --- |
+| welcome | Y | **Pass**. Places opens with matching stage bounds. Escape dismisses it and focuses the compact empty editor. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/welcome.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/welcome.png) |
+| empty | Y | **Pass**. Both show an empty transcript and compact composer in the same frame. Native confirms editor focus and mock-model. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/empty.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/empty.png) |
+| stream | Y | **Pass**. The held chunk paints within 1 px of Electron's live reply row. Stop occupies the same row as Send. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/stream.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/stream.png) |
+| complete | Y | **Pass**. One completed reply with the code fence and no Stop. Chat and full composer bounds match. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/complete.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/complete.png) |
+| draft-focused | Y | **Pass**. XTest types into the focused expanded editor. Dock bounds match. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/draft-focused.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/draft-focused.png) |
+| draft-blurred | Y | **Pass**. A click outside the editor removes focus while preserving the draft and full dock. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/draft-blurred.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/draft-blurred.png) |
+| draft-refocused | Y | **Pass**. Pointer refocus puts the caret at the end. XTest appends the suffix and the full dock stays in place. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/draft-refocused.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/draft-refocused.png) |
+| palette | Y | **Pass**. Ctrl+K focuses search and Escape returns to the draft. All 84 labels in six groups match Electron in order. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/palette.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/palette.png) |
+| overlay-capabilities | Y | **Pass**. XTest switches to Skills, searches for calendar and returns to the same chat. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-capabilities.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-capabilities.png) |
+| overlay-connections | Y | **Pass**. XTest adds an MCP server and observes the saved connection in the refreshed list. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-connections.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-connections.png) |
+| overlay-library | Y | **Pass**. The empty Library opens over the same session. Images and All change the collection through XTest, then Close returns to the chat. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-library.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-library.png) |
+| overlay-routines | Y | **Pass**. New routine opens the editor. XTest enters name, schedule and prompt, saves and observes the reloaded entry. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-routines.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-routines.png) |
+| overlay-agents | Y | **Pass**. New agent opens the editor. XTest creates the profile and observes it in the roster. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-agents.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-agents.png) |
+| overlay-return | Y | **Pass**. Escape dismisses Capabilities and reveals the same chat and single completed reply. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/overlay-return.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/overlay-return.png) |
+| plugin-block | N | **Blocked-by-design**. Requires a native host for the contributed React transcript directive. The Electron activation check also failed. | — | — |
+| plugin-page | N | **Blocked-by-design**. Electron opens and closes the contributed Probe page. GPUI has no native host for it. | — | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-page.png) |
+| plugin-workspace | N | **Blocked-by-design**. Electron opens the contributed command. GPUI has no native workspace contribution host. | — | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/plugin-workspace.png) |
+| layout-grid | Y | **Pass**. Three Grid panes remain on the same row in the matched fixture. Body edges agree within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-grid.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-grid.png) |
+| layout-columns | Y | **Pass**. Three Columns panes remain on the same row. Body edges agree within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-columns.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-columns.png) |
+| layout-master | Y | **Pass**. Master and both stack panes match header and split placement within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-master.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-master.png) |
+| layout-dwindle | Y | **Pass**. The left pane and two stacked right panes match the reference edges in the taller landscape fixture. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-dwindle.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-dwindle.png) |
+| layout-portrait | Y | **Pass**. Both real windows resize to 1080 × 1280 and stack three panes. Body edges agree within 1 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-portrait.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-portrait.png) |
+| layout-flipped | Y | **Pass**. Flip puts the master above two side-by-side panes at the reference split. Toggling restores the arrangement. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-flipped.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-flipped.png) |
+| layout-fullscreen | Y | **Pass**. The active pane expands above the 36 px header strip. The toggle restores all panes. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-fullscreen.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-fullscreen.png) |
+| layout-sidebar-resized | Y | **Pass**. The real 40 px drag widens both sidebars from 340 to 380 px. Pane edges agree within 2 px. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-sidebar-resized.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-sidebar-resized.png) |
+| layout-workspaces | Y | **Pass**. Save, rename, dismiss and restore work through the tiling menu and Ctrl+Alt+O. Layout and orientation preferences are available. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/layout-workspaces.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/layout-workspaces.png) |
+| resize-compact | Y | **Pass**. Actual client resize to 1024 × 768 rewraps the same reply. Chat and composer bounds match the reference. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/resize-compact.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/resize-compact.png) |
+| theme-portal-dark | Y | **Pass**. Portal dark still paints the settled conversation with the reference rail, chat, and composer bounds. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/theme-portal-dark.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/theme-portal-dark.png) |
+| theme-portal-light | Y | **Pass**. Selecting Light keeps the Portal shell and settled conversation. The rail, chat, and composer bounds match. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/theme-portal-light.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/theme-portal-light.png) |
+| theme-archie | Y | **Pass**. The synthetic palette paints the glass backdrop and narrower rail. The chat and dock retain reference placement. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/theme-archie.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/theme-archie.png) |
+| theme-classic | Y | **Pass**. Classic has its own toolbar, left Sessions pane, transcript wrapping and compact dock. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/theme-classic.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/theme-classic.png) |
+| boot-error | Y | **Pass**. Details shows the fixture failure. Repair install, Machine settings, Open logs and recent logs appear together. Retry recovers. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/boot-error.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/boot-error.png) |
+| reconnecting | Y | **Pass**. A real WebSocket drops and the next handshake is held. Send is disabled and the draft holds its dock footprint. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/reconnecting.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/reconnecting.png) |
+| reconnected | Y | **Pass**. A new WebSocket resumes the original session with one reply and the preserved draft. Send becomes enabled. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/reconnected.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/reconnected.png) |
+| tray-restored | Y | **Pass**. Private StatusNotifierItem registration succeeds. WM_DELETE_WINDOW hides the real window and D-Bus Activate restores the same draft and session. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/tray-restored.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/tray-restored.png) |
+| fork-quota | Y | **Pass**. Four scoped quota chips include Unsupported and 82% / 37%. Search filters and selects Second Model for the new session. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/fork-quota.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/fork-quota.png) |
+| update-notification | Y | **Pass**. A shared loopback release manifest lights the bell and supplies one Update action. A private XTest click opens the release page. | [Native](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/frames/update-notification.png) | [Electron](/home/christopher/.cache/noah-lanes/gpui-work/phase2-reference-accepted/frames/update-notification.png) |
+
+## Delta from phase 1
+
+- Streaming and reconnecting hold the reference transcript and composer rows. Startup recovery groups the actions and exercises Retry against the repaired fixture.
+- The palette now matches the rendered Electron inventory exactly. Entries for unported surfaces remain visibly disabled. [Native inventory](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-native/private/palette-inventory.json) · [Electron inventory](/home/christopher/.cache/noah-lanes/gpui-work/phase2-palette-order/private/palette-inventory.json)
+- Management overlays now exercise inventory search and Gateway-backed creation. These journeys cover the saved connection, routine and agent. Electron also offers management destinations beyond the exercised workflows, including Messaging and routine templates.
+- The pane solver follows Electron's tiling engine. The 1440 px fixture gives the tracks room for their 320 px floor. Dwindle uses the taller landscape fixture. The portrait runner selects Columns before resizing above the Portal sidebar breakpoint. The sash runner uses Master and finds a hittable separator. Both retain their geometry assertions. [Portrait and sash runs](/home/christopher/.cache/noah-lanes/gpui-work/phase2-portrait-wide/run.log) · [Dwindle run](/home/christopher/.cache/noah-lanes/gpui-work/phase2-dwindle/run.log)
+- Archie Glass, Classic chrome and the quota chips have paired captures. Model selection coverage is for a draft that creates a session.
+- GPUI polls Electron's fork release feed and opens the release page from Update. Electron applies its packaged archive in-app. The private URL opener recorded the native click. [Update action run](/home/christopher/.cache/noah-lanes/gpui-work/phase2-update-action/run.log)
+
+- The focused intro journey exercised menu placement and switching, focus restoration, approval, stay-open reasoning effort and usage decline through XTest. [Intro controls run](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-intro/run.log)
+
+## Blocked scenes and exact errors
+
+The native release driver exited 2 with the following output.
+
+    Missing observations: plugin-block, plugin-page, plugin-workspace
+
+- The Electron transcript test reported `expect(locator).toBeVisible() failed` for `getByTestId('parity-transcript-block').getByText('Activations: 1')` after Enter. Its call log reported `Target page, context or browser has been closed`. [Reference shard 1](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-1/run.log)
+- The other two plugin journeys completed in Electron. GPUI needs an architecture decision for a contribution host before all three have native producers. [Reference shard 2](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-2/run.log)
+- The earlier portrait reference failed with TimeoutError: locator.evaluate: Timeout 30000ms exceeded while waiting for the sidebar at the medium width. The corrected portrait and sidebar drag both completed. [Reference shard 3](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-electron-3/run.log) · [Corrected captures](/home/christopher/.cache/noah-lanes/gpui-work/phase2-portrait-wide/run.log)
+
+## Build and reproduction
+
+Run from the repository root. The wrappers start private display servers and D-Bus sessions with synthetic profiles. The reference uses the prebuilt phase-one Electron oracle.
+
+```sh
+work="$HOME/.cache/noah-lanes/gpui-work"
+prior="$HOME/.cache/noah-gpui100-195ce51"
+export PATH="$prior/probe-tools:$PATH"
+bash "$work/build-phase2.sh"
+bash "$work/native-final.sh" "$work/native-new" "$work/target/release/hermes-desktop-gpui"
+cat "$work/native-new/private/driver.status"
+
+for shard in 1 2 3; do
+  bash "$work/electron-run.sh" "$work/electron-new-$shard" --fully-parallel --shard="$shard/3"
+done
+```
+
+[Release build](/home/christopher/.cache/noah-lanes/gpui-work/phase2-final-verified-build.log) · [Native wrapper](/home/christopher/.cache/noah-lanes/gpui-work/native-final.sh) · [Electron wrapper](/home/christopher/.cache/noah-lanes/gpui-work/electron-run.sh)
+
+```sh
+export TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" CARGO_HOME="$work/cargo"
+export CARGO_TARGET_DIR="$work/test-target" CARGO_NET_OFFLINE=true
+cargo test --locked --manifest-path apps/desktop-gpui/Cargo.toml --no-default-features --lib
+python3 -B -m unittest discover -s apps/desktop-gpui/scripts
+python3 -B -m unittest discover -s tools/gpui-parity
+python3 -B apps/desktop-gpui/scripts/test_transcript_highlight.py "$prior/transcript-assets.1hqqDf/transcript-highlight.mjs"
+```
+
+All 21 Rust tests, 15 native Python tests and 15 parity harness tests passed. Native Python discovery skipped the separately invoked highlight test, which also passed. [Test log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-tests.log)

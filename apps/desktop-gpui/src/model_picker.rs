@@ -1,0 +1,238 @@
+use super::{Boot, Operation, Overlay, Tile, Workspace};
+use crate::{
+    editor::Editor,
+    probe::{self, Control},
+    theme::{self, Palette},
+    ui::{button, column, muted, row},
+};
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::{
+    landing::model_label,
+    model_catalog::{ModelCatalog, ModelChoice, QuotaAccount, ReadForkQuotas, ReadModelCatalog},
+};
+
+pub struct Picker {
+    pub catalog: Option<Result<ModelCatalog, String>>,
+    pub quotas: Vec<QuotaAccount>,
+    input: Entity<Editor>,
+    pub(super) trigger: FocusHandle,
+}
+
+impl Picker {
+    pub fn new(cx: &mut Context<Workspace>) -> Self {
+        let input = cx.new(|cx| Editor::new(cx, "Search models", true));
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        Self {
+            catalog: None,
+            quotas: Vec::new(),
+            input,
+            trigger: cx.focus_handle(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.catalog = None;
+        self.quotas.clear();
+    }
+}
+
+impl Workspace {
+    pub(super) fn read_fork_quotas(&mut self, cx: &mut Context<Self>) {
+        self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
+    }
+
+    pub(super) fn model_choice_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|owner| {
+            owner.session_create.allows("model") && owner.session_create.allows("provider")
+        })
+    }
+
+    pub fn model_pill(
+        &self,
+        tile: &Tile,
+        model: String,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let enabled = self.boot == Boot::Ready
+            && self.model_choice_supported()
+            && tile.key == self.active
+            && tile.stored.is_none()
+            && !tile.refreshing;
+        let label = if tile.stored.is_none() && tile.draft_model.is_none() && !self.models.quotas.is_empty() {
+            "Auto".into()
+        } else {
+            model_label(&model)
+        };
+        button("model-pill", "", palette)
+            .relative()
+            .h(px(24.))
+            .px(px(4.))
+            .gap(px(3.))
+            .text_size(px(12.))
+            .child(label.clone())
+            .child(theme::icon(
+                "chevron-down",
+                "⌄",
+                palette.muted,
+                12.,
+                self.portal_icons,
+            ))
+            .tab_stop(enabled)
+            .when(tile.key == self.active, |pill| {
+                pill.track_focus(&self.models.trigger)
+                    .children(probe::region(
+                        &self.probe,
+                        "model-pill",
+                        Some(Control {
+                            role: "button",
+                            name: label,
+                            focus: self.models.trigger.clone(),
+                            disabled: !enabled,
+                        }),
+                    ))
+                    .children(self.chrome_menu_trigger(Overlay::ModelPicker))
+            })
+            .when(enabled, |pill| {
+                pill.on_click(cx.listener(|app, event, window, cx| {
+                    app.show_chrome_menu(Overlay::ModelPicker, event, window, cx);
+                    if app.overlay != Some(Overlay::ModelPicker) {
+                        return;
+                    }
+                    app.return_focus = Some(app.models.trigger.clone());
+                    app.models.catalog = None;
+                    let probe = app.probe.clone();
+                    app.models.input.update(cx, |editor, cx| {
+                        editor.set_text(String::new(), cx);
+                        editor.observation =
+                            probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
+                        editor.focus.focus(window);
+                    });
+                    app.call(
+                        Operation::ReadModelCatalog,
+                        ReadModelCatalog {
+                            explicit_only: true,
+                        },
+                        cx,
+                    );
+                }))
+            })
+    }
+
+    fn visible_models(&self, cx: &App) -> Vec<(ModelChoice, String)> {
+        let Some(Ok(catalog)) = &self.models.catalog else {
+            return Vec::new();
+        };
+        let query = self.models.input.read(cx).text.trim().to_lowercase();
+        catalog
+            .providers
+            .iter()
+            .flat_map(|provider| {
+                let query = &query;
+                provider.models.iter().filter_map(move |model| {
+                    let label = model_label(model);
+                    if !label.to_lowercase().contains(query.as_str())
+                        && !model.to_lowercase().contains(query.as_str())
+                        && !provider.name.to_lowercase().contains(query.as_str())
+                    {
+                        return None;
+                    }
+                    if provider
+                        .unavailable_models
+                        .as_ref()
+                        .is_some_and(|models| models.contains(model))
+                    {
+                        return None;
+                    }
+                    Some((
+                        ModelChoice {
+                            model: model.clone(),
+                            provider: provider.slug.clone(),
+                        },
+                        label,
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    fn choose_model(&mut self, model: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tile().stored.is_some() || !self.model_choice_supported() {
+            return;
+        }
+        if let Some(tile) = self.tile_mut(self.active) {
+            tile.draft_model = model;
+        }
+        self.schedule_save(cx);
+        self.overlay = None;
+        self.return_focus = None;
+        self.focus_draft(window, cx);
+        cx.notify();
+    }
+
+    pub fn choose_first_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((model, _)) = self.visible_models(cx).into_iter().next() {
+            self.choose_model(Some(model), window, cx);
+        }
+    }
+
+    pub fn model_picker_contents(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let visible = self.visible_models(cx);
+        let status = match &self.models.catalog {
+            None => Some("Loading models…"),
+            Some(Err(error)) => Some(error.as_str()),
+            Some(Ok(_)) if visible.is_empty() => Some("No models found"),
+            Some(Ok(_)) => None,
+        };
+        column()
+            .gap(px(10.))
+            .child(div().px(px(4.)).border_b_1().border_color(palette.line).child(self.models.input.clone()))
+            .when(self.models.input.read(cx).text.trim().is_empty() && status.is_none(), |menu| {
+                menu.child(button("model-auto", "Auto", palette)
+                    .on_click(cx.listener(|app, _, window, cx| app.choose_model(None, window, cx))))
+            })
+            .when_some(status, |menu, status| {
+                menu.child(muted(status.to_owned(), palette))
+            })
+            .children(
+                visible
+                    .into_iter()
+                    .enumerate()
+                    .scan(None, |previous, (index, (model, label))| {
+                        let anchor = format!("model-option-{label}");
+                        let group = (previous.as_ref() != Some(&model.provider))
+                            .then(|| self.models.catalog.as_ref()?.as_ref().ok()?.providers.iter()
+                                .find(|provider| provider.slug == model.provider).map(|provider| provider.name.to_uppercase()))
+                            .flatten();
+                        *previous = Some(model.provider.clone());
+                        Some(column().children(group.map(|group| muted(group, palette).px(px(9.)).text_size(px(12.))))
+                            .child(button(("model-choice", index), label, palette)
+                            .relative()
+                            .children(probe::region(&self.probe, anchor, None))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.choose_model(Some(model.clone()), window, cx);
+                            }))))
+                    }),
+            )
+    }
+
+    pub fn fork_quota_row(&self, palette: Palette) -> Option<Div> {
+        (!self.models.quotas.is_empty()).then(|| {
+            row()
+                .relative()
+                .gap(px(8.))
+                .children(probe::region(&self.probe, "quota", None))
+                .children(self.models.quotas.iter().map(|quota| {
+                    row()
+                        .gap(px(5.))
+                        .h(px(20.))
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(palette.bubble)
+                        .font_family("JetBrains Mono")
+                        .child(div().text_size(px(12.)).child(quota.label.clone()))
+                        .child(muted(quota.remaining(), palette).text_size(px(12.)))
+                }))
+        })
+    }
+}
