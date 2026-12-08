@@ -404,17 +404,31 @@ def _age_windows(row, age, now):
     return aged
 
 
-def auto_pick(data: dict) -> tuple[str, str, str] | None:
-    seats = {row["id"]: row for row in data["accounts"] if row["id"] in CLAUDE_SEATS}
-    known = {key: seats[key]["five_hour"]["remaining_pct"] for key in CLAUDE_SEATS
-             if key in seats and seats[key]["five_hour"]["status"] == "known"}
-    eligible = [key for key, pct in known.items() if pct > 5 and not (
-        seats[key]["weekly"]["status"] == "known" and seats[key]["weekly"]["remaining_pct"] <= 0)]
+def _spent(row: dict, window: str) -> bool:
+    reading = row.get(window) or {}
+    return reading.get("status") == "known" and reading["remaining_pct"] <= 0
+
+
+def auto_pick(data: dict) -> tuple[str, str, str]:
+    """Pick Auto's route. Always returns one so a new chat opens even when quota is out.
+
+    A Claude seat wins only with fresh headroom. Otherwise OpenAI, unless its fresh reading
+    says it is spent and a Claude seat is merely unread. The chat then opens on a route that
+    may refuse the first turn, and the owner can switch models in it.
+    """
+    rows = {row["id"]: row for row in data["accounts"]}
+    seats = {key: rows[key] for key in CLAUDE_SEATS if key in rows}
+    known = {key: row["five_hour"]["remaining_pct"] for key, row in seats.items()
+             if row["five_hour"]["status"] == "known"}
+    eligible = [key for key, pct in known.items() if pct > 5 and not _spent(seats[key], "weekly")]
     if eligible:
         return max(eligible, key=known.__getitem__), OPUS, "medium"
-    if len(known) == 2 and all(pct <= 5 for pct in known.values()):
-        return OPENAI_ROUTE, SOL, "high"
-    return None
+    openai = rows.get(CODEX, {})
+    if _spent(openai, "five_hour") or _spent(openai, "weekly"):
+        unread = [key for key, row in seats.items() if key not in known and not _spent(row, "weekly")]
+        if unread:
+            return unread[0], OPUS, "medium"
+    return OPENAI_ROUTE, SOL, "high"
 
 
 def _reviewed_controls(raw) -> SwitchboardControls:

@@ -32,11 +32,15 @@ def fork_config(tmp_path):
             "fallback_providers": [{"provider": "openai", "model": "profile-model"}]}
 
 
-def quota_snapshot(a, b, *, now=1000, read=1000):
-    return subscriptions._with_age({"accounts": [
-        subscriptions._row(key, read, subscriptions._window(used))
-        for key, used in zip(subscriptions.CLAUDE_SEATS, (a, b))
-    ]}, now)
+def quota_snapshot(a, b, *, now=1000, read=1000, weekly=(None, None), openai=None):
+    rows = [
+        subscriptions._row(key, read, subscriptions._window(used), subscriptions._window(week))
+        for key, used, week in zip(subscriptions.CLAUDE_SEATS, (a, b), weekly)
+    ]
+    if openai is not None:
+        rows.append(subscriptions._row(subscriptions.CODEX, read, subscriptions.UNSUPPORTED,
+                                       subscriptions._window(openai)))
+    return subscriptions._with_age({"accounts": rows}, now)
 
 
 @pytest.mark.parametrize(("a", "b", "winner"), [
@@ -45,21 +49,50 @@ def quota_snapshot(a, b, *, now=1000, read=1000):
     (10, 30, "claude-1"),
     (15, 15, "claude-1"),
     (None, 40, "claude-2"),
-    (None, 97, None),
+    (None, 97, subscriptions.OPENAI_ROUTE),
 ])
 def test_auto_threshold_and_unknown(a, b, winner):
     pick = subscriptions.auto_pick(quota_snapshot(a, b))
-    assert (pick[0] if pick else None) == winner
+    assert pick[0] == winner
     if winner == subscriptions.OPENAI_ROUTE:
         assert pick[1:] == ("gpt-6.2-sol", "high")
-    elif winner:
+    else:
         assert pick[1:] == ("claude-opus-5-5", "medium")
 
 
-def test_expired_or_stale_quota_cannot_pick_an_account():
-    assert subscriptions.auto_pick(quota_snapshot(2, 3, now=1000 + subscriptions.TTL)) is None
+def test_both_claude_seats_out_for_the_week_fall_back_to_openai():
+    # The live failure: 5-hour windows have room but both weekly allowances are spent.
+    pick = subscriptions.auto_pick(quota_snapshot(42, 0, weekly=(100, 100), openai=45))
+    assert pick == (subscriptions.OPENAI_ROUTE, "gpt-6.2-sol", "high")
+
+
+def test_one_seat_out_for_the_week_uses_the_other():
+    assert subscriptions.auto_pick(quota_snapshot(0, 60, weekly=(100, 20)))[0] == "claude-2"
+
+
+def test_spent_openai_prefers_an_unread_claude_seat():
+    pick = subscriptions.auto_pick(quota_snapshot(None, 97, openai=100))
+    assert pick == ("claude-1", "claude-opus-5-5", "medium")
+
+
+def test_everything_spent_still_opens_on_openai():
+    pick = subscriptions.auto_pick(quota_snapshot(100, 100, weekly=(100, 100), openai=100))
+    assert pick[0] == subscriptions.OPENAI_ROUTE
+
+
+def test_expired_or_stale_quota_never_picks_claude():
+    assert subscriptions.auto_pick(quota_snapshot(2, 3, now=1000 + subscriptions.TTL))[0] == subscriptions.OPENAI_ROUTE
     data = {"accounts": [subscriptions._row("claude-1", 1000, subscriptions._window(2, reset=999))]}
-    assert subscriptions.auto_pick(subscriptions._with_age(data, 1000)) is None
+    assert subscriptions.auto_pick(subscriptions._with_age(data, 1000))[0] == subscriptions.OPENAI_ROUTE
+
+
+def test_desktop_auto_create_opens_when_claude_is_out(fork_config, tmp_path):
+    fresh = {"source": "gui", "cwd": str(tmp_path)}
+    spent = quota_snapshot(30, 30, weekly=(100, 100))
+    with patch.object(subscriptions, "summary", return_value=spent):
+        policy = stage_desktop_route(build_policy(fresh, fork_config), fork_config, fresh)
+    model = policy.config()["model"]
+    assert (model["provider"], model["default"]) == (subscriptions.OPENAI_ROUTE, subscriptions.SOL)
 
 
 def test_canonical_create_and_worker_share_independent_pins(fork_config, tmp_path):

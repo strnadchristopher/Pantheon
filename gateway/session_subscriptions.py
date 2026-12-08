@@ -37,11 +37,7 @@ def stage_desktop_route(policy, config, params):
         model = params["model"]
         effort = params.get("reasoning")
     elif wants_auto(params):
-        pick = subscriptions.auto_pick(subscriptions.summary(config))
-        if pick is None:
-            raise AuthorityRefusal("subscription_quota_unknown", detail=(
-                "Auto needs fresh Claude quota. Select a subscription explicitly or retry once usage is available."))
-        provider, model, effort = pick
+        provider, model, effort = subscriptions.auto_pick(subscriptions.summary(config))
     else:
         raise AuthorityRefusal("model_resolution_failed", detail="Choose a fork subscription or Local Inference")
     if any(key in params for key in ("api_key", "base_url")):
