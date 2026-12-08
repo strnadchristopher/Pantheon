@@ -1222,25 +1222,12 @@ def apply_scratch_tmp_env(env: MutableMapping[str, str]) -> bool:
 def export_scratch_tmp_env() -> bool:
     """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
     cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
-    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden,
-    and a scratch dir the home already has is offered its hourly prune either way (POSIX only)."""
+    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden.
+    Automatic cleanup belongs to the provenance ledger, including when the OS sets temp vars."""
     changed = apply_scratch_tmp_env(os.environ)
     if changed:
         import tempfile
         tempfile.tempdir = None
-    elif sys.platform != "win32":
-        # A temp var the user or the OS already set is left alone (macOS exports TMPDIR to every
-        # process), so the scratch dir was never asked for above, and nothing else on the boot
-        # path asks for it. Hermes still works in it (the system prompt names it), so an existing
-        # one gets its prune here; a home without one is not touched.
-        # Not on Windows, where every process lands in this branch (the OS always sets TEMP): a
-        # pass holds a file in the home while it runs, and Windows then refuses to rename or
-        # delete that home. A helper booted for a profile (plugin host, profile hook) is often
-        # followed at once by exactly that. Sessions and the gateway still prune there.
-        with contextlib.suppress(RuntimeError, OSError):
-            scratch = get_process_hermes_home() / "cache" / "scratch"
-            if scratch.is_dir():
-                _prune_scratch_dir_once(scratch)
     return changed
 
 

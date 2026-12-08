@@ -990,6 +990,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     except (_SendFailed, _LaneStalled):
         pass
     finally:
+        disconnected_at = loop.time()
+        in_flight = await _connection_in_flight(lanes.authority_connection, transport)
         await lanes.shutdown()
         if lanes.authority_connection is not None:
             # After the dispatcher drained: an in-flight authority call must not see its connection closed.
@@ -1018,7 +1020,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except Exception as exc:
                 _log.debug("ws close failed peer=%s error=%s", peer, exc)
         _log.info(
-            "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
+            "ws closed peer=%s client=%s reason=%s close_code=%s close_reason=%r age_seconds=%.3f in_flight=%s messages=%d parse_errors=%d "
             "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
             peer, "native" if (auth_identity or {}).get("native_bootstrap") else "dashboard",
             lanes.disconnect_reason, close_code, close_reason[:123],

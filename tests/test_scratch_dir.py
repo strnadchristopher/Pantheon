@@ -66,12 +66,12 @@ def test_the_process_gate_keeps_its_chance_when_the_hour_is_not_up(scratch_prune
     recent = time.time() - 30 * 60
     os.utime(stamp, (recent, recent))
 
-    get_scratch_dir(home)  # inside the hour: nothing to prune, and nothing spent
+    get_scratch_dir(home, prune=True)  # inside the hour: nothing to prune, and nothing spent
     assert scratch_prune_spawns == []
 
     elapsed = time.time() - 2 * 3600
     os.utime(stamp, (elapsed, elapsed))
-    get_scratch_dir(home)  # the hour is up: the chance is still there
+    get_scratch_dir(home, prune=True)  # the hour is up: the chance is still there
     assert scratch_prune_spawns == [scratch]
 
 
@@ -241,13 +241,8 @@ def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tmp_path, monkeypatch):
-    """A boot env that already carries a temp value still gets its scratch root pruned.
-
-    macOS exports ``TMPDIR=/var/folders/...`` to every process, so the boot hook leaves the
-    temp vars alone. Stopping there left the 24h cleanup without a trigger on such a host:
-    nothing else on the boot path asks for the scratch dir.
-    """
+def test_boot_hook_preserves_scratch_when_a_user_tmpdir_wins(scratch_prune_spawns, tmp_path, monkeypatch):
+    """User temp settings never opt a profile into the legacy untracked scratch sweep."""
     import hermes_constants as hc
 
     monkeypatch.setattr(hc, "_scratch_pruned_roots", set(), raising=False)
@@ -263,7 +258,8 @@ def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tm
     scratch = get_scratch_dir(home, prune=False)
     assert hc.export_scratch_tmp_env() is False
     assert os.environ["TMPDIR"] == user_tmp  # the user's value still wins for the temp vars
-    assert scratch_prune_spawns == [scratch]
+    assert scratch_prune_spawns == []
+    assert scratch.is_dir()
 
 
 @pytest.mark.platforms("windows")

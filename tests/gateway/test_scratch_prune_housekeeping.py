@@ -1,11 +1,4 @@
-"""Scratch pruning rides the gateway housekeeping tick, for every home the gateway serves.
-
-A process asks for a scratch root's prune once, when it first resolves that root. A gateway stays
-up for days and serves every profile from one process, so "once per process" was "once ever" for
-the launch home and "never" for most served profiles: one deployment's profile scratch reached
-1.4 GB with its ``.last_prune`` stamp nine days old. The chore re-asks the stamped hour on every
-tick, by path, for the launch home and each served profile home.
-"""
+"""Automatic housekeeping preserves scratch without a provenance record in every served home."""
 
 import os
 import time
@@ -27,7 +20,7 @@ class _OneTickStopEvent:
         return True
 
 
-def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch_prune_spawns, tmp_path, monkeypatch):
+def test_housekeeping_never_sweeps_unrecorded_scratch_in_served_homes(scratch_prune_spawns, tmp_path, monkeypatch):
     import hermes_constants as constants
     from agent.checkpoints import maintenance as checkpoint_maintenance
 
@@ -43,7 +36,7 @@ def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch
         multiplex_profiles=True,
         _runtime_profile_homes=(("default", launch), ("b", served), ("c", unused))))
 
-    # Boot: this process resolves both roots, which spends its one pass per root.
+    # Resolving a scratch root is not cleanup authorization.
     monkeypatch.setattr(constants, "_scratch_pruned_roots", set(), raising=False)
     scratches = [get_scratch_dir(home) for home in (launch, served)]
     for scratch in scratches:
@@ -57,9 +50,9 @@ def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch
     for scratch in scratches:
         os.utime(scratch / ".last_prune", (two_hours_ago, two_hours_ago))
     gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
-    assert scratch_prune_spawns == scratches  # the launch home and the served profile, by path
+    assert scratch_prune_spawns == []  # elapsed time cannot authorize the legacy sweep
 
     gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
-    assert scratch_prune_spawns == scratches  # stamped again: the next tick starts nothing
+    assert scratch_prune_spawns == []
     # A served profile that never wrote a scratch folder is given none (no folder, stamp or child).
     assert not (unused / "cache" / "scratch").exists()

@@ -61,34 +61,6 @@ def housekeeping_settled_results() -> None:
             _housekeeping_chore("Settled result compaction", store.maintenance.compact_settled_results)
 
 
-def housekeeping_scratch_prune(runner) -> None:
-    """Hourly idle-scratch prune for every home this gateway serves.
-
-    A process asks once per scratch root at boot, and a served profile's root is only reached
-    when one of its turns resolves the scratch dir, so a gateway that stays up for days pruned
-    each root at most once and most of them never. Every tick re-asks the stamped hour
-    (``prune_scratch_dir_if_due``: one ``stat`` per root, the pass itself in a detached child)
-    for the launch home and each served profile home, by path: this thread carries no profile
-    scope, so a home resolved here would be the launch profile's for every profile.
-
-    Only a scratch folder the home already has is asked about. Creating one here would put a
-    folder, a stamp and a child process into every served home on the gateway's first tick, and
-    on Windows a running pass holds a file in the home, which makes a rename or delete of that
-    profile fail for as long as the pass lasts.
-    """
-    from gateway.run import _multiplex_profile_homes
-    from hermes_constants import get_routing_process_hermes_home, prune_scratch_dir_if_due
-
-    homes = [get_routing_process_hermes_home()]
-    config = getattr(runner, "config", None)
-    if getattr(config, "multiplex_profiles", False):
-        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
-    for home in dict.fromkeys(homes):
-        scratch = home / "cache" / "scratch"
-        if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
-            logger.info("Scratch prune: started the idle pass for %s", home)
-
-
 def maybe_post_auto_prune_prompt(runner, loop) -> None:
     """One housekeeping tick: post the prompt to every served profile that has a home channel, a
     low disk and no decision yet. Cheap when nothing is due (two syscalls + a YAML read per
