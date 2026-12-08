@@ -1,0 +1,59 @@
+{
+  "master_path": "/home/christopher/.hermes/cache/scratch/readme-media/pantheon-explainer.mp4",
+  "repository_video": "assets/pantheon/pantheon-explainer.mp4",
+  "probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 1920,
+        "height": 1080,
+        "r_frame_rate": "30/1",
+        "nb_frames": "1620"
+      }
+    ],
+    "format": {
+      "duration": "54.000000",
+      "size": "2785022"
+    }
+  },
+  "repository_bytes": 2785022,
+  "sha256": "9160df13673888d8b54d6e8cb42df646cdcfd433176ecbd8dfb4b4c71869c8da",
+  "full_decode": "passed; no decoder warnings",
+  "decoded_visual_review": "25 decoded frames across all seven scenes and boundary-adjacent samples inspected with vision_analyze; no clipping, garbled text, missing media, or unexplained blank frames found.",
+  "blackdetect_intervals": [],
+  "decoded_sample_times": [
+    0,
+    0.5,
+    3,
+    5.9667,
+    6,
+    6.2,
+    10,
+    14.9667,
+    15,
+    15.5,
+    19,
+    22.9667,
+    23,
+    23.5,
+    27,
+    30.9667,
+    31,
+    35,
+    38.9667,
+    39,
+    43,
+    47.9667,
+    48,
+    51,
+    53.95
+  ],
+  "audio": "No audio streams; silent delivery, no narration requested; music catalog unavailable without login. Loudness and sync not applicable.",
+  "hyperframes": "0.10.23; delivery; two workers; PNG source frames; zero lint/runtime/layout/contrast errors; 33/33 sampled contrast checks passed",
+  "craft_warnings": "7: silence plus 6 deliberate reading holds",
+  "base_commit": "a25c36c8fb45e839af6e59db87cabe4af9a5ccde",
+  "note": "Main at worktree creation was a25c36c8fb45e839af6e59db87cabe4af9a5ccde, newer than the supplied context SHA. No source behavior or license changes."
+}
