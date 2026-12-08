@@ -477,7 +477,7 @@ impl Workspace {
         let tiling = mode == Overlay::TilingMenu;
         let models = mode == Overlay::ModelPicker;
         let padding = px(landing::DROPDOWN_PADDING);
-        let width = px(if models { 352. } else if reasoning || tiling { 208. } else { 288. });
+        let width = px(if models { 336. } else if reasoning || tiling { 208. } else { 288. });
         let menu = column()
             .id("chrome-menu")
             .track_focus(&self.overlay_focus)
@@ -547,13 +547,16 @@ impl Workspace {
                         let anchor = anchor.take()?;
                         let mut menu = menu.into_any_element();
                         let size = menu.layout_as_root(AvailableSpace::min_size(), window, cx);
-                        let (x, mut y) = landing::dropdown_origin(
+                        let (mut x, mut y) = landing::dropdown_origin(
                             (viewport.width.into(), viewport.height.into()),
                             [anchor.left(), anchor.top(), anchor.right(), anchor.bottom()]
                                 .map(f32::from),
                             (size.width.into(), size.height.into()),
                             mode != Overlay::Approval && !tiling,
                         );
+                        if models {
+                            x = (x + 15.).min(f32::from((viewport.width - size.width - padding).max(padding)));
+                        }
                         if tiling && anchor.bottom() + size.height + px(12.) <= viewport.height {
                             y = f32::from(anchor.bottom() + px(4.));
                         }
