@@ -200,6 +200,7 @@ describe('Linux runtime --no-sandbox relaunch', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-appimage-relaunch-'))
       const report = path.join(dir, 'report')
       const image = path.join(dir, 'Hermes.AppImage')
+      const mount = path.join(dir, '.mount_Hermes')
       const shortDir = '/run/user/1000/hermes-desktop'
       const events: string[] = []
 
@@ -221,7 +222,7 @@ describe('Linux runtime --no-sandbox relaunch', () => {
         process.env.TMPDIR = dir
         delete process.env.HERMES_DESKTOP_TMPDIR
         process.env.APPIMAGE = image
-        process.env.APPDIR = path.dirname(process.execPath)
+        process.env.APPDIR = mount
 
         const relauncher = createAppRelauncher(
           {
@@ -230,7 +231,8 @@ describe('Linux runtime --no-sandbox relaunch', () => {
             releaseSingleInstanceLock: () => events.push('release'),
             exit: code => events.push(`exit ${code}`)
           },
-          'linux'
+          'linux',
+          path.join(mount, 'hermes')
         )
 
         // The helper waits while it is still this process's child; a shell that starts it in the

@@ -10,7 +10,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: host.exposeInMainWorld },
-  ipcRenderer: { send: host.send, sendSync: host.sendSync },
+  ipcRenderer: { on: vi.fn(), send: host.send, sendSync: host.sendSync },
   webFrame: {},
   webUtils: {}
 }))
