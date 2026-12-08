@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from agent.user_device_prompt import stored_prompt_matches_device
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
@@ -1012,13 +1013,10 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     stored_cwd = runtime_host_value(prompt, "Current working directory")
     if stored_cwd and stored_cwd != str(resolve_agent_cwd()):
         return False
-    from agent.user_device_prompt import stored_prompt_matches_device
-    if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
-        return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by
     # agent.surface_switch.stage_surface_switch_note without touching the cached prefix (#104414).
-    return True
+    return stored_prompt_matches_device(agent, prompt)
 
 
 def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list[str]] = None) -> str:

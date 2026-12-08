@@ -18,7 +18,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Union, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from gateway.config import GatewayConfig
 
 from agent.i18n import t
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
@@ -189,6 +192,7 @@ class GatewaySlashCommandsMixin(
     GatewayGoalCommandsMixin):
     """In-session slash-command handlers for GatewayRunner (plus the helpers the sibling mixins share)."""
 
+    config: GatewayConfig
     async_session_store: AsyncSessionStore
 
     # ------------------------------------------------------------------ shared helpers

@@ -31,6 +31,12 @@
 import { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 
 import {
+  cloudMachineLink,
+  type CloudMachineLink,
+  disconnectedCloudMachinesField,
+  normalizeDisconnectedCloudMachines
+} from './cloud-machines-types'
+import {
   hostLabelFromBaseUrl,
   modeIsRemoteLike,
   normalizeProfileLauncher,
@@ -82,6 +88,14 @@ export interface RegistryConnection {
    * fingerprint, so one shared `token` made every reconnect reap the other
    * profile's live serve (#142454). `token` stays the legacy fallback. */
   ownerTokens?: Record<string, unknown>
+  /** Hermes Cloud machine sync (the gateway's, hermes_cli/gateway_connections.py): the account
+   *  (`${sub}:${org}`) and portal machine id this row stands for. Routing hints only; a
+   *  bearer's audience still comes from that account's listing (cloud-gateway-machines.ts). */
+  cloudAccountId?: string
+  cloudMachineId?: string
+  /** True for a row the gateway's machine sync saved itself (removed with its account); a
+   *  row the user saved by hand and the sync adopted keeps this unset. */
+  autoDiscovered?: boolean
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -163,6 +177,8 @@ export interface ConnectionRegistry {
   connections: RegistryConnection[]
   /** Entries preserved from a malformed load — absent when empty. */
   quarantined?: QuarantinedRegistryEntry[]
+  /** Cloud machines the user explicitly disconnected — skipped by auto-discovery until reconnected or signed out. */
+  disconnectedCloudMachines?: CloudMachineLink[]
 }
 
 // ── Labels and ids ──────────────────────────────────────────────────────────
@@ -1308,6 +1324,23 @@ function localEntry(label = 'This device'): RegistryConnection {
  * corrupt file degrades to a minimal local-only registry rather than
  * throwing at boot.
  */
+/** The machine-sync fields a remote/cloud row carries (absent when malformed). */
+export function cloudMachineFields(
+  entry: Record<string, unknown>
+): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
+  const link = cloudMachineLink(entry)
+
+  if (!link) {
+    return {}
+  }
+
+  return {
+    cloudAccountId: link.accountId,
+    cloudMachineId: link.machineId,
+    ...(entry.autoDiscovered === true ? { autoDiscovered: true } : {})
+  }
+}
+
 export function normalizeRegistry(raw: unknown): ConnectionRegistry {
   const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const rawConnections = Array.isArray(parsed.connections) ? parsed.connections : []
@@ -1429,6 +1462,8 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         if (kind === 'cloud' && org) {
           clean.org = org
         }
+
+        Object.assign(clean, cloudMachineFields(entry))
       } else if (kind === 'ssh') {
         const ssh = normalizeSshConfig({ ...entry, mode: 'ssh' })
 
@@ -1465,7 +1500,8 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
     primary,
     launchMode: parsed.launchMode === 'last-used' ? 'last-used' : 'primary',
     lastUsed: connections.some(c => c.id === storedLastUsed) ? storedLastUsed : primary,
-    connections
+    connections,
+    ...disconnectedCloudMachinesField(parsed.disconnectedCloudMachines)
   }
 
   if (quarantined.length > 0) {
@@ -1662,12 +1698,18 @@ export function removeConnection(registry: ConnectionRegistry, id: string): Conn
   }
 
   const primary = registry.primary === id ? LOCAL_CONNECTION_ID : registry.primary
+  const link = cloudMachineLink(target)
+
+  const disconnectedCloudMachines = link
+    ? normalizeDisconnectedCloudMachines([...(registry.disconnectedCloudMachines || []), link])
+    : registry.disconnectedCloudMachines
 
   return {
     ...registry,
     primary,
     lastUsed: registry.lastUsed === id ? primary : registry.lastUsed,
-    connections: registry.connections.filter(c => c.id !== id)
+    connections: registry.connections.filter(c => c.id !== id),
+    ...(disconnectedCloudMachines?.length ? { disconnectedCloudMachines } : {})
   }
 }
 

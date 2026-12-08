@@ -18,6 +18,8 @@ from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
 
 if TYPE_CHECKING:
+    # Injected from server.py by bind_module, with the serving module as authority.
+    def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset()) -> None: ...
     _served_profile_homes: set[Path]
 
     def profile_name_for_home(home: Path) -> str | None: ...

@@ -8,6 +8,12 @@ Helper names must not collide with server.py's own (``_cmd_`` / ``_toolset_`` / 
 import contextlib
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # bind_module supplies these globals from the serving module at runtime.
+    def get_process_hermes_home() -> Path: ...
+    def _session_profile_runtime_scope(session: dict, *, hydrate_secrets: bool = True) -> contextlib.AbstractContextManager: ...
 
 from .method_ctx import HandlerRegistry, bind_module
 

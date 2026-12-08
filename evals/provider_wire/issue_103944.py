@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any, TypedDict
 
 import tempfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -71,7 +72,12 @@ assert Path(os.environ["HERMES_HOME"]).is_relative_to(Path(os.environ["HOME"]))
 assert not any(k for k in os.environ if "API_KEY" in k or "TOKEN" in k or "SECRET" in k)
 
 base_url = f"http://127.0.0.1:{server.server_port}/v1"
-models = {
+class ModelSpec(TypedDict, total=False):
+    context_length: int
+    reasoning_format: str
+
+
+models: dict[str, ModelSpec] = {
     "my-vllm-model": {"context_length": 204800, "reasoning_format": "vllm"},
     "glm-5.3": {"context_length": 180000, "reasoning_format": "zai"},
     "no-reasoning-model": {"context_length": 131072, "reasoning_format": "none"},
@@ -100,7 +106,18 @@ from hermes_cli.config_providers import get_custom_provider_context_length
 from agent.transports.chat_completions import ChatCompletionsTransport
 
 loaded = get_compatible_custom_providers(load_config())
-rows = []
+class ObservedRoute(TypedDict):
+    provider: str
+    model: str
+    declared_format: str | None
+    profile: str | None
+    agent_has_custom_models: bool
+    configured_context_length: int | None
+    supports_reasoning_extra_body: bool
+    kwargs: dict[str, Any]
+
+
+rows: list[ObservedRoute] = []
 for provider in ["custom:my-gateway", "custom"]:
     for model, model_spec in models.items():
         agent = AIAgent(
@@ -121,7 +138,7 @@ for provider in ["custom:my-gateway", "custom"]:
             [{"role": "user", "content": "offline payload only"}], []
         )
         profile = get_provider_profile(agent.provider)
-        rows.append({
+        row: ObservedRoute = {
             "provider": agent.provider,
             "model": agent.model,
             "declared_format": model_spec.get("reasoning_format"),
@@ -132,7 +149,8 @@ for provider in ["custom:my-gateway", "custom"]:
             "configured_context_length": agent._config_context_length,
             "supports_reasoning_extra_body": agent._supports_reasoning_extra_body(),
             "kwargs": kwargs,
-        })
+        }
+        rows.append(row)
         agent.client.chat.completions.create(**kwargs)
         agent.client.close()
 

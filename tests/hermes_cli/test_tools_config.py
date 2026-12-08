@@ -105,7 +105,7 @@ def test_explicit_empty_platform_toolsets_merge_no_mcp_servers(no_plugin_toolset
 @pytest.mark.parametrize("selection", [[], "[]"])
 def test_explicit_empty_selection_stays_empty_with_default_plugin_toolsets(monkeypatch, selection):
     """A bundled plugin must not turn a saved zero-tool selection back into an unrestricted session."""
-    import tools.toolsets as toolsets
+    from tools import toolsets
 
     monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: (
         {"fixture-plugin"}, {"fixture-plugin": frozenset({"cli"})}))

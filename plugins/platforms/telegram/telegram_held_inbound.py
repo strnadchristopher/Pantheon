@@ -5,7 +5,7 @@ import asyncio
 import itertools
 import logging
 import weakref
-from typing import Optional
+from typing import Any, Optional, TYPE_CHECKING
 
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import cancel_task
@@ -33,6 +33,30 @@ def _insert_by_arrival(held: list, event: MessageEvent) -> None:
 
 class TelegramHeldInboundMixin:
     """Hold / redispatch / hand-over of inbound events for ``TelegramAdapter``."""
+
+    if TYPE_CHECKING:
+        # State and lifecycle operations supplied by the owning TelegramAdapter.
+        _app: Any
+        _webhook_mode: bool
+        _polling_error_callback_ref: Any
+        _pending_text_batches: dict
+        _pending_text_batch_tasks: dict[Any, asyncio.Task]
+        _pending_photo_batch_tasks: dict[Any, asyncio.Task]
+        _committed_flush_tasks: dict[Any, asyncio.Task]
+        _media_group_tasks: dict[Any, asyncio.Task]
+        name: str
+
+        @property
+        def _teardown_started(self) -> bool: ...
+        @property
+        def has_fatal_error(self) -> bool: ...
+        def _recovery_in_flight(self) -> bool: ...
+        def _should_drop_delayed_delivery(self) -> bool: ...
+        def _restart_task_attr(self, attr: str, coro) -> None: ...
+        async def _polling_heartbeat_loop(self) -> None: ...
+        async def _start_polling_once(self, app, *, drop_pending_updates: bool, error_callback,
+                                      abandon_app_on_timeout: bool = False, schedule_verifier: bool = True) -> tuple[int, asyncio.Event]: ...
+        async def _go_fatal_network(self, message: str, log_message: str, *log_args) -> None: ...
 
     async def stop_inbound(self) -> None:
         """Gateway drain: stop getUpdates while the message handler is still installed (#143122).

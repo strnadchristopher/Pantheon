@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
-from tools.registry import invalidate_check_fn_cache, tool_error
+from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
@@ -1011,7 +1011,6 @@ def _server_key_for_task(server) -> object:
 def _deregister_mcp_tool_all_scopes(server, tool_name: str) -> None:
     """Deregister one server tool from every profile overlay that owns it. *server* is the
     live task or a connection key."""
-    from tools.registry import registry
 
     key = server if isinstance(server, (str, tuple)) else _server_key_for_task(server)
     with _store.lock:
@@ -1028,7 +1027,6 @@ def _restore_server_toolset_alias(key) -> None:
     """Keep the process-global alias while any profile still owns tools of a server with this
     name — including another profile's same-named connection (the alias is per NAME; the
     registry deregister dropped it after checking only one scope)."""
-    from tools.registry import registry
 
     server_name = _key_name(key)
     with _store.lock:
@@ -1044,7 +1042,6 @@ def _restore_server_toolset_alias(key) -> None:
 
 def _remove_server_scope(key, scope: Optional[str]) -> None:
     """Remove one profile's MCP overlay for a shared live connection."""
-    from tools.registry import registry
 
     server_name = _key_name(key)
     for tool_name in registry.get_tool_names_for_toolset(f"mcp-{server_name}"):
@@ -1121,7 +1118,6 @@ def _existing_tool_names() -> list[str]:
     """Tool names for all connected servers plus lazy (cache-registered) servers, whose tools live only in the registry."""
     scope = _models._mcp_registry_scope()
     if scope is not None:
-        from tools.registry import registry
 
         with _store.lock:
             server_names = [
@@ -1251,7 +1247,6 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
     ownership pre-check is advisory (servers connect in parallel): ``registry.register()`` is
     the atomic gate and its verdict is re-read after every call. *key* is the connection whose
     ``_server_tool_scopes`` records the registering scope (default: this scope's own)."""
-    from tools.registry import registry
     toolset_name = f"mcp-{name}"
     registered: list[str] = []
     scope_value = scope()
@@ -1562,7 +1557,6 @@ def _register_connected_into_current_scope(servers: dict) -> int:
     allowlist, and route fingerprints prevent borrowing a differently-authenticated connection.
     Missing or changed config entries remove only this profile's overlay.
     """
-    from tools.registry import registry
 
     scope = _models._mcp_registry_scope()
     if scope is None:

@@ -1076,7 +1076,7 @@ def _stop_foreground_scope_unit(proc) -> None:
 
 @dataclass
 class _PendingPosixGroupKill:
-    proc: object
+    proc: subprocess.Popen
     pgid: int
     expected_start: object
     descendants: list
