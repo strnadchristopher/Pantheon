@@ -11,6 +11,7 @@ mod pages;
 mod paint_swatches;
 mod portal_background;
 mod probe;
+mod release_status;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod theme;

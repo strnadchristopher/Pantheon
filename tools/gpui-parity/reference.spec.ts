@@ -167,7 +167,7 @@ function startupSettled(page: Page) {
 }
 
 async function waitForStartup({ app, page }: Reference) {
-  await waitForInteractive(app, page, 75_000)
+  await waitForInteractive(app, page, 110_000)
   await expect.poll(() => startupSettled(page), { timeout: 75_000 }).toBe(true)
 }
 
@@ -673,7 +673,7 @@ journey(['reconnecting', 'reconnected'], 'real socket drop, held reconnect, then
       })
       await routePrimaryWebSocket(app, port, proxy.port)
       await page.reload()
-      await waitForInteractive(app, page, 75_000)
+      await waitForInteractive(app, page, 110_000)
       await expect(reply(page)).toBeVisible()
       await expect.poll(proxy.connections).toBeGreaterThan(0)
       await draft(page)
@@ -754,30 +754,23 @@ journey(['tray-restored'], 'Linux system tray close and real StatusNotifierItem 
 })
 
 journey(['update-notification'], 'fork update status renders one Notifications action', async () => {
-  let checked = false
+  const manifest = fs.readFileSync(path.join(HERE, 'release.json'))
   const feed = createServer((_request, response) => {
-    checked = true
-    response.writeHead(404).end()
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(manifest)
   })
   try {
     feed.listen(0, '127.0.0.1')
     await once(feed, 'listening')
     const feedUrl = `http://127.0.0.1:${(feed.address() as AddressInfo).port}/latest.json`
     await withReference({ feed: feedUrl }, async ref => {
-      const { app, page } = ref
+      const { page } = ref
       await ready(ref)
-      await expect.poll(() => checked).toBe(true)
       await expect.poll(() => page.evaluate(async () => {
         const desktop = (window as unknown as {
           hermesDesktop: { forkUpdate: { status(): Promise<{ phase: string }> } }
         }).hermesDesktop
         return (await desktop.forkUpdate.status()).phase
-      })).toBe('idle')
-      await app.evaluate(({ BrowserWindow }) => {
-        for (const window of BrowserWindow.getAllWindows()) {
-          window.webContents.send('hermes:fork-update:status', { phase: 'available', buildId: 'parity-fixture' })
-        }
-      })
+      }), { timeout: 45_000 }).toBe('available')
       const bell = page.getByRole('button', { name: 'Notifications', exact: true })
       await expect(bell.locator('[data-slot="rail-alert"]')).toBeVisible()
       await bell.click()

@@ -290,6 +290,8 @@ pub struct Workspace {
     pub landing_model: Option<String>,
     pub stage_height: Pixels,
     pub status_open: bool,
+    pub release_available: Option<String>,
+    pub update_focus: FocusHandle,
     pub landing_focus: bool,
     pub tight_composer: bool,
     pub history_rows: Vec<SessionRow>,
@@ -403,6 +405,8 @@ impl Workspace {
             landing_model: None,
             stage_height: px(0.),
             status_open: true,
+            release_available: None,
+            update_focus: cx.focus_handle(),
             landing_focus: false,
             tight_composer: false,
             history_rows: Vec::new(),
@@ -432,6 +436,7 @@ impl Workspace {
         let palette = app.palette_input.clone();
         cx.observe(&palette, |_, _, cx| cx.notify()).detach();
         app.connect(cx);
+        app.watch_release_status(cx);
         app
     }
 
