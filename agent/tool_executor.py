@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from agent.activity_ledger import ActivityKind, observe_call
 from agent.display import (
     KawaiiSpinner,
     build_tool_preview as _build_tool_preview,
@@ -761,7 +762,7 @@ def _dispatch_authorized_once(
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
-    with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
+    with observe_call(agent, ActivityKind.TOOL_STARTED, ref.name), bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
             bound_form_asker(getattr(agent, "clarify_callback", None)):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
@@ -1918,7 +1919,6 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
     for i, tool_call in enumerate(tool_calls, 1):
         if getattr(agent, "_incremental_persistence_failed", False):
             return
-        # Check interrupt BEFORE each tool so a "stop" during the previous one skips the rest.
         if agent._interrupt_requested:
             if not _skip_remaining_sequential(
                 agent, messages, tool_calls[i - 1:], effective_task_id,

@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { $liveSessionActivity, type LiveActivityRow, replaceLiveSessionActivity } from '@/store/session-activity'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import {
@@ -729,7 +730,7 @@ const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
 // With change events the snapshot re-pulls on every sessions.changed tick, so
 // the interval only covers the degraded-socket edge the stream can't replay
 // (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
-const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
+const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 5_000
 // Coalesce tick-driven sidebar list refreshes: sessions.changed fires (floored
 // to 2s server-side) on every state.db write during a streaming turn, and the
 // full list refresh is heavier than the active_list snapshot. Trailing-edge
@@ -752,10 +753,9 @@ const TYPING_BURST_QUIET_MS = 1_500
 // socket the window just regained.
 export const TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS = 5_000
 
-interface LiveSessionStatusItem {
+interface LiveSessionStatusItem extends LiveActivityRow {
   id?: string
   last_active?: number
-  session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
 }
@@ -1378,6 +1378,7 @@ export function useBackgroundSync({
 
         if (!cancelled) {
           rehydrateLiveSessionStatuses(response, Date.now(), activeGatewayProfile, stateAtRequest)
+          replaceLiveSessionActivity(response.sessions ?? [], activeConnectionId ?? '', activeGatewayProfile)
         }
       } catch {
         // Older gateways may not expose session.active_list. Live stream events
@@ -1409,6 +1410,7 @@ export function useBackgroundSync({
 
     return () => {
       cancelled = true
+      $liveSessionActivity.set(null)
       unsubscribe()
       dispose()
     }

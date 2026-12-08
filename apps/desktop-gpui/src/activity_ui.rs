@@ -1,0 +1,173 @@
+use crate::{
+    theme::Palette,
+    ui::{button, column, muted, row},
+    workspace::{Tile, Workspace},
+};
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::wire::{ActivityEvent, ActivityState};
+
+pub(crate) fn activity_color(state: ActivityState, palette: Palette) -> Hsla {
+    match state {
+        ActivityState::Working => palette.online,
+        ActivityState::WaitingOnBackground => palette.brand_ink,
+        ActivityState::Idle => palette.muted,
+        ActivityState::Stalled => palette.error,
+    }
+}
+
+impl Workspace {
+    pub(crate) fn activity_bar(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some((activity, observed)) = tile
+            .session
+            .as_ref()
+            .and_then(|session| self.activity.get(&session.session_id))
+        else {
+            return div();
+        };
+        let key = tile.key;
+        let state = &activity.summary;
+        let mut label = state.label();
+        if let Some(age) = activity.seconds_since_activity {
+            label.push_str(&format!(
+                " · last activity {}s ago",
+                (age + observed.elapsed().as_secs_f64()) as u64
+            ));
+        }
+        row().px(px(8.)).py(px(4.)).child(
+            button(("session-activity", key), "", palette)
+                .gap(px(6.))
+                .h(px(24.))
+                .rounded_full()
+                .bg(palette.elevated)
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(activity_color(state.state, palette)),
+                )
+                .child(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.activity_open = (app.activity_open != Some(key)).then_some(key);
+                    cx.notify();
+                })),
+        )
+    }
+
+    pub(crate) fn activity_popover(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some((activity, _)) = tile
+            .session
+            .as_ref()
+            .and_then(|session| self.activity.get(&session.session_id))
+        else {
+            return div();
+        };
+        let key = tile.key;
+        let mut evidence = Vec::new();
+        if !activity.summary.reason.is_empty() {
+            evidence.push(activity.summary.reason.clone());
+        }
+        for (kind, event) in [
+            ("Model", &activity.last_model_call),
+            ("Tool", &activity.last_tool_call),
+        ] {
+            if let Some(event) = event {
+                evidence.push(format!(
+                    "{kind} · {} · {}",
+                    event.name,
+                    local_time(event.at)
+                ));
+            }
+        }
+        for event in &activity.background {
+            evidence.extend(event_lines(event));
+        }
+        for event in activity
+            .events
+            .iter()
+            .rev()
+            .filter(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    "call_stalled" | "false_continuation" | "workspace"
+                )
+            })
+            .take(8)
+        {
+            evidence.extend(event_lines(event));
+        }
+
+        div()
+            .absolute()
+            .top(px(32.))
+            .left(px(8.))
+            .right(px(8.))
+            .max_w(px(360.))
+            .child(
+                column()
+                    .id(("activity-evidence", key))
+                    .occlude()
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.line)
+                    .shadow_lg()
+                    .child(row().justify_between().child("Activity evidence").child(
+                        button(("close-activity", key), "×", palette).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.activity_open = None;
+                                cx.notify();
+                            },
+                        )),
+                    ))
+                    .children(evidence.into_iter().map(|line| muted(line, palette))),
+            )
+    }
+}
+
+fn local_time(at: f64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(at, |value| value.as_secs_f64());
+    format!("{}s ago", (now - at).max(0.0) as u64)
+}
+
+fn event_lines(event: &ActivityEvent) -> Vec<String> {
+    let mut lines = vec![format!("{} · {}", event.name, local_time(event.at))];
+    if !event.detail.is_empty() {
+        lines.push(event.detail.clone());
+    }
+    if let Some(at) = event.last_output_at {
+        lines.push(format!("Last output · {}", local_time(at)));
+    }
+    if let Some(cpu) = event.cpu_seconds_delta {
+        lines.push(format!("CPU delta · {cpu:.2}s"));
+    }
+    if let Some(bytes) = event.bytes_written {
+        lines.push(format!("Bytes written · {bytes}"));
+    }
+    if !event.files_changed.is_empty() {
+        lines.push(format!(
+            "Files changed · {}",
+            event.files_changed.join(", ")
+        ));
+    }
+    if !event.commits.is_empty() {
+        lines.push(format!("Commits · {}", event.commits.join(", ")));
+    }
+    lines
+}

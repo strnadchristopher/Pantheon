@@ -54,6 +54,8 @@ method!(List, "session.list", SessionPage, {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
 });
+method!(ReadActivity, "session.activity", SessionActivity, { pub session_id: String });
+method!(ReadActiveList, "session.active_list", ActiveSessions, {});
 method!(Create, "session.create", Snapshot, {
     pub source: &'static str,
     pub request_id: String,
@@ -211,6 +213,69 @@ pub struct SessionRow {
     pub title: String,
     pub running: bool,
     pub resolved_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityState {
+    Working,
+    WaitingOnBackground,
+    Idle,
+    Stalled,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActivitySummary {
+    pub state: ActivityState,
+    pub name: String,
+    pub reason: String,
+    pub last_activity_at: Option<f64>,
+}
+
+impl ActivitySummary {
+    pub fn label(&self) -> String {
+        match self.state {
+            ActivityState::Working => "Working".into(),
+            ActivityState::WaitingOnBackground => format!("Waiting on {}", self.name),
+            ActivityState::Idle => "Idle".into(),
+            ActivityState::Stalled => "Stalled".into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActivityEvent {
+    pub kind: String,
+    pub name: String,
+    pub at: f64,
+    pub detail: String,
+    pub last_output_at: Option<f64>,
+    pub cpu_seconds_delta: Option<f64>,
+    pub bytes_written: Option<u64>,
+    pub files_changed: Vec<String>,
+    pub commits: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionActivity {
+    #[serde(flatten)]
+    pub summary: ActivitySummary,
+    pub seconds_since_activity: Option<f64>,
+    pub last_model_call: Option<ActivityEvent>,
+    pub last_tool_call: Option<ActivityEvent>,
+    pub background: Vec<ActivityEvent>,
+    pub events: Vec<ActivityEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActiveSessions {
+    pub sessions: Vec<ActiveSession>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActiveSession {
+    pub session_key: String,
+    pub activity: Option<ActivitySummary>,
 }
 
 #[derive(Debug, Deserialize)]

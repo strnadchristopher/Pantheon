@@ -96,6 +96,21 @@ interface ModeOptionCopy {
 }
 
 export interface Translations extends NoticeTranslations, BillingTranslations {
+  activity: {
+    working: string
+    waiting: (name: string) => string
+    idle: string
+    stalled: string
+    age: (seconds: number) => string
+    evidence: string
+    model: string
+    tool: string
+    output: string
+    cpu: string
+    bytes: string
+    files: string
+    commits: string
+  }
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations

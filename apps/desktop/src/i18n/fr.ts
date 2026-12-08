@@ -32,6 +32,21 @@ import { introFr } from './intro-fr'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  activity: {
+    working: 'En cours',
+    waiting: name => `En attente de ${name}`,
+    idle: 'Inactif',
+    stalled: 'Bloqué',
+    age: seconds => `Dernière activité · ${seconds} s auparavant`,
+    evidence: 'Preuves d’activité',
+    model: 'Modèle',
+    tool: 'Outil',
+    output: 'Dernière sortie',
+    cpu: 'Variation CPU',
+    bytes: 'Octets écrits',
+    files: 'Fichiers modifiés',
+    commits: 'Commits'
+  },
   simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',

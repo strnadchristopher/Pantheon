@@ -1468,6 +1468,11 @@ def load_jobs() -> list[dict[str, Any]]:
     return jobs
 
 
+def snapshot_jobs() -> list[dict[str, Any]]:
+    """Non-repairing snapshot for observers. The writer publishes with an atomic rename."""
+    return [job for job in (_peek_jobs_unlocked() or ()) if isinstance(job, dict)]
+
+
 def _peek_jobs_unlocked() -> Optional[list[dict[str, Any]]]:
     """Repair-free read under ``_jobs_lock()``: ``[]`` if missing, ``None`` if corrupt (never
     shrink-merge against an unknown baseline). Never saves — that would recurse."""
@@ -1802,6 +1807,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    creator_session_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1906,6 +1912,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("creator_session_id", creator_session_id),
     ):
         if value is not None:
             job[key] = value

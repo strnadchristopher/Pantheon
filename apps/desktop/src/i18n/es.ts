@@ -32,6 +32,21 @@ import { introEs } from './intro-es'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  activity: {
+    working: 'Trabajando',
+    waiting: name => `Esperando a ${name}`,
+    idle: 'Inactivo',
+    stalled: 'Estancado',
+    age: seconds => `Última actividad · ${seconds} s atrás`,
+    evidence: 'Evidencia de actividad',
+    model: 'Modelo',
+    tool: 'Herramienta',
+    output: 'Última salida',
+    cpu: 'Variación de CPU',
+    bytes: 'Bytes escritos',
+    files: 'Archivos modificados',
+    commits: 'Commits'
+  },
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',

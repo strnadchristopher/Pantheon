@@ -15,6 +15,8 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
+from agent.activity_ledger import ActivityKind, observe_call
+from agent.continuation_liveness import NUDGE, check_false_continuation
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
@@ -791,6 +793,34 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
             "pre_transform_response": public_pre_transform(agent, pre_transform)}
 
 
+def _observe_codex_call(agent, text, wire_model):
+    with observe_call(agent, ActivityKind.MODEL_STARTED, str(wire_model or agent.model)):
+        return agent._codex_session.run_turn(
+            user_input=text, model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
+            service_tier=_codex_turn_service_tier(agent),
+        )
+
+
+def _settle_codex_continuation(agent, turn, messages, wire_model):
+    """Mirror one bounded continuation into the native thread and its Hermes transcript."""
+    if turn.interrupted or turn.error is not None or not turn.final_text:
+        return turn, 1
+    if check_false_continuation(agent, turn.final_text) != "nudge":
+        return turn, 1
+
+    from agent.message_metadata import append_message
+
+    _record_codex_app_server_compaction(agent, turn)
+    _persist_projected_messages(agent, turn, messages)
+    _record_codex_app_server_usage(agent, turn, messages=messages)
+    agent._iters_since_skill += turn.tool_iterations
+    append_message(messages, {"role": "user", "content": NUDGE, "display_kind": "hidden"})
+    followup = _observe_codex_call(agent, NUDGE, wire_model)
+    if followup.final_text and not followup.interrupted and followup.error is None:
+        check_false_continuation(agent, followup.final_text)
+    return followup, 2
+
+
 def run_codex_app_server_turn(agent, *, user_message: str, original_user_message: Any, messages: list[dict[str, Any]],
                               effective_task_id: str, should_review_memory: bool = False,
                               turn_id: Any = None) -> dict[str, Any]:
@@ -806,10 +836,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
-        turn = agent._codex_session.run_turn(
-            user_input=user_message,
-            model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
-            service_tier=_codex_turn_service_tier(agent))
+        turn = _observe_codex_call(agent, user_message, wire_model)
+        turn, api_calls = _settle_codex_continuation(agent, turn, messages, wire_model)
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
@@ -833,7 +861,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         final_response=reply["final_response"],
     )
     return _turn_result(
-        interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
+        interrupt, messages, api_calls=api_calls, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
     )

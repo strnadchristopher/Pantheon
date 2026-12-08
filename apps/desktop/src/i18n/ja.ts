@@ -32,6 +32,21 @@ import { jaUpdateChannel } from './ja_update_channel'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  activity: {
+    working: '作業中',
+    waiting: name => `待機中 ${name}`,
+    idle: 'アイドル',
+    stalled: '停滞',
+    age: seconds => `最終アクティビティ · ${seconds}秒前`,
+    evidence: 'アクティビティの記録',
+    model: 'モデル',
+    tool: 'ツール',
+    output: '最終出力',
+    cpu: 'CPU 時間差',
+    bytes: '書き込みバイト数',
+    files: '変更ファイル',
+    commits: 'コミット'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
     actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }

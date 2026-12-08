@@ -279,7 +279,7 @@ DEFAULT_CONFIG = {
         # cleanup can reclaim the session even if the interrupt can't unwind a wedged frame.
         # timeout_s <= 0 disables; poll_s = sampling interval. Invalid values (NaN, Inf,
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
-        "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
+        "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0, "false_continuation": True, "process_stall_s": 300.0},
     },
 
     "terminal": {

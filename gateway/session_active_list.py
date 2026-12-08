@@ -9,6 +9,10 @@ turn that was still running. Rows keep ``server._session_live_item``'s shape; ``
 """
 from __future__ import annotations
 
+import asyncio
+
+from gateway.session_activity import activity_summaries
+from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -45,4 +49,4 @@ async def active_list(connection, ref, params):
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': _status(entry.live, entry.handle, entry.pending)})
-    return {'sessions': rows}
+    return {'sessions': await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))}
