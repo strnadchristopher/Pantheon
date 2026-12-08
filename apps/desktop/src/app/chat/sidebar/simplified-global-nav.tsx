@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
 
 import figmaRobot from '@/assets/figma-rail-robot.svg'
+import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -204,9 +205,7 @@ function useRoutinesAlert(): string | undefined {
   return count ? copy.railAttention(count) : undefined
 }
 
-/** The redesign's global rail (rail 16292:15233): destinations from the top, status and
- *  settings at its foot. The brand moved to the chat sidebar's wordmark; Figma hides the rail's badge
- *  layer and draws the window's traffic lights in its place. Only the redesigned shell mounts it. */
+/** The Portal rail holds the window mark, destinations and footer controls. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
   const { pathname, search } = useLocation()
@@ -394,6 +393,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
 
   return (
     <nav aria-label={t.updates.appName} className="portal-rail w-(--global-nav-width) shrink-0" data-slot="global-nav">
+      <span aria-hidden className="portal-rail-brand">
+        <BrandMark className="size-6" data-slot="pantheon-window-mark" />
+      </span>
       <div
         className={cn(
           'portal-rail-group',

@@ -20,6 +20,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
+use hermes_desktop_gpui::window_chrome;
 use hermes_desktop_gpui::wire::{ActivityState, Message};
 use serde_json::json;
 
@@ -190,7 +191,12 @@ impl Workspace {
         self.select(self.tabs[next].key, window, cx);
     }
 
-    fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+    fn workspace(
+        &self,
+        palette: Palette,
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let width = size.width;
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
@@ -342,11 +348,27 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .pt(px(79.))
+            .pt(px(RAIL_NAV_TOP))
             .pb(px(40.))
             .bg(palette.canvas)
             .relative()
             .children(probe::region(&self.probe, "rail", None))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(window_chrome::RAIL_MARK_TOP))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(RAIL_MARK))
+                            .children(probe::region(&self.probe, "windowMark", None))
+                            .child(crate::brand::mark(palette.dark, RAIL_MARK)),
+                    ),
+            )
             .child(
                 icon_button(
                     "rail-chat",
@@ -355,6 +377,7 @@ impl Workspace {
                     !welcome && self.current_overlay().is_none(),
                     self.welcome_rail_spot(Place::Chats),
                 )
+                .children(probe::region(&self.probe, "rail-chat", None))
                 .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
             )
             .children(nav.into_iter().map(|(page, glyph, fallback, place)| {
@@ -426,6 +449,7 @@ impl Workspace {
             )
             .child(
                 icon_button("rail-status", "status-toggle", "▥", false, false)
+                    .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
                         cx.notify();
@@ -439,6 +463,7 @@ impl Workspace {
                     self.current_overlay() == Some(Overlay::Appearance),
                     false,
                 )
+                .children(probe::region(&self.probe, "rail-settings", None))
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -1619,7 +1644,12 @@ impl Render for Workspace {
         let palette = Palette::new(self.theme, window.appearance());
         let palette = if self.classic { palette.classic() } else { palette };
         let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
-        let size = window.viewport_size();
+        let mut size = window.viewport_size();
+        let top_inset = px(window_chrome::titlebar_inset(
+            cfg!(target_os = "macos"),
+            window.is_fullscreen(),
+        ));
+        size.height = (size.height - top_inset).max(px(0.));
         let width = size.width;
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
         if !self.classic && self.current_overlay() == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
@@ -1727,13 +1757,14 @@ impl Render for Workspace {
         if self.current_overlay() == Some(Overlay::History) {
             tint_editor(&self.search.clone(), palette, cx);
         }
-        div()
+        let backdrop = self.archie.map_or(palette.canvas, |theme| theme.backdrop());
+        let canvas = div()
             .id("workspace")
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(self.archie.map_or(palette.canvas, |theme| theme.backdrop()))
+            .bg(backdrop)
             .font_family("Mona Sans")
             .text_size(px(14.))
             .text_color(palette.ink)
@@ -1847,14 +1878,16 @@ impl Render for Workspace {
                     root
                 }
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(px(14.))
-                    .top(px(if self.classic { 7. } else { 16. }))
-                    .children(probe::region(&self.probe, "windowMark", None))
-                    .child(crate::brand::mark(palette.dark, if self.classic { 20. } else { 24. })),
-            )
+            .when(self.classic, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(px(14.))
+                        .top(px(7.))
+                        .children(probe::region(&self.probe, "windowMark", None))
+                        .child(crate::brand::mark(palette.dark, 20.)),
+                )
+            })
             .when(status_available && !self.boot_recovery.visible, |root| {
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {
@@ -1898,6 +1931,16 @@ impl Render for Workspace {
                     .absolute()
                     .inset_0(),
                 )
-            })
+            });
+        if top_inset > px(0.) {
+            div()
+                .size_full()
+                .pt(top_inset)
+                .bg(backdrop)
+                .child(canvas)
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
+        }
     }
 }

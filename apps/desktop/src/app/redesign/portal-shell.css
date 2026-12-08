@@ -9,6 +9,22 @@
   content-visibility: hidden;
 }
 
+/* Electron keeps the Portal canvas and its fixed chrome below the native traffic lights. */
+:root[data-shell='portal'][data-portal-native-titlebar] #root {
+  position: fixed;
+  inset: var(--portal-native-titlebar-height) 0 0;
+  height: auto;
+  contain: layout;
+}
+
+:root[data-shell='portal'][data-portal-native-titlebar] body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto calc(1.5 * var(--portal-native-titlebar-height));
+  block-size: var(--portal-native-titlebar-height);
+  -webkit-app-region: drag;
+}
+
 /* ── Panels ───────────────────────────────────────────────────────────────────────────────── */
 
 /* A window-top zone is canvas down to its titlebar band's bottom edge, where the panel starts —
@@ -228,7 +244,7 @@
 
 /* Columns on the canvas, --portal-rail-width wide (906:19409 / 906:19875). The developer rail starts under the band, its
    top group 17px below the panel edge and the bottom group 20px off the window floor, 30px buttons
-   15px apart. The global rail overrides the tile size to 44px below. */
+   15px apart. The global rail uses its own tile size below. */
 :root[data-shell='portal'] .portal-rail {
   display: flex;
   min-block-size: 0;
@@ -239,16 +255,23 @@
   padding-block: 1.0625rem 1.25rem;
 }
 
-/* The global rail runs from the window top, its destinations at --portal-rail-top (77px, below the
-   band and its native traffic lights) on a 45px pitch, row for row with the developer rail, its
-   foot 40px off the floor (16292:15233). It
-   reads the same on every destination and in every sidebar state: nothing in it moves. It sits on the
-   canvas with no edge of its own: the workspace frame beside it carries the separation. */
+/* The global rail starts at the window top and keeps the same destination rhythm on every page. */
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
   position: relative;
   justify-content: flex-start;
   gap: var(--portal-rail-gap);
   padding-block: var(--portal-rail-top) var(--portal-rail-bottom);
+}
+
+/* Center the mark in the rail's top strip, below any native window controls. */
+:root[data-shell='portal'] .portal-rail-brand {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: var(--portal-workspace-inset-top);
+  display: grid;
+  place-items: center;
+  block-size: var(--portal-rail-button);
+  pointer-events: none;
 }
 
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
@@ -350,6 +373,7 @@
    edge fade so built-in destinations stay pinned and overflowing plugins remain discoverable.
    Balanced gutters keep plugin buttons centred on the exact same vertical axis as core buttons. */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  --portal-focus-ring-offset: var(--portal-focus-ring-inset);
   --scroll-fade-pad: 0.1875rem;
   --scroll-fade-size: 1rem;
   inline-size: 100%;

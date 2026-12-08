@@ -192,3 +192,51 @@ describe('windowLightsInRail', () => {
     expect(windowLightsInRail(undefined, false, false)).toBe(false)
   })
 })
+
+describe('the native Portal titlebar strip', () => {
+  afterEach(() => {
+    $connection.set(null)
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['MacIntel', false, '60px'],
+    ['MacIntel', true, ''],
+    ['Win32', false, ''],
+    ['Linux x86_64', false, '']
+  ] as const)('reserves native space on %s (fullscreen %s)', (platform, isFullscreen, inset) => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    vi.stubGlobal('hermesDesktop', {})
+    $connection.set({ isFullscreen } as HermesConnection)
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+
+    expect(root.style.getPropertyValue('--portal-native-titlebar-height')).toBe(inset)
+    expect(root.hasAttribute('data-portal-native-titlebar')).toBe(Boolean(inset))
+    stop()
+  })
+
+  it('keeps the same native height when the renderer zoom changes', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    let reportZoom = () => {}
+    const factor = vi.fn(() => 1)
+    vi.stubGlobal('hermesDesktop', {
+      zoom: {
+        factor,
+        onChanged: (callback: () => void) => {
+          reportZoom = callback
+          return () => {}
+        }
+      }
+    })
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+
+    expect(root.style.getPropertyValue('--portal-native-titlebar-height')).toBe('60px')
+    factor.mockReturnValue(0.5)
+    reportZoom()
+    expect(root.style.getPropertyValue('--portal-native-titlebar-height')).toBe('120px')
+    stop()
+  })
+})

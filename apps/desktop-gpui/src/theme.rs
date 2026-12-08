@@ -5,7 +5,10 @@ use std::{fs, io::Read, path::PathBuf};
 
 // Fork references: themes/portal.ts and app/redesign/tokens/{space,shape,raw,color,sidebar}.css.
 pub const RAIL: f32 = hermes_desktop_gpui::landing::RAIL_WIDTH;
-pub const RAIL_BUTTON: f32 = 40.;
+pub use hermes_desktop_gpui::window_chrome::{
+    RAIL_BUTTON_SIZE as RAIL_BUTTON, RAIL_MARK_SIZE as RAIL_MARK,
+};
+pub const RAIL_NAV_TOP: f32 = 79.;
 pub const ARCHIE_RAIL: f32 = RAIL_BUTTON + 8.;
 pub const SIDEBAR: f32 = 340.;
 pub const FRAME_RADIUS: f32 = 15.;
