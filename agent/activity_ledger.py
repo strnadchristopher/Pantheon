@@ -177,7 +177,7 @@ def _call_bound(kind: ActivityKind, expected: float | None) -> float:
 
 
 def _nudge_overdue_call(agent, kind: ActivityKind, message: str, turn: str) -> None:
-    if str(getattr(agent, "_current_turn_id", "") or "") != turn:
+    if not turn or str(getattr(agent, "_current_turn_id", "") or "") != turn:
         return
     nudge = f"[System liveness check] {message}"
     if kind is ActivityKind.TOOL_STARTED and getattr(agent, "api_mode", "") != "codex_app_server":
@@ -190,7 +190,9 @@ def _nudge_overdue_call(agent, kind: ActivityKind, message: str, turn: str) -> N
 
 
 @contextmanager
-def observe_call(agent: Any, kind: ActivityKind, name: str, expected: float | None = None) -> Iterator[None]:
+def observe_call(
+    agent: Any, kind: ActivityKind, name: str, expected: float | None = None, *, watchdog: bool = True,
+) -> Iterator[None]:
     session_id = getattr(agent, "session_id", "")
     if not isinstance(session_id, str) or not session_id:
         yield
@@ -202,7 +204,7 @@ def observe_call(agent: Any, kind: ActivityKind, name: str, expected: float | No
     turn = str(getattr(agent, "_current_turn_id", "") or "")
     ledger.append(ActivityEvent(kind, name, time.time(), ref, pid=os.getpid(), birth=_process_create_time(),
                                 turn_id=turn))
-    bound = _call_bound(kind, expected)
+    bound = _call_bound(kind, expected) if watchdog else 0.0
 
     lock = Lock()
     active = True
@@ -233,9 +235,12 @@ def observe_call(agent: Any, kind: ActivityKind, name: str, expected: float | No
 
 def observe_tool_call(agent, name: str, arguments: dict, expected: float | None):
     """Use the executor's budget, including any registered or argument-declared floor."""
-    from agent.tool_dispatch_helpers import _extend_tool_timeout
+    from agent.tool_dispatch_helpers import _NEVER_PARALLEL_TOOLS, _extend_tool_timeout
     from agent.tool_executor_deadline import deadline_with_floor, declared_deadline_floor
 
+    # Inline interactive tools own their wait, including an unlimited human response window.
+    if name in _NEVER_PARALLEL_TOOLS:
+        return observe_call(agent, ActivityKind.TOOL_STARTED, name, watchdog=False)
     bound = _extend_tool_timeout(name, deadline_with_floor(expected, declared_deadline_floor(name, arguments)))
     return observe_call(agent, ActivityKind.TOOL_STARTED, name, bound)
 

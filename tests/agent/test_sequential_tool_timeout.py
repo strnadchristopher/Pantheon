@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.activity_ledger import ActivityKind, ActivityLedger
 from agent.tool_executor import execute_tool_calls_sequential
 from run_agent import AIAgent
 from approval.clarify_gateway import resolve_clarify_timeout
@@ -347,3 +348,7 @@ def test_sequential_timeout_does_not_cut_clarify_human_wait(
     assert "timed out" not in messages[0]["content"]
     assert messages[1]["content"] == "second result"
     assert not any(event.get("error_type") == "tool_timeout" for event in terminal_events)
+    assert not any(
+        event.kind is ActivityKind.CALL_STALLED and event.name == "clarify"
+        for event in ActivityLedger(agent.session_id).recent()
+    )
