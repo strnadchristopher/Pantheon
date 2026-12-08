@@ -148,6 +148,11 @@ module.exports = {
       to: 'plugins/hermes-genui',
       filter: ['**/*', '!**/__pycache__/**', '!**/*.pyc']
     },
+    {
+      from: '../../plugins/hermes-deliverables',
+      to: 'plugins/hermes-deliverables',
+      filter: ['**/*', '!**/__pycache__/**', '!**/*.pyc']
+    },
     ...(fs.existsSync(path.join(__dirname, 'build/fork-release/fork-build.json'))
       ? [{ from: '../../scripts', to: 'fork-bootstrap/scripts', filter: ['install.sh', 'install.ps1'] }]
       : []),
