@@ -785,9 +785,13 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     // Gateway resume names the durable row id `row_id`; the REST transcript
     // prefetch ships the same messages.id as a numeric `id`. Either one lets
-    // reactions address this exact row later.
+    // reactions address this exact row later. Use it for assistant lookups as
+    // well: a new page or turn-end refresh can move the same row to a different
+    // index while the previous assistant-ui subscriber is still mounted.
     result.push({
-      id: `${message.timestamp || Date.now()}-${index}-${displayRole}`,
+      id: displayRole === 'assistant' && rowId !== undefined
+        ? `stored-${rowId}-assistant`
+        : `${message.timestamp || Date.now()}-${index}-${displayRole}`,
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),

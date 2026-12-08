@@ -47,6 +47,43 @@ const lookupErrors = [
 ] as const
 
 describe('MessageRenderBoundary', () => {
+  it('keeps the workspace mounted when a turn finishes during a keyed assistant lookup', () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    outerCaught.length = 0
+
+    const streamingId = '1733765068-12-assistant'
+    const finalId = '1733765068-13-assistant'
+    function AssistantMessage({ id, snapshot }: { id: string; snapshot: ReadonlyMap<string, string> }) {
+      const text = snapshot.get(id)
+      if (text === undefined) {throw new Error(`useClientLookup: Key "${id}" not found`)}
+      return <p>{text}</p>
+    }
+
+    const workspace = (id: string, snapshot: ReadonlyMap<string, string>) => (
+      <RecordingBoundary>
+        <textarea aria-label="Composer" />
+        <MessageRenderBoundary resetKey={id}>
+          <AssistantMessage id={id} snapshot={snapshot} />
+        </MessageRenderBoundary>
+      </RecordingBoundary>
+    )
+
+    const { rerender } = render(workspace(streamingId, new Map([[streamingId, 'Streaming reply']])))
+    const composer = screen.getByRole('textbox')
+    expect(screen.getByText('Streaming reply')).toBeTruthy()
+
+    const snapshot = new Map([[finalId, 'Completed reply']])
+    rerender(workspace(streamingId, snapshot))
+    expect(screen.queryByText('Streaming reply')).toBeNull()
+    expect(outerCaught).toEqual([])
+    expect(screen.getByRole('textbox')).toBe(composer)
+
+    rerender(workspace(finalId, snapshot))
+    expect(screen.getByText('Completed reply')).toBeTruthy()
+    expect(screen.getByRole('textbox')).toBe(composer)
+  })
+
   it.each(lookupErrors)('swallows the transient %s out-of-bounds store race', (_label, error) => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
