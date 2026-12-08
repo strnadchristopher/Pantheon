@@ -608,6 +608,14 @@ impl Workspace {
                                     Reply::Refused("Gateway operation timed out".into()), cx);
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(Operation::ReadWritingStyle) => {
+                                this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
+                                this.chrome.writing_style = Some(Err("Writing style request timed out".into()));
+                            }
+                            Some(Operation::WriteWritingStyle) => {
+                                this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
+                                this.banner = Some("Writing style update timed out".into());
+                            }
                             Some(Operation::Cleanup(action)) => {
                                 this.finish_cleanup(action, Err("Cleanup request timed out".into()), cx);
                             }
@@ -744,10 +752,10 @@ impl Workspace {
             }
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());
-                self.chrome.loading_writing_style = false;
+                self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
             }
             Operation::WriteWritingStyle => {
-                self.chrome.loading_writing_style = false;
+                self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
                 match reply.decode::<SetWritingStyle>() {
                     Ok(setting) => self.chrome.writing_style = Some(Ok(setting)),
                     Err(reason) => self.banner = Some(reason),

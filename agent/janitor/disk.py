@@ -29,17 +29,17 @@ class Level(IntEnum):
 
 @dataclass(frozen=True)
 class DiskState:
-    level: str
+    level: Level
     path: str
     free_bytes: int
     message: str
 
     @property
     def critical(self) -> bool:
-        return self.level == "critical"
+        return self.level is Level.CRITICAL
 
     def result(self) -> dict:
-        return asdict(self)
+        return {**asdict(self), "level": self.level.name.lower()}
 
 
 def _free(path: Path) -> int:
@@ -69,7 +69,7 @@ def probe(config: Settings, paths: list[Path]) -> DiskState | None:
                     message = f"Disk space is {name} on {candidate} ({free // MIB} MiB available)."
                     if level is Level.CRITICAL:
                         message += " Builds, clones, and model downloads are paused until space is available."
-                    worst = key, DiskState(name, str(candidate), free, message)
+                    worst = key, DiskState(level, str(candidate), free, message)
                 break
     return worst[1] if worst else None
 
@@ -80,7 +80,7 @@ def observe(*paths: Path, config: Settings | None = None) -> DiskState | None:
     with ledger.connect() as db:
         targets = [get_hermes_home(), *paths] if paths else watched_paths(ledger, db)
     state = probe(config, targets)
-    if state is None or state.level == "warn" or not config.enabled or not ledger.path.exists():
+    if state is None or state.level is Level.WARN or not config.enabled or not ledger.path.exists():
         return state
     try:
         with ledger.locked(), ledger.connect(write=True) as db:

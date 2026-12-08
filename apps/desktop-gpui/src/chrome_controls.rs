@@ -35,13 +35,21 @@ pub struct Controls {
     pub default_effort: Option<Effort>,
     pub metrics: Option<MetricsConsent>,
     pub writing_style: Option<Result<WritingStyle, String>>,
-    pub loading_writing_style: bool,
+    pub(super) writing_style_request: WritingStyleRequest,
     pub usage_offer: UsageOffer,
     pub saving_approval: bool,
     saving_metrics: bool,
     pub focus_new_chat: bool,
     pub focus_notifications: bool,
     pub restore_usage_card_focus: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum WritingStyleRequest {
+    #[default]
+    Idle,
+    Reading,
+    Saving,
 }
 
 #[derive(Clone, Copy)]
@@ -708,12 +716,16 @@ impl Workspace {
     }
 
     pub(super) fn load_writing_style(&mut self, cx: &mut Context<Self>) {
-        if !self.chrome.loading_writing_style {
-            self.chrome.loading_writing_style = self.call(
+        if self.chrome.writing_style_request == WritingStyleRequest::Idle {
+            if self.call(
                 Operation::ReadWritingStyle,
                 ReadWritingStyle { key: WRITING_STYLE_KEY },
                 cx,
-            );
+            ) {
+                self.chrome.writing_style_request = WritingStyleRequest::Reading;
+            } else if self.chrome.writing_style.is_none() {
+                self.chrome.writing_style = Some(Err("Gateway disconnected".into()));
+            }
         }
     }
 
@@ -735,15 +747,17 @@ impl Workspace {
                 )
                 .relative()
                 .children(probe::region(&self.probe, "settings-writing-style", None))
-                .tab_stop(!self.chrome.loading_writing_style)
+                .tab_stop(self.chrome.writing_style_request == WritingStyleRequest::Idle)
                 .when(enabled, |control| control.bg(palette.selected))
-                .when(!self.chrome.loading_writing_style, |control| {
+                .when(self.chrome.writing_style_request == WritingStyleRequest::Idle, |control| {
                     control.on_click(cx.listener(move |app, _, _, cx| {
-                        app.chrome.loading_writing_style = app.call(
+                        if app.call(
                             Operation::WriteWritingStyle,
                             SetWritingStyle { key: WRITING_STYLE_KEY, value: !enabled },
                             cx,
-                        );
+                        ) {
+                            app.chrome.writing_style_request = WritingStyleRequest::Saving;
+                        }
                         cx.notify();
                     }))
                 });

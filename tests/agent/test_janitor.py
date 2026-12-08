@@ -263,8 +263,10 @@ def test_disk_guard_probes_profileroot_and_workspace_and_rechecks_after_cleanup(
     monkeypatch.setattr(disk, "run", recover)
     state = disk.observe(workspace, config=limits)
     assert cleanup == ["disk pressure"]
-    assert state.level == "warn" and state.path == str(home)
-    assert disk.observe(workspace, config=limits).result()["free_bytes"] == 250 * disk.MIB
+    assert state.level is disk.Level.WARN and state.path == str(home)
+    result = disk.observe(workspace, config=limits).result()
+    assert result["level"] == "warn"
+    assert result["free_bytes"] == 250 * disk.MIB
     space[workspace] = 80
     monkeypatch.setattr(disk, "settings", lambda: limits)
     with pytest.raises(OSError, match="model downloads are paused"):
