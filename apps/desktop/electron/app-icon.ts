@@ -62,6 +62,11 @@ export function resolveAppIcon(
   return undefined
 }
 
+export function resolveTrayIcon(appRoot: string, fallback: () => string | undefined): string | undefined {
+  const template = process.platform === 'darwin' ? resolveAppIcon([path.join(appRoot, 'assets', 'tray-ink.png')]) : undefined
+  return template ?? fallback()
+}
+
 /**
  * Build the platform-aware candidate ladder shared by every window factory.
  * Kept next to the resolver so precedence has one home; `appRoot` is injected
