@@ -1,0 +1,611 @@
+//! Native PKCE contract shared with Electron's native-oauth.ts.
+//! Tokens and HTTP error bodies deliberately have no Debug/log representation.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+pub const BACKOFF: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    SignInRequired,
+    Network,
+    Http(u16),
+    InvalidResponse,
+    CredentialStore,
+    LoginTimeout,
+    InvalidCallback,
+}
+impl Failure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SignInRequired => "Sign-in required",
+            Self::Network => {
+                "Could not reach the remote gateway. Check the URL and network/VPN, then reconnect."
+            }
+            Self::Http(_) => "The remote gateway returned an HTTP error",
+            Self::InvalidResponse => "The remote gateway returned an invalid response",
+            Self::CredentialStore => {
+                "The OS credential store is unavailable. Unlock it and try again."
+            }
+            Self::LoginTimeout => "Sign-in timed out. Try again.",
+            Self::InvalidCallback => "Sign-in callback was rejected",
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Tokens {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default)]
+    pub expires_at: f64,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub user_id: String,
+}
+impl Tokens {
+    fn parse(value: Value) -> Result<Self, Failure> {
+        let tokens: Self = serde_json::from_value(value).map_err(|_| Failure::InvalidResponse)?;
+        if tokens.access_token.is_empty() {
+            return Err(Failure::InvalidResponse);
+        }
+        Ok(tokens)
+    }
+    fn needs_refresh(&self) -> bool {
+        self.expires_at <= 0. || now_seconds() >= self.expires_at - 60.
+    }
+}
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+pub fn account(base: &str) -> String {
+    format!("{:x}", Sha256::digest(base.as_bytes()))
+}
+
+pub trait TokenStore: Send + Sync {
+    fn load(&self, base: &str) -> Result<Option<Tokens>, Failure>;
+    fn save(&self, base: &str, tokens: &Tokens) -> Result<(), Failure>;
+    fn delete(&self, base: &str) -> Result<(), Failure>;
+}
+
+pub struct OsTokenStore;
+impl OsTokenStore {
+    fn entry(base: &str) -> Result<keyring::Entry, Failure> {
+        keyring::Entry::new("com.pantheon.desktop-gpui.oauth", &account(base))
+            .map_err(|_| Failure::CredentialStore)
+    }
+}
+impl TokenStore for OsTokenStore {
+    fn load(&self, base: &str) -> Result<Option<Tokens>, Failure> {
+        match Self::entry(base)?.get_password() {
+            Ok(secret) => {
+                Tokens::parse(serde_json::from_str(&secret).map_err(|_| Failure::CredentialStore)?)
+                    .map(Some)
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(Failure::CredentialStore),
+        }
+    }
+    fn save(&self, base: &str, tokens: &Tokens) -> Result<(), Failure> {
+        Self::entry(base)?
+            .set_password(&serde_json::to_string(tokens).map_err(|_| Failure::CredentialStore)?)
+            .map_err(|_| Failure::CredentialStore)
+    }
+    fn delete(&self, base: &str) -> Result<(), Failure> {
+        match Self::entry(base)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(Failure::CredentialStore),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AuthBackoff {
+    refused_until: Option<Instant>,
+}
+impl AuthBackoff {
+    pub fn blocked(&self, now: Instant) -> bool {
+        self.refused_until.is_some_and(|until| now < until)
+    }
+    pub fn record(&mut self, now: Instant) {
+        if !self.blocked(now) {
+            self.refused_until = Some(now + BACKOFF);
+        }
+    }
+    pub fn clear(&mut self) {
+        self.refused_until = None;
+    }
+}
+
+/// One session object per URL. Holding this mutex serializes refresh rotation,
+/// login and logout, so a late refresh cannot resurrect a signed-out identity.
+pub type SharedSession = Arc<Mutex<Session>>;
+pub struct Session {
+    base: String,
+    pub http: reqwest::Client,
+    store: Arc<dyn TokenStore>,
+    backoff: AuthBackoff,
+}
+impl Session {
+    pub fn new(base: String, store: Arc<dyn TokenStore>) -> Result<Self, Failure> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| Failure::Network)?;
+        Ok(Self {
+            base,
+            http,
+            store,
+            backoff: AuthBackoff::default(),
+        })
+    }
+    pub fn shared(base: String) -> Result<SharedSession, Failure> {
+        Ok(Arc::new(Mutex::new(Self::new(
+            base,
+            Arc::new(OsTokenStore),
+        )?)))
+    }
+    pub fn endpoint(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    async fn refresh(&self, tokens: &Tokens) -> Result<Tokens, Failure> {
+        if tokens.refresh_token.is_empty() {
+            return Err(Failure::SignInRequired);
+        }
+        let response = self
+            .http
+            .post(self.endpoint("/auth/native/refresh"))
+            .json(&json!({"refresh_token":tokens.refresh_token,"provider":tokens.provider}))
+            .send()
+            .await
+            .map_err(|_| Failure::Network)?;
+        // Electron drops the native token only on an authoritative refresh 401.
+        if response.status().as_u16() == 401 {
+            return Err(Failure::SignInRequired);
+        }
+        let tokens = Tokens::parse(response_json(response).await?)?;
+        self.store.save(&self.base, &tokens)?;
+        Ok(tokens)
+    }
+    async fn access(&self, force: bool) -> Result<Tokens, Failure> {
+        let tokens = self
+            .store
+            .load(&self.base)?
+            .ok_or(Failure::SignInRequired)?;
+        if force || tokens.needs_refresh() {
+            self.refresh(&tokens).await
+        } else {
+            Ok(tokens)
+        }
+    }
+    async fn fetch(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        force: bool,
+    ) -> Result<Value, Failure> {
+        let tokens = self.access(force).await?;
+        let mut request = self
+            .http
+            .request(method, self.endpoint(path))
+            .bearer_auth(&tokens.access_token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        response_json(request.send().await.map_err(|_| Failure::Network)?).await
+    }
+    pub async fn request(
+        &mut self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failure> {
+        if self.backoff.blocked(Instant::now()) {
+            return Err(Failure::SignInRequired);
+        }
+        let mut result = self.fetch(method.clone(), path, body, false).await;
+        // A saved bearer can be invalid before its declared expiry. Force one
+        // refresh, just as Electron does before classifying a mint as reauth.
+        if matches!(result, Err(Failure::Http(401 | 403))) {
+            result = self.fetch(method, path, body, true).await;
+        }
+        if matches!(
+            result,
+            Err(Failure::Http(401 | 403) | Failure::SignInRequired)
+        ) {
+            // A failed refresh is authoritative. Never erase tokens on a 5xx,
+            // timeout or DNS error. Missing credentials also enter the backoff.
+            self.store.delete(&self.base)?;
+            self.backoff.record(Instant::now());
+            return Err(Failure::SignInRequired);
+        }
+        result
+    }
+    pub async fn ticket(&mut self) -> Result<String, Failure> {
+        let mut last = Failure::Network;
+        for delay in [0, 250, 750] {
+            if delay != 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            match self
+                .request(reqwest::Method::POST, "/api/auth/ws-ticket", None)
+                .await
+            {
+                Ok(value) => {
+                    return value["ticket"]
+                        .as_str()
+                        .filter(|ticket| !ticket.is_empty())
+                        .map(str::to_owned)
+                        .ok_or(Failure::InvalidResponse);
+                }
+                Err(error @ (Failure::SignInRequired | Failure::CredentialStore)) => {
+                    return Err(error);
+                }
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+    pub fn sign_out(&mut self) -> Result<(), Failure> {
+        self.store.delete(&self.base)?;
+        self.backoff.record(Instant::now());
+        Ok(())
+    }
+
+    /// The caller invokes this ONLY for an explicit Sign in action.
+    pub async fn sign_in(
+        &mut self,
+        open: impl FnOnce(&str) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| Failure::Network)?;
+        let redirect = format!(
+            "http://127.0.0.1:{}/callback",
+            listener.local_addr().map_err(|_| Failure::Network)?.port()
+        );
+        let pkce = Pkce::new();
+        let authorize = pkce.authorize(&self.base, &redirect)?;
+        open(authorize.as_str())?;
+        let code = tokio::time::timeout(Duration::from_secs(300), async {
+            loop {
+                let (mut socket, peer) = listener.accept().await.map_err(|_| Failure::Network)?;
+                if !peer.ip().is_loopback() { continue; }
+                let mut bytes = Vec::new();
+                // Bound and time out each request; favicon and slow connections
+                // cannot consume the whole login window or unbounded memory.
+                let read = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let byte = socket.read_u8().await.map_err(|_| Failure::InvalidCallback)?;
+                        bytes.push(byte);
+                        if bytes.ends_with(b"\r\n\r\n") { return Ok::<_, Failure>(()); }
+                        if bytes.len() > 8192 { return Err(Failure::InvalidCallback); }
+                    }
+                }).await;
+                if !matches!(read, Ok(Ok(()))) { continue; }
+                let request = String::from_utf8_lossy(&bytes);
+                let path = request.lines().next().and_then(|line| line.strip_prefix("GET "))
+                    .and_then(|line| line.split_whitespace().next()).unwrap_or("");
+                let parsed = Url::parse(&format!("http://127.0.0.1{path}")).map_err(|_| Failure::InvalidCallback)?;
+                let html = "<!doctype html><title>Pantheon sign-in</title><p>Return to Pantheon to see your sign-in status. You can close this window.</p>";
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
+                let _ = tokio::time::timeout(Duration::from_secs(2), socket.write_all(response.as_bytes())).await;
+                if parsed.path() != "/callback" { continue; }
+                if !parsed.query_pairs().any(|(key, _)| key == "code" || key == "error") { continue; }
+                break pkce.callback(&parsed);
+            }
+        }).await.map_err(|_| Failure::LoginTimeout)??;
+        drop(listener);
+        let response = self
+            .http
+            .post(self.endpoint("/auth/native/token"))
+            .json(&json!({"code":code,"code_verifier":pkce.verifier}))
+            .send()
+            .await
+            .map_err(|_| Failure::Network)?;
+        let tokens = Tokens::parse(response_json(response).await?)?;
+        self.store.save(&self.base, &tokens)?;
+        self.backoff.clear();
+        Ok(())
+    }
+}
+
+pub async fn response_json(response: reqwest::Response) -> Result<Value, Failure> {
+    use futures_util::StreamExt;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Failure::Http(status.as_u16()));
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| Failure::Network)?;
+        if body.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err(Failure::InvalidResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| Failure::InvalidResponse)
+}
+
+pub struct Pkce {
+    verifier: String,
+    challenge: String,
+    state: String,
+}
+impl Default for Pkce {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Pkce {
+    pub fn new() -> Self {
+        let mut random = rand::rngs::OsRng;
+        let mut verifier = [0u8; 32];
+        let mut state = [0u8; 24];
+        random.fill_bytes(&mut verifier);
+        random.fill_bytes(&mut state);
+        Self::from_parts(
+            URL_SAFE_NO_PAD.encode(verifier),
+            URL_SAFE_NO_PAD.encode(state),
+        )
+    }
+    fn from_parts(verifier: String, state: String) -> Self {
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        Self {
+            verifier,
+            challenge,
+            state,
+        }
+    }
+    fn authorize(&self, base: &str, redirect: &str) -> Result<Url, Failure> {
+        let mut url = Url::parse(&format!("{base}/auth/native/authorize"))
+            .map_err(|_| Failure::InvalidResponse)?;
+        url.query_pairs_mut().extend_pairs([
+            ("code_challenge", self.challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("redirect_uri", redirect),
+            ("state", self.state.as_str()),
+        ]);
+        Ok(url)
+    }
+    fn callback(&self, url: &Url) -> Result<String, Failure> {
+        let pairs = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        if url.path() != "/callback"
+            || pairs.contains_key("error")
+            || pairs.get("state").map(|s| s.as_ref()) != Some(&self.state)
+        {
+            return Err(Failure::InvalidCallback);
+        }
+        pairs
+            .get("code")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .ok_or(Failure::InvalidCallback)
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+    #[derive(Default)]
+    pub struct MemoryStore(pub StdMutex<Option<Tokens>>);
+    impl TokenStore for MemoryStore {
+        fn load(&self, _: &str) -> Result<Option<Tokens>, Failure> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save(&self, _: &str, tokens: &Tokens) -> Result<(), Failure> {
+            *self.0.lock().unwrap() = Some(tokens.clone());
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), Failure> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+    #[test]
+    fn pkce_rfc7636_vector_and_callback_fencing() {
+        let pair = Pkce::from_parts(
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
+            "csrf".into(),
+        );
+        assert_eq!(
+            pair.challenge,
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let authorize = pair
+            .authorize("https://host/prefix", "http://127.0.0.1:123/callback")
+            .unwrap();
+        assert_eq!(authorize.path(), "/prefix/auth/native/authorize");
+        assert_eq!(
+            pair.callback(&Url::parse("http://127.0.0.1/callback?code=one&state=csrf").unwrap())
+                .unwrap(),
+            "one"
+        );
+        for path in [
+            "/callback?code=one&state=wrong",
+            "/callback?error=denied&state=csrf",
+            "/wrong?code=one&state=csrf",
+        ] {
+            assert_eq!(
+                pair.callback(&Url::parse(&format!("http://127.0.0.1{path}")).unwrap()),
+                Err(Failure::InvalidCallback)
+            );
+        }
+    }
+    #[test]
+    fn auth_backoff_does_not_extend_and_explicit_login_clears() {
+        let mut backoff = AuthBackoff::default();
+        let now = Instant::now();
+        backoff.record(now);
+        backoff.record(now + Duration::from_secs(20));
+        assert!(backoff.blocked(now + Duration::from_secs(29)));
+        assert!(!backoff.blocked(now + BACKOFF));
+        backoff.record(now + BACKOFF);
+        assert!(backoff.blocked(now + BACKOFF));
+        backoff.clear();
+        assert!(!backoff.blocked(now));
+    }
+    #[tokio::test]
+    async fn missing_credentials_never_mint_and_sign_out_deletes() {
+        let store = Arc::new(MemoryStore::default());
+        let mut session =
+            Session::new("http://must-not-resolve.invalid".into(), store.clone()).unwrap();
+        assert_eq!(session.ticket().await, Err(Failure::SignInRequired));
+        store
+            .save(
+                "",
+                &Tokens {
+                    access_token: "fixture".into(),
+                    refresh_token: "refresh".into(),
+                    expires_at: now_seconds() + 600.,
+                    provider: "fixture".into(),
+                    user_id: "owner".into(),
+                },
+            )
+            .unwrap();
+        session.sign_out().unwrap();
+        assert!(store.load("").unwrap().is_none());
+    }
+    fn fixture_tokens(expired: bool) -> Tokens {
+        Tokens {
+            access_token: "old-fixture-access".into(),
+            refresh_token: "fixture-refresh".into(),
+            expires_at: if expired { 1. } else { now_seconds() + 600. },
+            provider: "fixture".into(),
+            user_id: "owner".into(),
+        }
+    }
+    async fn http_sequence(
+        replies: Vec<(&'static str, u16, Value)>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for (path, status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    bytes.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(bytes).unwrap();
+                assert!(head.starts_with(&format!("POST {path} HTTP/1.1")));
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(str::to_owned)
+                    })
+                    .map(|s| s.parse().unwrap())
+                    .unwrap_or(0);
+                let mut payload = vec![0; length];
+                socket.read_exact(&mut payload).await.unwrap();
+                if path == "/auth/native/refresh" {
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&payload).unwrap()["refresh_token"],
+                        "fixture-refresh"
+                    );
+                }
+                let body = body.to_string();
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        (base, task)
+    }
+    #[tokio::test]
+    async fn rejected_bearer_rotates_once_before_mint_and_persists_rotation() {
+        let fresh = json!({"access_token":"new-fixture-access","refresh_token":"rotated-fixture-refresh","expires_at":now_seconds()+600.,"provider":"fixture","user_id":"owner"});
+        let (base, peer) = http_sequence(vec![
+            ("/api/auth/ws-ticket", 401, json!({})),
+            ("/auth/native/refresh", 200, fresh),
+            (
+                "/api/auth/ws-ticket",
+                200,
+                json!({"ticket":"single-use-fixture"}),
+            ),
+        ])
+        .await;
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let mut session = Session::new(base.clone(), store.clone()).unwrap();
+        assert_eq!(session.ticket().await.unwrap(), "single-use-fixture");
+        assert_eq!(
+            store.load(&base).unwrap().unwrap().refresh_token,
+            "rotated-fixture-refresh"
+        );
+        peer.await.unwrap();
+    }
+    #[tokio::test]
+    async fn refresh_outage_retains_credentials_but_terminal_rejection_deletes_and_backs_off() {
+        let (base, peer) = http_sequence(vec![
+            ("/auth/native/refresh", 503, json!({})),
+            ("/auth/native/refresh", 401, json!({})),
+        ])
+        .await;
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(true)).unwrap();
+        let mut session = Session::new(base.clone(), store.clone()).unwrap();
+        assert_eq!(
+            session
+                .request(reqwest::Method::POST, "/api/auth/ws-ticket", None)
+                .await,
+            Err(Failure::Http(503))
+        );
+        assert!(store.load(&base).unwrap().is_some());
+        assert_eq!(
+            session
+                .request(reqwest::Method::POST, "/api/auth/ws-ticket", None)
+                .await,
+            Err(Failure::SignInRequired)
+        );
+        assert!(store.load(&base).unwrap().is_none());
+        assert_eq!(session.ticket().await, Err(Failure::SignInRequired));
+        peer.await.unwrap();
+    }
+    #[tokio::test]
+    async fn concurrent_ticket_callers_share_one_refresh_but_get_separate_tickets() {
+        let (base, peer) = http_sequence(vec![
+            ("/auth/native/refresh", 200, json!({"access_token":"fresh","refresh_token":"rotated","expires_at":now_seconds()+600.,"provider":"fixture"})),
+            ("/api/auth/ws-ticket", 200, json!({"ticket":"one"})),
+            ("/api/auth/ws-ticket", 200, json!({"ticket":"two"})),
+        ]).await;
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(true)).unwrap();
+        let session = Arc::new(Mutex::new(Session::new(base, store).unwrap()));
+        let one = session.clone();
+        let two = session.clone();
+        let (one, two) = tokio::join!(async move { one.lock().await.ticket().await }, async move {
+            two.lock().await.ticket().await
+        });
+        assert_eq!(one.unwrap(), "one");
+        assert_eq!(two.unwrap(), "two");
+        peer.await.unwrap();
+    }
+}

@@ -1,4 +1,6 @@
 pub mod gateway;
+pub mod machines;
+pub mod remote;
 pub mod window_chrome;
 pub mod workflow_reads;
 pub mod wire;

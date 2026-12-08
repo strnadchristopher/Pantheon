@@ -197,6 +197,7 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
         launch: Launch {
             python: python.unwrap_or_else(|| default_python.into()),
             mode,
+            remote: None,
         },
         state_dir,
         observation,

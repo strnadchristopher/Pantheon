@@ -5,15 +5,17 @@ use hermes_desktop_gpui::workflow_reads::Rows;
 pub enum Page {
     Capabilities,
     Connections,
+    Machines,
     Library,
     Routines,
     Agents,
 }
 
 impl Page {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Capabilities,
         Self::Connections,
+        Self::Machines,
         Self::Library,
         Self::Routines,
         Self::Agents,
@@ -22,6 +24,7 @@ impl Page {
         match self {
             Self::Capabilities => "capabilities",
             Self::Connections => "connections",
+            Self::Machines => "machines",
             Self::Library => "library",
             Self::Routines => "routines",
             Self::Agents => "agents",
@@ -34,6 +37,7 @@ impl Page {
         match self {
             Self::Capabilities => "Capabilities",
             Self::Connections => "Connections",
+            Self::Machines => "Machines",
             Self::Library => "Library",
             Self::Routines => "Routines",
             Self::Agents => "Agents",
@@ -43,6 +47,7 @@ impl Page {
         match self {
             Self::Capabilities => "▦",
             Self::Connections => "⌁",
+            Self::Machines => "▣",
             Self::Library => "▤",
             Self::Routines => "◷",
             Self::Agents => "♙",
@@ -55,7 +60,7 @@ impl Page {
             Self::Agents => "No agents available",
             Self::Library => "Nothing here yet",
             Self::Routines => "No routines yet",
-            Self::Connections => "No entries",
+            Self::Connections | Self::Machines => "No entries",
         }
     }
 

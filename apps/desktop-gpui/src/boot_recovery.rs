@@ -256,7 +256,10 @@ with path.open("rb") as stream:
                     .child(button("repair-guide", "Repair install", palette)
                         .on_click(|_, _, cx| cx.open_url(DESKTOP_DOCS)))
                     .child(button("machine-settings", "Machine settings", palette)
-                        .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(false, cx))))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.boot_recovery.reset();
+                            app.show(crate::workspace::Overlay::Page(crate::pages::Page::Machines), window, cx);
+                        })))
                     .child(button("open-logs", "Open logs", palette)
                         .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))))
                 .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(px(12.)))

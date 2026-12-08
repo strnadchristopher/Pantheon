@@ -2,7 +2,7 @@ use crate::workspace::Workspace;
 use gpui::Context;
 use hermes_desktop_gpui::gateway::Mode;
 use serde::Deserialize;
-use std::{process::Command, sync::LazyLock, time::Duration};
+use std::{sync::LazyLock, time::Duration};
 
 const RELEASE_FEED: &str =
     "https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json";
@@ -13,12 +13,6 @@ const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
 // without applying an Electron archive to a native install.
 static BUILD_ID: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^[0-9]{8}\.[0-9]{4}-[a-f0-9]{7,40}$").expect("build ID"));
-const FETCH: &str = r#"
-import sys
-from urllib.request import Request, urlopen
-with urlopen(Request(sys.argv[1], headers={"Cache-Control": "no-cache"}), timeout=15) as response:
-    sys.stdout.buffer.write(response.read(65537))
-"#;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,23 +64,19 @@ impl Workspace {
         } else {
             return;
         };
-        let python = self.launch.python.clone();
         cx.spawn(async move |app, cx| {
             loop {
                 let feed = feed.clone();
-                let python = python.clone();
                 let build = cx
                     .background_executor()
                     .spawn(async move {
-                        let output = Command::new(python)
-                            .args(["-I", "-B", "-c", FETCH, &feed])
-                            .output()
-                            .ok()?;
-                        output
-                            .status
-                            .success()
-                            .then(|| Release::available(&output.stdout))
-                            .flatten()
+                        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+                        runtime.block_on(async {
+                            let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().ok()?;
+                            let response = client.get(feed).header("Cache-Control", "no-cache").send().await.ok()?;
+                            let body = hermes_desktop_gpui::remote::auth::response_json(response).await.ok()?;
+                            Release::available(&serde_json::to_vec(&body).ok()?)
+                        })
                     })
                     .await;
                 if app
