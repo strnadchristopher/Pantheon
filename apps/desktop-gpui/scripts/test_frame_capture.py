@@ -8,7 +8,7 @@ import zlib
 from frame_capture import CaptureError, check_pixels, crop_box, screenshot
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from hermes_platform.resolver import locate_command  # noqa: E402
+from hermes_platform.resolver import locate_command
 
 
 def rgba_png(width, height, bytes_):

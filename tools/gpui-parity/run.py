@@ -17,7 +17,7 @@ REPO = HERE.parents[1]
 DESKTOP = REPO / "apps/desktop"
 
 sys.path.insert(0, str(REPO))
-from hermes_platform.resolver import locate_command  # noqa: E402
+from hermes_platform.resolver import locate_command
 
 
 def environment(env):
@@ -45,7 +45,12 @@ def node_entry():
     electron = DESKTOP / "node_modules/electron/dist/electron"
     if not driver.is_file() or not electron.is_file() or not dist.is_file():
         raise ValueError("Archie requires the frozen workspace dependencies and apps/desktop/dist/electron-main.mjs")
-    result = subprocess.run(["node", "-e", "if (+process.versions.node.split('.')[0] < 26) process.exit(1); require('node:sqlite')"], capture_output=True)
+    result = subprocess.run(
+        ["node", "-e", "if (+process.versions.node.split('.')[0] < 26) process.exit(1); require('node:sqlite')"],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
     if result.returncode:
         raise ValueError("Archie requires the workspace’s Node >=26 with node:sqlite on PATH")
     return ["node", str(driver), "test", "--config", str(HERE / "playwright.config.mjs")]
@@ -124,7 +129,7 @@ def run(args):
         result = subprocess.run(
             ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
              "-screen 0 1600x1400x24 -dpi 96 -nolisten tcp", *cmd],
-            env=env, cwd=DESKTOP if args.producer == "electron" else REPO,
+            env=env, cwd=DESKTOP if args.producer == "electron" else REPO, check=False,
         )
         if result.returncode:
             raise ValueError(f"{args.producer} exited {result.returncode}; partial frames retained in {output}")
