@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import time
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from agent.janitor.policy import DAY, Decision, Entry, Evidence, Kind, decide
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.worktree_sweep import live_process_pids
-from hermes_cli.config_defaults import DEFAULT_CONFIG
+from hermes_cli.config_defaults_maintenance import CLEANUP_DEFAULTS
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class Settings:
 
     @classmethod
     def validate(cls, values: dict) -> Settings:
-        defaults = DEFAULT_CONFIG["cleanup"]
+        defaults = CLEANUP_DEFAULTS
         values = defaults | values
         for name, default in defaults.items():
             if type(values[name]) is not type(default):
@@ -54,7 +54,7 @@ def settings() -> Settings:
     try:
         return Settings.validate(section if isinstance(section, dict) else {})
     except ValueError:
-        return Settings.validate({})
+        return replace(Settings.validate({}), enabled=False)
 
 
 @dataclass
@@ -102,7 +102,9 @@ def _check(entry: Entry, ledger: Ledger, db, config: Settings, now: float, *,
                         protection = "containing worktree identity changed"
                     elif parent.owner and _owner_alive(parent.owner) is not False:
                         protection = "containing worktree is in use"
-                    elif not purge and now - parent.last_used < config.retain_days * DAY:
+                    elif not purge and now - max(
+                        parent.last_used, parent_stat.st_ctime, git_safety.checkout_activity(parent.path),
+                    ) < config.retain_days * DAY:
                         protection = "containing worktree was used recently"
                     else:
                         git_safety.inspect_worktree(parent, remove_checkout=False)
@@ -155,32 +157,31 @@ def run(*, apply: bool = False, automatic: bool = False, purge: bool = False,
     now = time.time() if now is None else now
     rows = []
     with (ledger.locked() if apply else nullcontext()), ledger.connect(write=apply) as db:
+        if apply:
+            ledger.settle_interrupted_removals(db)
         entries = ledger.entries(db)
         active = {Path(path) for path in live_process_pids(
             {entry.worktree or entry.path for entry in entries
              if entry.kind is not Kind.LOG and (purge or now - entry.last_used >= config.retain_days * DAY)}
         )}
-        # Process artifacts first. The checkout may then be clean enough to remove.
-        for entry in sorted(entries, key=lambda item: item.kind is Kind.WORKTREE):
+        # Inspect a checkout before its artifacts so an apply cannot remove a
+        # checkout that its corresponding preview would keep.
+        for entry in sorted(entries, key=lambda item: item.kind is not Kind.WORKTREE):
             decision, state = _check(entry, ledger, db, config, now, automatic=automatic, purge=purge, active=active)
             row = Result(str(entry.path), entry.kind.value, decision.reason, "keep")
             if decision.remove and state is not None:
                 row.action = "remove" if apply else "would remove"
                 row.bytes = state.bytes
                 if apply:
+                    audit_id = ledger.begin_removal(db, now, row.kind, row.path, entry.session,
+                                                    row.reason, row.bytes)
                     try:
-                        # Make audit space before deleting anything. Commit each successful removal.
-                        db.execute(
-                            "INSERT INTO audit (at, kind, path, session, reason, bytes_freed) VALUES (?, ?, ?, ?, ?, ?)",
-                            (now, entry.kind.value, row.path, entry.session, row.reason, row.bytes),
-                        )
                         _remove(entry, state)
                     except OBSERVATION_ERRORS as exc:
-                        db.rollback()
+                        ledger.finish_removal(db, audit_id, "error", reason=str(exc))
                         row.action, row.reason, row.bytes = "error", str(exc), 0
                     else:
-                        db.execute("DELETE FROM resources WHERE path = ?", (row.path,))
-                        db.commit()
+                        ledger.finish_removal(db, audit_id, "removed", resource=row.path)
             rows.append(row)
         if not automatic:
             rows.extend(_prune_missing(ledger, db, entries, config, now, apply=apply, purge=purge))
@@ -197,10 +198,14 @@ def run(*, apply: bool = False, automatic: bool = False, purge: bool = False,
 
 
 def status() -> dict:
+    from agent.janitor.disk import probe, watched_paths
+
     ledger = Ledger()
+    config = settings()
     with ledger.connect() as db:
         last = ledger.state(db, "last_run")
-    return {"settings": asdict(settings()), "last_run": last}
+        state = probe(config, watched_paths(ledger, db))
+    return {"settings": asdict(config), "last_run": last, "disk": state.result() if state else None}
 
 
 def maybe_run_idle(idle_for_seconds: float, on_summary=None) -> None:
@@ -222,7 +227,7 @@ def maybe_run_idle(idle_for_seconds: float, on_summary=None) -> None:
                 return
             ledger.set_state(db, "idle", {"last_run_at": now.isoformat()})
             db.commit()
-            result = run(apply=True, automatic=True, source="idle", ledger=ledger, config=config)
+            result = run(apply=True, automatic=True, source="idle", ledger=ledger, now=now.timestamp(), config=config)
         if result["removed"] and on_summary:
             on_summary(f"Cleanup removed {result['removed']} items and freed {result['bytes_freed']} bytes.")
     except (*OBSERVATION_ERRORS, sqlite3.Error, ConfigBackendUnavailable):

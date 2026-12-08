@@ -100,11 +100,13 @@ def test_dry_run_and_apply_only_remove_owned_clean_worktree(checkout, tmp_path):
     ("dirty", "uncommitted"),
     ("staged", "uncommitted"),
     ("untracked", "untracked"),
+    ("empty manual directory", "untracked directory"),
     ("ignored manual", "ignored"),
     ("unpushed", "unpushed"),
     ("stash", "stash"),
     ("lock", "locked"),
     ("open PR", "open pull request"),
+    ("open upstream PR", "open pull request"),
     ("unknown PR", "could not be verified"),
     ("recent", "last 7 days"),
 ])
@@ -120,16 +122,25 @@ def test_worktree_protections_hold_on_apply(checkout, monkeypatch, change, reaso
         git(tree, "stash", "push")
     if change == "untracked":
         (tree / "manual.txt").touch()
+    if change == "empty manual directory":
+        (tree / "manual-empty").mkdir()
     if change == "ignored manual":
         (tree / "target").mkdir()
         (tree / "target" / "manual.txt").touch()
     if change == "lock":
         git(repo, "worktree", "lock", "--reason", "manual", str(tree))
-    if change in {"open PR", "unknown PR"}:
+    if change in {"open PR", "open upstream PR", "unknown PR"}:
         git(repo, "remote", "set-url", "origin", "https://github.com/fixture/example.git")
-        def gh(*args, **kwargs):
-            assert args[0][:5] == ["gh", "pr", "list", "--repo", "github.com/fixture/example"]
-            return SimpleNamespace(returncode=0 if change == "open PR" else 1, stdout='[{"number": 1}]')
+        def gh(args, **kwargs):
+            if args[1] == "api":
+                assert args[2] == "repos/fixture/example"
+                stdout = ('{"fork": true, "parent": {"full_name": "fixture/upstream"}}'
+                          if change == "open upstream PR" else '{"fork": false}')
+                return SimpleNamespace(returncode=0, stdout=stdout)
+            assert args[:4] == ["gh", "pr", "list", "--repo"]
+            linked = change == "open PR" or args[4] == "github.com/fixture/upstream"
+            return SimpleNamespace(returncode=int(change == "unknown PR"),
+                                   stdout='[{"number": 1}]' if linked else "[]")
         # Preserve real filesystem Git probes on the shared subprocess module.
         shell = subprocess.run
         def runtime(args, **kwargs):
@@ -270,6 +281,182 @@ def test_disk_guard_probes_profileroot_and_workspace_and_rechecks_after_cleanup(
     ("bash -lc 'ollama pull fixture'", True),
     ("python -m venv .venv", True),
     ("df -h; git status", False),
+    ("echo cargo build", False),
+    ("python -m pip list", False),
+    ("env BUILD=1 npm run build", True),
 ])
 def test_known_heavy_commands(command, heavy):
     assert disk.heavy_command(command) is heavy
+
+
+def test_hidden_changes_and_worktree_only_reflog_are_preserved(checkout):
+    _, tree, ledger = checkout
+    git(tree, "update-index", "--assume-unchanged", "README")
+    (tree / "README").write_text("hidden change")
+    assert not git(tree, "status", "--short")
+    result = run(ledger=ledger, now=later(), apply=True)
+    assert "index flags" in decision(result, tree)["reason"]
+    git(tree, "update-index", "--no-assume-unchanged", "README")
+    git(tree, "checkout", "--", "README")
+    git(tree, "checkout", "--detach")
+    git(tree, "commit", "--allow-empty", "-m", "only in this checkout's reflog")
+    git(tree, "checkout", "agent")
+    result = run(ledger=ledger, now=later(), apply=True)
+    assert "reflog" in decision(result, tree)["reason"]
+    assert tree.is_dir()
+
+
+def test_missing_worktree_with_staged_work_keeps_git_metadata(checkout):
+    repo, tree, ledger = checkout
+    (tree / "README").write_text("staged before the directory disappeared")
+    git(tree, "add", "README")
+    shutil.rmtree(tree)
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert any("staged changes" in row["reason"] for row in report["items"]), report
+    assert (repo / ".git/worktrees" / tree.name / "index").is_file()
+
+
+def test_interrupted_removal_has_a_durable_audit_entry(tmp_path):
+    ledger = Ledger(tmp_path / "profile")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ledger.record(scratch, Kind.SCRATCH, "agent", "fixture")
+    with ledger.locked(), ledger.connect(write=True) as db:
+        ledger.begin_removal(db, time.time(), "scratch", str(scratch), "agent", "stale", 4096)
+    scratch.rmdir()
+    run(ledger=ledger, apply=True)
+    [record] = ledger.audit()
+    assert record["outcome"] == "removed" and record["bytes_freed"] == 4096
+    assert "interrupted" in record["reason"]
+
+
+def test_cli_defaults_to_preview_and_audit_names_creator(tmp_path):
+    import json
+    import sys
+
+    ledger = Ledger()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "fixture").write_text("fixture")
+    ledger.record(scratch, Kind.SCRATCH, "agent-caller", "fixture unknown to other profiles")
+
+    def cli(*args, check=True):
+        return subprocess.run([sys.executable, "-m", "hermes_cli.main", "cleanup", *args],
+                              capture_output=True, text=True, check=check, timeout=30)
+
+    preview = cli("--json")
+    assert decision(json.loads(preview.stdout), scratch)["action"] == "keep"
+    assert scratch.is_dir() and not ledger.audit()
+    assert cli("--purge", check=False).returncode != 0
+    assert json.loads(cli("--apply", "--purge", "--json").stdout)["removed"] == 1
+    [audit] = json.loads(cli("--audit", "--json").stdout)
+    assert audit["session"] == "agent-caller"
+    assert not scratch.exists()
+
+
+def test_terminal_admission_replies_with_worst_disk_on_critical(tmp_path, monkeypatch):
+    import json
+
+    from tools import terminal_tool as terminal
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(os, "statvfs", lambda path: SimpleNamespace(f_bavail=1, f_frsize=disk.MIB, f_bsize=1))
+
+    def acquisition_should_not_run(*args):
+        pytest.fail("critical disk must block before acquiring a terminal environment")
+
+    monkeypatch.setattr(terminal, "_acquire_env", acquisition_should_not_run)
+    reply = json.loads(terminal.terminal_tool("cargo build", workdir=str(workspace), task_id="disk-fixture"))
+    assert reply["status"] == "blocked", reply
+    assert reply["disk"]["level"] == "critical"
+    assert "paused" in reply["error"]
+
+
+def test_terminal_provenance_captures_worktree_and_real_background_output(checkout, tmp_path):
+    import json
+
+    from terminal_backends.process_registry import process_registry
+    from tools.terminal_tool import terminal_tool
+
+    repo, _, _ = checkout
+    tree = tmp_path / "new-lane"
+    result = json.loads(terminal_tool(f"git worktree add -b terminal-lane {tree}",
+                                     workdir=str(repo), task_id="capture-fixture", session_id="creator-fixture"))
+    assert result["exit_code"] == 0, result
+    result = json.loads(terminal_tool("mkdir target; printf fixture > target/output",
+                                     background=True, notify_on_complete=False, workdir=str(tree),
+                                     task_id="capture-fixture", session_id="creator-fixture"))
+    process = process_registry.get(result["session_id"])
+    assert process is not None and process._completion_event.wait(15), result
+    ledger = Ledger()
+    with ledger.connect() as db:
+        worktree = ledger.get(db, tree)
+        output = ledger.get(db, tree / "target")
+    assert worktree.kind is Kind.WORKTREE and worktree.branch == "terminal-lane"
+    assert output.kind is Kind.BUILD and output.worktree == tree
+    assert worktree.session == output.session == "creator-fixture"
+
+
+def test_idle_loop_seeds_then_removes_only_safe_kinds(checkout, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    _, tree, ledger = checkout
+    scratch = tmp_path / "idle-scratch"
+    scratch.mkdir()
+    ledger.record(scratch, Kind.SCRATCH, "agent-caller", "idle fixture")
+    monkeypatch.setattr(service, "Ledger", lambda: ledger)
+    monkeypatch.setattr(disk, "observe", lambda **kwargs: None)
+    config = Settings.validate({})
+    monkeypatch.setattr(service, "settings", lambda: config)
+    events = []
+    service.maybe_run_idle(1800, events.append)
+    assert scratch.is_dir() and tree.is_dir()
+
+    class Future(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(later(), tz or UTC)
+
+    monkeypatch.setattr(service, "datetime", Future)
+    service.maybe_run_idle(1799, events.append)
+    assert scratch.is_dir()
+    service.maybe_run_idle(1800, events.append)
+    assert not scratch.exists() and tree.is_dir()
+    assert "removed 1" in events[-1]
+
+
+def test_rotating_worker_logs_preserves_provenance_and_keeps_hand_created_logs(tmp_path, monkeypatch):
+    from hermes_cli import kanban_worker_log
+
+    monkeypatch.setattr(kanban_worker_log, "worker_log_rotation_config", lambda: (4, 1))
+    agent_log = tmp_path / "agent.log"
+    with kanban_worker_log.open_worker_log(agent_log, session="agent-caller") as stream:
+        stream.write(b"generated log")
+    with kanban_worker_log.open_worker_log(agent_log, session="next-worker") as stream:
+        stream.write(b"active")
+    hand_log = tmp_path / "manual.log"
+    hand_log.write_text("operator managed")
+    with kanban_worker_log.open_worker_log(hand_log, session="agent-caller"):
+        pass
+    ledger = Ledger()
+    result = run(ledger=ledger, now=later(), apply=True, automatic=True)
+    retired = agent_log.with_suffix(".log.1")
+    assert decision(result, retired)["action"] == "remove"
+    [audit] = ledger.audit()
+    assert audit["session"] == "agent-caller"
+    assert agent_log.is_file()
+    assert hand_log.with_suffix(".log.1").is_file()
+
+
+def test_bind_mount_in_owned_directory_is_kept(tmp_path, monkeypatch):
+    from agent.janitor import ledger as journal
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ledger = Ledger(tmp_path / "profile")
+    ledger.record(scratch, Kind.SCRATCH, "agent", "temporary directory")
+    monkeypatch.setattr(journal, "_mounts_within", lambda path: {scratch / "bind"})
+    result = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert "contains a mount" in decision(result, scratch)["reason"]
+    assert scratch.is_dir()

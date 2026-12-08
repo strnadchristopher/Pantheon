@@ -131,12 +131,6 @@ def _tick_admitted(
             return 0
 
         _pre_dispatch_housekeeping(_sched, headless)
-        # Periodic worktree GC (6h, threaded) — the only sweep gateway-only boxes get.
-        try:
-            _sched._maybe_run_worktree_maintenance()
-        except Exception as _wt_exc:
-            _sched.logger.debug("Worktree maintenance dispatch failed: %s", _wt_exc)
-
         due_jobs = _sched.get_due_jobs()
         _sched._sweep_stale_inflight_for_tick(due_jobs)
         if headless:

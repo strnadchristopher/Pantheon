@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from agent.janitor.policy import Entry
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_repo_git_env
+from hermes_cli.worktree_retention import private_worktree_refs
 from utils.git import run_git
 
 
@@ -18,11 +19,16 @@ class UnverifiedGit(RuntimeError):
     pass
 
 
-def git(path: Path, *args: str, optional: bool = False):
+def _git_environment(path: Path) -> dict[str, str]:
     env = noninteractive_repo_git_env(path)
     if env is None:
         raise UnverifiedGit("repository configuration could not be verified")
-    env["LC_ALL"] = "C"
+    env.update(LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    return env
+
+
+def git(path: Path, *args: str, optional: bool = False):
+    env = _git_environment(path)
     result = run_git(harden_git_argv(args), cwd=path, env=env, timeout=8)
     if result.returncode != 0 and not optional:
         raise UnverifiedGit(result.stderr.strip() or "Git could not verify the checkout")
@@ -84,28 +90,50 @@ def _github_repository(url: str, repo: Path) -> str | None:
     raise UnverifiedGit("open pull requests could not be verified for a remote")
 
 
+def _github_query(repo: Path, args: list[str]):
+    reply = subprocess.run(
+        ["gh", *args], cwd=repo, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8, check=False,
+    )
+    if reply.returncode:
+        raise UnverifiedGit("open pull requests could not be verified")
+    return json.loads(reply.stdout)
+
+
+def _is_open_on_github(repo: Path, project: str, branch: str) -> bool:
+    # A fork's pull request is listed in the base repository. Checking only
+    # origin would miss that PR on checkouts whose upstream isn't configured.
+    source = _github_query(repo, ["api", f"repos/{project}", "--hostname", "github.com"])
+    if not isinstance(source, dict) or type(source.get("fork")) is not bool:
+        raise UnverifiedGit("GitHub fork status could not be verified")
+    projects = [project]
+    if source["fork"]:
+        metadata = source.get("parent")
+        parent = metadata.get("full_name") if isinstance(metadata, dict) else None
+        if not isinstance(parent, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", parent):
+            raise UnverifiedGit("GitHub fork parent could not be verified")
+        projects.append(parent)
+    for name in projects:
+        result = _github_query(repo, [
+            "pr", "list", "--repo", f"github.com/{name}", "--state", "open",
+            "--head", branch, "--limit", "1", "--json", "number",
+        ])
+        if not isinstance(result, list):
+            raise UnverifiedGit("open pull requests could not be verified")
+        if result:
+            return True
+    return False
+
+
 def open_pull_request(repo: Path, branch: str) -> bool:
+    projects = set()
     for remote in output(repo, "remote").splitlines():
         urls = output(repo, "remote", "get-url", "--all", remote).splitlines()
         push_urls = output(repo, "remote", "get-url", "--all", "--push", remote).splitlines()
-        for url in dict.fromkeys([*urls, *push_urls]):
-            project = _github_repository(url, repo)
-            if project is None:
-                continue
-            reply = subprocess.run(
-                ["gh", "pr", "list", "--repo", f"github.com/{project}", "--state", "open",
-                 "--head", branch, "--limit", "1", "--json", "number"],
-                cwd=repo, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
-                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8, check=False,
-            )
-            if reply.returncode:
-                raise UnverifiedGit("open pull requests could not be verified")
-            result = json.loads(reply.stdout)
-            if not isinstance(result, list):
-                raise UnverifiedGit("open pull requests could not be verified")
-            if result:
-                return True
-    return False
+        for url in set(urls + push_urls):
+            if project := _github_repository(url, repo):
+                projects.add(project)
+    return any(_is_open_on_github(repo, project, branch) for project in sorted(projects))
 
 
 def pushed_reason(repo: Path, head: str) -> str:
@@ -133,17 +161,39 @@ def pushed_reason(repo: Path, head: str) -> str:
     raise UnverifiedGit("branch has unpushed commits or no verified pushed ref")
 
 
+def _protect_untracked_directories(path: Path) -> None:
+    """Git status omits empty directories, including hand-created ignored directories."""
+    tracked = git(path, "ls-files", "-z").stdout.split("\0")
+    expected = {parent for name in tracked if name for parent in Path(name).parents}
+
+    def raise_walk_error(exc: OSError) -> None:
+        raise exc
+
+    for root, dirs, _ in os.walk(path, onerror=raise_walk_error):
+        for name in dirs:
+            directory = Path(root) / name
+            if directory.relative_to(path) not in expected:
+                raise UnverifiedGit("checkout contains an untracked directory")
+
+
 def inspect_worktree(entry: Entry, *, remove_checkout: bool) -> str | None:
     record = worktree_record(entry)
     if "locked" in record or "prunable" in record:
         raise UnverifiedGit("Git worktree is locked or marked prunable")
     if status(entry.path, ignored=remove_checkout):
         raise UnverifiedGit("checkout has uncommitted, untracked, or ignored files")
+    flags = git(entry.path, "ls-files", "-v", "-z").stdout.split("\0")
+    if any(record and (record[0] == "S" or record[0].islower()) for record in flags):
+        raise UnverifiedGit("checkout has index flags that may hide uncommitted changes")
     assert entry.repo is not None
     if has_stash(entry.repo):
         raise UnverifiedGit("repository has a stash")
     if not remove_checkout:
         return None
+    _protect_untracked_directories(entry.path)
+    if private_worktree_refs(entry.path, _git_environment(entry.path)):
+        raise UnverifiedGit("per-worktree refs contain otherwise unreferenced commits")
+    protect_reflog(entry.path)
     reason = pushed_reason(entry.repo, record["HEAD"])
     if open_pull_request(entry.repo, entry.branch or ""):
         raise UnverifiedGit("branch has an open pull request")
@@ -163,3 +213,15 @@ def checkout_activity(path: Path) -> float:
             continue
         touched.extend((info.st_mtime, info.st_ctime))
     return max(touched, default=0)
+
+
+def protect_reflog(path: Path, *, admin: Path | None = None) -> None:
+    prefix = (f"--git-dir={admin}", f"--work-tree={path}") if admin else ()
+    reflog = output(path, *prefix, "reflog", "show", "--format=%H", "--max-count=257", "HEAD")
+    lines = reflog.splitlines()
+    commits = tuple(dict.fromkeys(lines))
+    if len(lines) > 256 or any(not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in commits):
+        raise UnverifiedGit("worktree reflog could not be verified")
+    if commits and output(path, *prefix, "rev-list", "--max-count=1", *commits, "--not",
+                          "--branches", "--tags", "--remotes", "--glob=refs/hermes/archive/*"):
+        raise UnverifiedGit("worktree reflog contains otherwise unreferenced commits")

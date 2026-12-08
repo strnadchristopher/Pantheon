@@ -1,5 +1,7 @@
 """Profile-bound cleanup controls for desktop Settings."""
 
+from typing import Literal
+
 from pydantic import StrictBool, StrictInt
 
 from .base import Result
@@ -31,9 +33,17 @@ class CleanupLastRun(Result):
     errors: int
 
 
+class CleanupDiskState(Result):
+    level: Literal["warn", "act", "critical"]
+    path: str
+    free_bytes: int
+    message: str
+
+
 class CleanupStatus(Result):
     settings: CleanupSettings
     last_run: CleanupLastRun | None
+    disk: CleanupDiskState | None
 
 
 method("cleanup.status", params=ProfileParams, result=CleanupStatus, doc="Read profile cleanup state.")

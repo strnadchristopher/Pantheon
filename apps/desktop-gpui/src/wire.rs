@@ -55,6 +55,12 @@ method!(ConfigureCleanup, "cleanup.configure", CleanupStatus, {
 pub struct CleanupStatus {
     pub settings: CleanupSettings,
     pub last_run: Option<CleanupLastRun>,
+    pub disk: Option<CleanupDiskState>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CleanupDiskState {
+    pub message: String,
 }
 
 #[derive(Debug, Deserialize)]

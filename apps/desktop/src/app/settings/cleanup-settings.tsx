@@ -10,14 +10,11 @@ import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 
+import { cleanupSettingsCopy } from './cleanup-settings-copy'
 import { ListRow, SettingsSection, ToggleRow } from './primitives'
 import { SettingsCard } from './settings-card'
 
-const thresholds = [
-  ['warn_mib', 'Warn below (MiB)'],
-  ['act_mib', 'Clean up below (MiB)'],
-  ['critical_mib', 'Pause heavy work below (MiB)']
-] as const
+const thresholdKeys = ['warn_mib', 'act_mib', 'critical_mib'] as const
 
 export function CleanupSettings() {
   const connection = useStore($activeConnectionId)
@@ -28,6 +25,8 @@ export function CleanupSettings() {
 
 function CleanupSettingsOwner({ connection, profile }: { connection: string | null; profile: string }) {
   const { locale } = useI18n()
+  const copy = cleanupSettingsCopy(locale)
+  const labels = [copy.warn, copy.act, copy.critical]
   const [status, setStatus] = useState<CleanupStatus | null>(null)
   const [thresholdDraft, setThresholdDraft] = useState<string[]>([])
   const [error, setError] = useState('')
@@ -41,7 +40,7 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
     ).then(result => {
       if (!abort.signal.aborted) {
         setStatus(result)
-        setThresholdDraft(thresholds.map(([key]) => String(result.settings[key])))
+        setThresholdDraft(thresholdKeys.map(key => String(result.settings[key])))
       }
     }).catch((reason: unknown) => {
       if (!abort.signal.aborted) setError(String(reason))
@@ -58,7 +57,7 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
       const result = await requestGatewayForAgent<CleanupStatus>(connection, profile, method, { ...updates }, 120_000)
       setStatus(result)
       if (method === 'cleanup.configure' && updates.warn_mib !== undefined) {
-        setThresholdDraft(thresholds.map(([key]) => String(result.settings[key])))
+        setThresholdDraft(thresholdKeys.map(key => String(result.settings[key])))
       }
     } catch (reason) {
       setError(String(reason))
@@ -71,25 +70,25 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
   const numeric = thresholdDraft.map(value => Number(value))
   const canSave = numeric.length === 3 && numeric.every(value => Number.isInteger(value) && value > 0)
     && numeric[0] > numeric[1] && numeric[1] > numeric[2]
-    && numeric.some((value, index) => value !== status?.settings[thresholds[index][0]])
+    && numeric.some((value, index) => value !== status?.settings[thresholdKeys[index]])
 
   return (
-    <SettingsSection icon={Archive} title="Disk cleanup">
+    <SettingsSection icon={Archive} title={copy.title}>
       <SettingsCard classicClassName="">
         {status ? (
           <>
             <ToggleRow
               checked={status.settings.enabled}
-              description="Remove eligible agent-created files when Hermes is idle or disk space is low."
+              description={copy.description}
               disabled={busy}
-              label="Automatic cleanup"
+              label={copy.automatic}
               onChange={enabled => void change('cleanup.configure', { enabled })}
             />
-            {thresholds.map(([key, label], index) => (
+            {thresholdKeys.map((key, index) => (
               <ListRow
                 action={
                   <Input
-                    aria-label={label}
+                    aria-label={labels[index]}
                     disabled={busy}
                     min={1}
                     onChange={event => {
@@ -102,7 +101,7 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
                   />
                 }
                 key={key}
-                title={label}
+                title={labels[index]}
               />
             ))}
             <ListRow
@@ -115,23 +114,24 @@ function CleanupSettingsOwner({ connection, profile }: { connection: string | nu
                   type="button"
                   variant="secondary"
                 >
-                  Save thresholds
+                  {copy.save}
                 </Button>
               }
-              title="Free space thresholds"
+              title={copy.thresholds}
             />
             <ListRow
               action={
                 <Button disabled={busy} onClick={() => void change('cleanup.run')} type="button" variant="secondary">
-                  Run now
+                  {copy.run}
                 </Button>
               }
-              description={last ? new Date(last.at).toLocaleString(locale) : 'No cleanup runs yet'}
-              hint={last ? `${last.bytes_freed.toLocaleString(locale)} bytes freed · ${last.errors} errors` : undefined}
-              title="Last run"
+              description={last ? new Date(last.at).toLocaleString(locale) : copy.never}
+              hint={last ? copy.freed(last.bytes_freed.toLocaleString(locale), last.errors.toLocaleString(locale)) : undefined}
+              title={copy.last}
             />
           </>
-        ) : !error ? <p role="status">Loading cleanup settings…</p> : null}
+        ) : !error ? <p role="status">{copy.loading}</p> : null}
+        {status?.disk && <p role="status">{status.disk.message}</p>}
         {error && <p role="alert">{error}</p>}
       </SettingsCard>
     </SettingsSection>

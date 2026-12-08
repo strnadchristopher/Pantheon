@@ -83,7 +83,7 @@ def open_worker_log(log_path: Path, *, session: str = "kanban-worker"):
     # is tightened on its next open.
     # A private log owned by another account (shared-group home) is reopened as is: chmod would
     # raise EPERM. One that is still world-readable fails closed, with the descriptor released.
-    from agent.janitor.ledger import record_created
+    from agent.janitor.ledger import record_created, touch
     from agent.janitor.policy import Kind
 
     flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)
@@ -104,6 +104,8 @@ def open_worker_log(log_path: Path, *, session: str = "kanban-worker"):
     if created:
         record_created(log_path, Kind.LOG, session, "Kanban worker output",
                        expected=(info.st_dev, info.st_ino))
+    else:
+        touch(log_path)
     return os.fdopen(fd, "ab")
 
 

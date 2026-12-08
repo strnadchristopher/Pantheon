@@ -39,6 +39,9 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.janitor.disk import heavy_command, terminal_state
+from agent.janitor.ledger import touch
+from agent.janitor.provenance import TerminalCapture, record_terminal_result
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -1606,9 +1609,6 @@ def terminal_tool(
     children (kept in a separate env cache from the configured backend).
     """
     from hermes_cli.observability.shared_metrics_loop import record_terminal_backend as _metered
-    from agent.janitor.disk import heavy_command, terminal_state
-    from agent.janitor.provenance import TerminalCapture, touch
-
     plan = None
     disk = None
 
@@ -1685,12 +1685,12 @@ def terminal_tool(
             # force=True means the user already confirmed.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
 
-            capture = None
+            capture = command_cwd = None
+            creator_session = session_id or session_key or task_id or "terminal"
             if env_type == "local" and not _host_local:
                 command_cwd = Path(workdir or get_session_cwd(cwd_key) or cwd or ".").expanduser().absolute()
                 touch(command_cwd)
-                if not background:
-                    capture = TerminalCapture.before(command, command_cwd)
+                capture = TerminalCapture.before(command, command_cwd)
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
@@ -1711,6 +1711,7 @@ def terminal_tool(
                 )
                 if plan.promoted_from_foreground_timeout is not None:
                     result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
+                record_terminal_result(result, capture, command_cwd, creator_session, background=True)
                 return with_disk(_metered(None if _host_local else plan, result))
             result = _run_foreground(
                 command, env, plan,
@@ -1718,18 +1719,14 @@ def terminal_tool(
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
                 metered=not _host_local,
             )
-            if capture is not None:
-                body = json.loads(result)
-                if body.get("exit_code") is not None:
-                    capture.finish(session_id or session_key or task_id or "terminal", body.get("output") or "")
-                touch(command_cwd)
+            record_terminal_result(result, capture, command_cwd, creator_session)
             return with_disk(_metered(None if _host_local else plan, result))
     except _Rejected as r:
         return with_disk(r.result_json)
     except EnvironmentConnectionError as e:
-        return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
+        return with_disk(_metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error"))
     except Exception as e:
-        return _metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception")
+        return with_disk(_metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception"))
 
 
 def check_terminal_requirements() -> bool:

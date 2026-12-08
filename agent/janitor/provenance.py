@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import sqlite3
 import subprocess
 import time
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent.janitor import git_safety
-from agent.janitor.disk import heavy_command, shell_words
-from agent.janitor.ledger import Ledger, canonical, record_created
+from agent.janitor.disk import command_segments, shell_words
+from agent.janitor.ledger import Ledger, canonical, record_created, touch
 from agent.janitor.policy import Kind
+from agent.memory_provider import ctx_bound
+from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
 
@@ -33,34 +37,41 @@ def record_worktree(path: Path, repo: Path, branch: str, session: str, purpose: 
     record_created(path, Kind.WORKTREE, session, purpose, repo=repo, branch=branch, **details)
 
 
-def touch(path: Path) -> None:
-    try:
-        Ledger().touch(path)
-    except _ERRORS:
-        logger.debug("Cleanup last-used update failed for %s", path, exc_info=True)
-
-
 def _absent(path: Path) -> bool:
     return not os.path.lexists(path) and path.resolve() == path
 
 
 def _commands(command: str, cwd: Path):
     """Yield conservative literal command/cwd pairs for output attribution."""
-    words = shell_words(command)
-    start = 0
-    for end, word in enumerate([*words, ";"]):
-        if not word or any(char not in ";&|()\n" for char in word):
-            continue
-        segment = words[start:end]
-        start = end + 1
-        if not segment:
-            continue
+    for segment in command_segments(shell_words(command)):
         if segment[0] == "cd":
             if len(segment) != 2 or "$" in segment[1] or segment[1].startswith("-"):
                 return
             cwd = canonical(cwd / segment[1])
-        elif Path(segment[0]).name in ("git", "mkdir", "mktemp") or heavy_command(" ".join(segment)):
-            yield cwd, segment
+        else:
+            tool = Path(segment[0]).name
+            if tool in ("git", "mkdir", "mktemp") or _producer_outputs(tool, segment[1:]):
+                yield cwd, segment
+
+
+def _output_kind(name: str) -> Kind | None:
+    if name in _BUILD_NAMES:
+        return Kind.BUILD
+    if name in _CACHE_NAMES:
+        return Kind.CACHE
+    return None
+
+
+def _producer_outputs(tool: str, args: list[str]) -> tuple[str, ...]:
+    if tool in ("cargo", "mvn", "mvnw"):
+        return ("target",)
+    if tool in ("npm", "pnpm", "yarn", "bun"):
+        return ("dist",) if "build" in args else ("node_modules",)
+    if tool.startswith("python") or tool in ("pytest", "ruff", "mypy"):
+        return (".venv",) if "venv" in args else _CACHE_NAMES
+    if tool in ("make", "gmake", "ninja", "tsc", "vite", "webpack", "cmake"):
+        return ("target", "dist")
+    return ()
 
 
 @dataclass(frozen=True)
@@ -95,61 +106,68 @@ class TerminalCapture:
     def _stage(self, cwd: Path, words: list[str], ledger: Ledger) -> None:
         tool = Path(words[0]).name
         if tool == "git" and "worktree" in words and "add" in words:
-            git_cwd = cwd
-            for index, word in enumerate(words[1:], 1):
-                if word == "-C" and index + 1 < words.index("worktree"):
-                    git_cwd = canonical(git_cwd / words[index + 1])
-            if git_cwd not in self.new_worktrees:
-                self.new_worktrees[git_cwd] = {
-                    record["worktree"] for record in git_safety.worktrees(git_cwd)
-                }
-            tail = iter(words[words.index("add") + 1:])
-            for word in tail:
-                if word in ("-b", "-B", "--reason"):
-                    next(tail, None)
-                elif not word.startswith("-"):
-                    candidate = canonical(git_cwd / word)
-                    if _absent(candidate) and not any(c in word for c in "$*?[]"):
-                        self.targets.setdefault(git_cwd, set()).add(candidate)
-                    break
+            self._stage_worktree(cwd, words)
             return
-        # Take ownership of literal mkdir outputs only if the operation is in an
-        # already attributed workspace. Shared project directories stay user-owned.
+        # Record workspace provenance separately from the generated path. The
+        # retention pass cannot remove a build in an unregistered worktree.
         with ledger.connect() as db:
             parent = next((entry for path in (cwd, *cwd.parents)
                            if (entry := ledger.get(db, path))
                            and entry.kind in (Kind.WORKTREE, Kind.SCRATCH)), None)
         if tool == "mktemp" and ("-d" in words or "--directory" in words):
-            import tempfile
-
-            self.mktemp_roots.update((cwd, Path(tempfile.gettempdir()).resolve()))
+            profile_scratch = (get_hermes_home() / "cache" / "scratch").resolve()
+            self.mktemp_roots.update((cwd, profile_scratch, Path(tempfile.gettempdir()).resolve()))
             return
-        if parent is None:
-            return
+        workspace = parent.path if parent else cwd
+        worktree = workspace if parent is None or parent.kind is Kind.WORKTREE else None
         if tool == "mkdir":
-            for word in words[1:]:
-                if word.startswith("-") or any(char in word for char in "$*?[]"):
-                    continue
-                path = canonical(cwd / word)
-                if path.is_relative_to(parent.path) and _absent(path):
-                    kind = (Kind.BUILD if path.name in _BUILD_NAMES else
-                            Kind.CACHE if path.name in _CACHE_NAMES else Kind.SCRATCH)
-                    self.outputs.add(Output(path, kind, "terminal mkdir",
-                                            parent.path if parent.kind is Kind.WORKTREE else None))
+            self._stage_mkdir(cwd, workspace, worktree, words[1:])
             return
-        if parent.kind is Kind.WORKTREE:
-            roots = {cwd, parent.path}
-            if any(word in ("pytest", "compileall", "py_compile") for word in words):
-                paths = [os.fsdecode(name) for name in git_safety.git(
-                    parent.path, "ls-files", "-z", "--", "*.py",
-                ).stdout.split("\0") if name]
-                roots.update((parent.path / name).parent for name in paths)
-            for directory in roots:
-                for name in (*_BUILD_NAMES, *_CACHE_NAMES):
-                    path = directory / name
-                    if _absent(path):
-                        kind = Kind.BUILD if name in _BUILD_NAMES else Kind.CACHE
-                        self.outputs.add(Output(path, kind, "terminal build or test", parent.path))
+        roots = {cwd, workspace}
+        names = _producer_outputs(tool, words[1:])
+        if "__pycache__" in names and parent is not None and parent.kind is Kind.WORKTREE:
+            paths = git_safety.git(workspace, "ls-files", "-z", "--", "*.py").stdout.split("\0")
+            roots.update((workspace / name).parent for name in paths if name)
+        for directory in roots:
+            for name in names:
+                path = directory / name
+                kind = _output_kind(name)
+                if kind and _absent(path):
+                    self.outputs.add(Output(path, kind, "terminal build or test", worktree))
+
+    def _stage_worktree(self, cwd: Path, words: list[str]) -> None:
+        git_cwd = cwd
+        for index, word in enumerate(words[1:], 1):
+            if word == "-C" and index + 1 < words.index("worktree"):
+                git_cwd = canonical(git_cwd / words[index + 1])
+        if git_cwd not in self.new_worktrees:
+            self.new_worktrees[git_cwd] = {
+                record["worktree"] for record in git_safety.worktrees(git_cwd)
+            }
+        tail = iter(words[words.index("add") + 1:])
+        for word in tail:
+            if word in ("-b", "-B", "--reason"):
+                next(tail, None)
+            elif not word.startswith("-"):
+                candidate = canonical(git_cwd / word)
+                if _absent(candidate) and not any(c in word for c in "$*?[]"):
+                    self.targets.setdefault(git_cwd, set()).add(candidate)
+                break
+
+    def _stage_mkdir(self, cwd: Path, workspace: Path, worktree: Path | None, paths: list[str]) -> None:
+        for word in paths:
+            if word.startswith("-"):
+                continue
+            if word.startswith(("$TMPDIR/", "${TMPDIR}/")):
+                scratch = (get_hermes_home() / "cache" / "scratch").resolve()
+                path = canonical(scratch / word.split("/", 1)[1])
+                if path.is_relative_to(scratch) and _absent(path):
+                    self.outputs.add(Output(path, Kind.SCRATCH, "terminal scratch directory"))
+            elif not any(char in word for char in "$*?[]"):
+                path = canonical(cwd / word)
+                kind = _output_kind(path.name)
+                if path.is_relative_to(workspace) and _absent(path) and kind:
+                    self.outputs.add(Output(path, kind, "terminal mkdir", worktree))
 
     def finish(self, session: str, output: str = "") -> None:
         for item in self.outputs:
@@ -182,3 +200,38 @@ class TerminalCapture:
                 except OSError:
                     logger.debug("Could not record terminal scratch", exc_info=True)
 
+
+
+def finish_background_capture(session) -> None:
+    with session._lock:
+        callback = getattr(session, "_cleanup_provenance_callback", None)
+        session._cleanup_provenance_callback = None
+    if callback is not None:
+        try:
+            callback()
+        except _ERRORS:
+            logger.debug("Could not record completed terminal artifacts", exc_info=True)
+
+
+def record_terminal_result(raw: str, capture: TerminalCapture | None, cwd: Path | None,
+                           creator_session: str, *, background: bool = False) -> None:
+    if capture is None or cwd is None:
+        return
+    touch(cwd)
+    if not (capture.outputs or capture.targets or capture.mktemp_roots):
+        return
+    body = json.loads(raw)
+    process_id = body.get("session_id")
+    if process_id and (background or body.get("status") == "yielded_to_background"):
+        from terminal_backends.process_registry import process_registry
+
+        if session := process_registry.get(process_id):
+            with session._lock:
+                session._cleanup_provenance_callback = ctx_bound(
+                    lambda: capture.finish(creator_session, session.output_buffer),
+                )
+                exited = session.exited
+            if exited:
+                finish_background_capture(session)
+    elif body.get("exit_code") is not None:
+        capture.finish(creator_session, body.get("output") or "")

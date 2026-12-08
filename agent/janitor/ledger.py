@@ -6,8 +6,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
+import sys
 import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -29,7 +31,8 @@ CREATE TABLE IF NOT EXISTS resources (
 CREATE INDEX IF NOT EXISTS resource_worktree ON resources(worktree);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL,
-    session TEXT NOT NULL, reason TEXT NOT NULL, bytes_freed INTEGER NOT NULL
+    session TEXT NOT NULL, reason TEXT NOT NULL, bytes_freed INTEGER NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE TABLE IF NOT EXISTS sandbox_logs (
     process TEXT PRIMARY KEY, path TEXT NOT NULL, session TEXT NOT NULL, backend TEXT NOT NULL,
@@ -69,8 +72,27 @@ def safe_stat(path: Path) -> os.stat_result:
     return path.lstat()
 
 
+def _mounts_within(path: Path) -> set[Path]:
+    if not sys.platform.startswith("linux"):
+        return set()
+    # is_mount() misses same-device bind mounts. mountinfo is scoped to this
+    # process and encodes whitespace and backslashes in octal.
+    points = set()
+    mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8-sig", errors="surrogateescape")
+    for line in mountinfo.splitlines():
+        parts = line.split()
+        if len(parts) < 7:
+            raise OSError("mount table could not be verified")
+        target = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), parts[4]))
+        if target.is_relative_to(path):
+            points.add(target)
+    return points
+
+
 def snapshot(path: Path, *, linked_worktree: bool = False) -> Snapshot:
     root = safe_stat(path)
+    if _mounts_within(path):
+        raise OSError("resource contains a mount")
     digest = hashlib.sha256()
     size, modified = 0, 0.0
     pending = [path]
@@ -89,7 +111,8 @@ def snapshot(path: Path, *, linked_worktree: bool = False) -> Snapshot:
         digest.update(os.fsencode(str(relative)) + b"\0")
         digest.update(repr((info.st_mode, info.st_dev, info.st_ino, info.st_size,
                             info.st_mtime_ns, info.st_ctime_ns)).encode("ascii"))
-        modified = max(modified, info.st_mtime, info.st_ctime)
+        last_read = info.st_atime if stat.S_ISREG(info.st_mode) and not linked_worktree else 0
+        modified = max(modified, info.st_mtime, info.st_ctime, last_read)
         if info.st_nlink == 1 or stat.S_ISDIR(info.st_mode):
             size += getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
         if stat.S_ISDIR(info.st_mode):
@@ -117,11 +140,16 @@ class Ledger:
         if write:
             assert_named_profile_home_live(self.root)
             make_user_dir(self.root, mode=0o700, parents=True, exist_ok=True)
+        if self.path.is_symlink() or self.root.is_symlink():
+            raise OSError("cleanup ledger path is a symlink")
         uri = self.path.as_uri() + ("?mode=rwc" if write else "?mode=ro")
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as connection, connection:
             connection.row_factory = sqlite3.Row
             if write:
                 connection.executescript(_SCHEMA)
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(audit)")}
+                if "outcome" not in columns:
+                    connection.execute("ALTER TABLE audit ADD COLUMN outcome TEXT NOT NULL DEFAULT 'removed'")
             yield connection
 
     @staticmethod
@@ -191,6 +219,45 @@ class Ledger:
                            [(time.time(), item) for item in paths])
 
     @staticmethod
+    def begin_removal(connection, at: float, kind: str, path: str, session: str,
+                      reason: str, estimate: int) -> int:
+        cursor = connection.execute(
+            "INSERT INTO audit (at, kind, path, session, reason, bytes_freed) VALUES (?, ?, ?, ?, ?, ?)",
+            (at, kind, path, session, reason, estimate),
+        )
+        connection.commit()
+        return cursor.lastrowid
+
+    @staticmethod
+    def finish_removal(connection, audit_id: int, outcome: str, *,
+                       resource: str | None = None, reason: str | None = None) -> None:
+        connection.execute(
+            """UPDATE audit SET outcome = ?, reason = coalesce(?, reason),
+            bytes_freed = CASE WHEN ? = 'removed' THEN bytes_freed ELSE 0 END WHERE id = ?""",
+            (outcome, reason, outcome, audit_id),
+        )
+        if resource is not None:
+            connection.execute("DELETE FROM resources WHERE path = ?", (resource,))
+        connection.commit()
+
+    @staticmethod
+    def settle_interrupted_removals(connection) -> None:
+        rows = connection.execute("SELECT id, path, kind FROM audit WHERE outcome = 'pending'").fetchall()
+        for row in rows:
+            missing = not os.path.lexists(row["path"])
+            resource = row["path"] if missing and row["kind"] != "git metadata" else None
+            Ledger.finish_removal(connection, row["id"], "removed" if missing else "interrupted",
+                                  resource=resource, reason="removal interrupted before acknowledgement")
+
+    def audit(self) -> list[dict]:
+        with self.connect() as db:
+            if db is None:
+                return []
+            return [dict(row) for row in db.execute(
+                "SELECT at, kind, path, session, reason, bytes_freed, outcome FROM audit ORDER BY id DESC LIMIT 100"
+            )]
+
+    @staticmethod
     def state(connection, key: str):
         if connection is None:
             return None
@@ -242,3 +309,10 @@ def record_log_rotation(entry: Entry | None, new: Path) -> None:
     if entry is not None and entry.kind in (Kind.LOG, Kind.ROTATED_LOG):
         record_created(new, Kind.ROTATED_LOG, entry.session, "rotated background process log",
                        previous=entry, expected=(entry.device, entry.inode))
+
+
+def touch(path: Path) -> None:
+    try:
+        Ledger().touch(path)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        logger.debug("Cleanup last-used update failed for %s", path, exc_info=True)

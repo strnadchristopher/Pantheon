@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 import time
 from typing import Optional
+from agent.janitor.ledger import owned_entry, record_created, record_log_rotation, touch
+from agent.janitor.policy import Kind
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
@@ -53,9 +55,18 @@ def adoptable_log(path) -> str:
     return str(log) if path and log.parent == output_dir() and log.suffix == ".log" else ""
 
 
-def open_output_log(log: Path) -> int:
+def open_output_log(log: Path, session: str) -> int:
     """Owner-only append descriptor for the child's stdout+stderr (the parent closes its copy)."""
-    return os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(log, flags | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        touch(log)
+        return os.open(log, flags)
+    info = os.fstat(fd)
+    record_created(log, Kind.LOG, session, "terminal worker background log",
+                   expected=(info.st_dev, info.st_ino))
+    return fd
 
 
 def _exit_path(log) -> Path:
@@ -80,6 +91,11 @@ def recorded_exit_code(log) -> Optional[int]:
 class ProcessOutputLogMixin:
     """The subclass supplies ``_ingest_output``, ``_clean_shell_noise``, ``_finish_reader``,
     ``_finish_exited`` and ``_detached_host_fate``. See ProcessRegistry."""
+
+    @staticmethod
+    def _retire_output_log(session) -> None:
+        path = Path(session.output_log)
+        record_log_rotation(owned_entry(path), path)
 
     def _log_reader_loop(self, session) -> None:
         """Tail ``session.output_log`` until its process ends. The spawner decides the exit from
