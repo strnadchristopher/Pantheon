@@ -11,4 +11,3 @@
 - Preserve parent-first process termination so a supervisor can reap its children.
 
 Checks include `scripts/check_tool_discovery.py`, `tests/ci/test_prompt_surface.py`, and tool and delegation tests under `tests/tools/` and `tests/agent/`.
-See [adding tools](../website/docs/developer-guide/adding-tools.md), [tools runtime](../website/docs/developer-guide/tools-runtime.md), and [subagent lifecycle](../website/docs/developer-guide/subagent-lifecycle-api.md).

@@ -18,7 +18,7 @@
 
 ## Where to work
 
-Read the nearest `AGENTS.md` before editing. The [contribution rubric](website/docs/developer-guide/contributing.md) and [developer guide](website/docs/developer-guide/) carry the longer decisions.
+Read the nearest `AGENTS.md` before editing.
 
 | Entry point | Guidance |
 |---|---|
@@ -27,7 +27,7 @@ Read the nearest `AGENTS.md` before editing. The [contribution rubric](website/d
 | `hermes_cli/plugins*.py` and platform adapters | [plugins](plugins/AGENTS.md) and [gateway](gateway/AGENTS.md) |
 | `ui-tui/` and `apps/desktop/` | [TUI gateway](tui_gateway/AGENTS.md) and [desktop](apps/desktop/AGENTS.md) |
 | Kanban and dependency metadata | [cron](cron/AGENTS.md) and [PM](pm/AGENTS.md) |
-| `optional-skills/`, curator, and ACP | [skills](skills/AGENTS.md) and [ACP internals](website/docs/developer-guide/acp-internals.md) |
+| `optional-skills/`, curator, and ACP | [skills](skills/AGENTS.md) |
 
 Run `python scripts/check` and `scripts/run_tests.sh` for the affected paths.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [code health rules](scripts/code_health/config.py) for diagnostics.
+Diagnostics and their fixes live in [code health rules](scripts/code_health/config.py).

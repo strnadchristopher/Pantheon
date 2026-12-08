@@ -10,4 +10,3 @@
 - Keep sample integrations in the examples repository.
 
 Checks include `scripts/boundary_lint.py`, `scripts/ci/catalog_core_imports.py`, and `scripts/ci/check_public_surface.py`.
-See [plugin authoring and compatibility](../website/docs/developer-guide/plugins/index.md).

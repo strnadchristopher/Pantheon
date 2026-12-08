@@ -10,4 +10,3 @@
 - Resolve Kanban prompt guidance from dispatcher ownership and preserve the board path in the descendant fence.
 
 Checks include `tests/cron/test_per_job_timezone.py`, `tests/cron/test_cron_multiplex_inflight_release.py`, `tests/cron/test_inflight_stale_guard.py`, and the Kanban tests in `tests/hermes_cli/` and `tests/tools/`.
-See [cron internals](../website/docs/developer-guide/cron-internals.md) and [managed cron contract](../website/docs/developer-guide/chronos-managed-cron-contract.md).

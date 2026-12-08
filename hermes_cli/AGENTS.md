@@ -11,4 +11,3 @@
 - For each new config key, verify a registered default and a reader that drives observable behavior.
 
 Checks include `scripts/check_config_yaml_readers.py`, `scripts/check_config_yaml_writers.py`, `scripts/check_profile_create_entry.py`, `tests/ci/test_docs_drift.py`, and the update compatibility tests under `tests/compat/`.
-See [CLI internals](../website/docs/developer-guide/cli-internals.md) and [config backend](../website/docs/developer-guide/config-backend.md).
