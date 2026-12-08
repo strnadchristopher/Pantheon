@@ -830,10 +830,13 @@ def layouts(runner):
     with Window(runner) as w:
         three_tiles(w)
         for name in ("grid", "columns", "master", "dwindle"):
+            if name == "dwindle":
+                w.resize("tiling-tall")
             w.click("layout-" + name)
             selected = w.state(layout=name)
             w.capture("layout-" + name, {"selected": selected["state"]["layout"] == name,
                                          "threeVisibleTiles": len(tile_boxes(selected)) == 3})
+        w.resize("tiling")
         w.click("layout-master")
         before = w.state(layout="master")
         w.click("flip")
