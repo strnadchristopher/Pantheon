@@ -11,11 +11,11 @@ import logging
 import os
 import threading
 import time
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
-from agent.activity_ledger import ActivityKind, observe_call
+from agent.activity_ledger import ActivityKind, observe_call, observe_tool_call
 from agent.continuation_liveness import NUDGE, check_false_continuation
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
@@ -30,6 +30,10 @@ from agent.usage_anchor import set_usage_anchor
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
     "codex_watchdog_state", default=None
+)
+
+_native_tool_calls: contextvars.ContextVar[dict[str, AbstractContextManager] | None] = contextvars.ContextVar(
+    "native_tool_calls", default=None,
 )
 
 _DEFAULT_STREAM_DRAIN_TIMEOUT = 2.0
@@ -399,6 +403,19 @@ def _stable_call_id(item: dict, name: str) -> str:
     return _deterministic_call_id(prefix or _STABLE_ID_PREFIXES.get(item_type, name), item.get("id") or "")
 
 
+def _observe_native_item(agent, item_id: str, name: str, args: dict | None) -> None:
+    calls = _native_tool_calls.get()
+    if calls is None or not item_id:
+        return
+    if args is None:
+        if seen := calls.pop(item_id, None):
+            seen.__exit__(None, None, None)
+    elif item_id not in calls:
+        scope = observe_tool_call(agent, name, args, expected=None)
+        scope.__enter__()
+        calls[item_id] = scope
+
+
 def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     """Build the ``on_event`` callback for ``CodexAppServerSession(on_event=...)``.
 
@@ -416,6 +433,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     def _fire_tool_started(item: dict) -> None:
         item_id, name = item.get("id") or "", _codex_item_to_tool_name(item)
         args = _codex_item_to_args(item)
+        _observe_native_item(agent, item_id, name, args)
         if item_id:
             started[item_id] = (name, args, time.monotonic())
         shown = _codex_display_args(name, args)
@@ -428,6 +446,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     def _fire_tool_completed(item: dict) -> None:
         name = _codex_item_to_tool_name(item)
         prior = started.pop(item_id, None) if (item_id := item.get("id") or "") else None
+        _observe_native_item(agent, item_id, name, None)
         # Prefer codex's durationMs; else our started timestamp; else None (some codex
         # versions only emit completed for fast items).
         codex_ms = item.get("durationMs")
@@ -794,11 +813,20 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
 
 
 def _observe_codex_call(agent, text, wire_model):
-    with observe_call(agent, ActivityKind.MODEL_STARTED, str(wire_model or agent.model)):
-        return agent._codex_session.run_turn(
-            user_input=text, model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
-            service_tier=_codex_turn_service_tier(agent),
-        )
+    tools: dict[str, AbstractContextManager] = {}
+    token = _native_tool_calls.set(tools)
+    try:
+        with observe_call(agent, ActivityKind.MODEL_STARTED, str(wire_model or agent.model)):
+            return agent._codex_session.run_turn(
+                user_input=text, model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
+                service_tier=_codex_turn_service_tier(agent),
+            )
+    finally:
+        try:
+            for scope in tools.values():
+                scope.__exit__(None, None, None)
+        finally:
+            _native_tool_calls.reset(token)
 
 
 def _settle_codex_continuation(agent, turn, messages, wire_model):

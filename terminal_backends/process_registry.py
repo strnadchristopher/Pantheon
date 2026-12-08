@@ -35,7 +35,7 @@ from gateway.systemd_scope import (
 from agent.completion_notices.rendering import (
     format_process_notification, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_activity import (
-    ProcessActivity, ProcessActivityMixin, finish_process_activity, track_process_activity,
+    ProcessActivity, ProcessActivityMixin, finish_process_activity, rebind_process_activity, track_process_activity,
 )
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
@@ -174,9 +174,6 @@ class ProcessSession:
     completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
     watch_patterns: list[str] = field(default_factory=list)
     heartbeat_seconds: int = 0                  # 0 = off; else a "heartbeat" event every N s while running
-    activity_home: str = ""
-    activity: ProcessActivity | None = field(default=None, repr=False)
-    last_output_at: float | None = None
     total_output_chars: int = 0                 # Chars ever ingested (the buffer is a rolling tail)
     _heartbeat_last: float = field(default=0.0, repr=False)          # time of the last heartbeat (or spawn)
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
@@ -204,6 +201,10 @@ class ProcessSession:
     _reader_selectable: bool = field(default=False, repr=False)
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
+
+    activity_home: str = ""
+    activity: ProcessActivity | None = field(default=None, repr=False)
+    last_output_at: float | None = None
 
     def __post_init__(self):
         # A session built without an explicit owner is owned by its own task, so ownership checks compare
@@ -2016,6 +2017,7 @@ class ProcessRegistry(ProcessActivityMixin, ProcessTerminationMixin, ProcessChec
             session.owner_task_id = to_owner
             session.task_id = to_task_id
             session.session_key = to_session_key
+            rebind_process_activity(session, to_session_key)
             session.handoff_note = note
             return session
 

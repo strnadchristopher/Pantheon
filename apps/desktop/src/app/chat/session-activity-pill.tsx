@@ -40,7 +40,12 @@ export function SessionActivityPill({ enabled, gateway, requestForOwner, routeMi
 
 function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, 'gateway' | 'requestForOwner'> & { sessionId: string }) {
   const { t } = useI18n()
-  const [snapshot, setSnapshot] = useState<{ id: string; activity: SessionActivityResult }>()
+  const [snapshot, setSnapshot] = useState<{
+    activity: SessionActivityResult
+    gateway: HermesGateway | null
+    observedAt: number
+    requester?: Request
+  }>()
   const [now, setNow] = useState(Date.now)
 
   useEffect(() => {
@@ -54,7 +59,7 @@ function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, '
             ? requestForOwner<SessionActivityResult>('session.activity', params, 4_000)
             : gateway?.request<SessionActivityResult>('session.activity', params, 4_000))
           if (!disposed && activity?.state) {
-            setSnapshot({ id: sessionId, activity })
+            setSnapshot({ activity, gateway, observedAt: Date.now(), requester: requestForOwner })
           }
         }
       } catch {
@@ -74,12 +79,14 @@ function ActivityPill({ sessionId, gateway, requestForOwner }: Pick<PillProps, '
     }
   }, [gateway, requestForOwner, sessionId])
 
-  const activity = snapshot?.id === sessionId ? snapshot.activity : undefined
-  if (!activity) return null
+  if (!snapshot || snapshot.gateway !== gateway || snapshot.requester !== requestForOwner) return null
 
+  const { activity } = snapshot
   const copy = t.activity
   const label = activity.state === 'waiting_on_background' ? copy.waiting(activity.name) : copy[activity.state]
-  const age = activity.last_activity_at === null ? null : Math.max(0, Math.floor(now / 1000 - activity.last_activity_at))
+  const age = activity.seconds_since_activity === null
+    ? null
+    : Math.floor(activity.seconds_since_activity + Math.max(0, now - snapshot.observedAt) / 1000)
   const recent = activity.events
     .filter(event => ['call_stalled', 'false_continuation', 'workspace'].includes(event.kind))
     .slice(-8)
