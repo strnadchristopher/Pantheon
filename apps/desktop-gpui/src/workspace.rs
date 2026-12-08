@@ -80,6 +80,8 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub scroll: ScrollHandle,
     pub session: Option<Snapshot>,
+    // The workspace label stays visible while the transport reattaches.
+    pub cwd: Option<String>,
     pub messages: Vec<Message>,
     pub stream: String,
     pub running: bool,
@@ -131,6 +133,7 @@ impl Tile {
             clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
             scroll: ScrollHandle::new(),
             session: None,
+            cwd: None,
             messages: Vec::new(),
             stream: String::new(),
             running: false,
@@ -181,6 +184,7 @@ impl Tile {
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
         self.prompts = std::mem::take(&mut snapshot.prompts);
+        self.cwd = snapshot.info.cwd.take();
         self.session = Some(snapshot);
         self.draft_effort = None;
         self.refreshing = false;
@@ -242,7 +246,6 @@ pub struct Workspace {
     pub sheet: bool,
     pub overlay: Option<Overlay>,
     footer_page: Option<crate::pages::Page>,
-    pub local_home: Option<std::path::PathBuf>,
     pub theme: Theme,
     pub archie: Option<crate::theme::ArchieColors>,
     pub classic: bool,
@@ -351,7 +354,6 @@ impl Workspace {
             sheet: false,
             overlay: None,
             footer_page: None,
-            local_home: std::env::home_dir(),
             theme: if probe.is_some() {
                 Theme::Dark
             } else {

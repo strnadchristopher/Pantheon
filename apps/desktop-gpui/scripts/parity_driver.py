@@ -1049,6 +1049,7 @@ def reconnect(runner):
             waiting = w.wait(lambda f: f["state"]["boot"] == "reconnecting"
                              and f["anchors"].get("send", {}).get("ax", {}).get("disabled") is True,
                              "reconnecting did not keep the composer with Send disabled")
+            require("statusWorkspace" in waiting["anchors"], "reconnecting lost the workspace label")
             w.capture("reconnecting", {"socketDropped": (directory / "dropped").exists(),
                                        "dialHeld": not (directory / "connected-2").exists(),
                                        "draftPreserved": waiting["state"]["draft"] == draft,

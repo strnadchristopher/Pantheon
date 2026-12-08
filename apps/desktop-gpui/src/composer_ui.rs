@@ -9,24 +9,14 @@ use hermes_desktop_gpui::{landing, wire::PromptKind};
 
 impl Workspace {
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
-        let cwd = tile.session.as_ref()?.info.cwd.as_deref()?;
-        Some(self.cwd_chip(cwd, palette))
-    }
-
-    pub(crate) fn workspace_cwd_chip(&self, palette: Palette) -> Option<Div> {
-        self.session_cwd_chip(self.tile(), palette).or_else(|| {
-            let home = self.local_home.as_deref()?.to_str()?;
-            self.configured.then(|| self.cwd_chip(home, palette))
-        })
-    }
-
-    fn cwd_chip(&self, cwd: &str, palette: Palette) -> Div {
+        let cwd = tile.cwd.as_deref()?;
         let name = cwd
             .rsplit(['/', '\\'])
             .find(|part| !part.is_empty())
             .unwrap_or(cwd);
         let ink = palette.ink.opacity(0.64);
-        row()
+        Some(
+            row()
                 .gap(px(4.))
                 .max_w(px(160.))
                 .child(crate::theme::icon(
@@ -43,7 +33,8 @@ impl Workspace {
                         .text_size(px(12.))
                         .text_color(ink)
                         .child(name.to_owned()),
-                )
+                ),
+        )
     }
 
     pub(crate) fn composer_compact(&self, tile: &Tile, cx: &App) -> bool {
