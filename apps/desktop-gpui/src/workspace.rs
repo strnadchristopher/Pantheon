@@ -122,6 +122,10 @@ impl Tile {
         self.is_updates() || !self.messages.is_empty() || self.running || self.submission.pending().is_some() || !self.outbox.is_empty()
     }
 
+    pub fn prevents_update_restart(&self) -> bool {
+        self.running || self.submission.pending().is_some() || self.creating.is_some() || !self.outbox.is_empty()
+    }
+
     pub(super) fn is_updates(&self) -> bool {
         self.session.as_ref().and_then(|snapshot| snapshot.info.source.as_deref()) == Some("updates")
     }
@@ -319,6 +323,7 @@ pub struct Workspace {
     pub stage_height: Pixels,
     pub status_open: bool,
     pub release_available: Option<String>,
+    pub native_update: crate::release_status::NativeUpdate,
     pub update_focus: FocusHandle,
     pub landing_focus: bool,
     pub tight_composer: bool,
@@ -440,6 +445,7 @@ impl Workspace {
             stage_height: px(0.),
             status_open: true,
             release_available: None,
+            native_update: crate::release_status::NativeUpdate::default(),
             update_focus: cx.focus_handle(),
             landing_focus: false,
             tight_composer: false,

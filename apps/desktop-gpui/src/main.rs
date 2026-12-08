@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod activity_ui;
 mod boot_recovery;
 mod brand;
@@ -179,11 +181,6 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
             _ => return Err("Unknown launch argument"),
         });
     }
-    let default_python = if cfg!(target_os = "windows") {
-        "python"
-    } else {
-        "python3"
-    };
     let mode = mode.unwrap_or(Mode::Attach { start: false });
     if observation.is_some() && (!matches!(mode, Mode::Fixture { .. }) || state_dir.is_none()) {
         return Err(
@@ -195,7 +192,7 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
     }
     Ok(Some(Options {
         launch: Launch {
-            python: python.unwrap_or_else(|| default_python.into()),
+            python: python.unwrap_or_else(hermes_desktop_gpui::local_runtime::resolve_python),
             mode,
         },
         state_dir,
