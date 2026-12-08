@@ -59,7 +59,7 @@ import {
   readStatusCode,
   withRetry
 } from './api-transport'
-import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+import { appIconCandidates, resolveAppIcon, resolveTrayIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -11716,9 +11716,7 @@ const sessionWindows = createSessionWindowRegistry()
 
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
-  getIconPath: () => IS_MAC
-    ? resolveAppIcon([path.join(APP_ROOT, 'assets', 'tray-ink.png')]) ?? getAppIconPath()
-    : getAppIconPath(),
+  getIconPath: () => resolveTrayIcon(APP_ROOT, getAppIconPath),
   // A tray click is an explicit relaunch gesture (#130810): restore with
   // activation (show + focus), not the ambient showInactive path.
   restoreMainWindow: () =>
