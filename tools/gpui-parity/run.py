@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,9 @@ from parity import CONTRACT, validate_bundle
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 DESKTOP = REPO / "apps/desktop"
+
+sys.path.insert(0, str(REPO))
+from hermes_platform.resolver import locate_command  # noqa: E402
 
 
 def environment(env):
@@ -78,7 +80,7 @@ def run(args):
     # Resolving bin/python through the venv symlink discards the environment's dependencies.
     python = str(args.python.absolute()) if args.python else None
     for program in ("dbus-run-session", "dbus-send", "xvfb-run", "Xvfb", "xauth", "magick", "fc-list"):
-        if not shutil.which(program):
+        if not locate_command(program).found:
             raise ValueError(f"Capture dependency missing: {program}")
     if args.producer == "electron" and (not python or not os.access(python, os.X_OK)):
         raise ValueError("Pass --python /absolute/path/to/the/provisioned/Hermes/Python")

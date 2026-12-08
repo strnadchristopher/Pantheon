@@ -1,4 +1,3 @@
-import shutil
 import struct
 import sys
 from pathlib import Path
@@ -7,6 +6,9 @@ import unittest
 import zlib
 
 from frame_capture import CaptureError, check_pixels, crop_box, screenshot
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from hermes_platform.resolver import locate_command  # noqa: E402
 
 
 def rgba_png(width, height, bytes_):
@@ -33,7 +35,7 @@ class FrameCaptureTests(unittest.TestCase):
         with self.assertRaises(CaptureError):
             check_pixels(bytes([0, 255, 0, 0, 0, 0, 0, 0]), (2, 1))
 
-    @unittest.skipUnless(shutil.which("magick"), "ImageMagick 7 required")
+    @unittest.skipUnless(locate_command("magick").found, "ImageMagick 7 required")
     def test_compositor_argv_crops_pixels_without_resampling(self):
         target = Path(__file__).resolve().parent.parent / "target"
         target.mkdir(exist_ok=True)
