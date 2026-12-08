@@ -2,11 +2,11 @@
   <img src="assets/pantheon/mascot.png" width="160" alt="Pantheon's helmeted woman mascot with a feathered crest">
 </p>
 
-# Pantheon — A Fork of Nous Research's Hermes
+# Pantheon 1.0 — A Fork of Nous Research's Hermes
 
 An agent that keeps going, cleans up after itself, and learns to write like you. Less context spent on instructions. More evidence that the work is actually happening.
 
-![Pantheon: a helmeted guide framed by a classical arch, in black and white](assets/pantheon/hero.webp)
+![Pantheon: pilgrims with lanterns approach a gothic cathedral whose rose window opens onto a vast, half-seen presence in the void](assets/pantheon/hero.webp)
 
 **[Install the desktop](#install-pantheon)** · **[Watch the explainer](#54-seconds-on-why-pantheon)** · **[Upstream documentation](https://hermes-agent.nousresearch.com/docs/)** · **[MIT license](LICENSE)**
 
@@ -14,7 +14,7 @@ Pantheon is Christopher's fork of **[Hermes Agent, built by Nous Research](https
 
 ## Know whether it is working
 
-![An engraved lighthouse and its signals: work made visible](assets/pantheon/liveness.webp)
+![A hooded watchman in a belfry holds up a lantern to a turning astrolabe: keeping vigil over work in progress](assets/pantheon/liveness.webp)
 
 Every session shows **Working / Waiting / Idle / Stalled**, in both desktops and the CLI/TUI. Those labels are backed by an activity ledger: tool calls, output, and process heartbeats.
 
@@ -22,7 +22,7 @@ A watcher looks for soft locks, including a background terminal job that stops p
 
 ## Cleanup is part of the job
 
-![A classical figure carefully sweeping offcuts into a tray](assets/pantheon/janitor.webp)
+![An acolyte sweeps ash and scattered pages into a brazier in a vaulted crypt-library, watched from the dark](assets/pantheon/janitor.webp)
 
 **Janitor** makes cleanup a built-in responsibility, alongside self-improvement. An idle-time pass removes old worktrees, build outputs, and caches **only when Pantheon can prove the agent created them**. A disk guard blocks heavy work at critical disk levels to prevent the agent from filling its own disk.
 
@@ -32,7 +32,7 @@ hermes cleanup             # preview by default; inspect before deleting
 
 ## Your words, your voice
 
-![Quills and an engraved emblem representing a reflected writing style](assets/pantheon/talk-like-me.webp)
+![A scribe copies a letter by candlelight while his shadow on the wall takes another shape](assets/pantheon/talk-like-me.webp)
 
 **Talk like me** learns from text **you typed**, extracts writing rules and mannerisms, and uses them when responding. It does not learn your voice from the agent's own output.
 
@@ -42,6 +42,30 @@ It is on by default. Settings includes a toggle and a preview so you can inspect
 hermes talk-like-me view   # inspect the learned style
 hermes talk-like-me reset  # clear it
 ```
+
+## Calibrated for current models
+
+![Two alchemists weigh a heavy stack of scrolls and chains against a single luminous crystal, and the crystal wins](assets/pantheon/measured.webp)
+
+Following Anthropic's [*Unhobbling agent harnesses*](https://claude.dev/blog/unhobbling-agent-harnesses/), Pantheon 1.0 removes harness structure that frontier models no longer need:
+
+- **The skills prompt no longer forces loading.** "Even partially relevant… you MUST load… err on the side of loading" became a plain statement of what skills hold and when one applies.
+- **No generic "don't stop early" booster.** The bar stays: a real artifact backed by tool output, and no fabricated results.
+- **Plain formatting hints.** No "lean into it" or "actively reach for" on rich-text chats.
+- **No always-loaded skill.** Skills load when the task calls for them.
+- **The persona prompt was cut from 8.5 KB to 4.4 KB.** Repeated rules and stale roles are gone.
+
+**Before/after, measured:** 9 tasks (bug fixes, a code review with planted bugs, debugging, structured extraction, config edits, a git commit, Q&A) × 2 reps on Claude Opus 5.5. The model, effort and tools were held constant. Only the prompts changed.
+
+| | Before | After | Change |
+|---|---|---|---|
+| Tasks passed | 18 / 18 | 18 / 18 | same |
+| Cached input tokens read | 2.22 M | 1.88 M | **−15%** |
+| Output tokens | 20.7 k | 18.5 k | **−11%** |
+| Tool calls | 66 | 60 | **−9%** |
+| Cost (API-equivalent) | $3.32 | $2.94 | **−11%** |
+
+That's the same quality for less. The sample is small, so it shows no regression and a lower cost, not a quality gain. The general part has been offered upstream to Hermes.
 
 ## Less context, fewer ambiguous states
 
@@ -161,12 +185,19 @@ Upstream docs explain the shared core; Pantheon-specific behavior is described a
 
 ## Relationship to upstream and credits
 
+![Hooded scholars gather around a glowing codex in a ruined cathedral open to the void](assets/pantheon/conclave.webp)
+
 **Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
 
 Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/hermes-agent/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
 
-The supplied Pantheon mascot anchors the visual identity. README feature illustrations are AI-generated engravings; desktop images are real application screenshots. Asset provenance, video source notes, and verification are in [the media notes](assets/pantheon/README.md).
+The supplied Pantheon mascot anchors the visual identity. README paintings are AI-generated in an old-master, gothic cosmic-horror style; desktop images are real application screenshots. Asset provenance, video source notes, and verification are in [the media notes](assets/pantheon/README.md).
 
 ## License
 
-**MIT** — see [LICENSE](LICENSE). Existing license and attribution notices are preserved. Hermes Agent is built by **Nous Research**; Pantheon contains Christopher's fork-specific work.
+Pantheon is released under the **MIT License**, the same license as Hermes Agent. See [LICENSE](LICENSE).
+
+- **Upstream copyright is kept.** Nous Research's copyright and permission notice stay intact in `LICENSE`, as MIT requires for copies and substantial portions.
+- **Third-party notices are kept.** Bundled [Hermes GenUI](plugins/hermes-genui/LICENSE) is MIT, © Sagar Mainkar. The native desktop's tiling code has its own [license notice](apps/desktop-gpui/TILING-LICENSE). Rust and npm dependencies keep their own licenses through their lockfiles.
+- **Names.** "Hermes" and "Nous Research" identify the upstream project. Pantheon is independent and isn't endorsed by Nous Research. Commands and paths still say `hermes` only for compatibility.
+- **Art.** The paintings in `assets/pantheon/` were generated for this project. The title lettering uses Cinzel and Cormorant Garamond, both under the SIL Open Font License.
