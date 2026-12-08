@@ -38,3 +38,13 @@ CURATOR_DEFAULTS = {
         "keep": 2,  # retain last N regular snapshots
     },
 }
+
+MAINTENANCE_DEFAULTS = {
+    "cleanup": CLEANUP_DEFAULTS,
+    "curator": CURATOR_DEFAULTS,
+    "upstream": {
+        "checkout": "",
+        "url": "https://github.com/NousResearch/hermes-agent",
+        "branch": "main",
+    },
+}

@@ -374,11 +374,21 @@ impl Workspace {
                     "rail-chat",
                     "message",
                     "▤",
-                    !welcome && self.current_overlay().is_none(),
+                    !welcome && self.current_overlay().is_none() && !self.tile().is_updates(),
                     self.welcome_rail_spot(Place::Chats),
                 )
                 .children(probe::region(&self.probe, "rail-chat", None))
-                .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
+                .on_click(cx.listener(|app, _, window, cx| {
+                    if app.tile().is_updates() {
+                        if let Some(key) = app.tabs.iter().find(|tile| !tile.is_updates()).map(|tile| tile.key) {
+                            app.select(key, window, cx);
+                        } else {
+                            app.new_chat(window, cx);
+                        }
+                    } else {
+                        app.dismiss(window, cx);
+                    }
+                })),
             )
             .children(nav.into_iter().map(|(page, glyph, fallback, place)| {
                 icon_button(
@@ -401,6 +411,18 @@ impl Workspace {
                     }),
                 )
             }))
+            .child(
+                icon_button("rail-updates", "download", "↓", self.tile().is_updates(), false)
+                    .children(probe::region(&self.probe, "rail-updates", None))
+                    .when_some(self.updates.badge(), |button, count| {
+                        button.child(
+                            div().absolute().right_0().top_0().px(px(2.)).rounded(px(2.))
+                                .bg(palette.brand).text_color(palette.on_brand).text_size(px(9.))
+                                .child(count),
+                        )
+                    })
+                    .on_click(cx.listener(|app, _, window, cx| app.open_updates(window, cx))),
+            )
             .child(div().flex_1())
             .child(
                 icon_button(
@@ -1062,6 +1084,9 @@ impl Workspace {
                             .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
                             .px(px(if self.classic { 19. } else { CONTENT_PAD }))
                             .gap(px(if self.classic { 12. } else { landing::TURN_GAP }))
+                            .when(tile.is_updates(), |thread| {
+                                thread.child(self.upstream_briefing(tile.key, palette, cx))
+                            })
                             .children(
                                 tile.messages
                                     .iter()

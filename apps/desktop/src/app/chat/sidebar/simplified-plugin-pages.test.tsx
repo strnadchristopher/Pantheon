@@ -195,6 +195,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       // is never hidden.
       'Connections',
       en.sidebar.nav.capabilities,
+      'Updates',
       en.commandCenter.settings
     ])
     act(dispose)
@@ -205,6 +206,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.sidebar.nav.capabilities,
       en.simplifiedAgents.library,
       en.cron.title,
+      'Updates',
       en.commandCenter.settings
     ])
   } finally {

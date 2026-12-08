@@ -266,6 +266,7 @@ interface ThreadMessageListProps {
   emptyPlaceholder?: ReactNode
   loadingIndicator?: ReactNode
   transcriptTail?: ReactNode
+  prefix?: ReactNode
   sessionId?: string | null
   sessionKey?: string | null
   /** A routed session is still loading into this surface (the thread spinner
@@ -513,12 +514,41 @@ function SecondaryTitlebarStrip() {
   )
 }
 
+function transcriptRows(
+  groups: MessageGroup[],
+  components: ThreadMessageComponents,
+  rowKeySignature: string,
+  structuralSignature: string,
+  tailStart: number
+) {
+  const rowKeys = turnRowKeys(rowKeySignature, structuralSignature)
+
+  return groups.map((group, indexInVisible) => (
+    <TurnRow
+      components={components}
+      group={group}
+      key={rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id}
+      resetKey={structuralSignature}
+      virtualized={indexInVisible < tailStart}
+    />
+  ))
+}
+
+function useThreadScroll(prefix: ReactNode) {
+  return useStickToBottom({
+    initial: prefix ? false : 'instant',
+    resize: 'instant',
+    targetScrollTop: resolveThreadScrollTarget
+  })
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
   emptyPlaceholder,
   loadingIndicator,
   transcriptTail,
+  prefix,
   sessionId = null,
   scrollProfile,
   sessionKey,
@@ -553,11 +583,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // spring can't tell live-token growth from a session-switch bulk relayout, and
   // chasing the latter reads as the view scrolling to random spots before
   // settling.
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
-    initial: 'instant',
-    resize: 'instant',
-    targetScrollTop: resolveThreadScrollTarget
-  })
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useThreadScroll(prefix)
 
   // #115464: explicit snaps go through the same selection pin as the resize
   // follow above — without this a snap still flips isAtBottom and kicks an
@@ -1589,17 +1615,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // "MessageRenderBoundary (children only)" by explain()). With it, React
   // bails out on element identity and a scroll flip re-renders nothing below.
   const rows = useMemo(() => {
-    const rowKeys = turnRowKeys(rowKeySignature, structuralSignature)
-
-    return visibleGroups.map((group, indexInVisible) => (
-      <TurnRow
-        components={components}
-        group={group}
-        key={rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id}
-        resetKey={structuralSignature}
-        virtualized={indexInVisible < tailStart}
-      />
-    ))
+    return transcriptRows(visibleGroups, components, rowKeySignature, structuralSignature, tailStart)
   }, [visibleGroups, components, rowKeySignature, structuralSignature, tailStart])
 
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
@@ -1625,6 +1641,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           data-slot="aui_thread-content"
           ref={contentRef as React.RefCallback<HTMLDivElement>}
         >
+          {prefix}
           {!renderEmpty && (hiddenCount > 0 || olderAvailable) && (
             <button
               className="mx-auto mb-(--conversation-turn-gap) rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground"

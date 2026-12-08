@@ -46052,6 +46052,19 @@
         "title": "StagedFileUpload",
         "type": "object"
       },
+      "State": {
+        "enum": [
+          "new",
+          "recommended",
+          "consider",
+          "conflicts",
+          "taken",
+          "adapted",
+          "skipped"
+        ],
+        "title": "State",
+        "type": "string"
+      },
       "StatusUpdatePayload": {
         "additionalProperties": false,
         "description": "``server._status_update`` and the direct emitters (goal / loop / heartbeat / process).",
@@ -49458,6 +49471,174 @@
           "text"
         ],
         "title": "UndoRollbackHint",
+        "type": "object"
+      },
+      "UpdatesSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "UpdatesSession",
+        "type": "object"
+      },
+      "UpstreamAction": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "take",
+              "skip"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "action"
+        ],
+        "title": "UpstreamAction",
+        "type": "object"
+      },
+      "UpstreamGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "recommended",
+              "consider",
+              "conflicts"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "conflict": {
+            "title": "Conflict",
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pantheon_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pantheon Commit"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "category",
+          "why",
+          "files",
+          "conflict",
+          "state",
+          "reason",
+          "pantheon_commit"
+        ],
+        "title": "UpstreamGroup",
+        "type": "object"
+      },
+      "UpstreamStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "scanned_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned At"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/UpstreamGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "scanned_at",
+          "groups"
+        ],
+        "title": "UpstreamStatus",
         "type": "object"
       },
       "Usage": {
@@ -53272,6 +53453,60 @@
       }
     },
     {
+      "name": "upstream.decide",
+      "summary": "Take or skip a group and return the updated briefing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/UpstreamAction"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UpstreamStatus"
+        }
+      }
+    },
+    {
+      "name": "upstream.open",
+      "summary": "Open the profile's dedicated Updates chat.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UpdatesSession"
+        }
+      }
+    },
+    {
+      "name": "upstream.status",
+      "summary": "Read the profile's upstream briefing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UpstreamStatus"
+        }
+      }
+    },
+    {
       "name": "worker.adopt",
       "summary": "Adopt a registered execution after verifying the live producer claim.",
       "params": [
@@ -54533,6 +54768,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ToolStartPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "upstream.changed",
+      "summary": "The upstream briefing changed; refetch upstream.status.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
           }
         }
       ]
