@@ -301,6 +301,12 @@ journey(['draft-focused', 'draft-blurred', 'draft-refocused', 'palette'], 'draft
     const input = page.locator('[cmdk-input]:visible')
     await expect(input).toBeFocused()
     const dialog = page.getByRole('dialog').filter({ has: input })
+    await expect(dialog.locator('[cmdk-item]').first()).toBeVisible()
+    const inventory = await dialog.locator('[cmdk-group]').evaluateAll(groups => groups.map(group => [
+      group.querySelector('[cmdk-group-heading]')?.textContent ?? '',
+      [...group.querySelectorAll('[cmdk-item]')].map(item => item.querySelector('.truncate')?.textContent?.trim() ?? '')
+    ]))
+    fs.writeFileSync(path.join(process.env.PARITY_PRIVATE!, 'palette-inventory.json'), JSON.stringify(inventory) + '\n')
     await capture(page, 'palette', {
       palette: region(dialog), paletteInput: region(input, { ax: true })
     }, { keyboardOpened: true, inputFocused: true })

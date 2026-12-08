@@ -1112,6 +1112,7 @@ impl Workspace {
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
+            "paletteInventory": (self.overlay == Some(Overlay::Palette)).then(|| self.palette_inventory()),
             "quotaRows": self.models.quotas.iter().map(|quota| [&quota.label, &quota.remaining()].map(String::to_owned)).collect::<Vec<_>>(),
             "overlayFocused": self.overlay.is_some_and(|mode| {
                 if mode.is_chrome_menu() {
@@ -1265,11 +1266,15 @@ impl Workspace {
                 ))
                 .when(mode == Overlay::Palette, |card| {
                     card.child(
-                        div()
-                            .ml(px(36.))
-                            .mr(px(12.))
-                            .mt(px(2.))
-                            .child(self.palette_input.clone()),
+                        row()
+                            .h(px(44.))
+                            .flex_none()
+                            .gap(px(8.))
+                            .border_b_1()
+                            .border_color(palette.line)
+                            .px(px(12.))
+                            .child(crate::theme::icon("search", "⌕", palette.muted, 15., self.portal_icons))
+                            .child(div().flex_1().child(self.palette_input.clone())),
                     )
                 })
                 .when(mode == Overlay::History, |card| {
@@ -1294,6 +1299,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .px(px(20.))
                         .pb(px(20.))
+                        .when(mode == Overlay::Tray, |list| list.px(px(12.)).pt(px(12.)).pb(px(12.)))
                         .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).px(px(5.)).pb(px(0.)))
                         .gap(px(4.))
                         .children(match mode {
