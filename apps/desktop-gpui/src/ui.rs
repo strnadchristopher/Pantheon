@@ -918,13 +918,19 @@ impl Workspace {
         } else {
             COMPOSER_FLOOR
         };
-        // At wide sizes the pane has at least 650px, so this is the max inline dock size.
-        // Two 16px shell gutters become the stage width fence in narrower panes.
+        let (gutter, width) = if tiled {
+            (
+                landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN,
+                landing::conversation_dock_width(f32::MAX),
+            )
+        } else {
+            (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
+        };
         column()
             .flex_1()
             .min_h_0()
             .items_center()
-            .px(px(landing::LANDING_GUTTER))
+            .px(px(gutter))
             .when(docked, |view| view.justify_end().pb(px(floor)))
             .when(!docked, |view| {
                 view.justify_center()
@@ -934,7 +940,7 @@ impl Workspace {
                 column()
                     .relative()
                     .w_full()
-                    .max_w(px(landing::dock_width(f32::MAX)))
+                    .max_w(px(width))
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
@@ -1845,7 +1851,7 @@ impl Render for Workspace {
                                 .bottom(px(12.))
                                 .right(px(35.))
                                 .gap(px(9.))
-                                .children(self.workspace_cwd_chip(palette).map(|chip| {
+                                .children(self.session_cwd_chip(self.tile(), palette).map(|chip| {
                                     chip.relative()
                                         .h(px(20.))
                                         .px(px(6.))

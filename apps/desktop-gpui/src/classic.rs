@@ -74,7 +74,7 @@ impl Workspace {
                         )
                         .text_size(px(11.)),
                     )
-                    .children(self.workspace_cwd_chip(palette))
+                    .children(self.session_cwd_chip(self.tile(), palette))
                     .child(div().flex_1())
                     .children(self.approval_chip(true, palette, cx)),
             )
