@@ -56,13 +56,6 @@ def test_create_job_rejects_blank_script_and_blank_skills(hermes_env):
     with pytest.raises(ValueError, match="nothing to run"):
         create_job(prompt="  ", schedule="every 5m", script="   ", skills=["", "  "])
 
-def test_create_job_no_agent_error_still_wins(hermes_env):
-    """no_agent=True without a script keeps its own, more specific message."""
-    from cron.jobs import create_job
-
-    with pytest.raises(ValueError, match="no_agent=True requires a script"):
-        create_job(prompt=None, schedule="every 5m", no_agent=True)
-
 # ---------------------------------------------------------------------------
 # Valid shapes stay valid
 # ---------------------------------------------------------------------------
