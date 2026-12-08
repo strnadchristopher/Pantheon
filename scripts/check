@@ -113,7 +113,8 @@ _GUARDS = {
     "tool-discovery": ["scripts/check_tool_discovery.py"],
     "packaged-imports": ["scripts/check_packaged_imports.py"],
     "os-marker-fakes": ["scripts/ci/check_os_marker_fakes.py"],
-    "agents-md": ["scripts/ci/check_agents_md_size.py"],
+    "agents-md": ["scripts/ci/agent_text_inventory.py"],
+    "release-age-exemptions": ["scripts/ci/check_release_age_exemptions.py"],
     "shims": ["scripts/move/generate_shims.py", "--check"],
     "case-collisions": ["scripts/check-case-collisions.py"],
     "line-endings": ["scripts/ci/check_line_endings.py"],
@@ -123,9 +124,11 @@ _GUARDS = {
     "desktop-design-tokens": ["scripts/check_desktop_design_tokens.py"],
     "backend-imports": ["scripts/ci/check_backend_imports.py"],
 }
-# Guards that judge a diff, not a tree: they get the same base/head as the ratchet
-# (the blob-size step of repo-guards.yml).
-_DIFF_GUARDS = {"blob-size": ["scripts/ci/check_blob_size.py"]}
+# Guards that judge a diff get the same base/head as the ratchet.
+_DIFF_GUARDS = {
+    "blob-size": ["scripts/ci/check_blob_size.py"],
+    "development-filenames": ["scripts/ci/check_development_filenames.py"],
+}
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 
 

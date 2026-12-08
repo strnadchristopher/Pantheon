@@ -908,6 +908,21 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             yield node.lineno
 
 
+def utils_facade_reexport(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    for node in tree.body:
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            yield from (
+                name.lineno for name in node.names
+                if not (name.asname or name.name).startswith("_")
+            )
+
+
+def pep695_syntax(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    for node in ast.walk(tree):
+        if type(node).__name__ == "TypeAlias" or getattr(node, "type_params", ()):
+            yield node.lineno
+
+
 CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX001": hardcoded_home,
     "HX002": new_env_var,
@@ -927,4 +942,6 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "HX019": utils_facade_reexport,
+    "HX020": pep695_syntax,
 }

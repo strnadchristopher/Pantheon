@@ -118,7 +118,7 @@ jobs:
 
       # The OS lanes import only files carrying the matching marker, so a test that fakes
       # macOS (is_macos -> True, sys.platform -> "darwin") without `platforms("macos")` is green on
-      # Linux over a faked branch and never runs on macOS (#111866, tests/AGENTS.md § Don't fake the host OS).
+      # Linux over a faked branch and never runs on macOS (#111866, tests/AGENTS.md).
       - name: Forbid unmarked macOS fakes in tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
         run: just check --only os-marker-fakes
@@ -143,7 +143,7 @@ jobs:
       # Advisory: profile-scope hazard shapes on the lines this PR adds (child env from os.environ,
       # raw os.getenv of a platform credential, HOME-only RPC binding, bare-PID liveness). One
       # process serves many profiles; every pattern leaked the launch profile at least once. Printed
-      # into the log for the reviewer; never fails the job (root AGENTS.md § Rules that apply everywhere).
+      # into the log for the reviewer; never fails the job (scripts/code_health/config.py).
       - name: Profile-scope patterns on added lines (advisory)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python && github.event_name == 'pull_request' }}
         continue-on-error: true
