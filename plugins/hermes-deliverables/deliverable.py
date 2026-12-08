@@ -80,14 +80,21 @@ DRAWING_PLATFORMS = frozenset({"desktop", "local", "webapp"})
 
 TEXT_RULE = "This chat surface can't show deliverables, so don't call the deliverable tool."
 
+# On a drawing surface the tool is usually deferred behind tool_search, where the model sees one clipped line. This
+# says when to reach for it, so a countable or visible outcome is published without the user asking.
+DESKTOP_RULE = (
+    "When a request has an outcome you can count or see (tests, lines of code, FPS, a page being built), publish it "
+    "with the deliverable tool: first the baseline, then after each step."
+)
+
 
 def prompt_rule(session: dict) -> str:
-    """Nothing on a surface that draws the panel; a one-line "don't call it" everywhere else.
+    """When to publish on a surface that draws the panel; a one-line "don't call it" everywhere else.
 
-    {"platform": "desktop"} → "";  {"platform": "telegram"} → TEXT_RULE;  {} → TEXT_RULE
+    {"platform": "desktop"} → DESKTOP_RULE;  {"platform": "telegram"} → TEXT_RULE;  {} → TEXT_RULE
     """
     platform = str(session.get("platform") or "").strip().lower()
-    return "" if platform in DRAWING_PLATFORMS else TEXT_RULE
+    return DESKTOP_RULE if platform in DRAWING_PLATFORMS else TEXT_RULE
 
 
 class DeliverableError(ValueError):
@@ -168,7 +175,7 @@ def _image(raw: Any) -> str:
         return image
     if image.startswith("data:"):
         raise DeliverableError("image must be a file path or URL, not inline data: save it to a file first")
-    path = image[len("file://"):] if image.startswith("file://") else image
+    path = image.removeprefix("file://")
     path = os.path.expanduser(path)
     if not os.path.isabs(path):
         raise DeliverableError("image must be an absolute path or an http(s) URL")

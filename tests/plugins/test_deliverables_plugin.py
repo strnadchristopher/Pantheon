@@ -124,9 +124,10 @@ def test_catalog_line_is_the_whole_first_sentence():
     assert not line.endswith("…") and "outcome" in line
 
 
-def test_desktop_gets_no_prompt_text_and_other_surfaces_get_one_line():
-    assert deliverable.prompt_rule({"platform": "desktop"}) == ""
-    assert deliverable.prompt_rule({"platform": "local"}) == ""
+def test_desktop_is_told_when_to_publish_and_other_surfaces_not_to_call():
+    assert deliverable.prompt_rule({"platform": "desktop"}) == deliverable.DESKTOP_RULE
+    assert deliverable.prompt_rule({"platform": "local"}) == deliverable.DESKTOP_RULE
+    assert len(deliverable.DESKTOP_RULE) <= plugin.PROMPT_MAX_CHARS
     assert deliverable.prompt_rule({"platform": "telegram"}) == deliverable.TEXT_RULE
     assert deliverable.prompt_rule({}) == deliverable.TEXT_RULE
     assert len(deliverable.TEXT_RULE) <= plugin.PROMPT_MAX_CHARS
@@ -186,7 +187,8 @@ def test_enabled_plugin_registers_the_tool_and_renders_only_off_desktop(_isolate
             "ok": True, "id": "t", "kind": "metric"}
         desktop = [s.content for s in mgr.render_system_prompt_sections({"platform": "desktop"})]
         telegram = [s.content for s in mgr.render_system_prompt_sections({"platform": "telegram"})]
-        assert not any("deliverable" in text for text in desktop)
+        assert any(deliverable.DESKTOP_RULE in text for text in desktop)
+        assert not any(deliverable.TEXT_RULE in text for text in desktop)
         assert any(deliverable.TEXT_RULE in text for text in telegram)
     finally:
         mgr.unload("hermes-deliverables")
