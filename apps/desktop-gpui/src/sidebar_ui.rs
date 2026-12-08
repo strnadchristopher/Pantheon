@@ -160,7 +160,7 @@ impl Workspace {
                                             .child(
                                                 div()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("This device"),
+                                                    .child(self.machines.registry.active().label.clone()),
                                             )
                                             .child(
                                                 div()
@@ -174,7 +174,7 @@ impl Workspace {
                                                     .child(if online {
                                                         "CONNECTED"
                                                     } else {
-                                                        "OFFLINE"
+                                                        self.machine_status()
                                                     }),
                                             ),
                                     )

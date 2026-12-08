@@ -189,7 +189,16 @@ impl Workspace {
                     column()
                         .gap(px(8.))
                         .child(div().child("Add a machine by URL"))
-                        .child(self.machines.url.clone())
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .py(px(7.))
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(palette.line)
+                                .bg(palette.composer)
+                                .child(self.machines.url.clone()),
+                        )
                         .child(button("add-machine", "Add machine", palette).on_click(
                             cx.listener(|app, _, _, cx| {
                                 let raw = app.machines.url.read(cx).text.clone();
@@ -235,7 +244,14 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.flush_workspace(cx);
+        if !self.persist_workspace(cx) {
+            self.machines.error = Some(
+                "Could not save this machine's drafts. Fix the storage error before switching."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         let previous = self.machines.registry.active.clone();
         self.machines.registry.active = id;
         if !self.machines.save() {

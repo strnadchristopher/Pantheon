@@ -45,15 +45,41 @@ impl Fixture {
             std::process::id(),
             rand::random::<u32>()
         ));
-        let mut child =
-            Command::new(std::env::var_os("HERMES_PYTHON").unwrap_or_else(|| "python3".into()))
-                .arg(root.join("scripts/remote_fixture.py"))
-                .arg(&directory)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap();
+        let mut command =
+            Command::new(std::env::var_os("HERMES_PYTHON").unwrap_or_else(|| "python3".into()));
+        command.env_clear();
+        for key in [
+            "PATH",
+            "LANG",
+            "TZ",
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "COMSPEC",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "PROGRAMDATA",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
+            .env("HOME", directory.join("bootstrap-user"))
+            .env("USERPROFILE", directory.join("bootstrap-user"))
+            .env("HERMES_HOME", directory.join("bootstrap-home"))
+            .arg(root.join("scripts/remote_fixture.py"))
+            .arg(&directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let output = BufReader::new(child.stdout.take().unwrap());
         let mut fixture = Self {

@@ -6,7 +6,12 @@ use crate::{
 use async_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Instant};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 use tokio::{
     task::JoinSet,
     time::{Duration, timeout},
@@ -20,6 +25,42 @@ use url::Url;
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const BACKLOG_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL: &str = "hermes-gateway-v1";
+
+struct Stats {
+    started: Instant,
+    last_frame: Instant,
+    messages: u64,
+    running: BTreeSet<String>,
+    backlog: usize,
+}
+impl Stats {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            last_frame: now,
+            messages: 0,
+            running: BTreeSet::new(),
+            backlog: 0,
+        }
+    }
+    fn observe(&mut self, value: &Value) {
+        self.messages += 1;
+        self.last_frame = Instant::now();
+        let payload = if value["method"] == "event" {
+            &value["params"]
+        } else {
+            &value["result"]
+        };
+        if let Some(sid) = payload["session_id"].as_str() {
+            if payload["type"] == "message.start" || payload["running"] == true {
+                self.running.insert(sid.to_owned());
+            } else if payload["type"] == "message.complete" || payload["running"] == false {
+                self.running.remove(sid);
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Remote {
@@ -38,17 +79,18 @@ pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
+        let stats = Arc::new(Mutex::new(Stats::new()));
         let result = match runtime {
             Ok(runtime) => runtime.block_on(async {
                 tokio::select! {
                     _ = cancelled.recv() => Ok(()),
-                    result = run(&remote, outgoing_rx, incoming.clone()) => result,
+                    result = run(&remote, outgoing_rx, incoming.clone(), stats.clone()) => result,
                 }
             }),
             Err(_) => Err(Failure::Network),
         };
         if let Err(error) = result {
-            diagnostic(&remote, error);
+            diagnostic(&remote, error, &stats.lock().unwrap());
             let frame = if error == Failure::SignInRequired {
                 Incoming::SignInRequired
             } else {
@@ -61,7 +103,7 @@ pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>
     (outgoing, incoming_rx, cancel)
 }
 
-fn diagnostic(remote: &Remote, error: Failure) {
+fn diagnostic(remote: &Remote, error: Failure, stats: &Stats) {
     use std::io::Write;
     let Some(path) = &remote.diagnostics else {
         return;
@@ -78,7 +120,20 @@ fn diagnostic(remote: &Remote, error: Failure) {
         .open(path)
     {
         // Never record URLs, headers, token responses or message bodies.
-        let _ = writeln!(file, "remote transport closed category={error:?}");
+        let now = Instant::now();
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let _ = writeln!(
+            file,
+            "{timestamp} remote transport closed category={error:?} age_s={:.3} in_flight_turn={} messages={} frame_backlog={} last_frame_age_s={:.3}",
+            now.duration_since(stats.started).as_secs_f64(),
+            !stats.running.is_empty(),
+            stats.messages,
+            stats.backlog,
+            now.duration_since(stats.last_frame).as_secs_f64()
+        );
     }
 }
 
@@ -109,6 +164,7 @@ async fn run(
     remote: &Remote,
     outgoing: Receiver<String>,
     incoming: Sender<Incoming>,
+    stats: Arc<Mutex<Stats>>,
 ) -> Result<(), Failure> {
     let ticket = remote.session.lock().await.ticket().await?;
     let config = WebSocketConfig::default()
@@ -120,14 +176,10 @@ async fn run(
     )
     .await
     .map_err(|_| Failure::Network)?
-    .map_err(|error| match error {
-        tokio_tungstenite::tungstenite::Error::Http(response)
-            if matches!(response.status().as_u16(), 401 | 403) =>
-        {
-            Failure::SignInRequired
-        }
-        _ => Failure::Network,
-    })?;
+    // Only the authenticated ticket mint establishes sign-in-required. A
+    // refused upgrade can be a consumed/expired one-use ticket: the workspace
+    // must reconnect with a fresh ticket rather than latch a valid login out.
+    .map_err(|_| Failure::Network)?;
     if response
         .headers()
         .get("Sec-WebSocket-Protocol")
@@ -154,6 +206,7 @@ async fn run(
         while let Ok((frame, size)) = queued.recv().await {
             incoming.send(frame).await.map_err(|_| Failure::Network)?;
             draining.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
+            stats.lock().unwrap().backlog -= 1;
         }
         Ok::<(), Failure>(())
     };
@@ -173,6 +226,7 @@ async fn run(
             if used + size > BACKLOG_BYTES || spool.try_send((frame, size)).is_err() {
                 return Err(Failure::InvalidResponse);
             }
+            stats.lock().unwrap().backlog += 1;
             Ok(())
         };
         loop {
@@ -188,6 +242,8 @@ async fn run(
                     match frame {
                         Message::Text(text) => {
                             let value: Value = serde_json::from_str(&text).map_err(|_| Failure::InvalidResponse)?;
+                            if value["jsonrpc"] != "2.0" { return Err(Failure::InvalidResponse); }
+                            stats.lock().unwrap().observe(&value);
                             if value["id"] == 0 && !identity {
                                 let id: Identity = serde_json::from_value(value["result"].clone()).map_err(|_| Failure::InvalidResponse)?;
                                 if id.profile_id.is_empty() || id.instance_id.is_empty() { return Err(Failure::InvalidResponse); }
@@ -369,5 +425,126 @@ mod tests {
             .is_err()
         );
         assert!(workflow_route(&json!({"http_post":"/api/admin","params":{}}), "default").is_err());
+    }
+    #[tokio::test]
+    async fn bootstrap_precedes_early_events_and_socket_services_ping_and_server_requests() {
+        use crate::{
+            gateway::{Gateway, Launch, Mode},
+            remote::auth::{Session, TokenStore, Tokens, tests::MemoryStore},
+        };
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(
+                &base,
+                &Tokens {
+                    access_token: "owned-fixture".into(),
+                    refresh_token: String::new(),
+                    expires_at: 1e12,
+                    provider: "fixture".into(),
+                    user_id: "owner".into(),
+                },
+            )
+            .unwrap();
+        let remote = Remote {
+            base: base.clone(),
+            session: Arc::new(tokio::sync::Mutex::new(Session::new(base, store).unwrap())),
+            diagnostics: None,
+        };
+        let peer = tokio::spawn(async move {
+            let (mut http, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(http.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(request).unwrap();
+            assert!(head.starts_with("POST /api/auth/ws-ticket HTTP/1.1"));
+            assert!(
+                head.to_lowercase()
+                    .contains("authorization: bearer owned-fixture")
+            );
+            let body = r#"{"ticket":"one-use-fixture"}"#;
+            http.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            drop(http);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                assert_eq!(request.headers()["Sec-WebSocket-Protocol"], "hermes-gateway-v1, hermes-gateway-ticket.one-use-fixture");
+                response.headers_mut().insert("Sec-WebSocket-Protocol", PROTOCOL.parse().unwrap());
+                Ok(response)
+            }).await.unwrap();
+            ws.send(Message::Text(json!({"jsonrpc":"2.0","method":"event","params":{"type":"fixture.ready","payload":{}}}).to_string().into())).await.unwrap();
+            let describe: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(describe["method"], "runtime.describe");
+            ws.send(Message::Text(json!({"jsonrpc":"2.0","id":0,"result":{"instance_id":"instance","profile_id":"profile"}}).to_string().into())).await.unwrap();
+            let profiles: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(profiles["method"], "profiles.list");
+            ws.send(Message::Text(json!({"jsonrpc":"2.0","id":"gpui-profile","result":{"profiles":[{"name":"named","path":"profile"}]}}).to_string().into())).await.unwrap();
+            ws.send(Message::Ping(b"health".to_vec().into()))
+                .await
+                .unwrap();
+            assert!(
+                matches!(timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap(), Message::Pong(data) if data.as_ref() == b"health")
+            );
+            ws.send(Message::Text(
+                json!({"jsonrpc":"2.0","id":"srq-1","method":"secret","params":{}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            loop {
+                let frame = ws.next().await.unwrap().unwrap();
+                if let Message::Text(text) = frame {
+                    let response: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(response["id"], "srq-1");
+                    assert_eq!(response["error"]["message"], "unsupported_client_request");
+                    break;
+                }
+            }
+        });
+        let (gateway, inbox) = Gateway::launch(&Launch {
+            python: "no-python".into(),
+            mode: Mode::Attach { start: false },
+            remote: Some(remote),
+        })
+        .unwrap();
+        assert!(matches!(
+            timeout(Duration::from_secs(5), inbox.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            Incoming::Connected(_)
+        ));
+        assert!(
+            matches!(inbox.recv().await.unwrap(), Incoming::Event(event, _) if event.kind == "fixture.ready")
+        );
+        match timeout(Duration::from_secs(5), inbox.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Incoming::ServerRequest { id, method } => {
+                assert_eq!(method, "secret");
+                gateway.unsupported_request(&id).unwrap();
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        peer.await.unwrap();
+        drop(gateway);
     }
 }

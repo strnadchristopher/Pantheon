@@ -1800,6 +1800,9 @@ impl Render for Workspace {
                 });
             }
         }
+        if self.current_overlay() == Some(Overlay::Page(Page::Machines)) {
+            tint_editor(&self.machines.url.clone(), palette, cx);
+        }
         if self.current_overlay() == Some(Overlay::Palette) {
             tint_editor(&self.palette_input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
