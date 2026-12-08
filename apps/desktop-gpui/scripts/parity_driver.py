@@ -765,14 +765,19 @@ def overlay(runner, page):
             trigger = {"connections": "add-mcp", "agents": "new-agent", "routines": "new-routine"}[page]
             w.click(trigger)
             w.wait(lambda f: f["state"]["management"]["managementEditor"], f"{page} editor did not open")
-            w.click("management-name")
-            w.ids.type_ascii({"connections": "parity", "agents": "parity-agent", "routines": "Parity routine"}[page])
-            if page != "agents":
-                w.click("management-detail")
-                w.ids.type_ascii("http://example.invalid/mcp" if page == "connections" else "every 1h")
-            if page == "routines":
-                w.click("management-instructions")
-                w.ids.type_ascii("Review the synthetic checklist")
+            fields = [
+                ("management-name", {"connections": "parity", "agents": "parity-agent",
+                                     "routines": "Parity routine"}[page]),
+                ("management-detail", {"connections": "http://example.invalid/mcp",
+                                       "routines": "every 1h"}.get(page, "")),
+                ("management-instructions", "Review the synthetic checklist" if page == "routines" else ""),
+            ]
+            for index, (anchor, value) in enumerate(fields):
+                if value:
+                    w.click(anchor)
+                    w.ids.type_ascii(value)
+                    w.wait(lambda f: f["state"]["management"]["managementFields"][index] == value,
+                           f"{page} field {anchor} did not accept XTest typing")
             w.click("management-save")
             def saved(frame):
                 state = frame["state"]["management"]
@@ -783,7 +788,10 @@ def overlay(runner, page):
                 if page == "agents":
                     return "parity-agent" in state["agentNames"]
                 return frame["anchors"].get("page-row-0-title", {}).get("text", {}).get("value") == "Parity routine"
-            w.wait(saved, f"{page} did not reload the saved management entry")
+            try:
+                w.wait(saved, f"{page} did not reload the saved management entry")
+            except Unavailable as error:
+                raise Unavailable(f"{error}: {w.read()['state']['management']}") from error
         if page == "capabilities":
             w.ids.key("Escape")
         else:

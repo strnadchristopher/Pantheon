@@ -1246,20 +1246,22 @@ impl Workspace {
             .track_focus(&self.overlay_focus)
             .bg(if self.archie.is_some() { palette.elevated } else { palette.stage })
             .children(probe::region(&self.probe, "page", None))
+            .when(page == Page::Library, |overlay| {
+                overlay.pt(px(58.)).child(self.library_page(palette, cx))
+            })
+            .when(page != Page::Library, |overlay| {
+                let top = if matches!(page, Page::Agents | Page::Routines) { 7. } else { 56. };
+                overlay.child(
+                    column().flex_1().min_h_0().mt(px(top)).mr(px(7.)).mb(px(41.))
+                        .child(self.management_page(page, palette, cx))
+                )
+            })
             .child(
-                row()
-                    .flex_none()
-                    .h(px(if self.classic { 40. } else { 58. }))
-                    .justify_end()
-                    .pr(px(if self.classic || cfg!(target_os = "macos") {
-                        14.
-                    } else {
-                        landing::CAPTION_RESERVE + 6.
-                    }))
-                    .child(close),
+                close.absolute().top(px(14.)).right(px(
+                    if self.classic || cfg!(target_os = "macos") { 14. }
+                    else { landing::CAPTION_RESERVE + 6. }
+                )),
             )
-            .when(page == Page::Library, |overlay| overlay.child(self.library_page(palette, cx)))
-            .when(page != Page::Library, |overlay| overlay.child(self.management_page(page, palette, cx)))
     }
 
     pub(crate) fn workflow_body(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
