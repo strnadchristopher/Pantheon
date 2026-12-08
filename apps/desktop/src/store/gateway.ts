@@ -16,9 +16,9 @@ import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
 import {
-  decideLivenessForceClose,
   LIVENESS_REPROBE_DELAY_MS,
-  probeGatewayLiveness
+  probeGatewayLiveness,
+  shouldCloseAfterLivenessFailure
 } from '@/lib/gateway-liveness-policy'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
@@ -1901,29 +1901,9 @@ function probeSecondaryLiveness(entry: Secondary): void {
         return
       }
 
-      // ONE missed ping is not proof of death: a live backend mid tool call
-      // can starve its event loop past the probe budget, and force-closing it
-      // feeds the backend's ws_orphan_reap, interrupting the valid turn
-      // (#94769 review). Apply the SAME streak policy as the primary's probe
-      // (decideLivenessForceClose): defer the first failure while work is
-      // in flight behind a bounded re-probe, close only when the streak is
-      // exhausted — or immediately when nothing is in flight to protect.
       entry.livenessProbeFailures += 1
 
-      // Counted RPCs alone under-report in-flight work: prompt.submit returns
-      // before the turn ends, so a foreground turn mid tool call shows
-      // activeRequests 0. The registry's live-scope hook supplies the turn.
-      const liveScopes = g.config?.liveScopes?.()
-
-      const turnInFlight =
-        liveScopes && (liveScopes.has(entry.scope) || (!entry.connectionId && liveScopes.has(entry.profile))) ? 1 : 0
-
-      const decision = decideLivenessForceClose({
-        workingSessionCount: entry.activeRequests + turnInFlight,
-        consecutiveFailures: entry.livenessProbeFailures
-      })
-
-      if (!decision.close) {
+      if (!shouldCloseAfterLivenessFailure(entry.livenessProbeFailures)) {
         if (entry.livenessReprobeTimer === null) {
           entry.livenessReprobeTimer = setTimeout(() => {
             entry.livenessReprobeTimer = null
@@ -1943,7 +1923,7 @@ function probeSecondaryLiveness(entry: Secondary): void {
 
       entry.livenessProbeFailures = 0
       clearSecondaryLivenessReprobe(entry)
-      entry.gateway.close()
+      entry.gateway.close('probe-timeout')
     }
   )
 }
@@ -1969,22 +1949,9 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
         continue
       }
 
-      // A forced wake (power resume / network online) used to close EVERY open
-      // secondary socket before redialing. Closing one that is mid-use detaches
-      // its runtime → the backend orphan-reaps it → `session.reclaimed` → the
-      // surface re-resumes on a fresh socket the same signal may close again:
-      // the #94769 flicker loop. But a live socket also cannot simply be
-      // SKIPPED: a half-open socket never fires a close event, so an in-flight
-      // request would hang until its per-call timeout. Probe liveness instead —
-      // a healthy-but-busy backend answers and keeps its socket; a dead
-      // transport is closed and healed by the ordinary reconnect backoff.
-      if (entry.activeRequests > 0 || pinnedOpen(entry) || foregroundPinned(entry)) {
-        probeSecondaryLiveness(entry)
+      probeSecondaryLiveness(entry)
 
-        continue
-      }
-
-      entry.gateway.close()
+      continue
     }
 
     entry.reconnectAttempt = 0

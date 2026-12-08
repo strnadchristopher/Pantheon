@@ -98,6 +98,12 @@ interface ModeOptionCopy {
 
 export interface Translations extends NoticeTranslations, BillingTranslations {
   activity: {
+    disconnected: string
+    reconnecting: string
+    connectionOutage: string
+    queued: string
+    sending: string
+    failed: string
     working: string
     waiting: (name: string) => string
     idle: string

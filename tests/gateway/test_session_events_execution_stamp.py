@@ -37,3 +37,23 @@ async def test_settled_execution_stops_stamping_idle_mutations_and_desktop_fixtu
     for label in ('epoch1', 'epoch2'):
         assert _projection(committed[label]['frames']) == _projection(captured[label]['frames'])
     assert _projection(committed['epoch2']['idle_mutation_frames']) == _projection(idle)
+
+
+def test_native_resume_stream_projection_stops_at_the_snapshot_watermark():
+    from gateway.session_events import SessionEvents
+
+    stream = SessionEvents()
+    execution = {"execution_generation": 8}
+    for kind, payload in (
+        ("message.start", {}),
+        ("message.delta", {"text": "🙂", "offset": 0}),
+        ("message.delta", {"text": " first", "offset": 2}),
+    ):
+        stream.publish("session", payload, event_type=kind, execution=execution)
+    epoch, sequence = stream.watermark()
+    stream.publish("session", {"text": "🙂 first"}, event_type="message.interim", execution=execution)
+    stream.publish("session", {"text": "final", "offset": 0}, event_type="message.delta", execution=execution)
+
+    assert stream.stream_text_at(epoch, sequence, 8) == "🙂 first"
+    assert stream.stream_text_at(epoch, sequence + 2, 8) == "final"
+    assert stream.stream_text_at(epoch, sequence, 9) is None

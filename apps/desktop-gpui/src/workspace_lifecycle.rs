@@ -127,6 +127,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opened_chat_can_disconnect_redial_and_return_to_ready() {
+        assert_eq!(Boot::Ready.transition(Boot::Offline), Ok(Boot::Offline));
+        assert_eq!(Boot::Offline.transition(Boot::Reconnecting), Ok(Boot::Reconnecting));
+        assert_eq!(Boot::Reconnecting.transition(Boot::Ready), Ok(Boot::Ready));
+        assert!(Boot::Offline.transition(Boot::Ready).is_err());
+    }
+
+    #[test]
     fn boot_checks_every_source_and_target() {
         use Boot::*;
         let dialog_targets = [Connecting, Reconnecting, Offline];

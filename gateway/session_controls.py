@@ -196,6 +196,13 @@ class AuthorityConnection:
         self._identity, self._operator, self._siblings = identity, operator, {}
         authority.events[self.actor.transport_id] = transport
 
+    def has_in_flight_turn(self) -> bool:
+        return any(
+            'execution_generation' in live.event_stream.execution
+            for session_id in self.subscriptions
+            if (live := self.authority.sessions.get(session_id)) is not None
+        ) or any(sibling.has_in_flight_turn() for sibling in self._siblings.values())
+
     @property
     def host_scoped(self):
         """A host-scoped grant (the Desktop's shared-primary socket, the dashboard gate) acts for
@@ -790,6 +797,9 @@ class AuthorityConnection:
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
                 [row for row in history if not model_only(row)], self.authority.profile_id)
+            if snapshot.handle.execution_state == 'running':
+                display['stream_text'] = live.event_stream.stream_text_at(
+                    snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
                 'running': snapshot.handle.execution_state == 'running',

@@ -31,6 +31,12 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
   activity: {
+    queued: "В очереди",
+    sending: "Отправка",
+    failed: "Не удалось отправить",
+    disconnected: "Нет соединения",
+    reconnecting: "Переподключение",
+    connectionOutage: "Соединение потеряно. Hermes продолжит попытки подключения.",
     working: 'Работает',
     waiting: name => `Ожидание ${name}`,
     idle: 'Простой',

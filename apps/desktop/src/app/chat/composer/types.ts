@@ -44,6 +44,7 @@ export interface ChatBarState {
 export interface ChatBarProps {
   busy: boolean
   disabled: boolean
+  disconnected?: boolean
   focusKey?: string | null
   /** Durable scope for the current sessionless new-chat lifecycle. */
   freshDraftKey?: string

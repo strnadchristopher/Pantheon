@@ -9,6 +9,7 @@ import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
+import { registerRenderingDiagnostics } from './rendering-diagnostics'
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(createGatewayTicketResolver(
   async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd))
@@ -578,6 +579,7 @@ import {
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
+import { HERMES_API_SESSION_SIGN_IN, SessionAuthBackoff } from './session-auth-backoff'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -14814,6 +14816,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       }
 
       nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens)
+      sessionAuthBackoff.clear(baseUrl)
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
@@ -14854,6 +14857,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   if (connected) {
     // A confirmed cookie login supersedes any older native identity.
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
+    sessionAuthBackoff.clear(baseUrl)
     remoteReauthFailure = null
   }
 
@@ -15652,6 +15656,22 @@ function formatApiRequestFailure(
   return `[hermes:api ${method} ${path}] ${detail}`.slice(0, 6000)
 }
 
+const sessionAuthBackoff = new SessionAuthBackoff()
+
+function oauthSessionReadGateway(request, registryConnectionId: string | null): string | null {
+  if ((request?.method ?? 'GET').toUpperCase() !== 'GET' || !/^\/api\/sessions\/[^/?]+/.test(request?.path ?? '')) {
+    return null
+  }
+  const registry = readDesktopConnectionsRegistry()
+  const profile = request?.profile || new URL(request.path, 'http://desktop').searchParams.get('profile')
+  const source = registryConnectionId
+    ? registry.connections.find(entry => entry.id === registryConnectionId)
+    : profileRemoteOverride(readDesktopConnectionConfig(), profile) ??
+      registry.connections.find(entry => entry.id === registry.primary)
+
+  return source?.authMode === 'oauth' && source.url ? normalizeRemoteBaseUrl(source.url) : null
+}
+
 ipcMain.handle('hermes:api', async (_event, request) => {
   // Hold the deletion gate for BOTH profile deletes and renames: a concurrent
   // renderer reconnect entering ensureBackend() mid-mutation would otherwise
@@ -15659,8 +15679,21 @@ ipcMain.handle('hermes:api', async (_event, request) => {
   const deletingProfile = profileNameFromDeleteRequest(request)
   const mutatingProfile = deletingProfile || profileRenameFromRequest(request)?.oldName || null
   const registryConnectionId = apiRequestRegistryConnectionId(request)
+  let oauthGateway: string | null = null
+  let releaseAuthProbe: (() => void) | undefined
 
   try {
+    oauthGateway = oauthSessionReadGateway(request, registryConnectionId)
+
+    if (oauthGateway) {
+      releaseAuthProbe = await sessionAuthBackoff.acquireRetry(oauthGateway)
+      const refused = sessionAuthBackoff.get(oauthGateway)
+
+      if (refused) {
+        return { [HERMES_API_SESSION_SIGN_IN]: refused }
+      }
+    }
+
     if (deletingProfile && registryConnectionId) {
       return await dispatchConnectionScopedProfileDelete(request, {
         acquire: profile => profileDeletionGate.acquire(profile),
@@ -15675,13 +15708,31 @@ ipcMain.handle('hermes:api', async (_event, request) => {
     }
 
     if (!mutatingProfile) {
-      return await handleHermesApiRequest(request)
+      const response = await handleHermesApiRequest(request)
+
+      if (oauthGateway && releaseAuthProbe) {
+        sessionAuthBackoff.clear(oauthGateway)
+      }
+
+      return response
     }
 
     const releaseProfileDeletion = profileDeletionGate.acquire(mutatingProfile)
 
     return await handleHermesApiRequest(request).finally(releaseProfileDeletion)
   } catch (error) {
+    if (oauthGateway && (isReauthRequiredError(error) || readStatusCode(error) === 401)) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error))
+      if (sessionAuthBackoff.record(oauthGateway, message)) {
+        rememberLog(`[hermes:api] ${new URL(oauthGateway).host} session reads paused: ${message.replace(/[\r\n]+/g, ' ').slice(0, 500)}`)
+      }
+      return { [HERMES_API_SESSION_SIGN_IN]: message }
+    }
+
+    if (oauthGateway && releaseAuthProbe) {
+      sessionAuthBackoff.clear(oauthGateway)
+    }
+
     // Electron logs "Error occurred in handler for 'hermes:api'" with a full
     // stack for EVERY rejected invoke, and there is no opt-out on the handler.
     // Session resolution is a deliberate probe ladder (`resolveStoredSession`:
@@ -15706,6 +15757,8 @@ ipcMain.handle('hermes:api', async (_event, request) => {
     flushDesktopLogBufferSync()
 
     throw error
+  } finally {
+    releaseAuthProbe?.()
   }
 })
 
@@ -16526,6 +16579,35 @@ ipcMain.handle('hermes:logs:reveal', async () => {
     return { ok: true, path: DESKTOP_LOG_PATH }
   } catch (error) {
     return { ok: false, path: DESKTOP_LOG_PATH, error: error.message }
+  }
+})
+
+registerRenderingDiagnostics({
+  app,
+  ipc: ipcMain,
+  log: rememberLog,
+  policy: () => ({
+    remoteDisplayReason: REMOTE_DISPLAY_REASON,
+    disableGpu: app.commandLine.hasSwitch('disable-gpu') || process.argv.includes('--disable-gpu'),
+    disableCompositing: app.commandLine.hasSwitch('disable-gpu-compositing'),
+    windowsFallback: windowsGpuStackCookieFallbackActive,
+    linuxFallback: linuxGpuFallbackActive,
+    nvidiaFallback: NVIDIA_EGL_FALLBACK.enable,
+    stickyFallback: windowsGpuStackCookieFallbackSticky || linuxGpuFallbackSticky
+  }),
+  clearFallback: () => {
+    const userData = app.getPath('userData')
+    const options = { fallbackActive: false, appVersion: app.getVersion() }
+
+    if (windowsGpuStackCookieFallbackSticky) {
+      writeGpuStackCookieMarker(userData, markerAfterSuccessfulGpuStackCookieBoot(options))
+      windowsGpuStackCookieFallbackSticky = false
+    }
+
+    if (linuxGpuFallbackSticky) {
+      writeLinuxGpuMarker(userData, linuxGpuMarkerAfterSuccessfulBoot(options))
+      linuxGpuFallbackSticky = false
+    }
   }
 })
 

@@ -1903,13 +1903,17 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // renderer WebSocket object. Leave readyState OPEN, swallow the liveness
     // ping (a half-open socket never answers), and emit only resume. The wake
     // path no longer blind-closes an open-looking socket — it probes first and
-    // closes only when the probe times out.
+    // closes only after two unanswered probes.
     FakeWebSocket.pingMode = 'silent'
     act(() => powerResume?.())
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_100)
     })
 
+    expect(staleSocket.readyState).toBe(FakeWebSocket.OPEN)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_150)
+    })
     expect(staleSocket.readyState).toBe(FakeWebSocket.CLOSED)
     // The probe-driven close schedules the regular backoff reconnect, which
     // revalidates the (possibly dead) remote descriptor before re-dialing.

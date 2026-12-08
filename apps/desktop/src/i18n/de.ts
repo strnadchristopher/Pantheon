@@ -33,6 +33,12 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
   activity: {
+    queued: "In Warteschlange",
+    sending: "Wird gesendet",
+    failed: "Senden fehlgeschlagen",
+    disconnected: "Verbindung getrennt",
+    reconnecting: "Verbindung wird wiederhergestellt",
+    connectionOutage: "Verbindung verloren. Hermes versucht weiterhin, sie wiederherzustellen.",
     working: 'In Arbeit',
     waiting: name => `Wartet auf ${name}`,
     idle: 'Inaktiv',

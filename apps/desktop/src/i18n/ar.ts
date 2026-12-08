@@ -16,6 +16,12 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
   activity: {
+    queued: "في قائمة الانتظار",
+    sending: "جارٍ الإرسال",
+    failed: "تعذر الإرسال",
+    disconnected: "غير متصل",
+    reconnecting: "جارٍ إعادة الاتصال",
+    connectionOutage: "انقطع الاتصال. سيواصل Hermes محاولة إعادة الاتصال.",
     working: 'يعمل',
     waiting: name => `في انتظار ${name}`,
     idle: 'خامل',

@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'
 import {
+  $offlineDelivery,
   $parkedQueueSessions,
   $queuedPromptsBySession,
+  cancelOfflinePrompt,
   clearQueuedPrompts,
+  deliverQueuedPrompt,
   dequeueQueuedPrompt,
   enqueueQueuedPrompt,
   getFrozenQueuedTransport,
@@ -19,6 +22,7 @@ import {
   resolveQueuedPromptTransport,
   shouldAutoDrain,
   simulateComposerQueueReloadForTests,
+  transitionOfflineDelivery,
   unparkQueuedPrompts,
   updateQueuedPrompt,
   updateQueuedPromptText
@@ -47,9 +51,40 @@ describe('composer queue store', () => {
   beforeEach(() => {
     window.localStorage.removeItem(QUEUE_STORAGE_KEY)
     $queuedPromptsBySession.set({})
+    $offlineDelivery.set({})
     $composerAttachments.set([])
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('retries an unacknowledged offline admission with the same key after a reload', async () => {
+    const entry = enqueueQueuedPrompt(SESSION_KEY, { offline: true, text: 'Send once', attachments: [] })!
+    const cancelled = enqueueQueuedPrompt(SESSION_KEY, { offline: true, text: 'Cancel', attachments: [] })!
+
+    await cancelOfflinePrompt(SESSION_KEY, cancelled.id)
+    const ledger = new Map<string, string>()
+    const deliver = (item: typeof entry) => {
+      ledger.set(queuedSubmissionId(item), item.text)
+    }
+
+    await expect(deliverQueuedPrompt(entry, () => {
+      expect($offlineDelivery.get()[entry.id]).toBe('sending')
+      deliver(entry)
+      throw new Error('Socket closed before acknowledgement')
+    })).rejects.toThrow('Socket closed')
+
+    expect($offlineDelivery.get()[entry.id]).toBe('failed')
+    $offlineDelivery.set({})
+    simulateComposerQueueReloadForTests()
+    const [restored] = getQueuedPrompts(SESSION_KEY)
+
+    expect(restored).toEqual(entry)
+    expect(await deliverQueuedPrompt(restored, () => {
+      deliver(restored)
+      return true
+    })).toBe(true)
+    expect([...ledger]).toEqual([[queuedSubmissionId(entry), 'Send once']])
+    expect(() => transitionOfflineDelivery('sent', 'sending')).toThrow('Invalid offline delivery transition')
   })
 
   it('queued-prompt handoff keeps blob previews across composer clear, then revokes when the entry is discarded', () => {

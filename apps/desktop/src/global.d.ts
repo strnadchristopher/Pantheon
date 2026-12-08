@@ -30,6 +30,7 @@ import type {
   QuickEntrySubmitResult
 } from './store/quick-entry'
 import type { WalGlassPalette } from './themes/types'
+import type { RenderingDiagnostics } from './types/rendering'
 
 export {}
 
@@ -38,6 +39,11 @@ export type DesktopMachineProfile = MachineProfile
 declare global {
   interface Window {
     hermesDesktop: {
+      diagnostics?: {
+        log: (area: 'gateway' | 'rendering', detail: string) => void
+        rendering: () => Promise<RenderingDiagnostics>
+        clearGpuFallback: () => Promise<void>
+      }
       // Resolve a backend connection. Omit `profile` (or pass the primary) for
       // the window's backend; pass a named profile to dial/reuse that profile's
       // cached gateway descriptor.

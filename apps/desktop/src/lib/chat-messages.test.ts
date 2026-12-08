@@ -57,6 +57,17 @@ describe('withUniqueToolCallIdsWithinMessage', () => {
 })
 
 describe('toChatMessages', () => {
+  it('keeps a stored assistant lookup key when the hydrated page shifts at completion', () => {
+    const answer = { role: 'assistant' as const, row_id: 42, content: 'Completed reply', timestamp: 100 }
+    const [before] = toChatMessages([answer])
+    const [, after] = toChatMessages([
+      { role: 'user', row_id: 41, content: 'Earlier prompt', timestamp: 99 },
+      answer
+    ])
+
+    expect(after.id).toBe(before.id)
+  })
+
   it('does not render an opaque native_assistant reasoning_details carrier as Thought (#126588)', () => {
     const carrier = JSON.stringify([
       {

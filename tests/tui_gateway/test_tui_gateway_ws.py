@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import json
 import threading
+import time
 
 import pytest
 
@@ -585,3 +586,32 @@ def test_legacy_fallback_never_writes_an_authority_owned_session(monkeypatch, tm
         row = session_row(db, "owned")
         assert row is not None and not row.get("archived") and row["runtime_revision"] == revision
         assert "owned" in authority.sessions
+
+
+def test_ws_reports_loop_stall_and_structured_close(caplog):
+    """A blocked serving loop logs lag and the socket keeps its own close metadata."""
+
+    class StallingSocket:
+        async def accept(self, **_kwargs):
+            pass
+
+        async def send_text(self, _line):
+            pass
+
+        async def receive_text(self):
+            # health: allow HX013 -- this sleep deliberately stalls the serving event loop
+            time.sleep(1.6)  # noqa: ASYNC251
+            settled = asyncio.Event()
+            asyncio.get_running_loop().call_later(0, settled.set)
+            await settled.wait()
+            raise ws_mod._WebSocketDisconnect(code=1000, reason="test-close")
+
+        async def close(self):
+            pass
+
+    with caplog.at_level("INFO", logger="tui_gateway.ws"):
+        asyncio.run(ws_mod.handle_ws(StallingSocket()))
+
+    assert "ws event-loop lag" in caplog.text
+    assert "reason=client_disconnect code=1000 close_reason='test-close' age_s=" in caplog.text
+    assert "in_flight_turn=False messages=0" in caplog.text
