@@ -65,7 +65,7 @@ Following Anthropic's [*Unhobbling agent harnesses*](https://claude.dev/blog/unh
 | Tool calls | 66 | 60 | **−9%** |
 | Cost (API-equivalent) | $3.32 | $2.94 | **−11%** |
 
-That's the same quality for less. The sample is small, so it shows no regression and a lower cost, not a quality gain. The general part has been offered upstream to Hermes.
+Both conditions passed every task in this small sample. The results show lower estimated cost, not a general quality or speed gain.
 
 ## Less context, fewer ambiguous states
 
@@ -96,7 +96,7 @@ The **Electron desktop is shipping**. The **native GPUI desktop is in progress o
 
 ## Updates you can review
 
-The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnadchristopher/hermes-agent/releases)** for self-updates. Versioned installs retain the previous version for safe rollback. Check the release's hashes before installing, and keep a known-good archive.
+The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnadchristopher/Pantheon/releases)** for self-updates. Versioned installs retain the previous version for safe rollback. Check the release's hashes before installing, and keep a known-good archive.
 
 **Coming next: the Updates surface.** The dedicated interface for reviewing updates and upstream intake is in development. Pantheon's intake direction is a weekly upstream briefing followed by **selective, reviewed, recorded cherry-picks**, rather than wholesale merges. Older release automation documentation still describes the previous weekly-merge workflow; it is not evidence that the new review surface is already available.
 
@@ -104,7 +104,7 @@ The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnad
 
 ### Desktop
 
-Use **[this fork's Releases page](https://github.com/strnadchristopher/hermes-agent/releases/latest)**, not the upstream Hermes download, to get the fork desktop. Release filenames and executable names may still say **Hermes**.
+Use **[this fork's Releases page](https://github.com/strnadchristopher/Pantheon/releases/latest)**, not the upstream Hermes download, to get the fork desktop. Release filenames and executable names may still say **Hermes**.
 
 - **Linux x64:** download the Linux archive, compare its SHA-256 with the release metadata, extract it, and launch `./Hermes`. From a checkout of this fork, register the extracted directory for managed updates with:
 
@@ -124,9 +124,9 @@ Use **[this fork's Releases page](https://github.com/strnadchristopher/hermes-ag
 For a source installation of this fork on Linux, macOS, or WSL2, inspect the installer in this checkout, then run:
 
 ```bash
-git clone https://github.com/strnadchristopher/hermes-agent.git pantheon
+git clone https://github.com/strnadchristopher/Pantheon.git pantheon
 cd pantheon
-HERMES_REPO_URL=https://github.com/strnadchristopher/hermes-agent.git bash scripts/install.sh
+HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash scripts/install.sh
 hermes setup
 hermes
 ```
@@ -189,7 +189,7 @@ Upstream docs explain the shared core; Pantheon-specific behavior is described a
 
 **Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
 
-Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/hermes-agent/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
+Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/Pantheon/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
 
 The supplied Pantheon mascot anchors the visual identity. README paintings are AI-generated in an old-master, gothic cosmic-horror style; desktop images are real application screenshots. Asset provenance, video source notes, and verification are in [the media notes](assets/pantheon/README.md).
 
