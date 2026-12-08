@@ -1,0 +1,783 @@
+use crate::wire::{Event, Identity, Method};
+use async_channel::{Receiver, Sender};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    thread,
+    time::Instant,
+};
+
+const MAX_FRAME: u64 = 8 * 1024 * 1024;
+const BRIDGE: &str = concat!(
+    include_str!("../scripts/workflow_routes.py"), "\n",
+    include_str!("../scripts/gateway_bridge.py")
+);
+const FIXTURE: &str = concat!(
+    include_str!("../scripts/workflow_routes.py"), "\n",
+    include_str!("../scripts/fixture.py")
+);
+
+#[derive(Clone, Copy, Debug)]
+pub enum Mode {
+    Attach { start: bool },
+    Fixture { first_run: bool },
+}
+
+#[derive(Clone)]
+pub struct Launch {
+    pub python: PathBuf,
+    pub mode: Mode,
+}
+
+#[derive(Debug)]
+pub enum Incoming {
+    Connected(Identity),
+    Event(Event, Instant),
+    Reply { id: u64, reply: Reply },
+    ServerRequest { id: String, method: String },
+    Disconnected(String),
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Result(Value),
+    Refused(String),
+}
+
+impl Reply {
+    pub fn decode<M: Method>(self) -> Result<M::Reply, String> {
+        match self {
+            Self::Result(result) => serde_json::from_value(result)
+                .map_err(|_| format!("Unexpected {} response", M::NAME)),
+            Self::Refused(reason) => Err(reason),
+        }
+    }
+
+    pub fn declined_before_admission(&self) -> bool {
+        matches!(self, Self::Refused(reason) if matches!(reason.as_str(),
+            "invalid params" | "permission denied" | "profile mismatch" |
+            "queue full" | "runtime draining" | "not found" | "session busy"))
+    }
+}
+
+pub struct Gateway {
+    child: Child,
+    outgoing: Sender<String>,
+    next_id: u64,
+}
+
+impl Gateway {
+    pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
+        let (script, argument) = match launch.mode {
+            Mode::Attach { start: false } => (BRIDGE, "--attach"),
+            Mode::Attach { start: true } => (BRIDGE, "--start"),
+            Mode::Fixture { first_run: false } => (FIXTURE, "--configured"),
+            Mode::Fixture { first_run: true } => (FIXTURE, "--first-run"),
+        };
+        let mut child = Command::new(&launch.python)
+            .args(["-I", "-B", "-u", "-c", script, argument])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not start the selected Hermes Python interpreter".to_string())?;
+        let mut input = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        let (outgoing, send) = async_channel::bounded::<String>(64);
+        thread::spawn(move || {
+            while let Ok(frame) = send.recv_blocking() {
+                if writeln!(input, "{frame}").is_err() || input.flush().is_err() {
+                    break;
+                }
+            }
+        });
+        let (incoming, receive) = async_channel::bounded(256);
+        let fixture = matches!(launch.mode, Mode::Fixture { .. });
+        thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            let mut line = Vec::new();
+            let reason = loop {
+                line.clear();
+                match output
+                    .by_ref()
+                    .take(MAX_FRAME + 1)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) | Err(_) => break "Gateway disconnected".to_string(),
+                    Ok(len) if len as u64 > MAX_FRAME => {
+                        break "Gateway frame too large".to_string();
+                    }
+                    _ => {}
+                }
+                match decode(&line, fixture) {
+                    Ok(Some(Incoming::Disconnected(reason))) => break reason,
+                    Ok(Some(frame)) => {
+                        if incoming.send_blocking(frame).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => break "Invalid gateway frame".to_string(),
+                }
+            };
+            let _ = incoming.send_blocking(Incoming::Disconnected(reason));
+        });
+        Ok((
+            Self {
+                child,
+                outgoing,
+                next_id: 0,
+            },
+            receive,
+        ))
+    }
+
+    pub fn request<M: Method>(&mut self, params: M) -> Result<u64, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let frame = if M::HTTP_GET {
+            json!({ "http_get": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_POST {
+            json!({ "http_post": M::NAME, "id": id, "params": params })
+        } else {
+            json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
+        };
+        self.send(frame)?;
+        Ok(id)
+    }
+
+    pub fn unsupported_request(&self, id: &str) -> Result<(), String> {
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32601, "message": "unsupported_client_request" },
+        }))
+    }
+
+    fn send(&self, frame: Value) -> Result<(), String> {
+        let text = frame.to_string();
+        if text.len() + 1 > MAX_FRAME as usize {
+            return Err("Gateway request too large".into());
+        }
+        self.outgoing
+            .try_send(text)
+            .map_err(|_| "Gateway connection cannot accept the request".into())
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.outgoing.close();
+        // This is our pipe transport, never the discovered gateway process.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    bridge: Option<String>,
+    jsonrpc: Option<String>,
+    method: Option<String>,
+    id: Option<Value>,
+    params: Option<Value>,
+    error: Option<Value>,
+    reason: Option<String>,
+}
+
+fn reason_code(value: &Value) -> Option<&str> {
+    value.as_str().filter(|reason| {
+        !reason.is_empty()
+            && reason.len() <= 80
+            && reason
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
+    let value: Value = serde_json::from_slice(line)?;
+    let frame: Frame = serde_json::from_value(value.clone())?;
+    match frame.bridge.as_deref() {
+        Some("connected") => {
+            return serde_json::from_value(value)
+                .map(Incoming::Connected)
+                .map(Some);
+        }
+        Some("fixture_startup_error") if fixture => {
+            return Ok(frame.reason.map(Incoming::Disconnected));
+        }
+        Some("error") => {
+            return Ok(Some(Incoming::Disconnected(
+                frame
+                    .reason
+                    .as_ref()
+                    .filter(|reason| {
+                        reason.len() <= 80
+                            && reason
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
+                    .map_or_else(
+                        || "Gateway connection failed".into(),
+                        |reason| reason.replace('_', " "),
+                    ),
+            )));
+        }
+        _ => {}
+    }
+    if frame.jsonrpc.as_deref() != Some("2.0") {
+        return Ok(None);
+    }
+    match (frame.method, frame.id) {
+        (Some(method), None) if method == "event" => {
+            serde_json::from_value(frame.params.unwrap_or_default())
+                .map(|event| Incoming::Event(event, Instant::now()))
+                .map(Some)
+        }
+        (Some(method), Some(Value::String(id))) if id.starts_with("srq-") => {
+            Ok(Some(Incoming::ServerRequest { id, method }))
+        }
+        (None, Some(Value::Number(id))) => {
+            let reply = if let Some(error) = frame.error {
+                Reply::Refused(
+                    reason_code(&error["message"])
+                        .or_else(|| reason_code(&error["data"]["reason"]))
+                        .unwrap_or("request_failed")
+                        .replace('_', " "),
+                )
+            } else {
+                Reply::Result(value.get("result").cloned().unwrap_or_default())
+            };
+            Ok(id.as_u64().map(|id| Incoming::Reply { id, reply }))
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::*;
+
+    fn launch(first_run: bool) -> (Gateway, Receiver<Incoming>) {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        Gateway::launch(&Launch {
+            python: python.into(),
+            mode: Mode::Fixture { first_run },
+        })
+        .expect("synthetic fixture process")
+    }
+
+    fn rpc<M: Method>(
+        gateway: &mut Gateway,
+        inbox: &Receiver<Incoming>,
+        request: M,
+    ) -> (Result<M::Reply, String>, Vec<Event>) {
+        let id = gateway.request(request).unwrap();
+        let mut events = Vec::new();
+        loop {
+            match inbox.recv_blocking().unwrap() {
+                Incoming::Reply { id: got, reply } => {
+                    assert_eq!(got, id);
+                    return (reply.decode::<M>(), events);
+                }
+                Incoming::Event(event, _) => events.push(event),
+                other => panic!("unexpected fixture frame: {other:?}"),
+            }
+        }
+    }
+
+    fn configure(gateway: &mut Gateway, inbox: &Receiver<Incoming>) -> Runtime {
+        let Incoming::Connected(identity) = inbox.recv_blocking().unwrap() else {
+            panic!("fixture did not start");
+        };
+        rpc(
+            gateway,
+            inbox,
+            Capabilities {
+                desktop_local: true,
+            },
+        )
+        .0
+        .unwrap();
+        let runtime = rpc(gateway, inbox, Describe {}).0.unwrap();
+        assert_eq!(runtime.profile_id, identity.profile_id);
+        assert_eq!(runtime.instance_id, identity.instance_id);
+        assert!(runtime.session_create.gui());
+        runtime
+    }
+
+    #[test]
+    fn configured_chat_streams_then_resumes_and_marks_inbox() {
+        let (mut gateway, inbox) = launch(false);
+        let runtime = configure(&mut gateway, &inbox);
+        assert!(
+            rpc(&mut gateway, &inbox, SetupStatus {})
+                .0
+                .unwrap()
+                .provider_configured
+        );
+        let session = rpc(
+            &mut gateway,
+            &inbox,
+            List {
+                scope: "stored",
+                limit: 80,
+                cursor: None,
+                query: None,
+            },
+        )
+        .0
+        .unwrap()
+        .sessions
+        .remove(0);
+        assert!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                List {
+                    scope: "stored",
+                    limit: 80,
+                    cursor: None,
+                    query: Some("missing term".into()),
+                }
+            )
+            .0
+            .unwrap()
+            .sessions
+            .is_empty()
+        );
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                List {
+                    scope: "stored",
+                    limit: 80,
+                    cursor: None,
+                    query: Some("checklist".into()),
+                }
+            )
+            .0
+            .unwrap()
+            .sessions[0]
+                .session_id,
+            session.session_id
+        );
+        let resumed = rpc(
+            &mut gateway,
+            &inbox,
+            Resume {
+                session_id: session.session_id.clone(),
+                display_projection: true,
+            },
+        )
+        .0
+        .unwrap();
+        assert_eq!(resumed.display_messages.unwrap().len(), 2);
+        let text = "Verify the release".to_owned();
+        let (receipt, events) = rpc(
+            &mut gateway,
+            &inbox,
+            Submit {
+                session_id: session.session_id.clone(),
+                input_id: "test-input".into(),
+                text: text.clone(),
+            },
+        );
+        let SubmitReply::Admission(receipt) = receipt.unwrap() else {
+            panic!("admission expected")
+        };
+        assert_eq!(receipt.target.profile_id, runtime.profile_id);
+        assert_eq!(receipt.execution_generation, Some(1));
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "message.start",
+                "message.delta",
+                "message.delta",
+                "message.complete"
+            ]
+        );
+        assert_eq!(
+            events.last().unwrap().text("text"),
+            Some("Fixture reply: Verify the release")
+        );
+        let replay = rpc(
+            &mut gateway,
+            &inbox,
+            Submit {
+                session_id: session.session_id.clone(),
+                input_id: "test-input".into(),
+                text,
+            },
+        );
+        assert!(replay.0.is_ok() && replay.1.is_empty());
+        let resumed = rpc(
+            &mut gateway,
+            &inbox,
+            Resume {
+                session_id: session.session_id.clone(),
+                display_projection: true,
+            },
+        )
+        .0
+        .unwrap();
+        assert_eq!(resumed.messages.len(), 4);
+        assert_eq!(resumed.last_sequence, 4);
+        let final_row_id =
+            events.last().unwrap().payload["persisted_turn"]["final_assistant_row_id"]
+                .as_u64()
+                .expect("completion identifies the saved reply");
+        let display = resumed.display_messages.expect("display projection");
+        assert_eq!(display.last().unwrap().row_id, Some(final_row_id));
+
+        let first = rpc(&mut gateway, &inbox, Inbox { limit: 30 }).0.unwrap();
+        assert_eq!(first.unread_count, 1);
+        let receipt = rpc(
+            &mut gateway,
+            &inbox,
+            ReadInbox {
+                session_id: session.session_id.clone(),
+                read: true,
+            },
+        )
+        .0
+        .unwrap();
+        assert!(!receipt.unread);
+        rpc(
+            &mut gateway,
+            &inbox,
+            Detach {
+                session_id: session.session_id.clone(),
+                subscription_id: resumed.subscription_id,
+            },
+        )
+        .0
+        .unwrap();
+        assert!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                Submit {
+                    session_id: session.session_id,
+                    input_id: "detached".into(),
+                    text: "Detached".into(),
+                }
+            )
+            .0
+            .is_err()
+        );
+        drop(gateway);
+        assert!(matches!(
+            inbox.recv_blocking().unwrap(),
+            Incoming::Disconnected(_)
+        ));
+    }
+
+    #[test]
+    fn intro_controls_use_scoped_gateway_values_and_fenced_session_effort() {
+        let (mut gateway, inbox) = launch(true);
+        let runtime = configure(&mut gateway, &inbox);
+        assert!(runtime.session_create.allows("reasoning"));
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                ReadReasoning {
+                    key: ReasoningKey::Reasoning
+                }
+            )
+            .0
+            .unwrap()
+            .value,
+            Effort::Medium
+        );
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                SetApprovalMode {
+                    key: ApprovalKey::Mode,
+                    value: ApprovalMode::Manual
+                }
+            )
+            .0
+            .unwrap()
+            .value,
+            ApprovalMode::Manual
+        );
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                ReadApprovalMode {
+                    key: ApprovalKey::Mode
+                }
+            )
+            .0
+            .unwrap()
+            .value,
+            ApprovalMode::Manual
+        );
+        assert!(!rpc(&mut gateway, &inbox, ReadMetrics {}).0.unwrap().decided);
+        let consent = rpc(
+            &mut gateway,
+            &inbox,
+            SetMetrics {
+                enabled: true,
+                send: true,
+                first_run: true,
+            },
+        )
+        .0
+        .unwrap();
+        assert!(consent.decided && consent.enabled && consent.send);
+        let consent = rpc(
+            &mut gateway,
+            &inbox,
+            SetMetrics {
+                enabled: false,
+                send: false,
+                first_run: false,
+            },
+        )
+        .0
+        .unwrap();
+        assert!(consent.decided && !consent.enabled && !consent.send);
+        let session = rpc(
+            &mut gateway,
+            &inbox,
+            Create {
+                source: "gui",
+                request_id: "controls-create".into(),
+                client: None,
+                reasoning: Some(Effort::High),
+                model: None,
+            },
+        )
+        .0
+        .unwrap();
+        assert_eq!(session.info.reasoning_effort.as_deref(), Some("high"));
+        let sid = session.session_id;
+        let edit = |revision| SetReasoning {
+            session_id: sid.clone(),
+            request_id: format!("controls-{revision}"),
+            expected_revision: revision,
+            expected_generation: session.execution_generation,
+            operation: ReasoningKey::Reasoning,
+            payload: ReasoningChange {
+                effort: Effort::Low,
+            },
+        };
+        let receipt = rpc(&mut gateway, &inbox, edit(session.revision.unwrap()))
+            .0
+            .unwrap();
+        assert_eq!(
+            (
+                receipt.session_id.as_str(),
+                receipt.revision,
+                receipt.effort
+            ),
+            (sid.as_str(), 1, Effort::Low)
+        );
+        assert!(rpc(&mut gateway, &inbox, edit(4)).0.is_err());
+        let resumed = rpc(
+            &mut gateway,
+            &inbox,
+            Resume {
+                session_id: sid,
+                display_projection: true,
+            },
+        )
+        .0
+        .unwrap();
+        assert_eq!(resumed.info.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                ReadReasoning {
+                    key: ReasoningKey::Reasoning
+                }
+            )
+            .0
+            .unwrap()
+            .value,
+            Effort::Medium
+        );
+    }
+
+    #[test]
+    fn first_run_creates_gui_chat_and_fences_approval_and_interrupt() {
+        let (mut gateway, inbox) = launch(true);
+        configure(&mut gateway, &inbox);
+        let profiles = rpc(
+            &mut gateway,
+            &inbox,
+            Profiles {
+                include_sessions: false,
+            },
+        )
+        .0
+        .unwrap();
+        assert_eq!(profiles.profiles.len(), 1);
+        assert_eq!(profiles.profiles[0].model.as_deref(), Some("mock-model"));
+        let history = rpc(
+            &mut gateway,
+            &inbox,
+            List {
+                scope: "stored",
+                limit: 80,
+                cursor: None,
+                query: None,
+            },
+        )
+        .0
+        .unwrap();
+        assert!(history.sessions.is_empty());
+        assert!(
+            rpc(&mut gateway, &inbox, Onboarding { sessionless: true })
+                .0
+                .unwrap()
+                .run
+        );
+        assert!(
+            !rpc(
+                &mut gateway,
+                &inbox,
+                FinishGuide {
+                    sessionless: true,
+                    run: false
+                }
+            )
+            .0
+            .unwrap()
+            .run
+        );
+        let session = rpc(
+            &mut gateway,
+            &inbox,
+            Create {
+                source: "gui",
+                request_id: "test-create".into(),
+                client: Some(ClientIdentity {
+                    name: "test",
+                    version: "0.1.0",
+                }),
+                reasoning: None,
+                model: None,
+            },
+        )
+        .0
+        .unwrap();
+        let sid = session.session_id;
+        let (_, events) = rpc(
+            &mut gateway,
+            &inbox,
+            Submit {
+                session_id: sid.clone(),
+                input_id: "ask".into(),
+                text: "fixture approval".into(),
+            },
+        );
+        let prompt: PendingPrompt = serde_json::from_value(
+            events
+                .into_iter()
+                .find(|event| event.kind == "approval.request")
+                .unwrap()
+                .payload,
+        )
+        .unwrap();
+        assert_eq!(prompt.kind, PromptKind::Approval);
+        assert!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                Approve {
+                    session_id: sid.clone(),
+                    execution_generation: 0,
+                    prompt_id: prompt.prompt_id.clone(),
+                    choice: "once".into(),
+                }
+            )
+            .0
+            .is_err()
+        );
+        let (answer, events) = rpc(
+            &mut gateway,
+            &inbox,
+            Approve {
+                session_id: sid.clone(),
+                execution_generation: prompt.execution_generation,
+                prompt_id: prompt.prompt_id,
+                choice: "once".into(),
+            },
+        );
+        assert_eq!(answer.unwrap().status, "resolved");
+        assert_eq!(events[0].kind, "approval.settled");
+
+        let (_, events) = rpc(
+            &mut gateway,
+            &inbox,
+            Submit {
+                session_id: sid.clone(),
+                input_id: "clarify".into(),
+                text: "fixture clarify".into(),
+            },
+        );
+        let clarification: PendingPrompt = serde_json::from_value(
+            events
+                .into_iter()
+                .find(|event| event.kind == "clarify.request")
+                .unwrap()
+                .payload,
+        )
+        .unwrap();
+        assert_eq!(clarification.kind, PromptKind::Clarify);
+        assert_eq!(
+            rpc(
+                &mut gateway,
+                &inbox,
+                Clarify {
+                    session_id: sid.clone(),
+                    execution_generation: clarification.execution_generation,
+                    prompt_id: clarification.prompt_id,
+                    answer: "Preview".into(),
+                }
+            )
+            .0
+            .unwrap()
+            .status,
+            "resolved"
+        );
+
+        rpc(
+            &mut gateway,
+            &inbox,
+            Submit {
+                session_id: sid.clone(),
+                input_id: "hold".into(),
+                text: "fixture hold".into(),
+            },
+        )
+        .0
+        .unwrap();
+        let (receipt, events) = rpc(
+            &mut gateway,
+            &inbox,
+            Interrupt {
+                session_id: sid,
+                execution_generation: 3,
+            },
+        );
+        assert_eq!(receipt.unwrap().execution_state, "idle");
+        assert_eq!(events.last().unwrap().text("status"), Some("interrupted"));
+    }
+}
