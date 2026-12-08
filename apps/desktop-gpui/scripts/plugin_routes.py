@@ -16,6 +16,9 @@ def native_plugin_request(frame, profile, profile_id):
         raise ValueError("profile_scope_mismatch")
     if not isinstance(plugin, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", plugin) or ".." in plugin:
         raise ValueError("invalid_plugin_id")
+    timeout = request.get("timeout_secs", 30)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 180:
+        raise ValueError("invalid_plugin_timeout")
     route = request.get("route", {})
     if route.get("kind") == "quota":
         if plugin != "quota" or not isinstance(route.get("refresh"), bool):

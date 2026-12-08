@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = ["desktop", "native-plugins"]
+plugin-parity = []
 native-plugins = ["plugin-genui", "plugin-quota", "plugin-memory", "plugin-session-appearance"]
 plugin-genui = ["dep:hermes-native-genui"]
 plugin-quota = ["dep:hermes-native-quota"]

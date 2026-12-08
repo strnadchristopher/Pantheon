@@ -96,6 +96,7 @@ impl Workspace {
                     )
                     .child(self.sidebar_tiling(palette, cx)),
             )
+            .children(self.native_nav(hermes_desktop_gpui::native_plugins::Area::Page,palette,cx))
             .child(
                 column()
                     .mx(px(20.))

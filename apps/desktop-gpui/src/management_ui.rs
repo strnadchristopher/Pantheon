@@ -54,7 +54,10 @@ struct Plugin {
     key: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
     enabled: bool,
+    #[serde(default)]
+    status: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -374,6 +377,7 @@ impl Workspace {
                 };
                 if result.is_ok() {
                     self.management.form = None;
+                    if page==Page::Capabilities { self.call(Operation::NativeInventory,hermes_desktop_gpui::native_plugins::ReadInventory::default(),cx); }
                     self.refresh_management(page, cx);
                     return;
                 }
@@ -659,7 +663,7 @@ impl Workspace {
                         } else {
                             plugin.key.clone()
                         };
-                        let enable = !plugin.enabled;
+                        let enable = !(plugin.enabled || plugin.status.as_deref()==Some("enabled"));
                         row()
                             .gap(px(16.))
                             .p(px(10.))
