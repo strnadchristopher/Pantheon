@@ -122,3 +122,25 @@ def record_sandbox_process_log(session, env: Any, log_path: str) -> None:
             session.id, log_path, session.parent_session_id or session.session_key or session.id,
             type(env).__name__, "sandbox background process output", session.started_at, time.time(),
         ))
+# How long a background command's polls may fail to reach it (the user's computer: app restarting, connection
+# blip, a grant being re-asked) before it is reported lost.
+UNREACHABLE_GIVE_UP_S = 120.0
+_unreachable_since: dict[str, float] = {}
+
+
+def unreachable_tick(env: Any, result: dict, session: Any) -> bool:
+    """True when this poll never reached the process: the backend says the command did not run
+    (``DeviceEnvironment.not_run``), which is no exit. Once that persists past ``UNREACHABLE_GIVE_UP_S`` it is
+    written to the process's output and raised, so the poller reports the process lost."""
+    not_run = getattr(env, "not_run", None)
+    if not_run is None or not not_run(result):
+        _unreachable_since.pop(session.id, None)
+        return False
+    since = _unreachable_since.setdefault(session.id, time.monotonic())
+    if time.monotonic() - since < UNREACHABLE_GIVE_UP_S:
+        return True
+    _unreachable_since.pop(session.id, None)
+    note = f"\n[the user's computer is not reachable: {str(result.get('output') or '').strip()}]\n"
+    with session._lock:
+        session._append_locked(note)
+    raise ConnectionError("the user's computer is not reachable")

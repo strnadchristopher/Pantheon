@@ -1,7 +1,3 @@
-# Fork contributors
-
-**Sagar Mainkar** created Hermes GenUI. The fork ships version 0.4.0 and preserves the upstream contributor credits and MIT license. [Reviewed upstream revision](https://github.com/sagarmainkar/hermes-genui/tree/4d20b252a47b61df1e43465ce8b0bba4ce5410af) · [Full credits](../plugins/hermes-genui/README.md#-credits) · [License](../plugins/hermes-genui/LICENSE)
-
 # Contributor email → GitHub login mappings
 
 This directory replaces appending entries to `AUTHOR_MAP` in
