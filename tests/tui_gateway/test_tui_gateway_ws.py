@@ -613,5 +613,6 @@ def test_ws_reports_loop_stall_and_structured_close(caplog):
         asyncio.run(ws_mod.handle_ws(StallingSocket()))
 
     assert "ws event-loop lag" in caplog.text
-    assert "reason=client_disconnect code=1000 close_reason='test-close' age_s=" in caplog.text
-    assert "in_flight_turn=False messages=0" in caplog.text
+    assert "reason=client_disconnect(code=1000,reason=test-close) close_code=1000" in caplog.text
+    assert "close_reason='test-close' age_seconds=" in caplog.text
+    assert "in_flight=False messages=0" in caplog.text
