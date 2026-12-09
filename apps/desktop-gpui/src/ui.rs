@@ -1245,6 +1245,7 @@ impl Workspace {
         if tile.scroll.max_offset().height + tile.scroll.offset().y < px(4.) {
             tile.scroll.scroll_to_bottom();
         }
+        let pane_focus = tile.pane_focus.clone();
         column()
                     .id(("thread", tile.key as usize))
                     .track_scroll(&tile.scroll)
@@ -1411,7 +1412,6 @@ impl Workspace {
 
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.composer_compact(tile, cx);
-        let pane_focus = tile.pane_focus.clone();
         let (fade, floor) = if self.classic {
             (0., 8.)
         } else {
