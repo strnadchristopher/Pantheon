@@ -96,6 +96,7 @@ pub struct Tile {
     pub send_focus: FocusHandle,
     pub clarify: Entity<Editor>,
     pub scroll: ScrollHandle,
+    pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
     pub session: Option<Snapshot>,
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
@@ -171,6 +172,7 @@ impl Tile {
             send_focus: cx.focus_handle(),
             clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
             scroll: ScrollHandle::new(),
+            thread: std::cell::OnceCell::new(),
             session: None,
             cwd: None,
             messages: Vec::new(),

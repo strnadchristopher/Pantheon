@@ -1232,20 +1232,20 @@ impl Workspace {
             )
     }
 
-    fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let compact = self.composer_compact(tile, cx);
-        let pane_focus = tile.pane_focus.clone();
-        let (fade, floor) = if self.classic {
-            (0., 8.)
-        } else {
-            landing::conversation_dock_insets(compact, self.tight_composer)
-        };
+    /// The transcript scroller. It renders inside a cached [`ThreadView`], so keystrokes
+    /// in the composer (which only dirty the editor) do not rebuild every message.
+    pub(crate) fn thread_column(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // Stay pinned to the bottom when the previous frame ended there, so content
+        // that grows after layout (streaming, wrapped text, tall tool blocks) is followed.
+        if tile.scroll.max_offset().height + tile.scroll.offset().y < px(4.) {
+            tile.scroll.scroll_to_bottom();
+        }
         column()
-            .min_h_0()
-            .flex_1()
-            .items_center()
-            .child(
-                column()
                     .id(("thread", tile.key as usize))
                     .track_scroll(&tile.scroll)
                     .w_full()
@@ -1392,7 +1392,45 @@ impl Workspace {
                                 },
                             ),
                     ),
-            )
+    }
+
+    fn thread_view(&self, tile: &Tile, cx: &mut Context<Self>) -> Entity<ThreadView> {
+        tile.thread
+            .get_or_init(|| {
+                let workspace = cx.entity();
+                cx.new(|cx| {
+                    cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+                    ThreadView {
+                        workspace,
+                        key: tile.key,
+                    }
+                })
+            })
+            .clone()
+    }
+
+    fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let compact = self.composer_compact(tile, cx);
+        let pane_focus = tile.pane_focus.clone();
+        let (fade, floor) = if self.classic {
+            (0., 8.)
+        } else {
+            landing::conversation_dock_insets(compact, self.tight_composer)
+        };
+        column()
+            .min_h_0()
+            .flex_1()
+            .items_center()
+            .child({
+                let view = AnyView::from(self.thread_view(tile, cx));
+                // The acceptance probe re-collects regions every frame, so it needs a live render.
+                if self.probe.is_some() {
+                    view.w_full().flex_1().min_h_0().into_any_element()
+                } else {
+                    view.cached(StyleRefinement::default().w_full().flex_1().min_h_0())
+                        .into_any_element()
+                }
+            })
             .child(
                 column()
                     .w_full()
@@ -2023,15 +2061,21 @@ fn render_message(
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::new(self.theme, window.appearance());
+impl Workspace {
+    pub(crate) fn palette_for(&self, appearance: WindowAppearance) -> Palette {
+        let palette = Palette::new(self.theme, appearance);
         let palette = if self.classic {
             palette.classic()
         } else {
             palette
         };
-        let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
+        self.archie.map_or(palette, |colors| colors.apply(palette))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette_for(window.appearance());
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
             cfg!(target_os = "macos"),
@@ -2345,5 +2389,25 @@ impl Render for Workspace {
         } else {
             canvas.into_any_element()
         }
+    }
+}
+
+/// Cached transcript view for one tile; see [`Workspace::thread_column`].
+pub(crate) struct ThreadView {
+    workspace: Entity<Workspace>,
+    key: u64,
+}
+
+impl Render for ThreadView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.key;
+        let appearance = window.appearance();
+        self.workspace.clone().update(cx, |app, cx| {
+            let palette = app.palette_for(appearance);
+            match app.tabs.iter().find(|tile| tile.key == key) {
+                Some(tile) => app.thread_column(tile, palette, cx).size_full().into_any_element(),
+                None => div().into_any_element(),
+            }
+        })
     }
 }
