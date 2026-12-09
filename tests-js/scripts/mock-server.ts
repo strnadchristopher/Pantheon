@@ -676,6 +676,24 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
       releaseHeldStream = resolveRelease
     })
 
+    const answerScriptedTurn = (
+      res: ServerResponse,
+      model: string,
+      stream: boolean,
+      turn: ScriptedTurn,
+      hold = false,
+    ): void => {
+      const respond = () => (stream ? streamScriptedTurn(res, model, turn) : nonStreamingScriptedTurn(res, model, turn))
+
+      if (hold) {
+        heldCompletionCount++
+        resolveHeldStreamStarted?.()
+        void heldStreamReleased.then(respond)
+      } else {
+        respond()
+      }
+    }
+
     // Group-room scripts (E2E_SAY / E2E_TOOL / E2E_FAIL); true when this completion was one.
     const answerGroupScript = (res: ServerResponse, model: string, stream: boolean, userText: string, messages: any[], hold: boolean): boolean => {
       const groupAction = groupScriptedAction(userText, messages)
@@ -699,15 +717,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
         return false
       }
 
-      const respond = () => (stream ? streamScriptedTurn(res, model, groupTurn) : nonStreamingScriptedTurn(res, model, groupTurn))
-
-      if (hold) {
-        heldCompletionCount++
-        resolveHeldStreamStarted?.()
-        void heldStreamReleased.then(respond)
-      } else {
-        respond()
-      }
+      answerScriptedTurn(res, model, stream, groupTurn, hold)
 
       return true
     }
@@ -839,21 +849,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
 
             _taskPanelResumeIndex++
 
-            const respond = () => {
-              if (stream) {
-                streamScriptedTurn(res, model, turn)
-              } else {
-                nonStreamingScriptedTurn(res, model, turn)
-              }
-            }
-
-            if (holdThisCompletion) {
-              heldCompletionCount++
-              resolveHeldStreamStarted?.()
-              void heldStreamReleased.then(respond)
-            } else {
-              respond()
-            }
+            answerScriptedTurn(res, model, stream, turn, holdThisCompletion)
 
             return
           }
@@ -865,11 +861,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
               && parsed.messages.some((message: { role?: string }) => message?.role === 'tool')
 
             if (!hasToolResult) {
-              if (stream) {
-                streamScriptedTurn(res, model, APPROVAL_COMMAND_TURN)
-              } else {
-                nonStreamingScriptedTurn(res, model, APPROVAL_COMMAND_TURN)
-              }
+              answerScriptedTurn(res, model, stream, APPROVAL_COMMAND_TURN)
 
               return
             }
@@ -884,11 +876,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
               && parsed.messages.some((message: { role?: string }) => message?.role === 'tool')
 
             if (!hasToolResult) {
-              if (stream) {
-                streamScriptedTurn(res, model, BATCH_CLARIFY_TURN)
-              } else {
-                nonStreamingScriptedTurn(res, model, BATCH_CLARIFY_TURN)
-              }
+              answerScriptedTurn(res, model, stream, BATCH_CLARIFY_TURN)
 
               return
             }
@@ -905,32 +893,20 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
               )
 
             if (!hasOwnToolResult) {
-              if (stream) {
-                streamScriptedTurn(res, model, SINGLE_BATCH_CLARIFY_TURN)
-              } else {
-                nonStreamingScriptedTurn(res, model, SINGLE_BATCH_CLARIFY_TURN)
-              }
+              answerScriptedTurn(res, model, stream, SINGLE_BATCH_CLARIFY_TURN)
 
               return
             }
           }
 
           if (includesBlockingClarifyTrigger(parsed.messages)) {
-            if (stream) {
-              streamScriptedTurn(res, model, BLOCKING_CLARIFY_TURN)
-            } else {
-              nonStreamingScriptedTurn(res, model, BLOCKING_CLARIFY_TURN)
-            }
+            answerScriptedTurn(res, model, stream, BLOCKING_CLARIFY_TURN)
 
             return
           }
 
           if (userText.includes(TOOL_THEN_FAILURE_TRIGGER) && !messages.some(message => message?.role === 'tool')) {
-            if (stream) {
-              streamScriptedTurn(res, model, TOOL_THEN_FAILURE_TURN)
-            } else {
-              nonStreamingScriptedTurn(res, model, TOOL_THEN_FAILURE_TURN)
-            }
+            answerScriptedTurn(res, model, stream, TOOL_THEN_FAILURE_TURN)
 
             return
           }
@@ -946,11 +922,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = QUEUE_STOP_SCRIPT[_queueStopIndex] ?? QUEUE_STOP_SCRIPT[QUEUE_STOP_SCRIPT.length - 1]
             _queueStopIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -960,11 +932,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = script[_verificationStopIndex] ?? script[script.length - 1]
             _verificationStopIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -973,11 +941,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = CORRECTION_SWITCH_SCRIPT[_correctionSwitchIndex] ?? CORRECTION_SWITCH_SCRIPT[CORRECTION_SWITCH_SCRIPT.length - 1]
             _correctionSwitchIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -987,11 +951,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = script[_sidebarCrossIndex] ?? script[script.length - 1]
             _sidebarCrossIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -1000,11 +960,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = SIDEBAR_SCRIPT[_sidebarScriptIndex] ?? SIDEBAR_SCRIPT[SIDEBAR_SCRIPT.length - 1]
             _sidebarScriptIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -1013,11 +969,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
             const turn = INTERIM_SCRIPT[_scriptIndex] ?? INTERIM_SCRIPT[INTERIM_SCRIPT.length - 1]
             _scriptIndex++
 
-            if (stream) {
-              streamScriptedTurn(res, model, turn)
-            } else {
-              nonStreamingScriptedTurn(res, model, turn)
-            }
+            answerScriptedTurn(res, model, stream, turn)
 
             return
           }
@@ -1028,15 +980,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
           }) ?? null
 
           if (specTurn !== null) {
-            const respond = () => (stream ? streamScriptedTurn(res, model, specTurn) : nonStreamingScriptedTurn(res, model, specTurn))
-
-            if (holdThisCompletion) {
-              heldCompletionCount++
-              resolveHeldStreamStarted?.()
-              void heldStreamReleased.then(respond)
-            } else {
-              respond()
-            }
+            answerScriptedTurn(res, model, stream, specTurn, holdThisCompletion)
 
             return
           }
@@ -1044,11 +988,7 @@ export function startMockServer(options: MockServerOptions = {}): Promise<MockSe
           const directCall = directToolCallTurn(userText, messages)
 
           if (directCall !== null) {
-            if (stream) {
-              streamScriptedTurn(res, model, directCall)
-            } else {
-              nonStreamingScriptedTurn(res, model, directCall)
-            }
+            answerScriptedTurn(res, model, stream, directCall)
 
             return
           }
