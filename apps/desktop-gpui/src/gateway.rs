@@ -98,8 +98,14 @@ impl Gateway {
             Mode::Fixture { first_run: false } => (FIXTURE, "--configured"),
             Mode::Fixture { first_run: true } => (FIXTURE, "--first-run"),
         };
+        // The script is ~30 KB; Windows caps a whole command line at 32,767 characters (and
+        // escapes every quote), so it travels over stdin ahead of the protocol frames.
+        let bootstrap = format!(
+            "import sys;exec(compile(sys.stdin.buffer.read({}).decode(),'<gateway>','exec'))",
+            script.len()
+        );
         let mut child = crate::local_runtime::command(&launch.python)
-            .args(["-I", "-B", "-u", "-c", script, argument])
+            .args(["-I", "-B", "-u", "-c", &bootstrap, argument])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -109,6 +115,9 @@ impl Gateway {
         let output = child.stdout.take().expect("piped stdout");
         let (outgoing, send) = async_channel::bounded::<String>(64);
         thread::spawn(move || {
+            if input.write_all(script.as_bytes()).is_err() {
+                return;
+            }
             while let Ok(frame) = send.recv_blocking() {
                 if writeln!(input, "{frame}").is_err() || input.flush().is_err() {
                     break;
