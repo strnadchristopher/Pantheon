@@ -82,6 +82,15 @@ describe.runIf(process.platform === 'linux')('fork release updater', () => {
     expect(isNewerBuild(release.buildId, release.buildId.replace('0400', '0401'))).toBe(false)
   })
 
+  it('ignores native GPUI and future client keys without changing Electron selection', () => {
+    const { release } = forkReleaseFixture(root, 'https://example.invalid')
+    const shared = { ...release, assets: { ...release.assets,
+      'win32-x64-gpui': { name: 'Hermes-gpui-native.zip' },
+      'linux-x64-gpui': null, 'future-client': false } }
+    expect(parseForkRelease(shared)).toEqual(release)
+    expect(parseForkRelease(shared).assets['win32-x64'].name).toContain('Hermes-fork-')
+  })
+
   it('rejects bad size and hash without touching the current release', async () => {
     const { bytes, release } = forkReleaseFixture(root, 'https://example.invalid')
     const original = { ...release.assets['linux-x64'] }

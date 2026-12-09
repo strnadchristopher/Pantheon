@@ -1540,7 +1540,8 @@ impl Workspace {
                             .child(muted(build.clone(), palette)),
                     )
                     .child(
-                        button("fork-update", "Update", palette)
+                        button("fork-update", if self.native_update.busy { "Downloading…" }
+                            else if self.native_update.ready.is_some() { "Restart to update" } else { "Update" }, palette)
                             .relative()
                             .children(probe::region(
                                 &self.probe,
@@ -1553,10 +1554,13 @@ impl Workspace {
                                 }),
                             ))
                             .track_focus(&self.update_focus)
-                            .on_click(|_, _, cx| cx.open_url(crate::release_status::RELEASE_PAGE)),
+                            .on_click(cx.listener(|app, _, _, cx| app.install_native_update(cx))),
                     )
                     .into_any_element(),
             );
+        }
+        if let Some(error) = &self.native_update.error {
+            items.push(muted(error.clone(), palette).into_any_element());
         }
         if self.inbox_loading {
             items.push(muted("Loading notifications…", palette).into_any_element());

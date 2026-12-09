@@ -1,0 +1,89 @@
+"""Exercise the publisher's native/Electron feed without contacting GitHub."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/desktop-fork/release_manifest.py"
+COMMIT = "a" * 40
+BUILD = "20261208.1200-aaaaaaaaaaaa"
+
+
+def archives(directory):
+    for client in ("fork", "gpui"):
+        for suffix in ("linux-x64.tar.gz", "win32-x64.zip"):
+            (directory / f"Hermes-{client}-{BUILD}-{suffix}").write_bytes(f"{client}/{suffix}".encode())
+
+
+def test_real_manifest_entrypoint_writes_all_four_hashes_and_sizes(tmp_path):
+    archives(tmp_path)
+    subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), COMMIT, "owner/fork"], check=True)
+    manifest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8-sig"))
+    assert manifest["buildId"] == BUILD
+    assert manifest["commit"] == COMMIT
+    assert set(manifest["assets"]) == {"linux-x64", "win32-x64", "linux-x64-gpui", "win32-x64-gpui"}
+    for key, asset in manifest["assets"].items():
+        body = (tmp_path / asset["name"]).read_bytes()
+        assert asset["size"] == len(body)
+        assert asset["sha256"] == hashlib.sha256(body).hexdigest()
+        assert asset["url"] == f"https://github.com/owner/fork/releases/download/fork-{BUILD}/{asset['name']}"
+        assert ("Hermes-gpui-" in asset["name"]) == key.endswith("-gpui")
+
+
+@pytest.mark.parametrize("problem", ["missing-native", "empty-native", "wrong-build", "wrong-commit"])
+def test_incomplete_or_mismatched_artifacts_never_produce_a_feed(tmp_path, problem):
+    archives(tmp_path)
+    windows = tmp_path / f"Hermes-gpui-{BUILD}-win32-x64.zip"
+    if problem == "missing-native":
+        windows.unlink()
+    elif problem == "empty-native":
+        windows.write_bytes(b"")
+    elif problem == "wrong-build":
+        windows.rename(tmp_path / windows.name.replace("1200", "1201"))
+    result = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), "b" * 40 if problem == "wrong-commit" else COMMIT, "owner/fork"], capture_output=True, check=False)
+    assert result.returncode != 0
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_publisher_downloads_and_uploads_both_clients_with_the_shared_feed(tmp_path):
+    fixtures = tmp_path / "artifacts"
+    fixtures.mkdir()
+    archives(fixtures)
+    (fixtures / "install-gpui.ps1").write_text("# synthetic bootstrap\n", encoding="utf-8")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    gh = tools / "gh"
+    gh.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, shutil, sys
+args = sys.argv[1:]
+if args[:2] == ['auth', 'token']:
+    print('synthetic-test-token')
+elif args[:2] == ['run', 'list']:
+    print('123\\tcompleted\\tsuccess')
+elif args[0] == 'api':
+    print(os.environ['FIXTURE_COMMIT'] if any('/git/ref/' in a for a in args) else '[]')
+elif args[:2] == ['run', 'download']:
+    assert args[args.index('-p') + 1] == 'fork-*'
+    dest = pathlib.Path(args[args.index('-D') + 1]) / 'fork-fixture'
+    shutil.copytree(os.environ['FIXTURE_ARCHIVES'], dest)
+elif args[:2] == ['release', 'create']:
+    pathlib.Path(os.environ['FIXTURE_OUTPUT']).write_text(json.dumps({'args':args, 'manifest':json.loads(pathlib.Path('latest.json').read_text()), 'notes':pathlib.Path(args[args.index('--notes-file')+1]).read_text() if '--notes-file' in args else ''}))
+else:
+    raise SystemExit('Unexpected gh command: ' + repr(args))
+''', encoding="utf-8")
+    gh.chmod(0o755)
+    output = tmp_path / "published.json"
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+           "FIXTURE_COMMIT": COMMIT, "FIXTURE_ARCHIVES": str(fixtures), "FIXTURE_OUTPUT": str(output)}
+    subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, check=True, capture_output=True)
+    published = json.loads(output.read_text(encoding="utf-8-sig"))
+    assert set(published["manifest"]["assets"]) == {"linux-x64", "win32-x64", "linux-x64-gpui", "win32-x64-gpui"}
+    for asset in published["manifest"]["assets"].values():
+        assert asset["name"] in published["args"]
+    assert "install-gpui.ps1" in published["args"]
+    assert "Invoke-WebRequest" in published["notes"]

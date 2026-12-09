@@ -118,9 +118,9 @@ impl Workspace {
         }));
     }
 
-    pub fn flush_workspace(&mut self, cx: &mut Context<Self>) {
+    pub fn flush_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(store) = &mut self.state_store else {
-            return;
+            return true;
         };
         let state = State {
             active: self.active,
@@ -142,7 +142,9 @@ impl Workspace {
         if store.save(state).is_err() {
             self.banner = Some("Native workspace could not be saved".into());
             cx.notify();
+            return false;
         }
+        true
     }
 
     pub(super) fn draft_values(tile: &Tile, cx: &gpui::App) -> TileDraft {
