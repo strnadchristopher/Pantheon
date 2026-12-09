@@ -16627,27 +16627,11 @@ const disposeTerminalSession = terminalIpc.disposeTerminalSession
 registerForkDrafts(rememberLog)
 let quittingForForkUpdate = false
 
-const forkUpdater = registerForkUpdate({
-  restartBlocked: () => quitStopsBackendWork() &&
-    mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0,
-  restart: target => {
-    relaunchApp(relauncher, target)
-    quittingForForkUpdate = true
-    app.once('will-quit', () => app.releaseSingleInstanceLock())
-    app.quit()
-  },
-  log: rememberLog
-})
-
-registerFrontendSwitch({
-  restartBlocked: () => quitStopsBackendWork() &&
-    mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0,
-  quit: () => {
-    quittingForForkUpdate = true
-    app.once('will-quit', () => app.releaseSingleInstanceLock())
-    app.quit()
-  }
-})
+const forkRestartBlocked = () =>
+  quitStopsBackendWork() && mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0
+const forkQuit = () => { quittingForForkUpdate = true; app.once('will-quit', () => app.releaseSingleInstanceLock()); app.quit() }
+const forkUpdater = registerForkUpdate({ restartBlocked: forkRestartBlocked, restart: target => { relaunchApp(relauncher, target); forkQuit() }, log: rememberLog })
+registerFrontendSwitch({ restartBlocked: forkRestartBlocked, quit: forkQuit })
 
 ipcMain.handle(
   'hermes:updates:check',
