@@ -358,8 +358,7 @@ pub trait Pointers {
 /// Equal paths, or the same directory spelled differently (Windows 8.3 short names such as
 /// RUNNER~1, `\\?\` prefixes, a pointer read back in its long form).
 fn same_release(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 pub fn activate(
@@ -369,7 +368,10 @@ pub fn activate(
 ) -> Result<()> {
     let current = io.read("current")?;
     let previous = io.read("previous")?;
-    if current.as_deref().is_some_and(|c| same_release(c, destination)) {
+    if current
+        .as_deref()
+        .is_some_and(|c| same_release(c, destination))
+    {
         return after();
     }
     let result = (|| {
