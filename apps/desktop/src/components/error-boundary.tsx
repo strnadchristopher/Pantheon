@@ -25,7 +25,8 @@ interface ErrorBoundaryState {
 // Some assistant-ui lookup races escape the message-local boundary and reach
 // the root. Retry only that exact transient error class, never arbitrary render
 // failures, and cap retries so a persistent failure still exposes the fallback.
-const ASSISTANT_UI_LOOKUP_ERROR = /(useClientLookup|tapClient(Lookup|Resource)).*out of bounds/
+const ASSISTANT_UI_LOOKUP_ERROR =
+  /^(?:useClientLookup|tapClient(?:Lookup|Resource)): (?:.*out of bounds|Key "[^"\r\n]+" not found$)/u
 // Vendor React throws this when portal teardown races a host subtree swap
 // (Radix menus/dialogs unmounting mid-commit — #98654, also seen in #41693).
 // The fiber graph settles once the swap completes, so a scheduled re-render
@@ -37,6 +38,11 @@ const MAX_AUTO_RECOVERIES = 3
 const AUTO_RECOVERY_WINDOW_MS = 5_000
 
 const isTransientAssistantUiLookupError = (error: Error): boolean => ASSISTANT_UI_LOOKUP_ERROR.test(error.message)
+// The workspace pane mounts inside a `contrib:*` boundary; a stale lookup there
+// (e.g. `Key "assistant-stream-…" not found` after the temp id was swapped for
+// the persisted one) escapes the message boundary and lands in it, not at root.
+const hostsAssistantUiLookup = (label: string | undefined): boolean =>
+  label === 'root' || (label?.startsWith('contrib:') ?? false)
 const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_ERROR.test(error.message)
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -80,7 +86,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     this.props.onError?.(error, info)
 
-    const assistantUiLookupRace = this.props.label === 'root' && isTransientAssistantUiLookupError(error)
+    const assistantUiLookupRace = hostsAssistantUiLookup(this.props.label) && isTransientAssistantUiLookupError(error)
     const portalTeardownRace = isTransientPortalUnmountError(error)
 
     if ((assistantUiLookupRace || portalTeardownRace) && this.takeAutoRecoveryAttempt()) {
