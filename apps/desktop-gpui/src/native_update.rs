@@ -1,4 +1,16 @@
 //! Native archive selection and transactional pointers. Electron owns a sibling install.
+//!
+//! UI-facing API (same on Linux and Windows):
+//! * [`check_latest`] -> `Result<Option<Release>>`: is a newer native build published?
+//! * [`apply`] -> `Result<PreparedUpdate>`: download, verify size + SHA-256, unpack into
+//!   `releases/<buildId>` and switch `current`/`previous` pointers. Any failure leaves the
+//!   running install and the previous release untouched.
+//! * [`restart`]: launch the new `current` build; if it cannot be spawned the pointers are
+//!   rolled back. The caller quits the old process once this returns `Ok`.
+//!
+//! Layout under the install root (`~/.local/share/pantheon-gpui` on Linux with symlinks,
+//! `%LOCALAPPDATA%\Hermes-Fork\gpui` on Windows with junctions):
+//! `releases/<buildId>/`, `current -> releases/<buildId>`, `previous -> releases/<older>`.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -66,7 +78,7 @@ pub fn newer(candidate: &str, installed: Option<&str>) -> bool {
     installed.is_none_or(|old| candidate != old && candidate.get(..13) >= old.get(..13))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Windows,
     Linux,
@@ -82,6 +94,30 @@ impl Platform {
         match self {
             Self::Windows => "win32-x64.zip",
             Self::Linux => "linux-x64.tar.gz",
+        }
+    }
+    /// The platform this binary runs on, when native updates support it.
+    pub fn current() -> Option<Self> {
+        if !cfg!(target_arch = "x86_64") {
+            None
+        } else if cfg!(target_os = "windows") {
+            Some(Self::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Self::Linux)
+        } else {
+            None
+        }
+    }
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Windows => "hermes-desktop-gpui.exe",
+            Self::Linux => "hermes-desktop-gpui",
+        }
+    }
+    fn required_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Windows => &["hermes-desktop-gpui.exe", "fork-junction.exe"],
+            Self::Linux => &["hermes-desktop-gpui"],
         }
     }
 }
@@ -129,7 +165,7 @@ impl Release {
                 manifest.identity.build_id,
                 platform.suffix()
             )
-            || !asset.url.starts_with("https://")
+            || !(asset.url.starts_with("https://") || asset.url.starts_with("http://127.0.0.1:"))
             || asset.sha256.len() != 64
             || !asset
                 .sha256
@@ -167,6 +203,14 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
         .map_err(|_| "Could not read native update manifest")?;
     let release = Release::parse(&body, platform)?;
     Ok(newer(&release.identity.build_id, installed).then_some(release))
+}
+
+/// Check the published feed (`HERMES_FORK_UPDATE_FEED` overrides it) for this platform,
+/// relative to the build this binary was compiled as.
+pub fn check_latest() -> Result<Option<Release>> {
+    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    let feed = std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| RELEASE_FEED.into());
+    check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
 }
 
 pub fn verify_download(mut input: impl Read, mut output: impl Write, asset: &Asset) -> Result<()> {
@@ -243,6 +287,67 @@ pub fn extract_zip(archive: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Unpack a verified `.tar.gz`. Only plain files and directories are accepted: links,
+/// devices and any path that is not a normal relative component are refused.
+pub fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<()> {
+    let file = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let (mut count, mut total) = (0_usize, 0_u64);
+    let mut names = BTreeSet::new();
+    for entry in tar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        count += 1;
+        if count > 4096 {
+            return Err("Too many archive members".into());
+        }
+        let kind = entry.header().entry_type();
+        let relative: PathBuf = entry
+            .path()
+            .map_err(|e| e.to_string())?
+            .components()
+            .filter(|part| !matches!(part, std::path::Component::CurDir))
+            .collect();
+        if relative.as_os_str().is_empty() {
+            continue; // the "./" root entry
+        }
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || !(kind.is_file() || kind.is_dir())
+            || !names.insert(relative.clone())
+        {
+            return Err("Unsafe archive member".into());
+        }
+        let path = destination.join(&relative);
+        if kind.is_dir() {
+            fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        total = total.checked_add(entry.size()).ok_or("Archive too large")?;
+        if total > MAX_ARCHIVE {
+            return Err("Extracted archive too large".into());
+        }
+        fs::create_dir_all(path.parent().ok_or("Invalid archive path")?)
+            .map_err(|e| e.to_string())?;
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = entry.header().mode().unwrap_or(0o644);
+            let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Replacing a pointer must be atomic. Refuse ordinary directories before writes.
 pub trait Pointers {
     fn read(&mut self, name: &str) -> Result<Option<PathBuf>>;
@@ -280,6 +385,7 @@ pub fn activate(
     Ok(())
 }
 
+#[derive(Debug)]
 pub struct PreparedUpdate {
     pub directory: PathBuf,
     stage: PathBuf,
@@ -301,12 +407,37 @@ pub fn windows_root() -> Result<PathBuf> {
         .ok_or_else(|| "LOCALAPPDATA is unavailable".into())
 }
 
-pub fn prepare_windows(root: &Path, release: &Release) -> Result<PreparedUpdate> {
+/// `$PANTHEON_GPUI_ROOT`, else `$XDG_DATA_HOME/pantheon-gpui`, else `~/.local/share/pantheon-gpui`.
+pub fn linux_root() -> Result<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("PANTHEON_GPUI_ROOT")
+        .or_else(|| absolute("XDG_DATA_HOME").map(|p| p.join("pantheon-gpui")))
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/share/pantheon-gpui")))
+        .ok_or_else(|| "HOME is unavailable".into())
+}
+
+pub fn root(platform: Platform) -> Result<PathBuf> {
+    match platform {
+        Platform::Windows => windows_root(),
+        Platform::Linux => linux_root(),
+    }
+}
+
+pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     // Validate again at the filesystem boundary, even for callers constructing Release.
     if !valid_build(&release.identity.build_id, &release.identity.commit)
-        || release.asset.name != format!("Hermes-gpui-{}-win32-x64.zip", release.identity.build_id)
+        || release.asset.name
+            != format!(
+                "Hermes-gpui-{}-{}",
+                release.identity.build_id,
+                platform.suffix()
+            )
     {
-        return Err("Invalid Windows native release".into());
+        return Err("Invalid native release".into());
     }
     fs::create_dir_all(root.join("releases")).map_err(|e| e.to_string())?;
     let lock = root.join(".update-lock");
@@ -321,9 +452,10 @@ pub fn prepare_windows(root: &Path, release: &Release) -> Result<PreparedUpdate>
         lock,
         stage_created: false,
     };
+    let _ = fs::remove_dir_all(&prepared.stage); // leftover of a crashed run with this pid
     fs::create_dir(&prepared.stage).map_err(|e| e.to_string())?;
     prepared.stage_created = true;
-    let archive = prepared.stage.join("download.zip");
+    let archive = prepared.stage.join("download.archive");
     let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
     let mut response = agent(600)
         .get(&release.asset.url)
@@ -334,29 +466,198 @@ pub fn prepare_windows(root: &Path, release: &Release) -> Result<PreparedUpdate>
     drop(output);
     let unpacked = prepared.stage.join("unpacked");
     fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
-    extract_zip(&archive, &unpacked)?;
-    verify_tree(&unpacked, &release.identity)?;
+    match platform {
+        Platform::Windows => extract_zip(&archive, &unpacked)?,
+        Platform::Linux => extract_tar_gz(&archive, &unpacked)?,
+    }
+    verify_tree(platform, &unpacked, &release.identity)?;
     if prepared.directory.exists() {
         return Err("Release directory already exists; use its shortcut or remove the unused release before retrying".into());
-    } else {
-        fs::rename(&unpacked, &prepared.directory).map_err(|e| e.to_string())?;
     }
+    fs::rename(&unpacked, &prepared.directory).map_err(|e| e.to_string())?;
     Ok(prepared)
 }
 
-fn verify_tree(directory: &Path, expected: &BuildIdentity) -> Result<()> {
+fn verify_tree(platform: Platform, directory: &Path, expected: &BuildIdentity) -> Result<()> {
     let build: BuildIdentity = serde_json::from_slice(
         &fs::read(directory.join("fork-build.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|_| "Archive build identity missing")?;
     if &build != expected
-        || !["hermes-desktop-gpui.exe", "fork-junction.exe"]
+        || !platform
+            .required_files()
             .iter()
             .all(|name| directory.join(name).is_file())
     {
         return Err("Native archive is incomplete or has the wrong build identity".into());
     }
     Ok(())
+}
+
+/// Download, verify and install `release` into the default root, switching the pointers.
+/// Nothing is launched; call [`restart`] when the app is ready to relaunch.
+pub fn apply(release: &Release) -> Result<PreparedUpdate> {
+    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    apply_in(&root(platform)?, platform, release)
+}
+
+pub fn apply_in(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
+    let prepared = prepare(root, platform, release)?;
+    switch(root, platform, &prepared)?;
+    #[cfg(unix)]
+    if platform == Platform::Linux {
+        prune_releases(root);
+    }
+    Ok(prepared)
+}
+
+fn switch(root: &Path, platform: Platform, prepared: &PreparedUpdate) -> Result<()> {
+    match platform {
+        #[cfg(unix)]
+        Platform::Linux => activate(&mut unix::Symlinks { root }, &prepared.directory, || Ok(())),
+        #[cfg(windows)]
+        Platform::Windows => {
+            let helper = prepared.directory.join("fork-junction.exe");
+            let mut pointers = windows::Junctions {
+                root,
+                helper: &helper,
+                stage: &prepared.stage,
+            };
+            activate(&mut pointers, &prepared.directory, windows::refresh_shortcut(root))
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err("Native updates are not available on this platform".into()),
+    }
+}
+
+/// Swap `current` and `previous` (manual rollback, and recovery from a failed launch).
+pub fn rollback_in(root: &Path, platform: Platform) -> Result<()> {
+    match platform {
+        #[cfg(unix)]
+        Platform::Linux => swap_pointers(&mut unix::Symlinks { root }),
+        #[cfg(windows)]
+        Platform::Windows => {
+            let stage = root.join(format!(".stage-{}", std::process::id()));
+            fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+            let current = fs::read_link(root.join("current")).map_err(|e| e.to_string())?;
+            let helper = current.join("fork-junction.exe");
+            let mut pointers = windows::Junctions { root, helper: &helper, stage: &stage };
+            let result = swap_pointers(&mut pointers);
+            let _ = fs::remove_dir_all(stage);
+            result
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err("Native updates are not available on this platform".into()),
+    }
+}
+
+fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
+    let (Some(current), Some(previous)) = (io.read("current")?, io.read("previous")?) else {
+        return Err("No previous native release to roll back to".into());
+    };
+    io.set("current", Some(&previous))?;
+    if let Err(error) = io.set("previous", Some(&current)) {
+        let _ = io.set("current", Some(&current));
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Launch the newly activated build. When it cannot be started the pointers are rolled
+/// back so the previous release stays the default. The caller quits afterwards.
+pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
+    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    let root = root(platform)?;
+    let build = prepared
+        .directory
+        .file_name()
+        .ok_or("Invalid release directory")?;
+    if fs::read_link(root.join("current")).ok().and_then(|p| p.file_name().map(|n| n.to_owned()))
+        != Some(build.to_owned())
+    {
+        return Err("The update is not the active release".into());
+    }
+    let mut launch = launcher(root.join("current").join(platform.binary()));
+    launch.args(std::env::args_os().skip(1));
+    if let Err(error) = launch.spawn() {
+        let _ = rollback_in(&root, platform);
+        return Err(format!("Could not restart Pantheon: {error}"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn launcher(program: PathBuf) -> std::process::Command {
+    crate::local_runtime::command(program)
+}
+#[cfg(not(windows))]
+fn launcher(program: PathBuf) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(program);
+    // Outlive this process, and do not inherit the parent's terminal streams.
+    command
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+/// Linux keeps `current`, `previous` and the release being switched in; older trees go.
+#[cfg(unix)]
+fn prune_releases(root: &Path) {
+    let keep: BTreeSet<_> = ["current", "previous"]
+        .iter()
+        .filter_map(|name| fs::read_link(root.join(name)).ok())
+        .collect();
+    let Ok(entries) = fs::read_dir(root.join("releases")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !keep.contains(&entry.path()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(unix)]
+pub mod unix {
+    use super::*;
+
+    /// `current`/`previous` as symlinks, replaced with an atomic rename.
+    pub struct Symlinks<'a> {
+        pub root: &'a Path,
+    }
+    impl Pointers for Symlinks<'_> {
+        fn read(&mut self, name: &str) -> Result<Option<PathBuf>> {
+            let pointer = self.root.join(name);
+            match fs::symlink_metadata(&pointer) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    fs::read_link(&pointer).map(Some).map_err(|e| e.to_string())
+                }
+                Ok(_) => Err(format!("Refusing non-symlink {}", pointer.display())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        fn set(&mut self, name: &str, target: Option<&Path>) -> Result<()> {
+            let exists = self.read(name)?.is_some();
+            let pointer = self.root.join(name);
+            let Some(target) = target else {
+                if exists {
+                    fs::remove_file(pointer).map_err(|e| e.to_string())?;
+                }
+                return Ok(());
+            };
+            let candidate = self.root.join(format!(".next-{name}-{}", std::process::id()));
+            let _ = fs::remove_file(&candidate);
+            std::os::unix::fs::symlink(target, &candidate).map_err(|e| e.to_string())?;
+            fs::rename(&candidate, pointer).map_err(|e| {
+                let _ = fs::remove_file(&candidate);
+                e.to_string()
+            })
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -425,15 +726,9 @@ pub mod windows {
         }
     }
 
-    pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-        let root = windows_root()?;
-        let helper = prepared.directory.join("fork-junction.exe");
-        let mut pointers = Junctions {
-            root: &root,
-            helper: &helper,
-            stage: &prepared.stage,
-        };
-        activate(&mut pointers, &prepared.directory, || {
+    /// The `after` step of the Windows switch: (re)create the Start menu shortcut.
+    pub fn refresh_shortcut(root: &Path) -> impl FnOnce() -> Result<()> + '_ {
+        move || {
             let output = command("powershell.exe")
                 .args([
                     "-NoProfile",
@@ -441,17 +736,13 @@ pub mod windows {
                     "-Command",
                     include_str!("../packaging/shortcut.ps1"),
                 ])
-                .env("PANTHEON_GPUI_ROOT", &root)
+                .env("PANTHEON_GPUI_ROOT", root)
                 .output()
                 .map_err(|e| e.to_string())?;
             if !output.status.success() {
                 return Err("Could not create Pantheon shortcut".into());
             }
-            command(root.join("current/hermes-desktop-gpui.exe"))
-                .args(std::env::args_os().skip(1))
-                .spawn()
-                .map_err(|e| format!("Could not restart Pantheon: {e}"))?;
             Ok(())
-        })
+        }
     }
 }

@@ -3,8 +3,31 @@
 Every fork release includes both Electron and native GPUI archives with the same
 build ID. Native assets are `Hermes-gpui-<buildId>-win32-x64.zip` and
 `Hermes-gpui-<buildId>-linux-x64.tar.gz`. `latest.json` adds `win32-x64-gpui` and
-`linux-x64-gpui` beside Electron's existing keys. Each asset includes its size and
+`linux-x64-gpui` beside Electron's existing keys; the release also carries the
+`install-gpui.sh` and `install-gpui.ps1` bootstraps. Each asset includes its size and
 SHA-256. The Electron parser explicitly selects only its own keys.
+
+## First Linux install
+
+One command (verifies the archive's SHA-256 and size, no root, needs `curl`, `tar`, `python3`):
+
+```sh
+curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash
+```
+
+It installs to `~/.local/share/pantheon-gpui` (`$XDG_DATA_HOME/pantheon-gpui`, or `$PANTHEON_GPUI_ROOT`):
+
+```text
+pantheon-gpui/
+  releases/<buildId>/{hermes-desktop-gpui,fork-build.json,ai.nous.hermes.gpui.desktop,ai.nous.hermes.gpui.png}
+  current  -> releases/<buildId>     (symlink, replaced atomically)
+  previous -> releases/<priorBuildId>
+```
+
+and writes `~/.local/share/applications/ai.nous.hermes.gpui.desktop` (absolute `Exec`/`Icon`
+pointing at `current`) plus `~/.local/bin/pantheon-gpui`. Re-running it installs the latest
+build; an already-installed build is left alone. The Linux binary is built on Ubuntu 22.04,
+so it needs glibc >= 2.35 (CI fails the build otherwise).
 
 ## First Windows install
 
@@ -65,8 +88,23 @@ local Python leaves the application shell open and never invokes the Microsoft
 Store alias. Remote machine transport and its controls are provided by the remote
 lane; installing a local backend is not a prerequisite for displaying the shell.
 
-Linux archives can be extracted and launched directly. Their Update action opens
-the release page; automatic native installation currently targets Windows x64.
+### Updater API (Linux and Windows)
+
+`native_update` exposes the same three calls on both platforms, for the UI to wire up:
+
+* `check_latest() -> Result<Option<Release>>` reads the feed (`HERMES_FORK_UPDATE_FEED` overrides it).
+* `apply(&Release) -> Result<PreparedUpdate>` downloads, verifies size and SHA-256, unpacks to
+  `releases/<buildId>`, verifies `fork-build.json` matches the feed, then atomically switches
+  `current`/`previous` (symlinks on Linux, junctions on Windows). Any failure leaves the
+  running release and `previous` untouched. Linux then prunes releases other than
+  `current`/`previous`; Windows keeps every release directory.
+* `restart(&PreparedUpdate) -> Result<()>` launches the new `current` binary; if it cannot be
+  spawned the pointers are swapped back. The caller quits afterwards.
+* `rollback_in(root, platform)` swaps `current` and `previous`.
+
+Linux archives are `.tar.gz` with only regular files and directories (links are refused).
+`scripts/desktop-fork/test-gpui-linux-update` exercises install -> update -> rollback and a
+tampered-hash failure against a local fake feed, and runs in CI after the Linux native build.
 
 ## Build and verification
 

@@ -35,12 +35,14 @@ def test_real_manifest_entrypoint_writes_all_four_hashes_and_sizes(tmp_path):
         assert ("Hermes-gpui-" in asset["name"]) == key.endswith("-gpui")
 
 
-@pytest.mark.parametrize("problem", ["missing-native", "empty-native", "wrong-build", "wrong-commit"])
+@pytest.mark.parametrize("problem", ["missing-native", "missing-native-linux", "empty-native", "wrong-build", "wrong-commit"])
 def test_incomplete_or_mismatched_artifacts_never_produce_a_feed(tmp_path, problem):
     archives(tmp_path)
     windows = tmp_path / f"Hermes-gpui-{BUILD}-win32-x64.zip"
     if problem == "missing-native":
         windows.unlink()
+    elif problem == "missing-native-linux":
+        (tmp_path / f"Hermes-gpui-{BUILD}-linux-x64.tar.gz").unlink()
     elif problem == "empty-native":
         windows.write_bytes(b"")
     elif problem == "wrong-build":

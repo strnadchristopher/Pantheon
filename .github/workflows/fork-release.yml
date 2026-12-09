@@ -185,6 +185,10 @@ jobs:
       - name: Build native desktop
         working-directory: apps/desktop-gpui
         run: cargo build --locked --release
+      - name: Build native updater driver
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop-gpui
+        run: cargo build --locked --release --example native_update_cli
       - name: Stage native release identity
         run: |
           mkdir -p artifacts apps/desktop-gpui/target/package
@@ -197,6 +201,16 @@ jobs:
           cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop apps/desktop-gpui/target/package/
           cp apps/desktop/assets/icon.png apps/desktop-gpui/target/package/ai.nous.hermes.gpui.png
           tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C apps/desktop-gpui/target/package .
+          cp apps/desktop-gpui/packaging/install-gpui.sh artifacts/
+      - name: Verify Linux GPUI archive ABI, install and update
+        if: runner.os == 'Linux'
+        run: |
+          archive="artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz"
+          check=$(mktemp -d)
+          tar -xzf "$archive" -C "$check"
+          # The GPUI binary must not need a newer glibc than Ubuntu 22.04 / Debian 12 (2.35).
+          python3 -m scripts.bundles.glibc_floor --arch x64 "$check"
+          bash scripts/desktop-fork/test-gpui-linux-update "$archive" apps/desktop-gpui/target/release/examples/native_update_cli
       - name: Package Windows GPUI archive
         if: runner.os == 'Windows'
         shell: pwsh
