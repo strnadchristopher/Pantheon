@@ -4,8 +4,6 @@ use hermes_desktop_gpui::{
     gateway::Mode,
     native_update::{self, Platform, PreparedUpdate, Release},
 };
-use std::time::Duration;
-
 use native_update::next_check_delay;
 
 #[derive(Default)]
