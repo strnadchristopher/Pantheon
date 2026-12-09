@@ -811,6 +811,11 @@ declare global {
         status: () => Promise<ForkUpdateStatus>
         onStatus: (callback: (status: ForkUpdateStatus) => void) => () => void
       }
+      frontendSwitch?: {
+        status: () => Promise<{ nativeInstalled: boolean }>
+        /** Point the launcher at the native app, start it and quit. Resolves false when cancelled. */
+        useNative: () => Promise<boolean>
+      }
       updates: {
         check: (opts?: { force?: boolean }) => Promise<DesktopUpdateStatus>
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>

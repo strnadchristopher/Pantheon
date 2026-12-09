@@ -118,6 +118,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
           </>
         )}
         <RenderingSettingsRow />
+        <UseNativeAppRow />
         {version && <VersionDetails version={version} />}
         {includeUninstall && <UninstallSection />}
       </div>
@@ -150,6 +151,7 @@ function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: 
             {showBackend && <GatewayVersionRow />}
             {!clientOwned && <UpdateChannelRow />}
             {!clientOwned && <PrestageUpdatesRow />}
+            <UseNativeAppRow />
           </SettingsCard>
         </SettingsGroup>
         {version && (
@@ -242,6 +244,38 @@ function GatewayVersionRow(): ReactElement {
       action={<UpdateRowAction canCheck target="backend" />}
       description={statusDescription(lead, view, lastChecked)}
       title={pages.about.gateway}
+    />
+  )
+}
+
+/** Which app the Pantheon Start menu / desktop launcher opens; both stay installed. */
+function UseNativeAppRow(): ReactElement | null {
+  const bridge = window.hermesDesktop?.frontendSwitch
+  const [pending, setPending] = useState(false)
+
+  if (!bridge) {
+    return null
+  }
+
+  const change = async (): Promise<void> => {
+    setPending(true)
+
+    try {
+      await bridge.useNative()
+    } catch (error) {
+      notifyError(error, 'Could not switch to the native app')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <ToggleRow
+      checked={false}
+      description="Open Pantheon in the native (GPUI) app from the Start menu or launcher. Both stay installed; this app closes."
+      disabled={pending}
+      label="Use native (GPUI) app"
+      onChange={() => void change()}
     />
   )
 }

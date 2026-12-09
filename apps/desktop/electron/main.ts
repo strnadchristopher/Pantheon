@@ -4,6 +4,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { registerForkDrafts } from './fork-draft-ipc'
 import { forkAppPath, forkUpdatesEnabled, registerForkUpdate } from './fork-update-ipc'
+import { registerFrontendSwitch } from './frontend-switch-ipc'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
@@ -16636,6 +16637,16 @@ const forkUpdater = registerForkUpdate({
     app.quit()
   },
   log: rememberLog
+})
+
+registerFrontendSwitch({
+  restartBlocked: () => quitStopsBackendWork() &&
+    mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen]).count > 0,
+  quit: () => {
+    quittingForForkUpdate = true
+    app.once('will-quit', () => app.releaseSingleInstanceLock())
+    app.quit()
+  }
 })
 
 ipcMain.handle(

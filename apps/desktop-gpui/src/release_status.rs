@@ -83,6 +83,53 @@ impl Workspace {
         .detach();
     }
 
+    /// Settings → "Use Electron app instead": point the launcher at the Electron app, start it
+    /// and quit. When it is not installed, open the release page that carries its archive.
+    pub fn use_electron_instead(&mut self, cx: &mut Context<Self>) {
+        use hermes_desktop_gpui::frontend_switch::{Layout, switch_to_electron};
+        let layout = match Layout::current() {
+            Ok(layout) => layout,
+            Err(error) => {
+                self.banner = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if !layout.electron_installed() {
+            cx.open_url(native_update::RELEASE_PAGE);
+            self.banner = Some(
+                "The Electron app is not installed. Opened the release page: download the Electron archive for your system and extract it, then try again."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
+            self.banner = Some("Wait for active work and queued prompts before switching.".into());
+            cx.notify();
+            return;
+        }
+        if !self.flush_workspace(cx) {
+            self.banner = Some("Save the native workspace before switching.".into());
+            cx.notify();
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { switch_to_electron(&layout) });
+        cx.spawn(async move |app, cx| {
+            let result = task.await;
+            let _ = app.update(cx, |app, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    app.banner = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn install_native_update(&mut self, cx: &mut Context<Self>) {
         if self.native_update.busy || matches!(self.launch.mode, Mode::Fixture { .. }) {
             return;
