@@ -161,6 +161,41 @@ function stats(value: unknown): DeliverableStatInput[] | undefined {
   return out.length ? out : undefined
 }
 
+function parseDeliverableFields(args: Rec): Omit<DeliverableUpdate, 'domain' | 'id'> {
+  const fields: Omit<DeliverableUpdate, 'domain' | 'id'> = {}
+  const label = text(args.label, 60)
+  const unit = text(args.unit, 16)
+  const caption = text(args.caption, 140)
+  const value = deliverableNumber(args.value)
+  const baseline = deliverableNumber(args.baseline)
+  const target = deliverableNumber(args.target)
+  const dir = better(args.better ?? args.direction)
+  const statList = stats(args.stats)
+  const image = typeof args.image === 'string' && args.image.trim() ? args.image.trim() : undefined
+  const status = args.status === 'done' || args.status === 'active' ? args.status : undefined
+
+  Object.assign(
+    fields,
+    label && { label },
+    unit && { unit },
+    caption && { caption },
+    value !== undefined && { value },
+    baseline !== undefined && { baseline },
+    target !== undefined && { target },
+    dir && { better: dir },
+    status && { status }
+  )
+
+  // One kind per call, the same precedence the tool refuses ambiguity with.
+  if (value === undefined && statList) {
+    fields.stats = statList
+  } else if (value === undefined && image) {
+    fields.image = image
+  }
+
+  return fields
+}
+
 /** The checked update for one call's arguments, or null when it carries nothing the panel can draw. */
 export function parseDeliverableArgs(raw: unknown): DeliverableUpdate | null {
   const args = jsonRecord(raw)
@@ -176,40 +211,10 @@ export function parseDeliverableArgs(raw: unknown): DeliverableUpdate | null {
     return null
   }
 
-  const update: DeliverableUpdate = { domain, id }
-  const label = text(args.label, 60)
-  const unit = text(args.unit, 16)
-  const caption = text(args.caption, 140)
-  const value = deliverableNumber(args.value)
-  const baseline = deliverableNumber(args.baseline)
-  const target = deliverableNumber(args.target)
-  const dir = better(args.better ?? args.direction)
-  const statList = stats(args.stats)
-  const image = typeof args.image === 'string' && args.image.trim() ? args.image.trim() : undefined
-  const status = args.status === 'done' || args.status === 'active' ? args.status : undefined
+  const fields = parseDeliverableFields(args)
+  const drawable = fields.value !== undefined || fields.stats || fields.image || fields.status || fields.label
 
-  Object.assign(
-    update,
-    label && { label },
-    unit && { unit },
-    caption && { caption },
-    value !== undefined && { value },
-    baseline !== undefined && { baseline },
-    target !== undefined && { target },
-    dir && { better: dir },
-    status && { status }
-  )
-
-  // One kind per call, the same precedence the tool refuses ambiguity with.
-  if (value === undefined && statList) {
-    update.stats = statList
-  } else if (value === undefined && image) {
-    update.image = image
-  }
-
-  const drawable = update.value !== undefined || update.stats || update.image || update.status || update.label
-
-  return drawable ? update : null
+  return drawable ? { domain, id, ...fields } : null
 }
 
 /** `{"ok": false}` from the tool, or a failed part: the call never happened as far as the panel is concerned. */
