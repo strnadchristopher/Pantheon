@@ -1,3 +1,4 @@
+pub mod frontend_switch;
 pub mod gateway;
 pub mod local_runtime;
 pub mod machines;

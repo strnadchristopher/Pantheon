@@ -773,6 +773,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:fork-update:status', listener)
     }
   } : undefined,
+  frontendSwitch: process.arch === 'x64' && ['linux', 'win32'].includes(process.platform) ? {
+    status: () => ipcRenderer.invoke('hermes:frontend:status'),
+    useNative: () => ipcRenderer.invoke('hermes:frontend:use-native')
+  } : undefined,
   updates: {
     check: opts => ipcRenderer.invoke('hermes:updates:check', opts),
     apply: opts => ipcRenderer.invoke('hermes:updates:apply', opts),

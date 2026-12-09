@@ -1785,6 +1785,13 @@ impl Workspace {
                 .into_any_element(),
         );
         options.push(
+            button("use-electron", "Use Electron app instead", palette)
+                .relative()
+                .children(probe::region(&self.probe, "use-electron", None))
+                .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
+                .into_any_element(),
+        );
+        options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
                 .relative()
                 .children(probe::region(&self.probe, "cleanup-settings", None))
