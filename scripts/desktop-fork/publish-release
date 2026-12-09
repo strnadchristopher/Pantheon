@@ -4,6 +4,7 @@
 # GITHUB_TOKEN gets HTTP 403 creating releases on this fork. Idempotent.
 #   publish-release <commit-sha>
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sha=${1:?commit sha}
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "full commit sha required" >&2; exit 2; }
 repo=${HERMES_DESKTOP_FORK_REPO:-strnadchristopher/Pantheon}
@@ -44,8 +45,8 @@ else
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
   gh run download "$run_id" -R "$repo" -p 'fork-*' -D "$dir"
-  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' \))
-  ((${#files[@]} == 2)) || { echo "expected 2 build archives, found ${#files[@]}" >&2; exit 1; }
+  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' -o -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' \))
+  ((${#files[@]} == 5)) || { echo "expected 4 build archives and native bootstrap, found ${#files[@]}" >&2; exit 1; }
   cd "$dir"
   for f in "${files[@]}"; do mv -- "$f" .; done
   linux=$(ls Hermes-fork-*-linux-x64.tar.gz)
@@ -55,19 +56,27 @@ else
     { echo "archive names do not match build $build_id for $sha" >&2; exit 1; }
   tag="fork-$build_id"
   base="https://github.com/$repo/releases/download/$tag"
-  asset() {
-    jq -n --arg name "$1" --arg url "$base/$1" --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" \
-      --argjson size "$(stat -c %s "$1")" '{name:$name,url:$url,sha256:$sha256,size:$size}'
-  }
-  jq -n --arg buildId "$build_id" --arg commit "$sha" --arg publishedAt "$(date -u +%FT%TZ)" \
-    --argjson linux "$(asset "$linux")" --argjson windows "$(asset "$windows")" \
-    '{buildId:$buildId,commit:$commit,publishedAt:$publishedAt,assets:{"linux-x64":$linux,"win32-x64":$windows}}' > latest.json
+  python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo"
+  native_linux="Hermes-gpui-$build_id-linux-x64.tar.gz"
+  native_windows="Hermes-gpui-$build_id-win32-x64.zip"
+  cat > notes.md <<EOF
+Desktop build for $sha. Electron and native Pantheon GPUI archives are separate installs.
+
+First native Windows install (PowerShell):
+\`\`\`powershell
+Invoke-WebRequest '$base/install-gpui.ps1' -OutFile "\$env:TEMP\install-gpui.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$env:TEMP\install-gpui.ps1"
+\`\`\`
+
+Native installs use %LOCALAPPDATA%\\Hermes-Fork\\gpui and the Pantheon Start Menu shortcut.
+See apps/desktop-gpui/packaging/README.md for rollback and update details.
+EOF
   latest=true
   newest=$(jq -r 'max // ""' <<< "$tags")
   if [[ $tag < $newest ]]; then latest=false; fi
   [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during download."; exit 0; }
   gh release create "$tag" -R "$repo" --target "$sha" --latest="$latest" \
-    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes "Desktop build for $sha." "$linux" "$windows" latest.json
+    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$linux" "$windows" "$native_linux" "$native_windows" install-gpui.ps1 latest.json
   tags=$(jq -c --arg t "$tag" '. + [$t]' <<< "$tags")
   echo "Published $tag."
 fi
