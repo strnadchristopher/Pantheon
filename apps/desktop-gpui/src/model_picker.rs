@@ -250,23 +250,37 @@ impl Workspace {
             ))
     }
 
-    pub fn fork_quota_row(&self, palette: Palette) -> Option<Div> {
-        (!self.models.quotas.is_empty()).then(|| {
+    /// The one compact quota set: a chip per real account. Accounts whose windows are all
+    /// unknown/unsupported are left out; clicking a chip opens the Quota pane.
+    pub fn fork_quota_row(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let chips: Vec<_> = self
+            .models
+            .quotas
+            .iter()
+            .filter(|quota| quota.has_data())
+            .enumerate()
+            .map(|(i, quota)| {
+                row()
+                    .id(SharedString::from(format!("quota-chip-{i}")))
+                    .gap(px(5.))
+                    .h(px(20.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .bg(palette.bubble)
+                    .font_family("JetBrains Mono")
+                    .cursor_pointer()
+                    .hover(move |chip| chip.bg(palette.hover))
+                    .on_click(cx.listener(|app, _, window, cx| app.open_quota_pane(window, cx)))
+                    .child(div().text_size(px(12.)).child(quota.label.clone()))
+                    .child(muted(quota.remaining(), palette).text_size(px(12.)))
+            })
+            .collect();
+        (!chips.is_empty()).then(|| {
             row()
                 .relative()
                 .gap(px(8.))
                 .children(probe::region(&self.probe, "quota", None))
-                .children(self.models.quotas.iter().map(|quota| {
-                    row()
-                        .gap(px(5.))
-                        .h(px(20.))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .bg(palette.bubble)
-                        .font_family("JetBrains Mono")
-                        .child(div().text_size(px(12.)).child(quota.label.clone()))
-                        .child(muted(quota.remaining(), palette).text_size(px(12.)))
-                }))
+                .children(chips)
         })
     }
 }

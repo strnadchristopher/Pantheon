@@ -4,9 +4,7 @@ use hermes_desktop_gpui::{
     gateway::Mode,
     native_update::{self, Platform, PreparedUpdate, Release},
 };
-use std::time::Duration;
-
-const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
+use native_update::next_check_delay;
 
 #[derive(Default)]
 pub struct NativeUpdate {
@@ -14,6 +12,8 @@ pub struct NativeUpdate {
     pub ready: Option<PreparedUpdate>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Last failed check, shown in the Updates panel instead of a silent "Up to date".
+    pub check_error: Option<String>,
 }
 
 impl Workspace {
@@ -53,16 +53,20 @@ impl Workspace {
                         native_update::check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
                     })
                     .await;
+                let failed = release.is_err();
                 if app
                     .update(cx, |app, cx| {
                         // A transient check failure keeps the last known offer.
-                        if !app.native_update.busy
-                            && app.native_update.ready.is_none()
-                            && let Ok(release) = release
-                        {
-                            app.release_available =
-                                release.as_ref().map(|r| r.identity.build_id.clone());
-                            app.native_update.release = release;
+                        if !app.native_update.busy && app.native_update.ready.is_none() {
+                            match release {
+                                Ok(release) => {
+                                    app.release_available =
+                                        release.as_ref().map(|r| r.identity.build_id.clone());
+                                    app.native_update.release = release;
+                                    app.native_update.check_error = None;
+                                }
+                                Err(error) => app.native_update.check_error = Some(error),
+                            }
                             cx.notify();
                         }
                     })
@@ -71,8 +75,57 @@ impl Workspace {
                 {
                     return;
                 }
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                cx.background_executor()
+                    .timer(next_check_delay(failed))
+                    .await;
             }
+        })
+        .detach();
+    }
+
+    /// Settings → "Use Electron app instead": point the launcher at the Electron app, start it
+    /// and quit. When it is not installed, open the release page that carries its archive.
+    pub fn use_electron_instead(&mut self, cx: &mut Context<Self>) {
+        use hermes_desktop_gpui::frontend_switch::{Layout, switch_to_electron};
+        let layout = match Layout::current() {
+            Ok(layout) => layout,
+            Err(error) => {
+                self.banner = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if !layout.electron_installed() {
+            cx.open_url(native_update::RELEASE_PAGE);
+            self.banner = Some(
+                "The Electron app is not installed. Opened the release page: download the Electron archive for your system and extract it, then try again."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
+            self.banner = Some("Wait for active work and queued prompts before switching.".into());
+            cx.notify();
+            return;
+        }
+        if !self.flush_workspace(cx) {
+            self.banner = Some("Save the native workspace before switching.".into());
+            cx.notify();
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { switch_to_electron(&layout) });
+        cx.spawn(async move |app, cx| {
+            let result = task.await;
+            let _ = app.update(cx, |app, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    app.banner = Some(error);
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

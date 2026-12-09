@@ -74,6 +74,12 @@ pub fn valid_build(build: &str, commit: &str) -> bool {
     year > 0 && day > 0 && day <= days && n(9, 11) < 24 && n(11, 13) < 60
 }
 
+/// How long to wait before the next release check. A failed check (offline at launch, DNS not
+/// ready, captive portal) is retried quickly instead of hiding a new release for a full poll.
+pub fn next_check_delay(failed: bool) -> Duration {
+    Duration::from_secs(if failed { 60 } else { 10 * 60 })
+}
+
 pub fn newer(candidate: &str, installed: Option<&str>) -> bool {
     installed.is_none_or(|old| candidate != old && candidate.get(..13) >= old.get(..13))
 }

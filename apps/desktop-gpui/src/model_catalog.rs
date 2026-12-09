@@ -53,6 +53,10 @@ pub struct QuotaAccount {
 }
 
 impl QuotaAccount {
+    /// False when neither window carries a number (all Unknown/Unsupported).
+    pub fn has_data(&self) -> bool {
+        self.five_hour.has_data() || self.weekly.has_data()
+    }
     pub fn remaining(&self) -> String {
         format!(
             "{} / {}",
@@ -78,6 +82,10 @@ enum QuotaStatus {
 }
 
 impl QuotaWindow {
+    fn has_data(&self) -> bool {
+        matches!(self.status, QuotaStatus::Known | QuotaStatus::Stale)
+            && self.remaining_pct.is_some()
+    }
     fn remaining(&self) -> String {
         match self.status {
             QuotaStatus::Known => self.remaining_pct.map_or_else(
@@ -86,7 +94,7 @@ impl QuotaWindow {
             ),
             QuotaStatus::Unknown => "Unknown".into(),
             QuotaStatus::Stale => "Stale".into(),
-            QuotaStatus::Unsupported => "Unsupported".into(),
+            QuotaStatus::Unsupported => "—".into(),
         }
     }
 }
