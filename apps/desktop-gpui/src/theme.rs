@@ -223,36 +223,43 @@ impl crate::workspace::Workspace {
         if self.archie.is_none() && !ArchieColors::available() {
             return Vec::new();
         }
-        ["Portal", "Archie Glass"].into_iter().map(|label| {
-            let archie = label == "Archie Glass";
-            let id = if archie {
-                "theme-archie"
-            } else {
-                "theme-portal"
-            };
-            crate::ui::button(id, label, palette)
-                .relative()
-                .children(crate::probe::region(&self.probe, id, None))
-                .when(self.archie.is_some() == archie, |button| {
-                    button.bg(palette.selected).border_color(palette.brand_ink)
-                })
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    if archie {
-                        if let Some(colors) = ArchieColors::load() {
-                            app.archie = Some(colors);
-                            window.set_background_appearance(gpui::WindowBackgroundAppearance::Blurred);
+        ["Portal", "Archie Glass"]
+            .into_iter()
+            .map(|label| {
+                let archie = label == "Archie Glass";
+                let id = if archie {
+                    "theme-archie"
+                } else {
+                    "theme-portal"
+                };
+                crate::ui::button(id, label, palette)
+                    .relative()
+                    .children(crate::probe::region(&self.probe, id, None))
+                    .when(self.archie.is_some() == archie, |button| {
+                        button.bg(palette.selected).border_color(palette.brand_ink)
+                    })
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if archie {
+                            if let Some(colors) = ArchieColors::load() {
+                                app.archie = Some(colors);
+                                window.set_background_appearance(
+                                    gpui::WindowBackgroundAppearance::Blurred,
+                                );
+                            } else {
+                                app.banner =
+                                    Some("Archie Glass palette is unavailable or invalid".into());
+                            }
                         } else {
-                            app.banner =
-                                Some("Archie Glass palette is unavailable or invalid".into());
+                            app.archie = None;
+                            window.set_background_appearance(
+                                gpui::WindowBackgroundAppearance::Opaque,
+                            );
                         }
-                    } else {
-                        app.archie = None;
-                        window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
-        }).collect()
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 }
 

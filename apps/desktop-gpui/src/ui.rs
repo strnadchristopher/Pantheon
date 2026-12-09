@@ -220,12 +220,7 @@ impl Workspace {
         self.select(self.tabs[next].key, window, cx);
     }
 
-    fn workspace(
-        &self,
-        palette: Palette,
-        size: Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
         let width = size.width;
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
@@ -262,18 +257,20 @@ impl Workspace {
                             .border_1()
                             .border_color(palette.line)
                             .bg(palette.canvas)
-                            .when(self.archie.is_none(), |frame| frame.shadow(vec![BoxShadow {
+                            .when(self.archie.is_none(), |frame| {
+                                frame.shadow(vec![BoxShadow {
                                     color,
                                     offset: point(px(0.), px(y)),
                                     blur_radius: px(blur * 0.5),
                                     spread_radius: px(0.),
-                                }]))
+                                }])
+                            })
                     })
                     .when(docked, |frame| {
                         frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
                     })
                     .child(self.stage(palette, size, cx))
-                    .children(self.native_pane(palette,cx))
+                    .children(self.native_pane(palette, cx))
                     .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
                     .when(self.sidebar_sheet_open() && !docked, |frame| {
                         frame
@@ -410,7 +407,12 @@ impl Workspace {
                 .children(probe::region(&self.probe, "rail-chat", None))
                 .on_click(cx.listener(|app, _, window, cx| {
                     if app.tile().is_updates() {
-                        if let Some(key) = app.tabs.iter().find(|tile| !tile.is_updates()).map(|tile| tile.key) {
+                        if let Some(key) = app
+                            .tabs
+                            .iter()
+                            .find(|tile| !tile.is_updates())
+                            .map(|tile| tile.key)
+                        {
                             app.select(key, window, cx);
                         } else {
                             app.new_chat(window, cx);
@@ -434,26 +436,41 @@ impl Workspace {
                     format!("nav-{}", page.id()),
                     None,
                 ))
-                .on_click(
-                    cx.listener(move |app, _, window, cx| {
-                        app.page_nav_focus[page.index()].focus(window);
-                        app.show(Overlay::Page(page), window, cx)
-                    }),
-                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.page_nav_focus[page.index()].focus(window);
+                    app.show(Overlay::Page(page), window, cx)
+                }))
             }))
             .child(
-                icon_button("rail-updates", "download", "↓", self.current_overlay() == Some(Overlay::Updates), false)
-                    .children(probe::region(&self.probe, "rail-updates", None))
-                    .when(self.update_count() > 0, |button| {
-                        button.child(
-                            div().absolute().right(px(2.)).top(px(2.)).min_w(px(14.)).h(px(14.)).px(px(3.)).rounded(px(7.))
-                                .flex().items_center().justify_center()
-                                .bg(palette.brand).text_color(palette.on_brand).text_size(px(9.))
-                                .children(probe::region(&self.probe, "updateBadge", None))
-                                .child(self.update_count().to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx))),
+                icon_button(
+                    "rail-updates",
+                    "download",
+                    "↓",
+                    self.current_overlay() == Some(Overlay::Updates),
+                    false,
+                )
+                .children(probe::region(&self.probe, "rail-updates", None))
+                .when(self.update_count() > 0, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .right(px(2.))
+                            .top(px(2.))
+                            .min_w(px(14.))
+                            .h(px(14.))
+                            .px(px(3.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(palette.brand)
+                            .text_color(palette.on_brand)
+                            .text_size(px(9.))
+                            .children(probe::region(&self.probe, "updateBadge", None))
+                            .child(self.update_count().to_string()),
+                    )
+                })
+                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -475,20 +492,17 @@ impl Workspace {
                         disabled: false,
                     }),
                 ))
-                .when(
-                    self.unread > 0,
-                    |bell| {
-                        bell.child(
-                            div()
-                                .absolute()
-                                .top(px(5.))
-                                .right(px(5.))
-                                .size(px(5.))
-                                .rounded_full()
-                                .bg(palette.brand_ink),
-                        )
-                    },
-                )
+                .when(self.unread > 0, |bell| {
+                    bell.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(palette.brand_ink),
+                    )
+                })
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.show(Overlay::Tray, window, cx);
                     if app.current_overlay() == Some(Overlay::Tray) {
@@ -601,37 +615,54 @@ impl Workspace {
                 .unwrap_or_else(|| session.session_id.clone());
             let title = session.title.clone();
             let selected = self.tile().stored.as_deref() == Some(sid.as_str());
-            let state = self.activity.get(&sid).map(|(activity, _)| activity.summary.state)
+            let state = self
+                .activity
+                .get(&sid)
+                .map(|(activity, _)| activity.summary.state)
                 .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
-                .unwrap_or(if session.running { ActivityState::Working } else { ActivityState::Idle });
+                .unwrap_or(if session.running {
+                    ActivityState::Working
+                } else {
+                    ActivityState::Idle
+                });
             rows.push(
                 button(SharedString::from(format!("stored:{sid}")), "", palette)
-                // A scroll column has a definite height, so shrinkable rows with
-                // overflow (min-height 0) collapsed once history outgrew it.
-                .h(px(SESSION_ROW_HEIGHT))
-                .w_full()
-                .flex_none()
-                .gap(px(8.))
-                .relative()
-                .children(probe::region(&self.probe,format!("stored:{sid}"),None))
-                .when(selected, |item| item.bg(palette.selected))
-                .child(row_title(title.clone()))
-                .children(self.native_session_control(&sid,state==ActivityState::Idle,palette,cx))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(5.))
-                        .rounded_full()
-                        .bg(crate::activity_ui::activity_color(state, palette)),
-                )
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    app.open_stored(sid.clone(), title.clone(), window, cx)
-                }))
-                .into_any_element(),
+                    // A scroll column has a definite height, so shrinkable rows with
+                    // overflow (min-height 0) collapsed once history outgrew it.
+                    .h(px(SESSION_ROW_HEIGHT))
+                    .w_full()
+                    .flex_none()
+                    .gap(px(8.))
+                    .relative()
+                    .children(probe::region(&self.probe, format!("stored:{sid}"), None))
+                    .when(selected, |item| item.bg(palette.selected))
+                    .child(row_title(title.clone()))
+                    .children(self.native_session_control(
+                        &sid,
+                        state == ActivityState::Idle,
+                        palette,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(crate::activity_ui::activity_color(state, palette)),
+                    )
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.open_stored(sid.clone(), title.clone(), window, cx)
+                    }))
+                    .into_any_element(),
             );
         }
         if history && let Some(error) = &self.history_error {
-            rows.push(muted(error.clone(), palette).flex_none().px(px(10.)).into_any_element());
+            rows.push(
+                muted(error.clone(), palette)
+                    .flex_none()
+                    .px(px(10.))
+                    .into_any_element(),
+            );
         } else if loading {
             rows.push(
                 muted("Loading chats…", palette)
@@ -652,7 +683,15 @@ impl Workspace {
                 button("load-more", "Load more", palette)
                     .relative()
                     .flex_none()
-                    .children(probe::region(&self.probe, if history { "history-load-more" } else { "load-more" }, None))
+                    .children(probe::region(
+                        &self.probe,
+                        if history {
+                            "history-load-more"
+                        } else {
+                            "load-more"
+                        },
+                        None,
+                    ))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if history {
                             app.search_history(true, cx);
@@ -666,7 +705,12 @@ impl Workspace {
         rows
     }
 
-    pub(crate) fn stage(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn stage(
+        &self,
+        palette: Palette,
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let tile = self.tile();
         let tiled = self.tabs.len() > 1;
         column()
@@ -726,13 +770,31 @@ impl Workspace {
             .when(!has_thread && self.tabs.len() > 1, |body| {
                 body.bg(palette.landing)
             })
-            .when(self.outage_since.is_some_and(|at| at.elapsed().as_secs() >= 15), |body| {
-                body.child(row().absolute().top(px(44.)).right(px(12.)).gap(px(8.))
-                    .items_center().px(px(8.)).bg(palette.elevated).rounded(px(6.))
-                    .child(muted("Connection lost. Hermes will keep trying to reconnect.", palette))
-                    .child(button(("reconnect", key), "Reconnect now", palette)
-                        .on_click(cx.listener(|app, _, _, cx| app.connect(cx)))))
-            })
+            .when(
+                self.outage_since
+                    .is_some_and(|at| at.elapsed().as_secs() >= 15),
+                |body| {
+                    body.child(
+                        row()
+                            .absolute()
+                            .top(px(44.))
+                            .right(px(12.))
+                            .gap(px(8.))
+                            .items_center()
+                            .px(px(8.))
+                            .bg(palette.elevated)
+                            .rounded(px(6.))
+                            .child(muted(
+                                "Connection lost. Hermes will keep trying to reconnect.",
+                                palette,
+                            ))
+                            .child(
+                                button(("reconnect", key), "Reconnect now", palette)
+                                    .on_click(cx.listener(|app, _, _, cx| app.connect(cx))),
+                            ),
+                    )
+                },
+            )
             .when(key == self.active, |body| {
                 body.children(probe::region(&self.probe, "chat", None))
             })
@@ -768,7 +830,10 @@ impl Workspace {
                             None,
                         ))
                         .px(px(8.))
-                        .when(!self.classic && self.tight_composer && index == 1, |strip| strip.pl(px(46.)))
+                        .when(
+                            !self.classic && self.tight_composer && index == 1,
+                            |strip| strip.pl(px(46.)),
+                        )
                         .bg(palette.panel)
                         .border_b_1()
                         .border_color(if key == self.active {
@@ -997,11 +1062,14 @@ impl Workspace {
             )
             .child(heading(title, 40.))
             .child(muted(subtitle, palette))
-            .child(button("startup-machines", "Machines", palette)
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.boot_recovery.reset();
-                    app.show(Overlay::Page(Page::Machines), window, cx);
-                })))
+            .child(
+                button("startup-machines", "Machines", palette).on_click(cx.listener(
+                    |app, _, window, cx| {
+                        app.boot_recovery.reset();
+                        app.show(Overlay::Page(Page::Machines), window, cx);
+                    },
+                )),
+            )
             .when(matches!(self.boot, Boot::Offline | Boot::Setup), |view| {
                 view.child(
                     button(
@@ -1031,7 +1099,8 @@ impl Workspace {
         let tiled = tile_index.is_some();
         let docked = tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
         let floor = if tiled {
-            landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer).1
+            landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer)
+                .1
         } else {
             COMPOSER_FLOOR
         };
@@ -1062,7 +1131,11 @@ impl Workspace {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
                     .when_some(tile_index, |dock, index| {
-                        dock.children(probe::region(&self.probe, format!("tileComposer{index}"), None))
+                        dock.children(probe::region(
+                            &self.probe,
+                            format!("tileComposer{index}"),
+                            None,
+                        ))
                     })
                     .when(self.newcomer && !tiled, |dock| {
                         dock.child(
@@ -1121,7 +1194,9 @@ impl Workspace {
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         let compact = self.composer_compact(tile, cx);
         let pane_focus = tile.pane_focus.clone();
-        let (fade, floor) = if self.classic { (0., 8.) } else {
+        let (fade, floor) = if self.classic {
+            (0., 8.)
+        } else {
             landing::conversation_dock_insets(compact, self.tight_composer)
         };
         column()
@@ -1136,10 +1211,9 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        move |_, window, _| pane_focus.focus(window),
-                    )
+                    .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                        pane_focus.focus(window)
+                    })
                     .items_center()
                     .px(px(if self.classic { 4. } else { 16. }))
                     .child(
@@ -1156,15 +1230,20 @@ impl Workspace {
                                     .iter()
                                     .filter(|item| item.display_kind.as_deref() != Some("hidden"))
                                     .map(|item| {
-                                        self.native_directive(item,tile.key,palette,cx).unwrap_or_else(|| render_message(
-                                            item,
-                                            palette,
-                                            (tile.key == self.active)
-                                                .then_some(self.probe.as_ref())
-                                                .flatten(),
-                                            self.highlighting.as_ref().map(|model| (model, &**cx)),
-                                            tile.running,
-                                        ))
+                                        self.native_directive(item, tile.key, palette, cx)
+                                            .unwrap_or_else(|| {
+                                                render_message(
+                                                    item,
+                                                    palette,
+                                                    (tile.key == self.active)
+                                                        .then_some(self.probe.as_ref())
+                                                        .flatten(),
+                                                    self.highlighting
+                                                        .as_ref()
+                                                        .map(|model| (model, &**cx)),
+                                                    tile.running,
+                                                )
+                                            })
                                     }),
                             )
                             .when_some(
@@ -1202,46 +1281,93 @@ impl Workspace {
                                     OutboxDelivery::Sent => "Sent",
                                     OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
                                 };
-                                column().items_end()
+                                column()
+                                    .items_end()
                                     .child(render_message(
                                         &Message::plain("user", entry.text.clone()),
-                                        palette, None, None, false,
-                                    ))
-                                    .child(row().gap(px(4.)).child(muted(status, palette))
-                                        .when(index == 0 && matches!(entry.delivery, OutboxDelivery::Failed { .. })
-                                            && self.boot == Boot::Ready, |actions| {
-                                            actions.child(button(("outbox-retry", index), "Retry", palette)
-                                                .on_click(cx.listener(move |app, _, _, cx| app.drain_outbox(key, true, cx))))
-                                        })
-                                        .when(entry.delivery != OutboxDelivery::Sending, |actions| {
-                                            actions.child(button(("outbox-cancel", index), "Cancel", palette)
-                                                .on_click(cx.listener(move |app, _, _, cx| app.cancel_outbox(key, index, cx))))
-                                        }))
-                            }))
-                            .when(tile.running && (tile.stream.is_empty() || tile.tool.is_some()), |thread| {
-                                thread.child(
-                                    muted(
-                                        tile.tool
-                                            .as_ref()
-                                            .map(|tool| format!("Working on {tool}…"))
-                                            .unwrap_or_else(|| "Working…".into()),
                                         palette,
+                                        None,
+                                        None,
+                                        false,
+                                    ))
+                                    .child(
+                                        row()
+                                            .gap(px(4.))
+                                            .child(muted(status, palette))
+                                            .when(
+                                                index == 0
+                                                    && matches!(
+                                                        entry.delivery,
+                                                        OutboxDelivery::Failed { .. }
+                                                    )
+                                                    && self.boot == Boot::Ready,
+                                                |actions| {
+                                                    actions.child(
+                                                        button(
+                                                            ("outbox-retry", index),
+                                                            "Retry",
+                                                            palette,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |app, _, _, cx| {
+                                                                app.drain_outbox(key, true, cx)
+                                                            },
+                                                        )),
+                                                    )
+                                                },
+                                            )
+                                            .when(
+                                                entry.delivery != OutboxDelivery::Sending,
+                                                |actions| {
+                                                    actions.child(
+                                                        button(
+                                                            ("outbox-cancel", index),
+                                                            "Cancel",
+                                                            palette,
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |app, _, _, cx| {
+                                                                app.cancel_outbox(key, index, cx)
+                                                            },
+                                                        )),
+                                                    )
+                                                },
+                                            ),
                                     )
-                                    .text_color(palette.brand_ink),
-                                )
-                            }),
+                            }))
+                            .when(
+                                tile.running && (tile.stream.is_empty() || tile.tool.is_some()),
+                                |thread| {
+                                    thread.child(
+                                        muted(
+                                            tile.tool
+                                                .as_ref()
+                                                .map(|tool| format!("Working on {tool}…"))
+                                                .unwrap_or_else(|| "Working…".into()),
+                                            palette,
+                                        )
+                                        .text_color(palette.brand_ink),
+                                    )
+                                },
+                            ),
                     ),
             )
             .child(
                 column()
                     .w_full()
                     .items_center()
-                    .px(px(if self.classic { 6. } else { landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN }))
+                    .px(px(if self.classic {
+                        6.
+                    } else {
+                        landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN
+                    }))
                     .child(
                         column()
                             .relative()
                             .w_full()
-                            .when(!self.classic, |dock| dock.max_w(px(landing::conversation_dock_width(f32::MAX))))
+                            .when(!self.classic, |dock| {
+                                dock.max_w(px(landing::conversation_dock_width(f32::MAX)))
+                            })
                             .px(px(landing::DOCK_GRAB_MARGIN))
                             .pt(px(fade))
                             .pb(px(floor))
@@ -1304,7 +1430,12 @@ impl Workspace {
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
     }
 
-    pub(crate) fn page_overlay(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn page_overlay(
+        &self,
+        page: Page,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let close = button("close-page", "×", palette)
             .track_focus(&self.close_focus)
             .relative()
@@ -1328,33 +1459,54 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(if self.archie.is_some() { palette.elevated } else { palette.stage })
+            .bg(if self.archie.is_some() {
+                palette.elevated
+            } else {
+                palette.stage
+            })
             .children(probe::region(&self.probe, "page", None))
             .when(page == Page::Library, |overlay| {
                 overlay.pt(px(58.)).child(self.library_page(palette, cx))
             })
             .when(page != Page::Library, |overlay| {
-                let top = if matches!(page, Page::Agents | Page::Routines) { 7. } else { 56. };
+                let top = if matches!(page, Page::Agents | Page::Routines) {
+                    7.
+                } else {
+                    56.
+                };
                 overlay.child(
-                    column().flex_1().min_h_0().mt(px(top)).mr(px(7.)).mb(px(41.))
-                        .child(self.management_page(page, palette, cx))
+                    column()
+                        .flex_1()
+                        .min_h_0()
+                        .mt(px(top))
+                        .mr(px(7.))
+                        .mb(px(41.))
+                        .child(self.management_page(page, palette, cx)),
                 )
             })
-            .child(
-                close.absolute().top(px(14.)).right(px(
-                    if self.classic || cfg!(target_os = "macos") { 14. }
-                    else { landing::CAPTION_RESERVE + 6. }
-                )),
-            )
+            .child(close.absolute().top(px(14.)).right(px(
+                if self.classic || cfg!(target_os = "macos") {
+                    14.
+                } else {
+                    landing::CAPTION_RESERVE + 6.
+                },
+            )))
     }
 
-    pub(crate) fn workflow_body(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn workflow_body(
+        &self,
+        page: Page,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let retry = || {
-            button("page-retry", "Retry", palette).on_click(cx.listener(move |app, _, window, cx| {
-                app.overlay_focus.focus(window);
-                app.load_page(page, cx);
-                cx.notify();
-            }))
+            button("page-retry", "Retry", palette).on_click(cx.listener(
+                move |app, _, window, cx| {
+                    app.overlay_focus.focus(window);
+                    app.load_page(page, cx);
+                    cx.notify();
+                },
+            ))
         };
         let text = |key: String, value: String| transcript_text::TranscriptText {
             value,
@@ -1365,7 +1517,9 @@ impl Workspace {
         };
         match self.page_data.0.get(&page) {
             None => column().child(text("page-status".into(), "Loading…".into())),
-            Some(Err(error)) => column().gap(px(8.)).items_start()
+            Some(Err(error)) => column()
+                .gap(px(8.))
+                .items_start()
                 .child(text("page-status".into(), page.read_error().into()))
                 .child(muted(error.clone(), palette))
                 .child(retry()),
@@ -1374,18 +1528,37 @@ impl Workspace {
             }
             Some(Ok(content)) => column()
                 .when_some(content.warning.as_ref(), |body, warning| {
-                    body.child(text("page-status".into(), warning.clone())).child(retry())
+                    body.child(text("page-status".into(), warning.clone()))
+                        .child(retry())
                 })
-                .children(content.rows.iter().enumerate().map(|(index, (title, detail))| {
-                    column().w_full().py(px(8.)).border_b_1().border_color(palette.line)
-                        .child(text(format!("page-row-{index}-title"), title.clone()))
-                        .child(div().text_color(palette.muted)
-                            .child(text(format!("page-row-{index}-detail"), detail.clone())))
-                })),
+                .children(
+                    content
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (title, detail))| {
+                            column()
+                                .w_full()
+                                .py(px(8.))
+                                .border_b_1()
+                                .border_color(palette.line)
+                                .child(text(format!("page-row-{index}-title"), title.clone()))
+                                .child(div().text_color(palette.muted).child(text(
+                                    format!("page-row-{index}-detail"),
+                                    detail.clone(),
+                                )))
+                        }),
+                ),
         }
     }
 
-    fn overlay(&self, mode: Overlay, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn overlay(
+        &self,
+        mode: Overlay,
+        palette: Palette,
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let label = match mode {
             Overlay::NativePlugin => "Plugin",
             Overlay::Palette => "Command palette",
@@ -1395,7 +1568,11 @@ impl Workspace {
             Overlay::Updates => "Updates",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
-            Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
+            Overlay::Approval
+            | Overlay::FooterApproval
+            | Overlay::Reasoning
+            | Overlay::TilingMenu
+            | Overlay::ModelPicker => unreachable!(),
             Overlay::Page(page) => page.title(),
         };
         let card =
@@ -1417,28 +1594,49 @@ impl Workspace {
                 })
                 .occlude()
                 .min_h_0()
-                .w(px(match mode { Overlay::NativePlugin => 920., Overlay::Palette => 544., Overlay::Tray => 344., _ => 520. }))
+                .w(px(match mode {
+                    Overlay::NativePlugin => 920.,
+                    Overlay::Palette => 544.,
+                    Overlay::Tray => 344.,
+                    _ => 520.,
+                }))
                 .max_w_full()
                 .max_h(relative(0.86))
-                .when(mode==Overlay::NativePlugin,|card|card.h(px(f32::from(size.height)*0.86)))
+                .when(mode == Overlay::NativePlugin, |card| {
+                    card.h(px(f32::from(size.height) * 0.86))
+                })
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.line)
                 .rounded(px(8.))
                 .shadow_lg()
                 .when(mode == Overlay::Tray, |card| {
-                    card.child(div().px(px(16.)).pt(px(12.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                    card.child(
+                        div()
+                            .px(px(16.))
+                            .pt(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
                 })
-                .when(!matches!(mode, Overlay::Palette | Overlay::Tray | Overlay::NativePlugin), |card| card.child(
-                    row()
-                        .justify_between()
-                        .p(px(20.))
-                        .child(heading(label, 30.))
-                        .child(
-                            button("close-overlay", "×", palette)
-                                .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
-                        ),
-                ))
+                .when(
+                    !matches!(
+                        mode,
+                        Overlay::Palette | Overlay::Tray | Overlay::NativePlugin
+                    ),
+                    |card| {
+                        card.child(
+                            row()
+                                .justify_between()
+                                .p(px(20.))
+                                .child(heading(label, 30.))
+                                .child(
+                                    button("close-overlay", "×", palette)
+                                        .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
+                                ),
+                        )
+                    },
+                )
                 .when(mode == Overlay::Palette, |card| {
                     card.child(
                         row()
@@ -1448,7 +1646,13 @@ impl Workspace {
                             .border_b_1()
                             .border_color(palette.line)
                             .px(px(12.))
-                            .child(crate::theme::icon("search", "⌕", palette.muted, 15., self.portal_icons))
+                            .child(crate::theme::icon(
+                                "search",
+                                "⌕",
+                                palette.muted,
+                                15.,
+                                self.portal_icons,
+                            ))
                             .child(div().flex_1().child(self.palette_input.clone())),
                     )
                 })
@@ -1471,13 +1675,19 @@ impl Workspace {
                     column()
                         .id("overlay-content")
                         .min_h_0()
-                        .when(mode==Overlay::NativePlugin,|list|list.flex_1())
-                        .when(mode!=Overlay::NativePlugin,|list|list.overflow_y_scroll().px(px(20.)).pb(px(20.)))
-                        .when(mode == Overlay::Tray, |list| list.px(px(12.)).pt(px(12.)).pb(px(12.)))
-                        .when(mode == Overlay::Palette, |list| list.max_h(px(320.)).px(px(5.)).pb(px(0.)))
+                        .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                        .when(mode != Overlay::NativePlugin, |list| {
+                            list.overflow_y_scroll().px(px(20.)).pb(px(20.))
+                        })
+                        .when(mode == Overlay::Tray, |list| {
+                            list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                        })
+                        .when(mode == Overlay::Palette, |list| {
+                            list.max_h(px(320.)).px(px(5.)).pb(px(0.))
+                        })
                         .gap(px(4.))
                         .children(match mode {
-                            Overlay::NativePlugin => vec![self.native_page(palette,cx)],
+                            Overlay::NativePlugin => vec![self.native_page(palette, cx)],
                             Overlay::Palette => self.palette_rows(palette, cx),
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Appearance => self.appearance_rows(palette, cx),
@@ -1501,7 +1711,11 @@ impl Workspace {
             .flex()
             .p(px(16.))
             .when(mode == Overlay::Tray, |frame| {
-                frame.items_end().justify_start().pl(px(self.shell_geometry(size).rail + 8.)).pb(px(136.))
+                frame
+                    .items_end()
+                    .justify_start()
+                    .pl(px(self.shell_geometry(size).rail + 8.))
+                    .pb(px(136.))
             })
             .when(mode == Overlay::Palette, |frame| {
                 frame.items_start().justify_center().pt(px(12.))
@@ -1550,12 +1764,26 @@ impl Workspace {
         }
         options.extend(self.archie_theme_rows(palette, cx));
         options.push(self.classic_setting(palette, cx));
-        options.extend(self.native_nav(hermes_desktop_gpui::native_plugins::Area::Settings,palette,cx));
+        options.extend(self.native_nav(
+            hermes_desktop_gpui::native_plugins::Area::Settings,
+            palette,
+            cx,
+        ));
         options.push(self.writing_style_rows(palette, cx));
-        options.push(div().p(px(8.)).pt(px(14.)).child("Connection").into_any_element());
-        options.push(button("settings-machines", "Machines", palette)
-            .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Page(Page::Machines), window, cx)))
-            .into_any_element());
+        options.push(
+            div()
+                .p(px(8.))
+                .pt(px(14.))
+                .child("Connection")
+                .into_any_element(),
+        );
+        options.push(
+            button("settings-machines", "Machines", palette)
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.show(Overlay::Page(Page::Machines), window, cx)
+                }))
+                .into_any_element(),
+        );
         options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
                 .relative()
@@ -1568,7 +1796,11 @@ impl Workspace {
                 .gap(px(10.))
                 .p(px(8.))
                 .child(crate::brand::mark(palette.dark, 32.))
-                .child(column().child("About Pantheon").child(muted(env!("CARGO_PKG_VERSION"), palette)))
+                .child(
+                    column()
+                        .child("About Pantheon")
+                        .child(muted(env!("CARGO_PKG_VERSION"), palette)),
+                )
                 .into_any_element(),
         );
         options
@@ -1634,14 +1866,12 @@ pub(crate) fn render_transcript_block(
     let request = highlighting
         .zip(language)
         .and_then(|((model, cx), language)| {
-            HighlightRequest::bounded(value, language, palette.dark)
-                .map(|key| (model, cx, key))
+            HighlightRequest::bounded(value, language, palette.dark).map(|key| (model, cx, key))
         });
     let paint = request
         .as_ref()
         .and_then(|(model, cx, key)| model.read(*cx).paint(key));
-    let code =
-        language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
+    let code = language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
     let target = if language.is_some() {
         Some("code")
     } else if probe.is_some_and(|probe| probe.reply_target(value)) {
@@ -1667,7 +1897,6 @@ pub(crate) fn render_transcript_block(
             paint,
             observe: probe.cloned().zip(target.map(str::to_owned)),
         })
-
 }
 
 fn render_message(
@@ -1682,29 +1911,41 @@ fn render_message(
         return div();
     }
     match message.role.as_str() {
-        "user" => row().justify_end().py(px(if running || palette.classic { 1. } else { landing::PROMPT_CLEARANCE })).child(
-            div()
-                .max_w(relative(0.60))
-                .when(palette.classic, |bubble| bubble.w_full().max_w_full().border_1().border_color(palette.line))
-                .px(px(10.))
-                .py(px(6.))
-                .bg(palette.bubble)
-                .rounded(px(6.))
-                .text_size(px(landing::CHAT_TEXT))
-                .line_height(px(landing::CHAT_LINE))
-                .child(text),
-        ),
+        "user" => row()
+            .justify_end()
+            .py(px(if running || palette.classic {
+                1.
+            } else {
+                landing::PROMPT_CLEARANCE
+            }))
+            .child(
+                div()
+                    .max_w(relative(0.60))
+                    .when(palette.classic, |bubble| {
+                        bubble
+                            .w_full()
+                            .max_w_full()
+                            .border_1()
+                            .border_color(palette.line)
+                    })
+                    .px(px(10.))
+                    .py(px(6.))
+                    .bg(palette.bubble)
+                    .rounded(px(6.))
+                    .text_size(px(landing::CHAT_TEXT))
+                    .line_height(px(landing::CHAT_LINE))
+                    .child(text),
+            ),
         "assistant" => {
             let blocks = transcript::blocks(&text);
             if blocks.is_empty() {
                 return div();
             }
-            let body = column()
-                .w_full()
-                .gap(px(12.))
-                .children(blocks.into_iter().map(|block| {
-                    render_transcript_block(block, palette, probe, highlighting)
-                }));
+            let body = column().w_full().gap(px(12.)).children(
+                blocks
+                    .into_iter()
+                    .map(|block| render_transcript_block(block, palette, probe, highlighting)),
+            );
             column()
                 .w_full()
                 .child(body)
@@ -1744,7 +1985,11 @@ fn render_message(
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::new(self.theme, window.appearance());
-        let palette = if self.classic { palette.classic() } else { palette };
+        let palette = if self.classic {
+            palette.classic()
+        } else {
+            palette
+        };
         let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
@@ -1754,7 +1999,9 @@ impl Render for Workspace {
         size.height = (size.height - top_inset).max(px(0.));
         let width = size.width;
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
-        if !self.classic && self.current_overlay() == Some(Overlay::FooterApproval) && (!status_available || !self.status_open)
+        if !self.classic
+            && self.current_overlay() == Some(Overlay::FooterApproval)
+            && (!status_available || !self.status_open)
         {
             self.close_overlay();
             if self.current_overlay().is_none() {
@@ -1766,7 +2013,11 @@ impl Render for Workspace {
         self.landing_focus = self.tile().draft.read(cx).focus.is_focused(window);
         if self.focus_on_landing {
             self.focus_on_landing = false;
-            let focus = if self.current_overlay()==Some(Overlay::NativePlugin){self.overlay_focus.clone()}else{self.tile().draft.read(cx).focus.clone()};
+            let focus = if self.current_overlay() == Some(Overlay::NativePlugin) {
+                self.overlay_focus.clone()
+            } else {
+                self.tile().draft.read(cx).focus.clone()
+            };
             window.on_next_frame(move |window, _| focus.focus(window));
             window.request_animation_frame();
         }
@@ -1937,14 +2188,14 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .child(if self.boot_recovery.visible {
-                self.boot_recovery_panel(palette, window, cx).into_any_element()
+                self.boot_recovery_panel(palette, window, cx)
+                    .into_any_element()
             } else if self.classic {
                 self.classic_workspace(palette, size, cx).into_any_element()
             } else {
                 self.workspace(palette, size, cx).into_any_element()
             })
             .on_action(cx.listener(|app, _: &FlipLayout, _, cx| app.flip_tiles(cx)))
-
             .on_action(cx.listener(|app, _: &FullscreenTile, _, cx| app.fullscreen_tile(cx)))
             .on_action(
                 cx.listener(|app, _: &WorkspacePicker, w, cx| app.show(Overlay::Workspaces, w, cx)),
@@ -1976,7 +2227,10 @@ impl Render for Workspace {
             )
             .when(!self.classic, |root| {
                 if let Some(page) = self.visible_page() {
-                    root.child(self.page_overlay(page, palette, cx).left(px(self.shell_geometry(size).rail)))
+                    root.child(
+                        self.page_overlay(page, palette, cx)
+                            .left(px(self.shell_geometry(size).rail)),
+                    )
                 } else {
                     root
                 }
@@ -2007,11 +2261,15 @@ impl Render for Workspace {
                                         .rounded(px(6.))
                                         .bg(palette.elevated)
                                         .font_family("JetBrains Mono")
-                                        .children(probe::region(&self.probe, "statusWorkspace", None))
+                                        .children(probe::region(
+                                            &self.probe,
+                                            "statusWorkspace",
+                                            None,
+                                        ))
                                 }))
                                 .children(self.approval_chip(true, palette, cx))
                                 .children(self.fork_quota_row(palette))
-                                .children(self.native_status(palette,cx)),
+                                .children(self.native_status(palette, cx)),
                         )
                     })
             })

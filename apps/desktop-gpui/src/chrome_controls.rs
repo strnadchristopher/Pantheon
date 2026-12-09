@@ -374,14 +374,24 @@ impl Workspace {
             .flex_none()
             .px(px(0.))
             .justify_center()
-            .child(crate::theme::icon("ellipsis", "", palette.ink.opacity(0.70), 16., true))
+            .child(crate::theme::icon(
+                "ellipsis",
+                "",
+                palette.ink.opacity(0.70),
+                16.,
+                true,
+            ))
             .track_focus(&self.tiling_menu_focus)
-            .children(probe::region(&self.probe, "tiling-menu-trigger", Some(probe::Control {
-                role: "button",
-                name: "Workspaces and tiling settings".into(),
-                focus: self.tiling_menu_focus.clone(),
-                disabled: false,
-            })))
+            .children(probe::region(
+                &self.probe,
+                "tiling-menu-trigger",
+                Some(probe::Control {
+                    role: "button",
+                    name: "Workspaces and tiling settings".into(),
+                    focus: self.tiling_menu_focus.clone(),
+                    disabled: false,
+                }),
+            ))
             .children(self.chrome_menu_trigger(Overlay::TilingMenu))
             .on_click(cx.listener(|app, event, window, cx| {
                 app.show_chrome_menu(Overlay::TilingMenu, event, window, cx);
@@ -425,7 +435,13 @@ impl Workspace {
         let tiling = mode == Overlay::TilingMenu;
         let models = mode == Overlay::ModelPicker;
         let padding = px(landing::DROPDOWN_PADDING);
-        let width = px(if models { 336. } else if reasoning || tiling { 208. } else { 288. });
+        let width = px(if models {
+            336.
+        } else if reasoning || tiling {
+            208.
+        } else {
+            288.
+        });
         let menu = column()
             .id("chrome-menu")
             .track_focus(&self.overlay_focus)
@@ -464,8 +480,13 @@ impl Workspace {
                 menu.child(muted("Effort", palette).px(px(9.)).py(px(4.)))
                     .children(self.effort_rows(palette, cx))
             })
-            .when(tiling, |menu| menu.p(px(4.)).children(self.tiling_menu_rows(palette, cx)))
-            .when(models, |menu| menu.p(px(8.)).child(self.model_picker_contents(palette, cx)))
+            .when(tiling, |menu| {
+                menu.p(px(4.)).children(self.tiling_menu_rows(palette, cx))
+            })
+            .when(models, |menu| {
+                menu.p(px(8.))
+                    .child(self.model_picker_contents(palette, cx))
+            })
             .when(!reasoning && !tiling && !models, |menu| {
                 menu.p(px(4.)).children(self.approval_rows(palette, cx))
             });
@@ -503,7 +524,9 @@ impl Workspace {
                             mode != Overlay::Approval && !tiling,
                         );
                         if models {
-                            x = (x + 15.).min(f32::from((viewport.width - size.width - padding).max(padding)));
+                            x = (x + 15.).min(f32::from(
+                                (viewport.width - size.width - padding).max(padding),
+                            ));
                         }
                         if tiling && anchor.bottom() + size.height + px(12.) <= viewport.height {
                             y = f32::from(anchor.bottom() + px(4.));
@@ -606,7 +629,9 @@ impl Workspace {
         if self.chrome.writing_style_request == WritingStyleRequest::Idle {
             if self.call(
                 Operation::ReadWritingStyle,
-                ReadWritingStyle { key: WRITING_STYLE_KEY },
+                ReadWritingStyle {
+                    key: WRITING_STYLE_KEY,
+                },
                 cx,
             ) {
                 self.chrome.writing_style_request = WritingStyleRequest::Reading;
@@ -618,7 +643,9 @@ impl Workspace {
 
     pub fn writing_style_rows(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let status = self.chrome.writing_style.as_ref();
-        let preference = column().gap(px(4.)).p(px(8.))
+        let preference = column()
+            .gap(px(4.))
+            .p(px(8.))
             .child("Talk like me")
             .child(muted(
                 "Learn from messages you type. Changes to reply style apply to new chats.",
@@ -636,32 +663,42 @@ impl Workspace {
                 .children(probe::region(&self.probe, "settings-writing-style", None))
                 .tab_stop(self.chrome.writing_style_request == WritingStyleRequest::Idle)
                 .when(enabled, |control| control.bg(palette.selected))
-                .when(self.chrome.writing_style_request == WritingStyleRequest::Idle, |control| {
-                    control.on_click(cx.listener(move |app, _, _, cx| {
-                        if app.call(
-                            Operation::WriteWritingStyle,
-                            SetWritingStyle { key: WRITING_STYLE_KEY, value: !enabled },
-                            cx,
-                        ) {
-                            app.chrome.writing_style_request = WritingStyleRequest::Saving;
-                        }
-                        cx.notify();
-                    }))
-                });
+                .when(
+                    self.chrome.writing_style_request == WritingStyleRequest::Idle,
+                    |control| {
+                        control.on_click(cx.listener(move |app, _, _, cx| {
+                            if app.call(
+                                Operation::WriteWritingStyle,
+                                SetWritingStyle {
+                                    key: WRITING_STYLE_KEY,
+                                    value: !enabled,
+                                },
+                                cx,
+                            ) {
+                                app.chrome.writing_style_request = WritingStyleRequest::Saving;
+                            }
+                            cx.notify();
+                        }))
+                    },
+                );
 
                 preference.child(toggle).when(enabled, |row| {
                     let mut rules = style.rules().peekable();
                     if rules.peek().is_none() {
-                        row.child(muted("The profile appears here after Hermes has enough examples.", palette))
+                        row.child(muted(
+                            "The profile appears here after Hermes has enough examples.",
+                            palette,
+                        ))
                     } else {
                         row.children(rules.map(|rule| muted(format!("• {rule}"), palette)))
                     }
                 })
             }
-            Some(Err(_)) => preference.child(muted("Could not load the writing style settings.", palette)),
+            Some(Err(_)) => {
+                preference.child(muted("Could not load the writing style settings.", palette))
+            }
             None => preference.child(muted("Loading writing style…", palette)),
         }
         .into_any_element()
     }
-
 }

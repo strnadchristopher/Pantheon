@@ -208,7 +208,8 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
 /// Check the published feed (`HERMES_FORK_UPDATE_FEED` overrides it) for this platform,
 /// relative to the build this binary was compiled as.
 pub fn check_latest() -> Result<Option<Release>> {
-    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
     let feed = std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| RELEASE_FEED.into());
     check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
 }
@@ -497,7 +498,8 @@ fn verify_tree(platform: Platform, directory: &Path, expected: &BuildIdentity) -
 /// Download, verify and install `release` into the default root, switching the pointers.
 /// Nothing is launched; call [`restart`] when the app is ready to relaunch.
 pub fn apply(release: &Release) -> Result<PreparedUpdate> {
-    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
     apply_in(&root(platform)?, platform, release)
 }
 
@@ -523,7 +525,11 @@ fn switch(root: &Path, platform: Platform, prepared: &PreparedUpdate) -> Result<
                 helper: &helper,
                 stage: &prepared.stage,
             };
-            activate(&mut pointers, &prepared.directory, windows::refresh_shortcut(root))
+            activate(
+                &mut pointers,
+                &prepared.directory,
+                windows::refresh_shortcut(root),
+            )
         }
         #[allow(unreachable_patterns)]
         _ => Err("Native updates are not available on this platform".into()),
@@ -541,7 +547,11 @@ pub fn rollback_in(root: &Path, platform: Platform) -> Result<()> {
             fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
             let current = fs::read_link(root.join("current")).map_err(|e| e.to_string())?;
             let helper = current.join("fork-junction.exe");
-            let mut pointers = windows::Junctions { root, helper: &helper, stage: &stage };
+            let mut pointers = windows::Junctions {
+                root,
+                helper: &helper,
+                stage: &stage,
+            };
             let result = swap_pointers(&mut pointers);
             let _ = fs::remove_dir_all(stage);
             result
@@ -566,13 +576,16 @@ fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
 /// Launch the newly activated build. When it cannot be started the pointers are rolled
 /// back so the previous release stays the default. The caller quits afterwards.
 pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-    let platform = Platform::current().ok_or("Native updates are not available on this platform")?;
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
     let root = root(platform)?;
     let build = prepared
         .directory
         .file_name()
         .ok_or("Invalid release directory")?;
-    if fs::read_link(root.join("current")).ok().and_then(|p| p.file_name().map(|n| n.to_owned()))
+    if fs::read_link(root.join("current"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_owned()))
         != Some(build.to_owned())
     {
         return Err("The update is not the active release".into());
@@ -649,7 +662,9 @@ pub mod unix {
                 }
                 return Ok(());
             };
-            let candidate = self.root.join(format!(".next-{name}-{}", std::process::id()));
+            let candidate = self
+                .root
+                .join(format!(".next-{name}-{}", std::process::id()));
             let _ = fs::remove_file(&candidate);
             std::os::unix::fs::symlink(target, &candidate).map_err(|e| e.to_string())?;
             fs::rename(&candidate, pointer).map_err(|e| {

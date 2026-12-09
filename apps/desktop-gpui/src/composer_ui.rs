@@ -39,8 +39,7 @@ impl Workspace {
 
     pub(crate) fn composer_compact(&self, tile: &Tile, cx: &App) -> bool {
         let editor = tile.draft.read(cx);
-        !editor.expanded && editor.text.is_empty()
-            && !(tile.has_thread() && tile.pane_focused)
+        !editor.expanded && editor.text.is_empty() && !(tile.has_thread() && tile.pane_focused)
     }
 
     pub(crate) fn composer(
@@ -72,7 +71,11 @@ impl Workspace {
             .bottom(px(landing::COMPOSER_EDGE))
             .bg(palette.composer);
         if self.archie.is_some() {
-            fill = fill.bottom_0().rounded(px(9.)).border_1().border_color(palette.line);
+            fill = fill
+                .bottom_0()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(palette.line);
         }
         fill.style().corner_radii.top_left = Some(px(9.).into());
         fill.style().corner_radii.top_right = Some(px(9.).into());
@@ -107,7 +110,9 @@ impl Workspace {
             })
             .when(
                 self.boot != Boot::Reconnecting
-                    && tile.stored.is_some() && tile.session.is_none() && !tile.refreshing,
+                    && tile.stored.is_some()
+                    && tile.session.is_none()
+                    && !tile.refreshing,
                 |view| {
                     view.child(
                         button("retry-session", "Reopen chat", palette)
@@ -229,26 +234,28 @@ impl Workspace {
                             })
                             .children(self.effort_chip(tile, palette, cx)),
                     )
-                    .when(self.archie.is_none(), |card| card.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(landing::COMPOSER_EDGE))
-                            .flex()
-                            .opacity(if self.landing_focus { 0.8 } else { 0.4 })
-                            .child(div().w(relative(0.84135)).h_full().bg(linear_gradient(
-                                90.,
-                                linear_color_stop(palette.brand, 0.),
-                                linear_color_stop(gpui::rgb(0xaa1515), 1.),
-                            )))
-                            .child(div().flex_1().h_full().bg(linear_gradient(
-                                90.,
-                                linear_color_stop(gpui::rgb(0xaa1515), 0.),
-                                linear_color_stop(gpui::rgb(0xddd61c), 1.),
-                            ))),
-                    ))
+                    .when(self.archie.is_none(), |card| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(landing::COMPOSER_EDGE))
+                                .flex()
+                                .opacity(if self.landing_focus { 0.8 } else { 0.4 })
+                                .child(div().w(relative(0.84135)).h_full().bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(palette.brand, 0.),
+                                    linear_color_stop(gpui::rgb(0xaa1515), 1.),
+                                )))
+                                .child(div().flex_1().h_full().bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(gpui::rgb(0xaa1515), 0.),
+                                    linear_color_stop(gpui::rgb(0xddd61c), 1.),
+                                ))),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
@@ -277,10 +284,13 @@ impl Workspace {
                                     .min_w_0()
                                     .when(compact, |editor| editor.flex_1())
                                     .child(tile.draft.clone())
-                                    .when(tile.running && !compact && !tile.draft.read(cx).expanded
-                                        && tile.draft.read(cx).text.is_empty(), |editor| {
-                                            editor.child(div().h(px(24.)))
-                                        }),
+                                    .when(
+                                        tile.running
+                                            && !compact
+                                            && !tile.draft.read(cx).expanded
+                                            && tile.draft.read(cx).text.is_empty(),
+                                        |editor| editor.child(div().h(px(24.))),
+                                    ),
                             )
                             .child(
                                 row()

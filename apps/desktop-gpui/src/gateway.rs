@@ -82,7 +82,15 @@ impl Gateway {
     pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
         if let Some(remote) = &launch.remote {
             let (outgoing, incoming, cancel) = crate::remote::launch(remote.clone());
-            return Ok((Self { child: None, cancel: Some(cancel), outgoing, next_id: 0 }, incoming));
+            return Ok((
+                Self {
+                    child: None,
+                    cancel: Some(cancel),
+                    outgoing,
+                    next_id: 0,
+                },
+                incoming,
+            ));
         }
         let (script, argument) = match launch.mode {
             Mode::Attach { start: false } => (BRIDGE, "--attach"),
@@ -187,7 +195,9 @@ impl Drop for Gateway {
     fn drop(&mut self) {
         self.outgoing.close();
         // This is our pipe transport, never the discovered gateway process.
-        if let Some(cancel) = self.cancel.take() { cancel.close(); }
+        if let Some(cancel) = self.cancel.take() {
+            cancel.close();
+        }
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
@@ -511,7 +521,12 @@ mod tests {
     fn writing_style_setting_shares_the_owner_toggle_and_preview() {
         let (mut gateway, inbox) = launch(true);
         let runtime = configure(&mut gateway, &inbox);
-        assert!(runtime.capabilities.iter().any(|cap| cap == WRITING_STYLE_CAPABILITY));
+        assert!(
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == WRITING_STYLE_CAPABILITY)
+        );
         let read = |gateway: &mut Gateway| {
             rpc(
                 gateway,
@@ -525,7 +540,10 @@ mod tests {
         };
         let current = read(&mut gateway);
         assert!(current.value);
-        assert_eq!(current.rules().collect::<Vec<_>>(), ["Use natural contractions."]);
+        assert_eq!(
+            current.rules().collect::<Vec<_>>(),
+            ["Use natural contractions."]
+        );
         for enabled in [false, true] {
             let saved = rpc(
                 &mut gateway,

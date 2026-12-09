@@ -173,16 +173,30 @@ impl Workspace {
                     .child(theme::icon("bell", "", palette.ink, 14., true))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Tray, w, cx))),
             )
-            .child(button("classic-tiling", "", palette)
-                .child(theme::icon("layout", "", palette.ink, 14., true))
-                .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx))))
-            .child(button("classic-sidebar-toggle", "", palette)
-                .child(theme::icon("layout-sidebar-left", "", palette.ink, 14., true))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.sidebar = !app.sidebar;
-                    cx.notify();
-                })))
-            .child(div().w(px(if cfg!(target_os = "macos") { 8. } else { landing::CAPTION_RESERVE })))
+            .child(
+                button("classic-tiling", "", palette)
+                    .child(theme::icon("layout", "", palette.ink, 14., true))
+                    .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx))),
+            )
+            .child(
+                button("classic-sidebar-toggle", "", palette)
+                    .child(theme::icon(
+                        "layout-sidebar-left",
+                        "",
+                        palette.ink,
+                        14.,
+                        true,
+                    ))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.sidebar = !app.sidebar;
+                        cx.notify();
+                    })),
+            )
+            .child(div().w(px(if cfg!(target_os = "macos") {
+                8.
+            } else {
+                landing::CAPTION_RESERVE
+            })))
     }
 
     pub fn classic_composer(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -194,67 +208,77 @@ impl Workspace {
             .as_ref()
             .and_then(|session| session.info.model.as_deref())
             .or(self.landing_model.as_deref());
-        column()
-            .gap(px(4.))
-            .child(
-                row()
+        column().gap(px(4.)).child(
+            row()
+                .relative()
+                .min_h(px(38.))
+                .px(px(8.))
+                .gap(px(6.))
+                .border_1()
+                .border_color(palette.brand_ink.opacity(0.75))
+                .bg(palette.composer)
+                .rounded(px(5.))
+                .child(theme::icon(
+                    "plus",
+                    "+",
+                    palette.muted,
+                    16.,
+                    self.portal_icons,
+                ))
+                .child(div().flex_1().min_w_0().child(tile.draft.clone()))
+                .when_some(model, |header, model| {
+                    header.child(muted(landing::model_label(model), palette))
+                })
+                .children(self.effort_chip(tile, palette, cx))
+                .child(theme::icon(
+                    "mic",
+                    "♩",
+                    palette.muted,
+                    16.,
+                    self.portal_icons,
+                ))
+                .child(
+                    button(
+                        ("classic-send", key),
+                        if tile.running { "■" } else { "↑" },
+                        palette,
+                    )
+                    .size(px(26.))
+                    .px_0()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(palette.ink)
+                    .text_color(palette.stage)
                     .relative()
-                    .min_h(px(38.))
-                    .px(px(8.))
-                    .gap(px(6.))
-                    .border_1()
-                    .border_color(palette.brand_ink.opacity(0.75))
-                    .bg(palette.composer)
-                    .rounded(px(5.))
-                    .child(theme::icon("plus", "+", palette.muted, 16., self.portal_icons))
-                    .child(div().flex_1().min_w_0().child(tile.draft.clone()))
-                    .when_some(model, |header, model| {
-                        header.child(muted(landing::model_label(model), palette))
-                    })
-                    .children(self.effort_chip(tile, palette, cx))
-                    .child(theme::icon("mic", "♩", palette.muted, 16., self.portal_icons))
-                    .child(
-                        button(
-                            ("classic-send", key),
-                            if tile.running { "■" } else { "↑" },
-                            palette,
-                        )
-                        .size(px(26.))
-                        .px_0()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(palette.ink)
-                        .text_color(palette.stage)
-                        .relative()
-                        .track_focus(&tile.send_focus)
-                        .children(probe::region(
-                            &self.probe.clone().filter(|_| key == self.active),
-                            if tile.running { "stop" } else { "send" },
-                            Some(Control {
-                                role: "button",
-                                name: if tile.running { "Stop" } else { "Send" }.into(),
-                                focus: tile.send_focus.clone(),
-                                disabled: if tile.running {
-                                    tile.interrupting
-                                } else {
-                                    disabled
-                                },
-                            }),
-                        ))
-                        .when(
-                            (tile.running && !tile.interrupting) || !disabled,
-                            |control| {
-                                control.on_click(cx.listener(move |app, _, _, cx| {
-                                    app.activate_tile(key, cx);
-                                    if app.tile().running {
-                                        app.interrupt(cx);
-                                    } else {
-                                        app.click_send(cx);
-                                    }
-                                }))
+                    .track_focus(&tile.send_focus)
+                    .children(probe::region(
+                        &self.probe.clone().filter(|_| key == self.active),
+                        if tile.running { "stop" } else { "send" },
+                        Some(Control {
+                            role: "button",
+                            name: if tile.running { "Stop" } else { "Send" }.into(),
+                            focus: tile.send_focus.clone(),
+                            disabled: if tile.running {
+                                tile.interrupting
+                            } else {
+                                disabled
                             },
-                        ),
+                        }),
+                    ))
+                    .when(
+                        (tile.running && !tile.interrupting) || !disabled,
+                        |control| {
+                            control.on_click(cx.listener(move |app, _, _, cx| {
+                                app.activate_tile(key, cx);
+                                if app.tile().running {
+                                    app.interrupt(cx);
+                                } else {
+                                    app.click_send(cx);
+                                }
+                            }))
+                        },
                     ),
-            )
+                ),
+        )
     }
 }

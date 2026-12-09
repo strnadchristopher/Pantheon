@@ -1,4 +1,7 @@
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 mod activity_ui;
 mod boot_recovery;
@@ -13,9 +16,9 @@ mod library_ui;
 mod linux_tray;
 mod pages;
 mod paint_swatches;
+mod plugin_images;
 mod portal_background;
 mod probe;
-mod plugin_images;
 mod release_status;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
@@ -327,7 +330,10 @@ fn main() -> ExitCode {
     // Icons are always bundled. Only the fixture's prepared Portal art (fonts,
     // default orb) makes a font registration failure fatal.
     let portal_art = !assets.prepared.is_empty();
-    let image_client=std::sync::Arc::new(plugin_images::Images::new(launch.python.clone(),matches!(launch.mode,Mode::Fixture{..})));
+    let image_client = std::sync::Arc::new(plugin_images::Images::new(
+        launch.python.clone(),
+        matches!(launch.mode, Mode::Fixture { .. }),
+    ));
     Application::new()
         .with_http_client(image_client)
         .with_assets(assets)

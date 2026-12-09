@@ -378,7 +378,13 @@ impl Workspace {
                 };
                 if result.is_ok() {
                     self.management.form = None;
-                    if page==Page::Capabilities { self.call(Operation::NativeInventory,hermes_desktop_gpui::native_plugins::ReadInventory::default(),cx); }
+                    if page == Page::Capabilities {
+                        self.call(
+                            Operation::NativeInventory,
+                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
+                            cx,
+                        );
+                    }
                     self.refresh_management(page, cx);
                     return;
                 }
@@ -548,7 +554,9 @@ impl Workspace {
     }
 
     pub fn management_page(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
-        if page == Page::Machines { return self.machines_page(palette, cx); }
+        if page == Page::Machines {
+            return self.machines_page(palette, cx);
+        }
         let error = self.management.error.as_ref();
         let body = match page {
             Page::Capabilities => self.capability_inventory(palette, cx),
@@ -665,7 +673,8 @@ impl Workspace {
                         } else {
                             plugin.key.clone()
                         };
-                        let enable = !(plugin.enabled || plugin.status.as_deref()==Some("enabled"));
+                        let enable =
+                            !(plugin.enabled || plugin.status.as_deref() == Some("enabled"));
                         row()
                             .gap(px(16.))
                             .p(px(10.))

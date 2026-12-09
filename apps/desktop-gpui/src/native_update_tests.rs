@@ -283,9 +283,15 @@ fn temp(name: &str) -> PathBuf {
 #[test]
 fn tar_paths_and_links_cannot_escape_the_new_release_tree() {
     let root = temp("tar");
-    for (i, name) in ["../outside", "/abs/outside", "dir/../../outside", "good.txt", "./also-good"]
-        .iter()
-        .enumerate()
+    for (i, name) in [
+        "../outside",
+        "/abs/outside",
+        "dir/../../outside",
+        "good.txt",
+        "./also-good",
+    ]
+    .iter()
+    .enumerate()
     {
         let archive = root.join(format!("{i}.tar.gz"));
         fs::write(&archive, tar_gz(&[(name, b"fixture", 0o644)])).unwrap();
@@ -300,7 +306,9 @@ fn tar_paths_and_links_cannot_escape_the_new_release_tree() {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Symlink);
     header.set_size(0);
-    builder.append_link(&mut header, "link", "/etc/passwd").unwrap();
+    builder
+        .append_link(&mut header, "link", "/etc/passwd")
+        .unwrap();
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gz.write_all(&builder.into_inner().unwrap()).unwrap();
     fs::write(root.join("link.tar.gz"), gz.finish().unwrap()).unwrap();
@@ -343,7 +351,10 @@ fn serve(body: Vec<u8>) -> String {
             let mut stream = stream;
             let mut request = [0; 2048];
             let _ = stream.read(&mut request);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(&body);
         }
@@ -351,8 +362,16 @@ fn serve(body: Vec<u8>) -> String {
     format!("http://127.0.0.1:{port}/native.tar.gz")
 }
 
-fn linux_release(build: &str, commit: &str, files: &[(&'static str, Vec<u8>, u32)], corrupt: bool) -> Release {
-    let refs: Vec<(&str, &[u8], u32)> = files.iter().map(|(n, d, m)| (*n, d.as_slice(), *m)).collect();
+fn linux_release(
+    build: &str,
+    commit: &str,
+    files: &[(&'static str, Vec<u8>, u32)],
+    corrupt: bool,
+) -> Release {
+    let refs: Vec<(&str, &[u8], u32)> = files
+        .iter()
+        .map(|(n, d, m)| (*n, d.as_slice(), *m))
+        .collect();
     let mut archive = tar_gz(&refs);
     let sha256 = format!("{:x}", Sha256::digest(&archive));
     let size = archive.len() as u64;
@@ -361,7 +380,10 @@ fn linux_release(build: &str, commit: &str, files: &[(&'static str, Vec<u8>, u32
         archive[last] ^= 0xff;
     }
     Release {
-        identity: BuildIdentity { build_id: build.into(), commit: commit.into() },
+        identity: BuildIdentity {
+            build_id: build.into(),
+            commit: commit.into(),
+        },
         asset: Asset {
             name: format!("Hermes-gpui-{build}-linux-x64.tar.gz"),
             url: serve(archive),
@@ -373,7 +395,10 @@ fn linux_release(build: &str, commit: &str, files: &[(&'static str, Vec<u8>, u32
 
 fn payload(build: &str, commit: &str, binary: &'static [u8]) -> Vec<(&'static str, Vec<u8>, u32)> {
     let identity = format!(r#"{{"buildId":"{build}","commit":"{commit}","builtAt":"x"}}"#);
-    vec![("fork-build.json", identity.into_bytes(), 0o644), ("hermes-desktop-gpui", binary.to_vec(), 0o755)]
+    vec![
+        ("fork-build.json", identity.into_bytes(), 0o644),
+        ("hermes-desktop-gpui", binary.to_vec(), 0o755),
+    ]
 }
 
 #[cfg(unix)]
@@ -381,32 +406,64 @@ fn payload(build: &str, commit: &str, binary: &'static [u8]) -> Vec<(&'static st
 fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
     let root = temp("apply");
     let (b1, c1) = ("20261208.1200-aaaaaaaaaaaa", COMMIT);
-    let (b2, c2) = ("20261209.0900-bbbbbbbbbbbb", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let (b2, c2) = (
+        "20261209.0900-bbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
     let files = payload;
     let first = files(b1, c1, b"one");
     let one = linux_release(b1, c1, &first, false);
     apply_in(&root, Platform::Linux, &one).unwrap();
-    assert_eq!(fs::read_link(root.join("current")).unwrap(), root.join("releases").join(b1));
+    assert_eq!(
+        fs::read_link(root.join("current")).unwrap(),
+        root.join("releases").join(b1)
+    );
     let second = files(b2, c2, b"two");
     // Corrupted download: checksum fails before anything is switched.
     let bad = linux_release(b2, c2, &second, true);
-    assert!(apply_in(&root, Platform::Linux, &bad).unwrap_err().contains("mismatch"));
-    assert_eq!(fs::read_link(root.join("current")).unwrap(), root.join("releases").join(b1));
+    assert!(
+        apply_in(&root, Platform::Linux, &bad)
+            .unwrap_err()
+            .contains("mismatch")
+    );
+    assert_eq!(
+        fs::read_link(root.join("current")).unwrap(),
+        root.join("releases").join(b1)
+    );
     assert!(!root.join("releases").join(b2).exists());
     // Archive whose identity disagrees with the feed is refused too.
     let wrong = files(b1, c1, b"two");
     let liar = linux_release(b2, c2, &wrong, false);
     assert!(apply_in(&root, Platform::Linux, &liar).is_err());
-    assert_eq!(fs::read_link(root.join("current")).unwrap(), root.join("releases").join(b1));
+    assert_eq!(
+        fs::read_link(root.join("current")).unwrap(),
+        root.join("releases").join(b1)
+    );
     assert!(!root.join(".update-lock").exists());
     // Good update: pointer switches, previous retained, binary is executable and changed.
     let good = linux_release(b2, c2, &second, false);
     let prepared = apply_in(&root, Platform::Linux, &good).unwrap();
-    assert_eq!(fs::read_link(root.join("current")).unwrap(), root.join("releases").join(b2));
-    assert_eq!(fs::read_link(root.join("previous")).unwrap(), root.join("releases").join(b1));
-    assert_eq!(fs::read(root.join("current/hermes-desktop-gpui")).unwrap(), b"two");
+    assert_eq!(
+        fs::read_link(root.join("current")).unwrap(),
+        root.join("releases").join(b2)
+    );
+    assert_eq!(
+        fs::read_link(root.join("previous")).unwrap(),
+        root.join("releases").join(b1)
+    );
+    assert_eq!(
+        fs::read(root.join("current/hermes-desktop-gpui")).unwrap(),
+        b"two"
+    );
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(fs::metadata(root.join("current/hermes-desktop-gpui")).unwrap().permissions().mode() & 0o111, 0o111);
+    assert_eq!(
+        fs::metadata(root.join("current/hermes-desktop-gpui"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111,
+        0o111
+    );
     drop(prepared);
     fs::remove_dir_all(root).unwrap();
 }

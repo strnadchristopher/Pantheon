@@ -41,7 +41,9 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
 });
 /// The connected backend's own update state; the same routes Electron's updates store calls.
 #[derive(Debug, Serialize)]
-pub struct BackendUpdateCheck { pub force: bool }
+pub struct BackendUpdateCheck {
+    pub force: bool,
+}
 impl Method for BackendUpdateCheck {
     const NAME: &'static str = "/api/hermes/update/check";
     const HTTP_GET: bool = true;
@@ -55,7 +57,9 @@ impl Method for BackendUpdateApply {
     type Reply = BackendUpdateStarted;
 }
 #[derive(Debug, Serialize)]
-pub struct BackendUpdateStatus { pub lines: u32 }
+pub struct BackendUpdateStatus {
+    pub lines: u32,
+}
 impl Method for BackendUpdateStatus {
     const NAME: &'static str = "/api/actions/hermes-update/status";
     const HTTP_GET: bool = true;
@@ -150,7 +154,9 @@ pub struct WritingStyle {
 
 impl WritingStyle {
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        self.prompt.lines().filter_map(|line| line.strip_prefix("- "))
+        self.prompt
+            .lines()
+            .filter_map(|line| line.strip_prefix("- "))
     }
 }
 

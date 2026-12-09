@@ -50,27 +50,42 @@ impl Workspace {
     }
 
     pub(super) fn finish_workflow(
-        &mut self, revision: u64, read: WorkflowRead, reply: Reply, cx: &mut Context<Self>,
+        &mut self,
+        revision: u64,
+        read: WorkflowRead,
+        reply: Reply,
+        cx: &mut Context<Self>,
     ) {
         let page = read.page();
         if revision != self.workflow_revision || self.visible_page() != Some(page) {
             return;
         }
         let result = match read {
-            WorkflowRead::Routines => reply.decode::<Routines>()
-                .map(|jobs| jobs.into_iter().map(|job| job.row()).collect::<Vec<_>>().into()),
+            WorkflowRead::Routines => reply.decode::<Routines>().map(|jobs| {
+                jobs.into_iter()
+                    .map(|job| job.row())
+                    .collect::<Vec<_>>()
+                    .into()
+            }),
             WorkflowRead::LibrarySessions => match reply.decode::<LibrarySessions>() {
                 Ok(list) => {
-                    let failure = list.errors.first().map(|error| format!(
-                        "Session history for {}: {}", error.profile, error.error
-                    ));
-                    self.read_library(revision, list.sessions, LibraryIndex::default(), failure, cx);
+                    let failure = list.errors.first().map(|error| {
+                        format!("Session history for {}: {}", error.profile, error.error)
+                    });
+                    self.read_library(
+                        revision,
+                        list.sessions,
+                        LibraryIndex::default(),
+                        failure,
+                        cx,
+                    );
                     return;
                 }
                 Err(error) => Err(error),
             },
             WorkflowRead::LibraryTranscript(mut load) => {
-                match reply.decode::<LibraryTranscript<'_>>()
+                match reply
+                    .decode::<LibraryTranscript<'_>>()
                     .and_then(|transcript| load.index.read(&load.chat, load.offset, transcript))
                 {
                     Ok(Some(offset)) => {
@@ -92,19 +107,32 @@ impl Workspace {
     }
 
     fn read_library(
-        &mut self, revision: u64, mut remaining: VecDeque<LibrarySession>, index: LibraryIndex,
-        failure: Option<String>, cx: &mut Context<Self>,
+        &mut self,
+        revision: u64,
+        mut remaining: VecDeque<LibrarySession>,
+        index: LibraryIndex,
+        failure: Option<String>,
+        cx: &mut Context<Self>,
     ) {
         if let Some(chat) = remaining.pop_front() {
-            self.read_library_chat(revision, Box::new(LibraryLoad {
-                remaining, chat, offset: 0, index, failure,
-            }), cx);
+            self.read_library_chat(
+                revision,
+                Box::new(LibraryLoad {
+                    remaining,
+                    chat,
+                    offset: 0,
+                    index,
+                    failure,
+                }),
+                cx,
+            );
         } else {
             let rows = index.rows();
             let result = match failure {
                 Some(error) if rows.is_empty() => Err(error),
                 Some(error) => Ok(PageContent {
-                    rows, warning: Some(format!("Some chats could not be read · {error}")),
+                    rows,
+                    warning: Some(format!("Some chats could not be read · {error}")),
                 }),
                 None => Ok(rows.into()),
             };
@@ -120,7 +148,9 @@ impl Workspace {
             LibraryTranscript::new(&session_id, offset),
             cx,
         ) {
-            self.page_data.0.insert(Page::Library, Err("Gateway unavailable".into()));
+            self.page_data
+                .0
+                .insert(Page::Library, Err("Gateway unavailable".into()));
         }
     }
 }
