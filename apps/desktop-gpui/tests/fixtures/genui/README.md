@@ -1,0 +1,1 @@
+catalog.json and LICENSE are copied read-only reference material from hermes-genui/core/catalog.json. all-blocks.json uses its examples plus synthetic page-only blocks. No user boards or prompts. Includes are expanded by show_blocks before storage.

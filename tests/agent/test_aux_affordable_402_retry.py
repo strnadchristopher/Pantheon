@@ -170,10 +170,11 @@ class TestOpenRouterMaxTokensPreserved:
         )
         assert kwargs.get("max_tokens") == 2000 or kwargs.get("max_completion_tokens") == 2000
 
-    def test_openrouter_base_url_includes_max_tokens(self):
+    @pytest.mark.parametrize("model", ["gpt-4o-mini", "google/gemini-3.6-flash"])
+    def test_openrouter_base_url_includes_max_tokens(self, model):
         kwargs = _build_call_kwargs(
             provider="openai",
-            model="google/gemini-3.6-flash",
+            model=model,
             messages=[{"role": "user", "content": "test"}],
             max_tokens=2000,
             base_url="https://openrouter.ai/api/v1",
@@ -189,11 +190,26 @@ class TestOpenRouterMaxTokensPreserved:
         )
         assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs
 
-    def test_none_max_tokens_never_included_for_openrouter(self):
+    def test_anthropic_compat_still_includes_max_tokens(self):
         kwargs = _build_call_kwargs(
-            provider="openrouter",
-            model="test-model",
+            provider="minimax",
+            model="MiniMax-Text-01",
             messages=[{"role": "user", "content": "test"}],
-            max_tokens=None,
+            max_tokens=4000,
         )
-        assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs
+        assert kwargs["max_tokens"] == 4000
+
+    def test_none_max_tokens_are_omitted_on_routes_that_accept_a_cap(self):
+        for provider, base_url in (
+            ("openrouter", None),
+            ("openai", "https://openrouter.ai/api/v1"),
+            ("minimax", None),
+        ):
+            kwargs = _build_call_kwargs(
+                provider=provider,
+                model="test-model",
+                messages=[{"role": "user", "content": "test"}],
+                max_tokens=None,
+                base_url=base_url,
+            )
+            assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs, (provider, base_url)

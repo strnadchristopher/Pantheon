@@ -174,7 +174,12 @@ impl Workspace {
 
     pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        GROUPS
+        let mut native = self.native_nav(
+            hermes_desktop_gpui::native_plugins::Area::Command,
+            palette,
+            cx,
+        );
+        let mut rows: Vec<AnyElement> = GROUPS
             .iter()
             .filter_map(|(group, rows)| {
                 let rows = rows
@@ -218,11 +223,24 @@ impl Workspace {
                         .into_any_element(),
                 )
             })
-            .collect()
+            .collect();
+        rows.append(&mut native);
+        rows
     }
 
     pub(super) fn select_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
+        if let Some((id, contribution)) = self
+            .native
+            .host
+            .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
+            .into_iter()
+            .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
+        {
+            let target=contribution.target();
+            self.open_native(id,target.surface,target.pane,target.recent_resource,window,cx);
+            return;
+        }
         if let Some(command) = GROUPS
             .iter()
             .flat_map(|(_, rows)| rows.iter())

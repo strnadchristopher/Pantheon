@@ -1,7 +1,7 @@
 pub mod gateway;
 pub mod window_chrome;
-pub mod workflow_reads;
 pub mod wire;
+pub mod workflow_reads;
 
 pub mod drafts;
 pub mod tiling;
@@ -12,3 +12,5 @@ pub mod model_catalog;
 pub mod transcript;
 
 pub mod workspace_lifecycle;
+
+pub mod native_plugins;

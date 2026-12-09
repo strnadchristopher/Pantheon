@@ -1,3 +1,7 @@
+#[path = "plugin_render.rs"]
+pub(crate) mod plugin_render;
+#[path = "plugin_ui.rs"]
+mod plugin_ui;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
 #[path = "management_ui.rs"]
@@ -38,6 +42,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
     Palette,
+    NativePlugin,
     History,
     Appearance,
     Cleanup,
@@ -212,6 +217,9 @@ impl Tile {
 }
 
 enum Operation {
+    NativeInventory,
+    NativeToggle,
+    Native(plugin_ui::Pending),
     Capabilities,
     Manage(u64, management::Request),
     Workflow(u64, WorkflowRead),
@@ -248,6 +256,7 @@ enum Operation {
 }
 
 pub struct Workspace {
+    pub(super) native: plugin_ui::Native,
     pub launch: Launch,
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
@@ -456,6 +465,7 @@ impl Workspace {
             listing: false,
             configured: false,
             identity: None,
+            native: plugin_ui::Native::default(),
             gateway: None,
             runtime: None,
             connection: 0,
@@ -510,6 +520,7 @@ impl Workspace {
         let generation = self.connection;
         self.gateway = None;
         self.requests.clear();
+        self.native.host.disconnect();
         self.cleanup.reset();
         self.updates.busy = false;
         self.updates.opening = false;
@@ -552,6 +563,7 @@ impl Workspace {
                                 };
                                 app.frame(frame, cx);
                             }
+                            app.scan_native(cx);
                             cx.notify();
                             app.connection == generation
                         });
@@ -575,6 +587,7 @@ impl Workspace {
         self.gateway = None;
         self.runtime = None;
         self.requests.clear();
+        self.native.host.disconnect();
         self.cleanup.reset();
         self.held.clear();
         self.refresh_after_snapshot.clear();
@@ -648,7 +661,7 @@ impl Workspace {
             .and_then(|gateway| gateway.request(params));
         match result {
             Ok(id) => {
-                let timeout_secs = if matches!(operation, Operation::DecideUpstream) { 1200 } else { 35 };
+                let timeout_secs = match &operation {Operation::DecideUpstream=>1200,Operation::Native(pending)=>u64::from(pending.request.timeout_secs())+5,_=>35};
                 self.requests.insert(id, operation);
                 let generation = self.connection;
                 let timeout = cx.background_executor().timer(Duration::from_secs(timeout_secs));
@@ -723,6 +736,7 @@ impl Workspace {
                     return;
                 }
                 self.identity = Some(identity);
+                self.bind_native(cx);
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
@@ -753,6 +767,14 @@ impl Workspace {
 
     fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
+            Operation::NativeInventory => self.native_inventory(reply,cx),
+            Operation::NativeToggle => {
+                match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
+                    Ok(_) => { self.call(Operation::NativeInventory,hermes_desktop_gpui::native_plugins::ReadInventory::default(),cx); }
+                    Err(e) => self.banner=Some(e),
+                }
+            },
+            Operation::Native(pending) => self.finish_native(pending,reply,cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
@@ -1770,12 +1792,12 @@ impl Workspace {
         }
     }
 
-    fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) {
+    fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) -> bool {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
-            return;
+            return false;
         };
         let Some(session) = &tile.session else {
-            return;
+            return false;
         };
         let sequence = tile.sequence;
         let session_id = session.session_id.clone();
@@ -1800,7 +1822,8 @@ impl Workspace {
             tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
             tile.notice = None;
             tile.scroll.scroll_to_bottom();
-        }
+            true
+        } else { false }
     }
 
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {
