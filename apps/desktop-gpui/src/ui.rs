@@ -21,7 +21,7 @@ use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::window_chrome;
-use hermes_desktop_gpui::wire::{ActivityState, Message};
+use hermes_desktop_gpui::wire::{ActivityState, Message, SessionRow};
 use serde_json::json;
 
 actions!(
@@ -132,6 +132,20 @@ pub(crate) fn button(
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
 
 /// A one-line list title that yields width to its row's fixed decorations.
+/// Sidebar group for a chat. Age-based so it needs no time-zone data.
+fn session_group(session: &SessionRow, now: f64) -> &'static str {
+    if session.pinned == Some(true) {
+        return "Pinned";
+    }
+    match session.last_active_at.map(|at| (now - at) / 86_400.) {
+        Some(days) if days < 1. => "Today",
+        Some(days) if days < 2. => "Yesterday",
+        Some(days) if days < 7. => "Last 7 days",
+        Some(_) => "Older",
+        None => "Recent",
+    }
+}
+
 pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
     // GPUI's nowrap measurement can reuse the unconstrained text layout after
     // the flex row gets its final width. A one-line clamp measures at that width.
@@ -428,16 +442,18 @@ impl Workspace {
                 )
             }))
             .child(
-                icon_button("rail-updates", "download", "↓", self.tile().is_updates(), false)
+                icon_button("rail-updates", "download", "↓", self.current_overlay() == Some(Overlay::Updates), false)
                     .children(probe::region(&self.probe, "rail-updates", None))
-                    .when_some(self.updates.badge(), |button, count| {
+                    .when(self.update_count() > 0, |button| {
                         button.child(
-                            div().absolute().right_0().top_0().px(px(2.)).rounded(px(2.))
+                            div().absolute().right(px(2.)).top(px(2.)).min_w(px(14.)).h(px(14.)).px(px(3.)).rounded(px(7.))
+                                .flex().items_center().justify_center()
                                 .bg(palette.brand).text_color(palette.on_brand).text_size(px(9.))
-                                .child(count),
+                                .children(probe::region(&self.probe, "updateBadge", None))
+                                .child(self.update_count().to_string()),
                         )
                     })
-                    .on_click(cx.listener(|app, _, window, cx| app.open_updates(window, cx))),
+                    .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -460,7 +476,7 @@ impl Workspace {
                     }),
                 ))
                 .when(
-                    self.unread > 0 || self.release_available.is_some(),
+                    self.unread > 0,
                     |bell| {
                         bell.child(
                             div()
@@ -469,10 +485,7 @@ impl Workspace {
                                 .right(px(5.))
                                 .size(px(5.))
                                 .rounded_full()
-                                .bg(palette.brand_ink)
-                                .when(self.release_available.is_some(), |badge| {
-                                    badge.children(probe::region(&self.probe, "releaseBadge", None))
-                                }),
+                                .bg(palette.brand_ink),
                         )
                     },
                 )
@@ -557,7 +570,31 @@ impl Workspace {
                     }),
             );
         }
-        for session in sessions {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0., |elapsed| elapsed.as_secs_f64());
+        // Pinned chats first, then by how recently they were active.
+        let mut ordered: Vec<_> = sessions.iter().collect();
+        if !history {
+            ordered.sort_by_key(|session| session.pinned != Some(true));
+        }
+        let mut group = "";
+        for session in ordered {
+            if !history {
+                let label = session_group(session, now);
+                if label != group {
+                    group = label;
+                    rows.push(
+                        muted(label, palette)
+                            .flex_none()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .pt(px(10.))
+                            .text_size(px(12.))
+                            .into_any_element(),
+                    );
+                }
+            }
             let sid = session
                 .resolved_id
                 .clone()
@@ -1230,7 +1267,7 @@ impl Workspace {
         }, "overlay": self.current_overlay().map(|overlay| match overlay {
             Overlay::NativePlugin => "native-plugin",
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
-            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Updates => "updates", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
@@ -1355,7 +1392,8 @@ impl Workspace {
             Overlay::History => "History",
             Overlay::Appearance => "Settings / Appearance",
             Overlay::Cleanup => "Settings / Disk cleanup",
-            Overlay::Tray => "Notifications & updates",
+            Overlay::Updates => "Updates",
+            Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
             Overlay::Page(page) => page.title(),
@@ -1444,6 +1482,7 @@ impl Workspace {
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Appearance => self.appearance_rows(palette, cx),
                             Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                            Overlay::Updates => self.update_rows(palette, cx),
                             Overlay::Tray => self.tray_rows(palette, cx),
                             Overlay::Workspaces => self.workspace_rows(palette, cx),
                             Overlay::Approval
@@ -1486,11 +1525,6 @@ impl Workspace {
 
     fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut options = vec![div().p(px(8.)).child("Theme").into_any_element()];
-        options.extend(self.archie_theme_rows(palette, cx));
-        options.push(button("settings-machines", "Machines", palette)
-            .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Page(Page::Machines), window, cx)))
-            .into_any_element());
-        options.push(self.classic_setting(palette, cx));
         for (label, mode) in [
             ("System", Theme::System),
             ("Light", Theme::Light),
@@ -1514,9 +1548,14 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        options.extend(self.native_port_settings(palette,cx));
+        options.extend(self.archie_theme_rows(palette, cx));
+        options.push(self.classic_setting(palette, cx));
         options.extend(self.native_nav(hermes_desktop_gpui::native_plugins::Area::Settings,palette,cx));
         options.push(self.writing_style_rows(palette, cx));
+        options.push(div().p(px(8.)).pt(px(14.)).child("Connection").into_any_element());
+        options.push(button("settings-machines", "Machines", palette)
+            .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Page(Page::Machines), window, cx)))
+            .into_any_element());
         options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
                 .relative()
@@ -1537,40 +1576,6 @@ impl Workspace {
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = Vec::new();
-        if let Some(build) = self.release_available.as_ref() {
-            items.push(
-                row()
-                    .gap(px(8.))
-                    .justify_between()
-                    .px(px(8.))
-                    .child(
-                        column()
-                            .child("Update available")
-                            .child(muted(build.clone(), palette)),
-                    )
-                    .child(
-                        button("fork-update", if self.native_update.busy { "Downloading…" }
-                            else if self.native_update.ready.is_some() { "Restart to update" } else { "Update" }, palette)
-                            .relative()
-                            .children(probe::region(
-                                &self.probe,
-                                "updateAction",
-                                Some(Control {
-                                    role: "button",
-                                    name: "Update".into(),
-                                    focus: self.update_focus.clone(),
-                                    disabled: false,
-                                }),
-                            ))
-                            .track_focus(&self.update_focus)
-                            .on_click(cx.listener(|app, _, _, cx| app.install_native_update(cx))),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if let Some(error) = &self.native_update.error {
-            items.push(muted(error.clone(), palette).into_any_element());
-        }
         if self.inbox_loading {
             items.push(muted("Loading notifications…", palette).into_any_element());
         }

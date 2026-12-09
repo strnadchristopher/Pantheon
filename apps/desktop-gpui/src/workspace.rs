@@ -20,6 +20,10 @@ mod workflow;
 mod model_picker;
 #[path = "updates_ui.rs"]
 mod updates;
+#[path = "update_panel.rs"]
+mod update_panel;
+#[path = "plugin_install.rs"]
+mod plugin_install;
 
 use crate::editor::Editor;
 use workflow::WorkflowRead;
@@ -48,6 +52,7 @@ pub enum Overlay {
     History,
     Appearance,
     Cleanup,
+    Updates,
     Tray,
     Approval,
     FooterApproval,
@@ -240,6 +245,12 @@ enum Operation {
     ReadUpstream,
     DecideUpstream,
     OpenUpdates(u64),
+    BackendCheck,
+    BackendApply,
+    BackendStatus,
+    PluginCatalog,
+    PluginInstallCreate(String),
+    PluginInstallSubmit(String),
     WriteWritingStyle,
     ReadModelCatalog,
     ReadForkQuotas,
@@ -266,6 +277,8 @@ pub struct Workspace {
     cleanup: cleanup::Settings,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
+    pub(super) backend_update: update_panel::State,
+    pub(super) installs: plugin_install::Installs,
     pub library: crate::library_ui::Library,
     pub management: management::Management,
     pub boot: Boot,
@@ -335,7 +348,6 @@ pub struct Workspace {
     pub status_open: bool,
     pub release_available: Option<String>,
     pub native_update: crate::release_status::NativeUpdate,
-    pub update_focus: FocusHandle,
     pub landing_focus: bool,
     pub tight_composer: bool,
     pub history_rows: Vec<SessionRow>,
@@ -384,6 +396,8 @@ impl Workspace {
             cleanup: cleanup::Settings::new(cx),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
+            backend_update: Default::default(),
+            installs: Default::default(),
             library: crate::library_ui::Library::new(cx),
             management: management::Management::new(cx),
             boot: Boot::Connecting,
@@ -458,7 +472,6 @@ impl Workspace {
             status_open: true,
             release_available: None,
             native_update: crate::release_status::NativeUpdate::default(),
-            update_focus: cx.focus_handle(),
             landing_focus: false,
             tight_composer: false,
             history_rows: Vec::new(),
@@ -730,7 +743,7 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..) | Operation::ReadUpstream) {
+                if !matches!(operation, Operation::BackendCheck | Operation::BackendApply | Operation::BackendStatus | Operation::PluginCatalog | Operation::PluginInstallCreate(_) | Operation::PluginInstallSubmit(_) | Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..) | Operation::ReadUpstream) {
                     self.banner = Some(reason);
                 }
                 false
@@ -807,6 +820,12 @@ impl Workspace {
             Operation::ReadUpstream => self.finish_upstream_read(reply),
             Operation::DecideUpstream => self.finish_upstream_decision(reply, cx),
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
+            Operation::BackendCheck => self.finish_backend_check(reply, cx),
+            Operation::BackendApply => self.finish_backend_apply(reply, cx),
+            Operation::BackendStatus => self.finish_backend_status(reply, cx),
+            Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
+            Operation::PluginInstallCreate(name) => self.finish_plugin_install_create(name, reply, cx),
+            Operation::PluginInstallSubmit(name) => self.finish_plugin_install_submit(name, reply, cx),
             Operation::Setup => match reply.decode::<SetupStatus>() {
                 Ok(status) => {
                     self.configured = status.provider_configured;
@@ -822,6 +841,7 @@ impl Workspace {
                     );
                     self.refresh_list(false, cx);
                     self.refresh_inbox(cx);
+                    self.check_backend_update(false, cx);
                     if self.configured {
                         self.load_chrome_controls(cx);
                     }
@@ -1443,6 +1463,7 @@ impl Workspace {
             Operation::List(append),
             List {
                 scope: "stored",
+                picker: true,
                 limit: 80,
                 cursor,
                 query: None,
@@ -1481,6 +1502,7 @@ impl Workspace {
             },
             List {
                 scope: "stored",
+                picker: true,
                 limit: 80,
                 cursor: self.history_cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
@@ -2055,8 +2077,14 @@ impl Workspace {
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
+            Overlay::Updates => self.check_backend_update(true, cx),
             Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
-            Overlay::Page(page) => self.load_page(page, cx),
+            Overlay::Page(page) => {
+                self.load_page(page, cx);
+                if page == crate::pages::Page::Capabilities {
+                    self.load_plugin_catalog(cx);
+                }
+            }
             Overlay::Workspaces => self.load_workspace_names(cx),
             Overlay::Appearance => self.load_writing_style(cx),
             Overlay::History => {
