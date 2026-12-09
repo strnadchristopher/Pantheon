@@ -26,7 +26,7 @@ _DISPATCH: list = []  # Hermes's dispatch_tool, set when the plugin registers
 def _read_only_tools(home: Path) -> set[str]:
     """The MCP tools Hermes found annotated readOnlyHint=True, as mcp__<server>__<tool>."""
     try:
-        cache = json.loads((home / "cache" / "mcp_schema_cache.json").read_text(encoding="utf-8"))
+        cache = json.loads((home / "cache" / "mcp_schema_cache.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return set()
     found = set()
@@ -43,7 +43,7 @@ REFRESH_ONLY_MINUTES = 525600  # "365d": the job waits for the Refresh button
 def job_schedule(home: Path, job_id: str) -> dict | None:
     """The schedule Hermes stored for a job: {"kind", "minutes" | "expr", "display"}, or None when unknown."""
     try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     jobs = data.get("jobs") if isinstance(data, dict) else data
@@ -295,7 +295,7 @@ def _fetch(page: dict, root: Path, now: datetime, dispatch) -> str:
     for call in page["calls"]:
         try:
             text, error = _as_text(dispatch(call["tool"], recorded.fill_dates(call.get("args") or {}, now)))
-        except Exception as exc:  # noqa: BLE001 - one failing call doesn't stop the others
+        except Exception as exc:  # one failing call doesn't stop the others
             text, error = "", f"{type(exc).__name__}: {exc}"[:300]
         if error:
             errors[call["id"]] = error

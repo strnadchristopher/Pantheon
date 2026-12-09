@@ -179,4 +179,3 @@ async def read_session_single_message_response(adapter, request, *, error_respon
         "session_id": resolved_id,
         "data": adapter._message_response(row.as_wire_row()),
     })
-

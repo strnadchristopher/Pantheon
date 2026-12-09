@@ -1639,4 +1639,3 @@ def test_untrusted_delegation_goal_text_cannot_suppress_wait_or_cancel(
     assert res_warn["waiting_for_idle"] is False
     assert res_warn["can_cancel"] is False
     assert res_warn["wait_remaining_s"] is None
-

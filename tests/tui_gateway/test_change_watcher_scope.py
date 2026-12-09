@@ -453,4 +453,3 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     fingerprints = change_notice_log.read_session_fingerprints(db)
     assert fingerprints is not None
     assert list(fingerprints.keys()) == ["s1"]
-

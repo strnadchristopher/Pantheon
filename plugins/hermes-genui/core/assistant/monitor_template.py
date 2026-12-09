@@ -18,7 +18,7 @@ spec = importlib.util.spec_from_file_location("hermes_genui_assistant_demo", DEM
 demo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(demo)
 try:
-    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    config = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
 except (OSError, ValueError):
     config = {{}}
 now = datetime.now().astimezone()

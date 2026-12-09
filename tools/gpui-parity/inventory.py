@@ -8,7 +8,7 @@ from pathlib import Path
 
 from parity import CONTRACT
 
-REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
 BASE = CONTRACT["base"]
 DESKTOP = "apps/desktop/"
 SRC = DESKTOP + "src/"
@@ -16,9 +16,9 @@ SRC = DESKTOP + "src/"
 
 def git(*args):
     return subprocess.check_output(
-        ["git", *args], cwd=REPO,
+        ["git", *args], cwd=HERE,
         env={"PATH": os.defpath, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"},
-        text=True,
+        text=True, encoding="utf-8",
     )
 
 
@@ -32,7 +32,8 @@ def matches(path, pattern):
 
 
 def inventory():
-    files = git("ls-tree", "-r", "--name-only", BASE, "--", DESKTOP, "website/docs/developer-guide/desktop-plugin-sdk.md").splitlines()
+    files = git("ls-tree", "-r", "--full-tree", "--name-only", BASE, "--",
+                DESKTOP, "website/docs/developer-guide/desktop-plugin-sdk.md").splitlines()
     app = SRC + "app/"
     settings = app + "settings/"
     route_file = app + "routes.ts"
@@ -63,7 +64,8 @@ def inventory():
         "sdkSources": sdk,
         "nativeShellSources": [file for file in files if file.startswith(DESKTOP + "electron/")],
         "desktopE2Es": [file for file in files if file.startswith(DESKTOP + "e2e/") and file.endswith(".spec.ts")],
-        "forkHistory": git("log", "--first-parent", "--format=%h %s", f"ec27e0e874c..{BASE}", "--", DESKTOP).splitlines()
+        "forkHistory": git("log", "--first-parent", "--format=%h %s", f"ec27e0e874c..{BASE}",
+                           "--", f":(top){DESKTOP}").splitlines()
     }
 
 

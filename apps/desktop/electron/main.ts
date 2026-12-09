@@ -9,7 +9,7 @@ import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
-import { registerRenderingDiagnostics } from './rendering-diagnostics'
+import { registerDesktopLogDiagnostics, registerRenderingDiagnostics } from './rendering-diagnostics'
 const localGatewayDials = createLocalGatewayDials()
 configurePythonGatewayTicketClient(createGatewayTicketResolver(
   async () => ensureRuntime(await resolveHermesBackend([]), () => undefined), resolveHermesCwd))
@@ -49,7 +49,7 @@ import {
 import type { Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
-import { HERMES_API_EXPECTED_404 } from './api-expected-404'
+import { isSessionRead, runApiRequest } from './api-ipc'
 import {
   type BackendFetchOptions,
   destroyKeepaliveAgents,
@@ -494,7 +494,6 @@ import {
   hasPinnedRegistrySessionSource,
   isAllProfilesAggregateRequest,
   isAllProfilesSessionListRequest,
-  isNotFoundApiError,
   isRemoteSessionRequestPath,
   mergeRegistrySessionRows,
   type RegistrySessionSource,
@@ -579,7 +578,7 @@ import {
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
-import { HERMES_API_SESSION_SIGN_IN, SessionAuthBackoff } from './session-auth-backoff'
+import { SessionAuthBackoff } from './session-auth-backoff'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -15642,24 +15641,10 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   return response
 }
 
-// Format an api-request failure for desktop.log. The renderer only ever sees
-// the invoke rejection; the real stack lives here in main, so persist it
-// before rethrowing. Clamp: paths and error detail must not bloat the log.
-function formatApiRequestFailure(
-  request: { method?: string; path?: string } | null | undefined,
-  error: unknown
-): string {
-  const method = String(request?.method ?? 'GET').toUpperCase()
-  const path = String(request?.path ?? '(no path)').slice(0, 500)
-  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
-
-  return `[hermes:api ${method} ${path}] ${detail}`.slice(0, 6000)
-}
-
 const sessionAuthBackoff = new SessionAuthBackoff()
 
 function oauthSessionReadGateway(request, registryConnectionId: string | null): string | null {
-  if ((request?.method ?? 'GET').toUpperCase() !== 'GET' || !/^\/api\/sessions\/[^/?]+/.test(request?.path ?? '')) {
+  if (!isSessionRead(request)) {
     return null
   }
   const registry = readDesktopConnectionsRegistry()
@@ -15672,94 +15657,43 @@ function oauthSessionReadGateway(request, registryConnectionId: string | null): 
   return source?.authMode === 'oauth' && source.url ? normalizeRemoteBaseUrl(source.url) : null
 }
 
-ipcMain.handle('hermes:api', async (_event, request) => {
+ipcMain.handle('hermes:api', (_event, request) => {
   // Hold the deletion gate for BOTH profile deletes and renames: a concurrent
   // renderer reconnect entering ensureBackend() mid-mutation would otherwise
   // respawn the old-name backend and recreate its HERMES_HOME (#45474).
   const deletingProfile = profileNameFromDeleteRequest(request)
   const mutatingProfile = deletingProfile || profileRenameFromRequest(request)?.oldName || null
   const registryConnectionId = apiRequestRegistryConnectionId(request)
-  let oauthGateway: string | null = null
-  let releaseAuthProbe: (() => void) | undefined
 
-  try {
-    oauthGateway = oauthSessionReadGateway(request, registryConnectionId)
-
-    if (oauthGateway) {
-      releaseAuthProbe = await sessionAuthBackoff.acquireRetry(oauthGateway)
-      const refused = sessionAuthBackoff.get(oauthGateway)
-
-      if (refused) {
-        return { [HERMES_API_SESSION_SIGN_IN]: refused }
-      }
-    }
-
-    if (deletingProfile && registryConnectionId) {
-      return await dispatchConnectionScopedProfileDelete(request, {
-        acquire: profile => profileDeletionGate.acquire(profile),
-        connectionKind: connectionId => registryConnectionKind(connectionId),
-        dispatch: routeProfile =>
-          dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile),
-        isDefaultProfile: profile => profile === 'default',
-        isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
-        prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),
-        teardownConnection: (connectionId, profile) => teardownConnectionScopedProfileBackend(connectionId, profile)
-      })
-    }
-
-    if (!mutatingProfile) {
-      const response = await handleHermesApiRequest(request)
-
-      if (oauthGateway && releaseAuthProbe) {
-        sessionAuthBackoff.clear(oauthGateway)
+  return runApiRequest(request, {
+    backoff: sessionAuthBackoff,
+    resolveOAuthGateway: () => oauthSessionReadGateway(request, registryConnectionId),
+    mutating: Boolean(mutatingProfile),
+    log: rememberLog,
+    flushLog: flushDesktopLogBufferSync,
+    dispatch: async () => {
+      if (deletingProfile && registryConnectionId) {
+        return dispatchConnectionScopedProfileDelete(request, {
+          acquire: profile => profileDeletionGate.acquire(profile),
+          connectionKind: connectionId => registryConnectionKind(connectionId),
+          dispatch: routeProfile =>
+            dispatchRegistryApiRequest(request, registryConnectionId, routeProfile, deletingProfile),
+          isDefaultProfile: profile => profile === 'default',
+          isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
+          prepareLocal: localRequest => prepareProfileDeleteRequest(localRequest).then(() => undefined),
+          teardownConnection: (connectionId, profile) => teardownConnectionScopedProfileBackend(connectionId, profile)
+        })
       }
 
-      return response
-    }
-
-    const releaseProfileDeletion = profileDeletionGate.acquire(mutatingProfile)
-
-    return await handleHermesApiRequest(request).finally(releaseProfileDeletion)
-  } catch (error) {
-    if (oauthGateway && (isReauthRequiredError(error) || readStatusCode(error) === 401)) {
-      const message = redactSecrets(error instanceof Error ? error.message : String(error))
-      if (sessionAuthBackoff.record(oauthGateway, message)) {
-        rememberLog(`[hermes:api] ${new URL(oauthGateway).host} session reads paused: ${message.replace(/[\r\n]+/g, ' ').slice(0, 500)}`)
+      if (!mutatingProfile) {
+        return handleHermesApiRequest(request)
       }
-      return { [HERMES_API_SESSION_SIGN_IN]: message }
+
+      const releaseProfileDeletion = profileDeletionGate.acquire(mutatingProfile)
+
+      return handleHermesApiRequest(request).finally(releaseProfileDeletion)
     }
-
-    if (oauthGateway && releaseAuthProbe) {
-      sessionAuthBackoff.clear(oauthGateway)
-    }
-
-    // Electron logs "Error occurred in handler for 'hermes:api'" with a full
-    // stack for EVERY rejected invoke, and there is no opt-out on the handler.
-    // Session resolution is a deliberate probe ladder (`resolveStoredSession`:
-    // cache → active backend → each other profile) and the renderer already
-    // handles a miss by falling to the next rung — so an expected 404 is not an
-    // error condition. Left rejecting, it printed a multi-line stack per probe
-    // on every startup and session switch: pure noise that buries genuine
-    // handler failures.
-    //
-    // So don't reject for that one case — RESOLVE with a sentinel and let
-    // preload (our own code, the other side of the same seam) turn it back into
-    // a rejection with the identical `404: <body>` message. The renderer
-    // contract is unchanged; only Electron's logging is bypassed. Every other
-    // failure still rejects and still logs in full.
-    if (isNotFoundApiError(error)) {
-      return { [HERMES_API_EXPECTED_404]: String((error as any)?.message ?? error) }
-    }
-
-    // Persist the failure (full stack) before the rejection crosses to the
-    // renderer, where the invoke wrapper strips it to a one-line message.
-    rememberLog(formatApiRequestFailure(request, error))
-    flushDesktopLogBufferSync()
-
-    throw error
-  } finally {
-    releaseAuthProbe?.()
-  }
+  })
 })
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
@@ -16566,22 +16500,6 @@ ipcMain.handle('hermes:fetchLinkTitle', (_event, url) => fetchLinkTitle(url))
 
 ipcMain.handle('hermes:resolveFavicon', (_event, url) => resolveFaviconCached(url))
 
-ipcMain.handle('hermes:logs:reveal', async () => {
-  try {
-    await fs.promises.mkdir(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
-
-    if (!fileExists(DESKTOP_LOG_PATH)) {
-      await fs.promises.appendFile(DESKTOP_LOG_PATH, '')
-    }
-
-    shell.showItemInFolder(DESKTOP_LOG_PATH)
-
-    return { ok: true, path: DESKTOP_LOG_PATH }
-  } catch (error) {
-    return { ok: false, path: DESKTOP_LOG_PATH, error: error.message }
-  }
-})
-
 registerRenderingDiagnostics({
   app,
   ipc: ipcMain,
@@ -16611,7 +16529,7 @@ registerRenderingDiagnostics({
   }
 })
 
-ipcMain.handle('hermes:logs:recent', async () => ({ path: DESKTOP_LOG_PATH, lines: hermesLog.slice(-200) }))
+registerDesktopLogDiagnostics(ipcMain, shell, DESKTOP_LOG_PATH, () => hermesLog.slice(-200))
 
 // Renderer error-boundary catches (#79428 defect B): the component stack only
 // exists in renderer memory, so the boundary posts it here and we persist it

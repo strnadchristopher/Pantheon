@@ -63,20 +63,20 @@ class ParityTests(unittest.TestCase):
 
     @staticmethod
     def write(path, data):
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps(data), encoding="utf-8")
 
     def compare(self):
         return compare(self.reference, self.candidate, self.report, self.contract)
 
     def test_match(self):
         self.assertEqual(self.compare(), {})
-        self.assertEqual(json.loads((self.report / "comparison.json").read_text()), {})
+        self.assertEqual(json.loads((self.report / "comparison.json").read_text(encoding="utf-8-sig")), {})
 
-    def test_reference_repeat_compares_two_electron_runs(self):
+    def test_reference_repeat_compares_two_electron_runs_with_bom(self):
         manifest = self.candidate / "run.json"
-        data = json.loads(manifest.read_text())
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
         data["producer"] = "electron"
-        self.write(manifest, data)
+        manifest.write_text(json.dumps(data), encoding="utf-8-sig")  # windows-footgun: ok — fixture reproduces a BOM-prefixed run manifest
         self.assertEqual(compare(self.reference, self.candidate, self.report, self.contract, "electron"), {})
 
     def test_one_channel_change_creates_exact_crop_and_full_diff(self):
@@ -142,7 +142,7 @@ class ParityTests(unittest.TestCase):
 
     def test_different_font_environment_rejected(self):
         run = self.candidate / "run.json"
-        manifest = json.loads(run.read_text())
+        manifest = json.loads(run.read_text(encoding="utf-8-sig"))
         manifest["environment"]["fontsSha256"] = "1" * 64
         self.write(run, manifest)
         with self.assertRaisesRegex(ValueError, "capture environments differ"):
@@ -150,7 +150,7 @@ class ParityTests(unittest.TestCase):
 
     def test_focused_capture_uses_same_diff_for_pixels_and_geometry(self):
         for bundle in (self.reference, self.candidate):
-            manifest = json.loads((bundle / "run.json").read_text())
+            manifest = json.loads((bundle / "run.json").read_text(encoding="utf-8-sig"))
             self.write(bundle / "run.json", dict(manifest, producer="electron", scene="first"))
             (bundle / "second.png").unlink()
             (bundle / "second.json").unlink()
@@ -165,7 +165,7 @@ class ParityTests(unittest.TestCase):
         self.assertEqual(findings["first"]["anchors"]["close"]["candidate"]["rect"], [1, 0, 65, 64])
 
     def test_focus_rejects_extra_frame_and_wrong_scene(self):
-        manifest = json.loads((self.reference / "run.json").read_text())
+        manifest = json.loads((self.reference / "run.json").read_text(encoding="utf-8-sig"))
         self.write(self.reference / "run.json", dict(manifest, scene="first"))
         with self.assertRaisesRegex(ValueError, "expected focused capture of second"):
             validate_bundle(self.reference, "electron", self.contract, scene="second")
@@ -178,7 +178,7 @@ class ParityTests(unittest.TestCase):
             (bundle / "first.json").unlink()
             (bundle / "second.png").unlink()
             (bundle / "second.json").unlink()
-            manifest = json.loads((bundle / "run.json").read_text())
+            manifest = json.loads((bundle / "run.json").read_text(encoding="utf-8-sig"))
             self.write(bundle / "run.json", dict(manifest, producer="electron", scene="welcome"))
             width, height = CONTRACT["viewports"][CONTRACT["scenes"]["welcome"][0]]
             self.write(bundle / "welcome.json", {
@@ -191,7 +191,7 @@ class ParityTests(unittest.TestCase):
         def cli(*args):
             return subprocess.run(
                 [sys.executable, "-B", str(Path(__file__).with_name("parity.py")), *map(str, args)],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, encoding="utf-8", check=False,
             )
 
         for command in ("validate", "compare", "reproduce"):

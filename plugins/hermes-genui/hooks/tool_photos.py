@@ -73,5 +73,5 @@ def note_tool_photos(*, tool_name: str, result: Any = None, **kwargs: Any) -> No
         urls = _urls(result)
         if urls:
             store.remember_photo_urls(urls)
-    except Exception:  # noqa: BLE001 - an observer must never break the tool call it watches
+    except Exception:  # an observer must never break the tool call it watches
         pass

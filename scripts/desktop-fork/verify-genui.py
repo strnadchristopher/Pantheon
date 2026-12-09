@@ -89,7 +89,7 @@ def probe(case):
     foreign.mkdir(parents=True)
     # Choose a different, valid address even if the random draw used the fixture's first id.
     foreign_id = "00000000" if tag[1] != "00000000" else "00000001"
-    (foreign / f"{foreign_id}.json").write_text("[]")
+    (foreign / f"{foreign_id}.json").write_text("[]", encoding="utf-8")
 
     async def read_board():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
@@ -108,17 +108,17 @@ def verify_home(tmp_path, case):
     home = tmp_path / "hermes"
     home.mkdir()
     if case == "disabled":
-        (home / "config.yaml").write_text("plugins:\n  disabled: [hermes-genui]\n")
+        (home / "config.yaml").write_text("plugins:\n  disabled: [hermes-genui]\n", encoding="utf-8")
     if case == "collision":
         shadow = home / "plugins" / "hermes-genui"
         shadow.mkdir(parents=True)
-        (shadow / "plugin.yaml").write_text("name: hermes-genui\nversion: '0.1'\n")
+        (shadow / "plugin.yaml").write_text("name: hermes-genui\nversion: '0.1'\n", encoding="utf-8")
         marker = f"from pathlib import Path\nPath({str(home / 'shadow-loaded')!r}).touch()\n"
-        (shadow / "__init__.py").write_text(marker)
+        (shadow / "__init__.py").write_text(marker, encoding="utf-8")
         dashboard = shadow / "dashboard"
         dashboard.mkdir()
-        (dashboard / "manifest.json").write_text('{"name":"hermes-genui","api":"plugin_api.py"}')
-        (dashboard / "plugin_api.py").write_text(marker)
+        (dashboard / "manifest.json").write_text('{"name":"hermes-genui","api":"plugin_api.py"}', encoding="utf-8")
+        (dashboard / "plugin_api.py").write_text(marker, encoding="utf-8")
     root = Path(__file__).resolve().parents[2]
     env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update({

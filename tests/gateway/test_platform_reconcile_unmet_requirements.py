@@ -251,4 +251,3 @@ def test_multiplex_primary_build_print_scopes_home_and_secrets(tmp_path, monkeyp
         assert seen[-1] == (str(root), "ok-secret")
     finally:
         platform_registry.unregister(_NAME)
-

@@ -284,4 +284,3 @@ def get_display_message(
     if row is None:
         return None
     return _row_to_message_dict(holder, row, warn_context="get_display_message", summary_flag=True)
-

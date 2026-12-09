@@ -28,7 +28,7 @@ def _file(root: Path) -> Path:
 
 def load_spec(root: Path) -> dict | None:
     try:
-        data = json.loads(_file(root).read_text(encoding="utf-8"))
+        data = json.loads(_file(root).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and isinstance(data.get("sections"), list) else None

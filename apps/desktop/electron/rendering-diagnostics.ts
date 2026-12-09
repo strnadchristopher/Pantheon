@@ -1,6 +1,11 @@
-import type { App, IpcMain } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+
+import type { App, IpcMain, Shell } from 'electron'
 
 import type { RenderingDiagnostics } from '../src/types/rendering'
+
+import { fileExists } from './fs-probes'
 
 interface RenderingInputs {
   accelerated: boolean
@@ -129,4 +134,26 @@ export function registerRenderingDiagnostics(options: {
       log(`[${area}] ${detail.slice(0, 6000)}`)
     }
   })
+}
+
+export function registerDesktopLogDiagnostics(
+  ipc: IpcMain, shell: Shell, logPath: string, recentLines: () => string[]
+): void {
+  ipc.handle('hermes:logs:reveal', async () => {
+    try {
+      await fs.promises.mkdir(path.dirname(logPath), { recursive: true })
+
+      if (!fileExists(logPath)) {
+        await fs.promises.appendFile(logPath, '')
+      }
+
+      shell.showItemInFolder(logPath)
+
+      return { ok: true, path: logPath }
+    } catch (error) {
+      return { ok: false, path: logPath, error: error.message }
+    }
+  })
+
+  ipc.handle('hermes:logs:recent', async () => ({ path: logPath, lines: recentLines() }))
 }

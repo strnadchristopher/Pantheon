@@ -55,7 +55,7 @@ def assistant_dir(root: Path | None = None) -> Path:
 
 def _read(path: Path, empty):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return empty
     return data if isinstance(data, type(empty)) else empty

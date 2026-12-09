@@ -93,4 +93,3 @@ def legacy_display_page_with_cursor(
         finally:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
-

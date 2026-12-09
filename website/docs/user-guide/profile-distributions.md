@@ -144,7 +144,7 @@ That's the whole manifest. Every field except `name` has a sensible default.
 ### Step 3 — Create a `.gitignore` before the first commit
 
 :::warning
-Do this **before** running `git init` or `git add`. If you have already chatted with the agent, run setup, or otherwise used it, the directory now contains files you must not ship: `.env`, `auth.json`, `memories/`, `sessions/`, `state.db*`, `logs/`, and more. 
+Do this **before** running `git init` or `git add`. If you have already chatted with the agent, run setup, or otherwise used it, the directory now contains files you must not ship: `.env`, `auth.json`, `memories/`, `sessions/`, `state.db*`, `logs/`, and more.
 :::
 
 Create `~/.hermes/profiles/research-bot/.gitignore` with at minimum:

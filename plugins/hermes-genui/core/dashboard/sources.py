@@ -384,7 +384,7 @@ def today_briefing(section: dict, ctx: Context) -> list[dict]:
                      lambda: live.feeds.weather({"feed": "weather", **place}, _client(ctx)()))
             block.update(place=place["city"], temp=round(v["temp"]), condition=live.feeds.condition(v["code"]),
                          high=round(v["high"]), low=round(v["low"]), sky=_sky(int(v["code"]), ctx.now.hour))
-        except Exception:  # noqa: BLE001 - no weather is fine: the band still says what needs you
+        except Exception:  # no weather is fine: the band still says what needs you
             pass
     return [block]
 

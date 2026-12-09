@@ -33,7 +33,7 @@ def section_blocks(section: dict, ctx, check: Callable[[list], list] | None = No
         blocks = source.make(section, ctx)
     except sources.NotReady as note:
         return [{"type": "callout", "tone": "info", "text": str(note)}]
-    except Exception:  # noqa: BLE001 - one source failing must not take the page down
+    except Exception:  # one source failing must not take the page down
         return [{"type": "callout", "tone": "warn", "text": f"Couldn't load {source.label} just now."}]
     if not blocks:
         return [{"type": "callout", "tone": "info", "text": f"Nothing in {source.label} right now."}]
@@ -52,7 +52,7 @@ def _badge(sections: list, ctx) -> dict:
             continue
         try:
             ids |= source.open_ids(ctx)
-        except Exception:  # noqa: BLE001 - not set up yet, or failing: the section says so; the tab just has no badge
+        except Exception:  # not set up yet, or failing: the section says so; the tab just has no badge
             continue
     return {"badge": min(len(ids), 999)} if ids else {}
 

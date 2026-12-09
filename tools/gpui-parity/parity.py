@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-CONTRACT = json.loads((ROOT / "fixtures/scenes.json").read_text())
+CONTRACT = json.loads((ROOT / "fixtures/scenes.json").read_text(encoding="utf-8-sig"))
 ENV_FIELDS = {"os", "arch", "display", "locale", "timezone", "scale", "motion", "fontsSha256"}
 
 
@@ -25,7 +25,7 @@ def read_json(path):
         require(len(result) == len(pairs), f"{path.name}: duplicate JSON key")
         return result
 
-    return json.loads(path.read_text(), object_pairs_hook=unique)
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
 
 
 def magick(*args, data=None):
@@ -199,7 +199,7 @@ def compare(reference, candidate, report, contract=CONTRACT, second_producer="na
         if changed:
             write_png(report / f"{name}.diff.png", diff, width, height)
         findings[name] = {"changedPixels": changed, "anchors": changes}
-    (report / "comparison.json").write_text(json.dumps(findings, indent=2) + "\n")
+    (report / "comparison.json").write_text(json.dumps(findings, indent=2) + "\n", encoding="utf-8")
     return findings
 
 
@@ -219,7 +219,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "contract":
-            print((ROOT / "fixtures/scenes.json").read_text(), end="")
+            print((ROOT / "fixtures/scenes.json").read_text(encoding="utf-8-sig"), end="")
         elif args.command == "validate":
             manifest, frames = validate_bundle(args.bundle.resolve())
             print(f"{manifest['producer']}: {len(frames)} complete frames")

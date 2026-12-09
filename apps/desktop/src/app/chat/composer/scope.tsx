@@ -2,9 +2,11 @@ import type { ReadableAtom } from 'nanostores'
 import { createContext, useContext } from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { type ComposerAttachmentScope, mainComposerScope } from '@/store/composer'
 import { $activeSessionAwaitingInput } from '@/store/prompts'
 import { $messages } from '@/store/session'
+import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 
 import type { ComposerTarget } from './focus'
 
@@ -62,6 +64,13 @@ const ComposerSurfaceContext = createContext<string | null>(null)
 export const ComposerSurfaceProvider = ComposerSurfaceContext.Provider
 
 export const useComposerSurfaceId = (): string | null => useContext(ComposerSurfaceContext)
+
+export function useComposerScrolledUp(sessionId: string | null | undefined): boolean {
+  const surfaceId = useComposerSurfaceId()
+  const scrollSessionId = sessionId ?? surfaceId
+
+  return useStoreSelector($threadScrolledUpBySession, map => Boolean(scrollSessionId && map[scrollSessionId]))
+}
 
 /** The session a composer belongs to, as its `composer.top` contributions see it. */
 export interface ComposerSessionInfo {

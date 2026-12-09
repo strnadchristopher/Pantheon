@@ -1,9 +1,18 @@
 import { useStore } from '@nanostores/react'
+import { useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $offlineDelivery, $queuedPromptsBySession, cancelOfflinePrompt } from '@/store/composer-queue'
+
+export function useOfflinePrompts(sessionKey: string | null, routeMismatch: boolean, gatewayOpen: boolean) {
+  const rows = useMemo(() => sessionKey && !routeMismatch
+    ? <OfflinePromptRows sessionKey={sessionKey} />
+    : null, [sessionKey, routeMismatch])
+
+  return { rows, disconnected: !gatewayOpen && !routeMismatch }
+}
 
 export function OfflinePromptRows({ sessionKey }: { sessionKey: string }) {
   const { t } = useI18n()

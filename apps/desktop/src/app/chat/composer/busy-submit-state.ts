@@ -11,6 +11,7 @@ export interface BusySubmitInputs {
   hasComposerPayload: boolean
   hasSteerHandler: boolean
   isSteerableText: boolean
+  queueOffline?: boolean
 }
 
 export interface BusySubmitState {
@@ -28,7 +29,8 @@ export function deriveBusySubmitState({
   compacting,
   hasComposerPayload,
   hasSteerHandler,
-  isSteerableText
+  isSteerableText,
+  queueOffline = false
 }: BusySubmitInputs): BusySubmitState {
   const canSubmit =
     (busy || hasComposerPayload) &&
@@ -48,5 +50,5 @@ export function deriveBusySubmitState({
       ? 'queue'
       : 'stop'
 
-  return { busyAction, canSteer, canSubmit }
+  return { busyAction, canSteer, canSubmit: queueOffline ? hasComposerPayload : canSubmit }
 }

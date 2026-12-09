@@ -220,4 +220,3 @@ def test_agent_error_surface_clears_on_rebuild_and_non_auth_failure(monkeypatch,
         assert frames[0]["error_surface"] == {"layer": "runtime", "code": "agent_init_failed", "retryable": True}
     finally:
         server._sessions.pop(sid, None)
-

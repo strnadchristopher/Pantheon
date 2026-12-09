@@ -90,7 +90,7 @@ def _gpu_used() -> int | None:
         return None
     try:
         out = subprocess.run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "AGXAccelerator"], capture_output=True,
-                             text=True, timeout=IOREG_TIMEOUT, check=False).stdout
+                             text=True, encoding="utf-8", timeout=IOREG_TIMEOUT, check=False).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     found = GPU_MEMORY.search(out or "")
@@ -135,7 +135,7 @@ def tasks(item: dict, home: Path) -> dict:
                  "next_run_at": "…"}]}
     """
     try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {"jobs": []}
     jobs = data.get("jobs") if isinstance(data, dict) else data

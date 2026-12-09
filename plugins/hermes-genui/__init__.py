@@ -42,7 +42,7 @@ def register(ctx):
     # The assistant's change detector holds this plugin's folder: rewrite it in case the plugin moved.
     try:
         assistant.refresh_monitor()
-    except Exception:  # noqa: BLE001 - outside Hermes, or no profile store yet: nothing to refresh
+    except Exception:  # outside Hermes, or no profile store yet: nothing to refresh
         pass
     ctx.register_hook("transform_llm_output", text_only)
     ctx.register_system_prompt_section(NAME, drawing_rule, max_chars=MAX_CHARS)

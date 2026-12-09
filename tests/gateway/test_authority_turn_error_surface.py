@@ -402,6 +402,3 @@ def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override()
     assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
         'provider': 'nous',
     }
-
-
-

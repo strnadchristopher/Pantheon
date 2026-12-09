@@ -78,7 +78,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
-import { OfflinePromptRows } from './offline-prompt-rows'
+import { useOfflinePrompts } from './offline-prompt-rows'
 import { ProfileTag } from './profile-tag'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
@@ -504,6 +504,15 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   )
 })
 
+function SessionActivityRow(props: React.ComponentProps<typeof SessionActivityPill>) {
+  return (
+    <div className="flex min-w-0 items-center justify-between">
+      <SessionActivityPill {...props} />
+      {!props.routeMismatch && <DeliverablesToggle />}
+    </div>
+  )
+}
+
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -673,9 +682,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
-  const offlineRows = useMemo(() => queueSessionKey && !routeSessionMismatch
-    ? <OfflinePromptRows sessionKey={queueSessionKey} />
-    : null, [queueSessionKey, routeSessionMismatch])
+  const { rows: offlineRows, disconnected } = useOfflinePrompts(queueSessionKey, routeSessionMismatch, gatewayOpen)
 
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
@@ -775,12 +782,8 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      {/* The status row: the session's activity pill, and (once the chat has a deliverable) the panel toggle opposite. */}
-      <div className="flex min-w-0 items-center justify-between">
-        <SessionActivityPill connectionState={gatewayState} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
-          routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={selectedSessionId} />
-        {!routeSessionMismatch && <DeliverablesToggle />}
-      </div>
+      <SessionActivityRow connectionState={gatewayState} gateway={gateway} requestForOwner={requestModelOptionsForOwner}
+        routeMismatch={routeSessionMismatch} sessionId={activeSessionId} storedSessionId={selectedSessionId} />
 
       {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
           flow above the thread — never over it — and primary-only: a switch
@@ -844,7 +847,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 busy={busy}
                 cwd={currentCwd}
                 disabled={composerLanding.disabled}
-                disconnected={!gatewayOpen && !routeSessionMismatch}
+                disconnected={disconnected}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}

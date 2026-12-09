@@ -11,7 +11,7 @@ from typing import Any
 
 # A real image URL already shipped in the plugin's own catalogue, so the stand-in needs no network lookup.
 EXAMPLE_URL = "https://upload.wikimedia.org/wikipedia/commons/1/16/KyotoFushimiInariLarge.jpg"
-LOCAL_PATH = "C:/tmp/hermes-generated-image.png"
+LOCAL_PATH = "C:/tmp/hermes-generated-image.png"  # no-tmp: ok — Windows image-result fixture, never opened or written.
 BROKEN_URL = "https://example.invalid/missing-image.png"
 
 CASES = ("https", "local", "broken", "failed")

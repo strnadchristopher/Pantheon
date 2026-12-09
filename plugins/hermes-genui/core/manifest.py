@@ -35,7 +35,7 @@ def read_fields(text: str) -> dict[str, str]:
     return fields
 
 
-_FIELDS = read_fields(PLUGIN_YAML.read_text(encoding="utf-8"))
+_FIELDS = read_fields(PLUGIN_YAML.read_text(encoding="utf-8-sig"))
 NAME = _FIELDS["name"]
 VERSION = _FIELDS["version"]
 HOMEPAGE = _FIELDS["homepage"]

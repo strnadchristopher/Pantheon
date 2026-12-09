@@ -88,7 +88,7 @@ def _read_json(path: Path) -> object | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
 
@@ -283,7 +283,7 @@ def remember_photo_urls(urls: list[str], root: Path | None = None) -> None:
     folder = root or default_root()
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / PHOTO_LIST
-    old = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    old = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
     kept = [line for line in old if line.strip()] + [url for url in urls if url]
     _write_whole(path, "".join(f"{url}\n" for url in kept[-MAX_PHOTO_URLS:]))
 
@@ -292,7 +292,7 @@ def known_photo_urls(root: Path | None = None) -> set[str]:
     path = (root or default_root()) / PHOTO_LIST
     if not path.is_file():
         return set()
-    return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+    return {line.strip() for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()}
 
 
 # What the user did to a stored board (a checklist's ticks), kept beside it as <id>.state.json so it follows them to

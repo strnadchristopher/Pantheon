@@ -61,4 +61,3 @@ export function cloudMachineLink(
 
   return accountId && machineId ? { accountId, machineId } : null
 }
-

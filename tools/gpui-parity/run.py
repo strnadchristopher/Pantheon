@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,9 +16,6 @@ from parity import CONTRACT, validate_bundle
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 DESKTOP = REPO / "apps/desktop"
-
-sys.path.insert(0, str(REPO))
-from hermes_platform.resolver import locate_command
 
 
 def environment(env):
@@ -60,14 +58,16 @@ def run(args):
     if args.scene and args.producer != "electron":
         raise ValueError("Focused capture is for the Electron reference")
     git = {"PATH": os.defpath, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, env=git, text=True).strip()
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, env=git, text=True, encoding="utf-8", timeout=30,
+    ).strip()
     if head != CONTRACT["base"]:
         raise ValueError(f"Expected Desktop base {CONTRACT['base']}, got {head}")
     if args.producer == "electron":
         cmd = node_entry()
         tracked = subprocess.check_output(
             ["git", "diff", "HEAD", "--name-only", "--", "apps/desktop", "apps/shared", "pnpm-lock.yaml"],
-            cwd=REPO, env=git, text=True,
+            cwd=REPO, env=git, text=True, encoding="utf-8", timeout=30,
         )
         if tracked:
             raise ValueError("Desktop input files differ from the committed reference base")
@@ -85,7 +85,7 @@ def run(args):
     # Resolving bin/python through the venv symlink discards the environment's dependencies.
     python = str(args.python.absolute()) if args.python else None
     for program in ("dbus-run-session", "dbus-send", "xvfb-run", "Xvfb", "xauth", "magick", "fc-list"):
-        if not locate_command(program).found:
+        if not shutil.which(program):
             raise ValueError(f"Capture dependency missing: {program}")
     if args.producer == "electron" and (not python or not os.access(python, os.X_OK)):
         raise ValueError("Pass --python /absolute/path/to/the/provisioned/Hermes/Python")
@@ -125,7 +125,7 @@ def run(args):
             env["PARITY_SCENE"] = args.scene
             manifest["scene"] = args.scene
         output.mkdir(mode=0o700)
-        (output / "run.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (output / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         result = subprocess.run(
             ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
              "-screen 0 1600x1400x24 -dpi 96 -nolisten tcp", *cmd],
