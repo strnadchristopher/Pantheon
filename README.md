@@ -88,12 +88,6 @@ The **Electron desktop is shipping**. The **native GPUI desktop is in progress o
 
 <sub>Real application screenshots from a scripted parity fixture using a mock model. These demonstrate the interfaces, not a live model run or a completed user task.</sub>
 
-## 54 seconds on why Pantheon
-
-[![Watch the Pantheon explainer: an agent that keeps going and shows you when it cannot](assets/pantheon/video-poster.webp)](assets/pantheon/pantheon-explainer.mp4)
-
-**[Watch or download the MP4](assets/pantheon/pantheon-explainer.mp4)** · 1920 × 1080 · 54 seconds · silent, with on-screen explanations.
-
 ## Updates you can review
 
 The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnadchristopher/Pantheon/releases)** for self-updates. Versioned installs retain the previous version for safe rollback. Check the release's hashes before installing, and keep a known-good archive.
@@ -190,6 +184,8 @@ Upstream docs explain the shared core; Pantheon-specific behavior is described a
 **Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
 
 Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/Pantheon/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
+
+**Google OAuth:** Forks and redistributions need their own Google Cloud OAuth client; they must not reuse Nous Research's Client ID. Connect with Gemini also requires Google's approval for that client.
 
 The supplied Pantheon mascot anchors the visual identity. README paintings are AI-generated in an old-master, gothic cosmic-horror style; desktop images are real application screenshots. Asset provenance, video source notes, and verification are in [the media notes](assets/pantheon/README.md).
 
