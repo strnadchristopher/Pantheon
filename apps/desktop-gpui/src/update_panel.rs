@@ -223,10 +223,8 @@ impl Workspace {
             "Downloading…"
         } else if ready {
             "Restart to update"
-        } else if cfg!(windows) {
-            "Update app"
         } else {
-            "Download update"
+            "Update app"
         };
         rows.push(
             card()
