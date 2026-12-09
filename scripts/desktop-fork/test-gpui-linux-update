@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# End to end check of the native Linux install script and updater against a local fake feed.
+#   test-gpui-linux-update <Hermes-gpui-BUILD-linux-x64.tar.gz> <native_update_cli binary>
+# Installs a synthetic previous build with install-gpui.sh, updates it to the real archive
+# with the updater, and verifies pointers, hashes, rollback and failure handling.
+set -Eeuo pipefail
+archive=$(realpath "${1:?archive}") cli=$(realpath "${2:?native_update_cli}")
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+installer=$here/../../apps/desktop-gpui/packaging/install-gpui.sh
+work=$(mktemp -d); pid=
+trap '[[ -z $pid ]] || kill "$pid" 2>/dev/null; rm -rf -- "$work"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+mkdir "$work/new" "$work/old" "$work/feed"
+tar -xzf "$archive" -C "$work/new"
+for f in hermes-desktop-gpui fork-build.json ai.nous.hermes.gpui.desktop ai.nous.hermes.gpui.png; do [[ -s $work/new/$f ]] || fail "archive lacks $f"; done
+[[ -x $work/new/hermes-desktop-gpui ]] || fail "binary not executable"
+new_build=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["buildId"])' "$work/new/fork-build.json")
+commit=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$work/new/fork-build.json")
+rev=${new_build#*-}; old_build=20200101.0000-$rev
+[[ $(basename "$archive") == "Hermes-gpui-$new_build-linux-x64.tar.gz" ]] || fail "archive name does not match build $new_build"
+
+cp -a "$work/new/." "$work/old/"
+printf '\0old' >> "$work/old/hermes-desktop-gpui"   # distinct binary hash
+printf '{"buildId":"%s","commit":"%s","builtAt":"2020-01-01T00:00:00Z"}\n' "$old_build" "$commit" > "$work/old/fork-build.json"
+old_archive=Hermes-gpui-$old_build-linux-x64.tar.gz
+tar -czf "$work/feed/$old_archive" -C "$work/old" .
+cp "$archive" "$work/feed/"
+
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$work/feed" > "$work/http.log" 2>&1 & pid=$!
+for _ in $(seq 50); do port=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$work/http.log" | head -1); [[ -n $port ]] && break; sleep 0.1; done
+[[ -n ${port:-} ]] || fail "fake feed did not start"
+base=http://127.0.0.1:$port
+feed() { # feed <build> <archive file> [sha override]
+  python3 -I - "$work/feed" "$base" "$1" "$2" "$commit" "${3:-}" <<'PY'
+import hashlib, json, os, sys
+d, base, build, name, commit, override = sys.argv[1:7]
+body = open(os.path.join(d, name), "rb").read()
+asset = {"name": name, "url": f"{base}/{name}", "sha256": override or hashlib.sha256(body).hexdigest(), "size": len(body)}
+json.dump({"buildId": build, "commit": commit, "publishedAt": "2026-01-01T00:00:00Z", "assets": {"linux-x64-gpui": asset}}, open(os.path.join(d, "latest.json"), "w"))
+PY
+}
+export PANTHEON_GPUI_FEED=$base/latest.json HERMES_FORK_UPDATE_FEED=$base/latest.json
+export PANTHEON_GPUI_ROOT=$work/root PANTHEON_APPLICATIONS_DIR=$work/apps PANTHEON_BIN_DIR=$work/bin
+
+echo "== first install (previous build $old_build)"
+feed "$old_build" "$old_archive"
+bash "$installer"
+root=$work/root
+[[ $(readlink "$root/current") == "$root/releases/$old_build" ]] || fail "current not at old build"
+grep -q "^Exec=$root/current/hermes-desktop-gpui" "$work/apps/ai.nous.hermes.gpui.desktop" || fail ".desktop Exec"
+[[ -L $work/bin/pantheon-gpui ]] || fail "bin symlink"
+old_hash=$(sha "$root/current/hermes-desktop-gpui")
+[[ $old_hash == "$(sha "$work/old/hermes-desktop-gpui")" ]] || fail "installed old binary differs from archive"
+[[ $(bash "$installer") == *"already installed"* ]] || fail "re-run should be idempotent"
+
+echo "== updater: tampered feed hash must not switch"
+feed "$new_build" "Hermes-gpui-$new_build-linux-x64.tar.gz" "$(printf 'b%.0s' $(seq 64))"
+"$cli" apply && fail "tampered update applied"
+[[ $(readlink "$root/current") == "$root/releases/$old_build" ]] || fail "pointer moved on failure"
+[[ ! -e $root/releases/$new_build && ! -e $root/.update-lock ]] || fail "failed update left files behind"
+
+echo "== updater: check + apply"
+feed "$new_build" "Hermes-gpui-$new_build-linux-x64.tar.gz"
+[[ $("$cli" check) == *"update available: $new_build"* ]] || fail "check did not offer the new build"
+"$cli" apply
+[[ $(readlink "$root/current") == "$root/releases/$new_build" ]] || fail "current not switched"
+[[ $(readlink "$root/previous") == "$root/releases/$old_build" ]] || fail "previous not retained"
+new_hash=$(sha "$root/current/hermes-desktop-gpui")
+[[ $new_hash != "$old_hash" && $new_hash == "$(sha "$work/new/hermes-desktop-gpui")" ]] || fail "binary hash did not change to the new build"
+[[ $("$cli" check) == *"up to date"* ]] || fail "should be up to date after apply"
+
+echo "== rollback"
+"$cli" rollback
+[[ $(readlink "$root/current") == "$root/releases/$old_build" && $(sha "$root/current/hermes-desktop-gpui") == "$old_hash" ]] || fail "rollback"
+echo "PASS: install $old_build -> update $new_build (binary $old_hash -> $new_hash), rollback ok"

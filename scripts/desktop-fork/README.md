@@ -21,7 +21,11 @@ publish it explicitly with `scripts/desktop-fork/publish-release`.
 Fork releases also include native GPUI archives (`Hermes-gpui-…`) alongside
 Electron (`Hermes-fork-…`). Windows native Pantheon installs independently under
 `%LOCALAPPDATA%\Hermes-Fork\gpui` and has its own **Pantheon** Start Menu shortcut.
-Use the release's `install-gpui.ps1` for a first install. See the [native packaging
+Use the release's `install-gpui.ps1` (Windows) or `install-gpui.sh` (Linux x64:
+`curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash`,
+installing to `~/.local/share/pantheon-gpui`) for a first install. `latest.json` lists the native
+archives under `linux-x64-gpui` and `win32-x64-gpui` with `name`, `url`, `sha256`, `size`;
+`publish-release` refuses to publish unless both exist. See the [native packaging
 guide](../../apps/desktop-gpui/packaging/README.md) for the PowerShell bootstrap,
 in-app updates, rollback and cross-build commands.
 

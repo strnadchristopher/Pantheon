@@ -45,8 +45,8 @@ else
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
   gh run download "$run_id" -R "$repo" -p 'fork-*' -D "$dir"
-  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' -o -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' \))
-  ((${#files[@]} == 5)) || { echo "expected 4 build archives and native bootstrap, found ${#files[@]}" >&2; exit 1; }
+  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' -o -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' -o -name 'install-gpui.sh' \))
+  ((${#files[@]} == 6)) || { echo "expected 4 build archives and both native bootstraps (install-gpui.ps1, install-gpui.sh), found ${#files[@]}" >&2; exit 1; }
   cd "$dir"
   for f in "${files[@]}"; do mv -- "$f" .; done
   linux=$(ls Hermes-fork-*-linux-x64.tar.gz)
@@ -59,8 +59,19 @@ else
   python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo"
   native_linux="Hermes-gpui-$build_id-linux-x64.tar.gz"
   native_windows="Hermes-gpui-$build_id-win32-x64.zip"
+  # A release without BOTH native archives (and their installers) must never be published.
+  for required in "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh; do
+    [[ -s $required ]] || { echo "missing required native asset $required for $build_id" >&2; exit 1; }
+  done
+  jq -e '.assets["linux-x64-gpui"].sha256 and .assets["win32-x64-gpui"].sha256 and .assets["linux-x64-gpui"].size > 0 and .assets["win32-x64-gpui"].size > 0' latest.json >/dev/null ||
+    { echo "latest.json lacks linux-x64-gpui / win32-x64-gpui entries" >&2; exit 1; }
   cat > notes.md <<EOF
 Desktop build for $sha. Electron and native Pantheon GPUI archives are separate installs.
+
+First native Linux x64 install (one command; verifies SHA-256, installs to ~/.local/share/pantheon-gpui):
+\`\`\`sh
+curl -fsSL $base/install-gpui.sh | bash
+\`\`\`
 
 First native Windows install (PowerShell):
 \`\`\`powershell
@@ -68,7 +79,7 @@ Invoke-WebRequest '$base/install-gpui.ps1' -OutFile "\$env:TEMP\install-gpui.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$env:TEMP\install-gpui.ps1"
 \`\`\`
 
-Native installs use %LOCALAPPDATA%\\Hermes-Fork\\gpui and the Pantheon Start Menu shortcut.
+Native Windows installs use %LOCALAPPDATA%\\Hermes-Fork\\gpui and the Pantheon Start Menu shortcut; both platforms update from inside the app.
 See apps/desktop-gpui/packaging/README.md for rollback and update details.
 EOF
   latest=true
@@ -76,7 +87,7 @@ EOF
   if [[ $tag < $newest ]]; then latest=false; fi
   [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during download."; exit 0; }
   gh release create "$tag" -R "$repo" --target "$sha" --latest="$latest" \
-    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$linux" "$windows" "$native_linux" "$native_windows" install-gpui.ps1 latest.json
+    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$linux" "$windows" "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh latest.json
   tags=$(jq -c --arg t "$tag" '. + [$t]' <<< "$tags")
   echo "Published $tag."
 fi
