@@ -1,0 +1,65 @@
+"""The synthetic fixture speaks the live wire shapes the native client must handle."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import fixture
+
+FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+
+
+class NativeFixture(unittest.TestCase):
+    def make(self, **env):
+        base = {"PARITY_NATIVE_PLUGIN_FIXTURES": str(FIXTURES)}
+        with mock.patch.dict(os.environ, {**base, **env}, clear=True):
+            return fixture.Fixture(first_run=False)
+
+    def test_inventory_rows_use_the_live_plugins_manage_shape(self):
+        rows = {row["install_dir"].rsplit("/", 1)[-1]: row
+                for row in self.make().plugin_inventory({"action": "list"})["plugins"]}
+        quota = rows["quota"]
+        self.assertNotIn("enabled", quota, "the live list reports status strings only")
+        self.assertEqual(quota["status"], "enabled")
+        self.assertNotEqual(quota["name"], "quota", "the quota package must exercise the install-folder join")
+
+    def test_toggle_accepts_the_rows_own_key(self):
+        state = self.make()
+        quota_key = state.plugin_row("quota", True)["key"]
+        reply = state.plugin_inventory({"action": "toggle", "key": quota_key, "enable": False})
+        row = next(r for r in reply["plugins"] if r["key"] == quota_key)
+        self.assertEqual(row["status"], "disabled")
+        with self.assertRaises(ValueError):
+            state.native_plugin({"plugin": "quota", "scope": {"profile": fixture.PROFILE},
+                                 "route": {"kind": "quota", "refresh": False}})
+
+    def test_quota_reply_is_the_cli_exec_envelope_and_logs_refreshes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "quota.json"
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log))
+            for refresh in (False, True, False):
+                reply = state.native_plugin({"plugin": "quota", "scope": {"profile": fixture.PROFILE},
+                                             "route": {"kind": "quota", "refresh": refresh}})
+                self.assertEqual((reply["blocked"], reply["code"]), (False, 0))
+                diagnostic, payload = reply["output"].split("\n", 1)
+                self.assertTrue(diagnostic and "providers" in json.loads(payload))
+            self.assertEqual(json.loads(log.read_text()), ["cached", "refresh", "cached"])
+
+    def test_session_list_pages_synthetic_history(self):
+        state = self.make(PARITY_SESSION_ROWS="96")
+        first = state.request("session.list", {"scope": "stored", "limit": 80})
+        self.assertEqual(len(first["sessions"]), 80)
+        self.assertEqual(first["next_cursor"], "80")
+        second = state.request("session.list", {"scope": "stored", "limit": 80, "cursor": first["next_cursor"]})
+        self.assertIsNone(second["next_cursor"])
+        ids = [row["session_id"] for row in first["sessions"] + second["sessions"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(sum(sid.startswith("synthetic-") for sid in ids), 96)
+        titles = [row["title"] for row in first["sessions"]]
+        self.assertTrue(any(len(title) > 80 for title in titles), "no long titles to truncate")
+
+
+if __name__ == "__main__":
+    unittest.main()

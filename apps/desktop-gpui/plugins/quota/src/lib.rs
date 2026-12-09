@@ -68,6 +68,7 @@ pub fn payload(reply: Value) -> Result<Payload, String> {
     }
     Err("Quota output has no providers".into())
 }
+pub const REFRESH_TIMEOUT_SECS: u16 = 120;
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Quota", Area::Page),
     Contribution::new("pane", "Quota", Area::Pane).docked("showDockedPane", true),
@@ -97,8 +98,10 @@ impl Plugin for Quota {
                 .clamp(5, 3600),
         )
     }
+    /// The interval re-reads the plugin's precomputed cache (`status --cached`,
+    /// no provider I/O). Only the user's Refresh runs `quota refresh`.
     fn poll(&self, view: &View, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
-        self.act(view, &Action::new("refresh", Value::Null), rpc)
+        self.load(view, rpc)
     }
     fn render(&self, view: &View) -> Node {
         let mut root = Node::new("quota", Kind::Column, "").children([
@@ -110,7 +113,23 @@ impl Plugin for Quota {
             if view.saved.get("showStatusBar") == Some(&Value::Bool(false)) {
                 return status;
             }
-            if let Ok(data) = payload(view.data.clone()) {
+            let data = match payload(view.data.clone()) {
+                Ok(data) => data,
+                // Still loading: the host shows its own pending state.
+                Err(_) if view.data.is_null() => return status,
+                // A cached reply that is blocked, failed or has no providers is
+                // reported, not hidden; the pane carries the detail and Refresh.
+                Err(_) => {
+                    status.children.push(Node::button(
+                        "quota-status/unavailable",
+                        "Quota unavailable",
+                        "open-pane",
+                        Value::Null,
+                    ));
+                    return status;
+                }
+            };
+            {
                 for (id, p) in data.providers {
                     if p.unavailable_reason.as_deref() == Some("no-credentials")
                         || view.saved.get(&format!("disabled:{id}")) == Some(&Value::Bool(true))
@@ -329,7 +348,11 @@ impl Plugin for Quota {
                 surface: "pane".into(),
                 resource: String::new(),
             }]),
-            "refresh" => Ok(vec![request("refresh", rpc.quota::<CliReply>(true)?)]),
+            // A refresh contacts every configured provider; 30s is the cached-read budget.
+            "refresh" => Ok(vec![request(
+                "refresh",
+                rpc.quota::<CliReply>(true)?.timeout(REFRESH_TIMEOUT_SECS)?,
+            )]),
             "setting" => {
                 let key = a.value["key"].as_str().ok_or("Missing setting")?;
                 let v = if key == "refreshInterval" {

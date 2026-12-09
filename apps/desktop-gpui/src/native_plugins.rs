@@ -50,18 +50,41 @@ pub struct InventoryRow {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub install_dir: String,
 }
 impl InventoryRow {
     fn enabled(&self) -> bool {
         self.enabled
             .unwrap_or(self.status.as_deref() == Some("enabled"))
     }
-    fn id(&self) -> &str {
+    /// The gateway's toggle key for this row.
+    fn backend_key(&self) -> &str {
         if self.key.is_empty() {
             &self.name
         } else {
-            self.key.strip_prefix("plugins/").unwrap_or(&self.key)
+            &self.key
         }
+    }
+    /// Electron's join rule (`agentPackageName`): a nested `category/name` key
+    /// stays unique; otherwise the package is its install folder, which need not
+    /// match the manifest name, with the manifest name and key as fallbacks.
+    fn ids(&self) -> Vec<&str> {
+        let key = self.key.strip_prefix("plugins/").unwrap_or(&self.key);
+        if key.contains('/') {
+            return vec![key];
+        }
+        let folder = self
+            .install_dir
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty());
+        let mut ids: Vec<&str> = folder
+            .into_iter()
+            .chain([self.name.as_str(), key])
+            .filter(|id| !id.is_empty())
+            .collect();
+        ids.dedup();
+        ids
     }
 }
 #[derive(Serialize)]
@@ -126,6 +149,7 @@ pub struct Host {
     scope: Option<Scope>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
+    backend_keys: BTreeMap<String, String>,
     next_revision: u64,
     pub views: BTreeMap<ViewKey, Surface>,
     pub storage: BTreeMap<String, BTreeMap<String, Value>>,
@@ -135,6 +159,7 @@ impl Host {
         self.scope = Some(scope);
         self.enabled.clear();
         self.inventory_rows.clear();
+        self.backend_keys.clear();
         self.views.clear();
         self.storage.clear();
     }
@@ -142,6 +167,7 @@ impl Host {
         self.scope = None;
         self.enabled.clear();
         self.inventory_rows.clear();
+        self.backend_keys.clear();
         self.views.clear();
         self.storage.clear();
     }
@@ -149,17 +175,27 @@ impl Host {
         self.scope.as_ref()
     }
     pub fn inventory(&mut self, inventory: Inventory) {
-        self.inventory_rows = inventory
-            .plugins
-            .iter()
-            .map(|r| r.id().to_owned())
-            .collect();
-        self.enabled = inventory
-            .plugins
-            .into_iter()
-            .filter(InventoryRow::enabled)
-            .map(|r| r.id().to_owned())
-            .collect();
+        let compiled: BTreeSet<&str> = registry().iter().map(|p| p.id()).collect();
+        self.inventory_rows.clear();
+        self.backend_keys.clear();
+        self.enabled.clear();
+        for row in &inventory.plugins {
+            // Only a compiled port's id can be claimed, and the first row to
+            // claim it owns it, so a second package cannot shadow its state.
+            let Some(id) = row
+                .ids()
+                .into_iter()
+                .find(|id| compiled.contains(id) && !self.inventory_rows.contains(*id))
+            else {
+                continue;
+            };
+            self.inventory_rows.insert(id.to_owned());
+            self.backend_keys
+                .insert(id.to_owned(), row.backend_key().to_owned());
+            if row.enabled() {
+                self.enabled.insert(id.to_owned());
+            }
+        }
         for id in ["hermes-memory-ui", "better-session-appearance"] {
             if !self.inventory_rows.contains(id)
                 && self
@@ -176,6 +212,10 @@ impl Host {
     }
     pub fn backend_owned(&self, id: &str) -> bool {
         self.inventory_rows.contains(id)
+    }
+    /// The inventory row key that `plugins.manage toggle` expects for a port.
+    pub fn backend_key(&self, id: &str) -> Option<&str> {
+        self.backend_keys.get(id).map(String::as_str)
     }
     pub fn frontend_enabled(&mut self, id: &str, on: bool) -> Result<(), String> {
         if self.backend_owned(id)

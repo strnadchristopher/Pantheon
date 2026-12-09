@@ -50,6 +50,46 @@ const PORTAL_ICONS: &[&str] = &[
     "chevron-down",
 ];
 
+/// Every glyph the shell asks for, shipped in normal builds. These are the
+/// reviewed Pixelarticons (MIT) used by Electron's pixel-icon-registry and the
+/// Codicons (CC BY 4.0) used by its tiling controls, at their pinned versions.
+/// `--portal-assets` may still replace the Pixelarticons for parity fixtures.
+macro_rules! bundled_icons {
+    ($($dir:literal / $name:literal),* $(,)?) => {
+        &[$((
+            concat!($name, ".svg"),
+            include_bytes!(concat!("../assets/icons/", $dir, "/", $name, ".svg")) as &[u8],
+        )),*]
+    };
+}
+const BUNDLED_ICONS: &[(&str, &[u8])] = bundled_icons![
+    "pixelarticons" / "message",
+    "pixelarticons" / "robot",
+    "pixelarticons" / "circle-square",
+    "pixelarticons" / "clock",
+    "pixelarticons" / "download",
+    "pixelarticons" / "plug",
+    "pixelarticons" / "file",
+    "pixelarticons" / "folder",
+    "pixelarticons" / "bell",
+    "pixelarticons" / "settings-cog",
+    "pixelarticons" / "search",
+    "pixelarticons" / "plus",
+    "pixelarticons" / "mic",
+    "pixelarticons" / "zap",
+    "pixelarticons" / "corner-down-left",
+    "pixelarticons" / "chevron-left",
+    "pixelarticons" / "chevron-right",
+    "pixelarticons" / "chevron-down",
+    "codicons" / "layout",
+    "codicons" / "layout-sidebar-left",
+    "codicons" / "split-horizontal",
+    "codicons" / "three-bars",
+    "codicons" / "arrow-swap",
+    "codicons" / "screen-full",
+    "codicons" / "ellipsis",
+];
+
 const PORTAL_FONTS: &[&str] = &[
     "Oswald-300.ttf",
     "MonaSans-400.ttf",
@@ -93,10 +133,13 @@ impl AssetSource for DesktopAssets {
                 include_bytes!("../../desktop/src/assets/portal-noise-light.png")
             }
             _ => {
-                return Ok(self
-                    .prepared
-                    .get(path)
-                    .map(|bytes| Cow::Owned(bytes.clone())));
+                if let Some(bytes) = self.prepared.get(path) {
+                    return Ok(Some(Cow::Owned(bytes.clone())));
+                }
+                return Ok(BUNDLED_ICONS
+                    .iter()
+                    .find(|(name, _)| *name == path)
+                    .map(|(_, bytes)| Cow::Borrowed(*bytes)));
             }
         };
         Ok(Some(Cow::Borrowed(bytes)))
@@ -114,7 +157,13 @@ impl AssetSource for DesktopAssets {
             "sidebar-noise-light.png",
         ]
         .into_iter()
-        .chain(self.prepared.keys().map(String::as_str))
+        .chain(BUNDLED_ICONS.iter().map(|(name, _)| *name))
+        .chain(
+            self.prepared
+                .keys()
+                .map(String::as_str)
+                .filter(|name| BUNDLED_ICONS.iter().all(|(bundled, _)| bundled != name)),
+        )
         .map(|name| name.to_owned().into())
         .collect())
     }
@@ -274,7 +323,9 @@ fn main() -> ExitCode {
             ],
         ),
     };
-    let has_icons = !assets.prepared.is_empty();
+    // Icons are always bundled. Only the fixture's prepared Portal art (fonts,
+    // default orb) makes a font registration failure fatal.
+    let portal_art = !assets.prepared.is_empty();
     let image_client=std::sync::Arc::new(plugin_images::Images::new(launch.python.clone(),matches!(launch.mode,Mode::Fixture{..})));
     Application::new()
         .with_http_client(image_client)
@@ -294,7 +345,7 @@ fn main() -> ExitCode {
             }]);
             if cx.text_system().add_fonts(fonts).is_err() {
                 eprintln!("Hermes fonts could not be registered");
-                if has_icons {
+                if portal_art {
                     cx.quit();
                     return;
                 }
@@ -318,7 +369,7 @@ fn main() -> ExitCode {
                         eprintln!("Could not set the Pantheon window icon: {error}");
                     }
                     let workspace = cx.new(|cx| {
-                        Workspace::new(launch, state_dir, probe, has_icons, highlight_worker, cx)
+                        Workspace::new(launch, state_dir, probe, portal_art, highlight_worker, cx)
                     });
                     workspace.read(cx).focus.focus(window);
                     window.on_window_should_close(cx, |window, cx| {

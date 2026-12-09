@@ -32,6 +32,9 @@ class Fixture:
         self.native_state = json.loads(self.native_state_path.read_text(encoding="utf-8-sig")) if self.native_state_path and self.native_state_path.is_file() else {}
         names = ("parity-block", "contract-probe") if os.environ.get("PARITY_NATIVE_PROBE_ONLY") else ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")
         self.native_enabled = dict.fromkeys(names, True)
+        self.quota_calls = []
+        quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
+        self.quota_log_path = Path(quota_log) if quota_log else None
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -46,6 +49,7 @@ class Fixture:
         }}
         if self.native_fixtures:
             self.seed_native_session()
+        self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -68,13 +72,47 @@ class Fixture:
         self.sessions[SEED] = {"title": "Native plugin fixture", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": []}
 
+    # The live `_plugin_rows` shape: a status string (no boolean), the canonical
+    # key and the install folder. The quota package is a hand-installed clone
+    # whose manifest name differs from its folder, as Electron's join allows.
+    PACKAGE_NAMES = {"quota": "hermes-quota-plugin"}
+
+    def seed_history(self, count):
+        """Synthetic stored chats for list geometry: short, long and unbroken titles."""
+        for index in range(1, min(count, 400) + 1):
+            sid = f"synthetic-{index:03d}"
+            title = (f"Synthetic chat {index:03d}" if index % 3 else
+                     f"Synthetic chat {index:03d} with a deliberately long title that must truncate before its status")
+            if index % 7 == 0:
+                title = f"synthetic-unbroken-{index:03d}-" + "x" * 64
+            self.sessions[sid] = {"title": title, "messages": [
+                {"role": "user", "content": f"Synthetic prompt {index}"},
+                {"role": "assistant", "content": f"Synthetic reply {index}"}],
+                "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    def plugin_row(self, plugin, enabled):
+        name = self.PACKAGE_NAMES.get(plugin, plugin)
+        return {"name": name, "key": name, "source": "user", "install_dir": f"/synthetic/home/plugins/{plugin}",
+                "status": "enabled" if enabled else "disabled"}
+
     def plugin_inventory(self, params):
         if not self.native_fixtures:
             return {"plugins": []}
         if params.get("action") == "toggle":
-            self.native_enabled[params.get("name") or params.get("key")] = params.get("enable", True)
-        return {"plugins": [{"name": name, "key": name, "enabled": enabled,
-            "status": "enabled" if enabled else "disabled"} for name, enabled in self.native_enabled.items()]}
+            ident = params.get("key") or params.get("name")
+            plugin = next((p for p in self.native_enabled if ident in (p, self.PACKAGE_NAMES.get(p))), None)
+            if plugin is None:
+                raise ValueError("unknown plugin")
+            self.native_enabled[plugin] = params.get("enable", True)
+        return {"plugins": [self.plugin_row(plugin, enabled) for plugin, enabled in self.native_enabled.items()]}
+
+    def quota_reply(self, refresh):
+        """The gateway's `cli.exec` envelope; the CLI prints diagnostics first."""
+        self.quota_calls.append("refresh" if refresh else "cached")
+        if self.quota_log_path:
+            self.quota_log_path.write_text(json.dumps(self.quota_calls), encoding="utf-8")
+        data = json.loads((self.native_fixtures / "quota.json").read_text(encoding="utf-8-sig"))
+        return {"blocked": False, "code": 0, "output": "quota: synthetic cache\n" + json.dumps(data)}
 
     def native_plugin(self, request):
         if not self.native_fixtures:
@@ -85,8 +123,7 @@ class Fixture:
         if not self.native_enabled.get(plugin):
             raise ValueError("plugin_disabled")
         if plugin == "quota" and route["kind"] == "quota":
-            data = json.loads((self.native_fixtures / "quota.json").read_text(encoding="utf-8-sig"))
-            return {"code": 0, "output": json.dumps(data)}
+            return self.quota_reply(route["refresh"] is True)
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
             if path.endswith("/state"):
@@ -220,10 +257,14 @@ class Fixture:
             return {"run": False, "eligible": self.desktop}
         if method == "session.list" and p.get("scope") == "stored":
             query = p.get("query", "").casefold()
-            return {"sessions": [{"session_id": key, "title": row["title"], "running": row["running"]}
-                                 for key, row in reversed(self.sessions.items()) if row["messages"] and (query in key.casefold()
-                                                        or query in row["title"].casefold())],
-                    "scope": "stored"}
+            rows = [{"session_id": key, "title": row["title"], "running": row["running"]}
+                    for key, row in reversed(self.sessions.items()) if row["messages"] and (query in key.casefold()
+                                                                                         or query in row["title"].casefold())]
+            start = int(p.get("cursor") or 0)
+            limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
+            end = start + limit
+            return {"sessions": rows[start:end], "scope": "stored",
+                    "next_cursor": str(end) if end < len(rows) else None}
         if method == "session.create" and self.desktop and p.get("source") == "gui":
             effort = p.get("reasoning", "medium")
             if effort not in EFFORTS:

@@ -38,9 +38,13 @@ class PluginRoutes(unittest.TestCase):
         frame["native_plugin"]["route"] = {"kind": "quota", "refresh": False}
         rpc = self.route(frame)
         self.assertEqual(rpc, {"jsonrpc": "2.0", "id": 9, "method": "cli.exec",
-                              "params": {"argv": ["--profile", "work", "quota", "status", "--json", "--cached"]}})
+                              "params": {"argv": ["--profile", "work", "quota", "status", "--json", "--cached"],
+                                         "timeout": 30}})
         frame["native_plugin"]["route"]["refresh"] = True
-        self.assertEqual(self.route(frame)["params"]["argv"], ["--profile", "work", "quota", "refresh"])
+        frame["native_plugin"]["timeout_secs"] = 120
+        self.assertEqual(self.route(frame), {"jsonrpc": "2.0", "id": 9, "method": "cli.exec",
+                                             "params": {"argv": ["--profile", "work", "quota", "refresh"],
+                                                        "timeout": 120}})
         frame["native_plugin"]["plugin"] = "hermes-memory-ui"
         with self.assertRaisesRegex(ValueError, "capability_denied"):
             self.route(frame)

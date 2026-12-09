@@ -164,16 +164,20 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(
-                button("classic-history", "⌕", palette)
+                button("classic-history", "", palette)
+                    .child(theme::icon("search", "", palette.ink, 14., true))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::History, w, cx))),
             )
             .child(
-                button("classic-notifications", "♧", palette)
+                button("classic-notifications", "", palette)
+                    .child(theme::icon("bell", "", palette.ink, 14., true))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Tray, w, cx))),
             )
-            .child(button("classic-tiling", "▦", palette)
+            .child(button("classic-tiling", "", palette)
+                .child(theme::icon("layout", "", palette.ink, 14., true))
                 .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx))))
-            .child(button("classic-sidebar-toggle", "◫", palette)
+            .child(button("classic-sidebar-toggle", "", palette)
+                .child(theme::icon("layout-sidebar-left", "", palette.ink, 14., true))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.sidebar = !app.sidebar;
                     cx.notify();
@@ -192,7 +196,6 @@ impl Workspace {
             .or(self.landing_model.as_deref());
         column()
             .gap(px(4.))
-            .children(self.classic_usage_strip(palette, cx))
             .child(
                 row()
                     .relative()

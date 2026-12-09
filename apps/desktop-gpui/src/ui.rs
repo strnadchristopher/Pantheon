@@ -128,6 +128,21 @@ pub(crate) fn button(
         .child(label.into())
 }
 
+/// DESIGN.md: an agent's chats are 40px rows.
+pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+
+/// A one-line list title that yields width to its row's fixed decorations.
+pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
+    // GPUI's nowrap measurement can reuse the unconstrained text layout after
+    // the flex row gets its final width. A one-line clamp measures at that width.
+    div()
+        .flex_1()
+        .min_w_0()
+        .line_clamp(1)
+        .text_ellipsis()
+        .child(title.into())
+}
+
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_color(palette.muted)
@@ -445,9 +460,7 @@ impl Workspace {
                     }),
                 ))
                 .when(
-                    self.unread > 0
-                        || self.usage_offer_waiting()
-                        || self.release_available.is_some(),
+                    self.unread > 0 || self.release_available.is_some(),
                     |bell| {
                         bell.child(
                             div()
@@ -529,10 +542,11 @@ impl Workspace {
                             .filter(|text| !text.trim().is_empty())
                             .unwrap_or(draft.title.as_str())
                             .to_owned();
-                        button(("open-draft", id), title, palette)
+                        button(("open-draft", id), "", palette)
                             .relative()
                             .w_full()
-                            .truncate()
+                            .flex_none()
+                            .child(row_title(title))
                             .children(probe::region(
                                 &self.probe,
                                 format!("parked-draft-{id}"),
@@ -554,22 +568,21 @@ impl Workspace {
                 .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
                 .unwrap_or(if session.running { ActivityState::Working } else { ActivityState::Idle });
             rows.push(
-                button(
-                    SharedString::from(format!("stored:{sid}")),
-                    title.clone(),
-                    palette,
-                )
-                .h(px(40.))
+                button(SharedString::from(format!("stored:{sid}")), "", palette)
+                // A scroll column has a definite height, so shrinkable rows with
+                // overflow (min-height 0) collapsed once history outgrew it.
+                .h(px(SESSION_ROW_HEIGHT))
                 .w_full()
-                .overflow_hidden()
-                .text_ellipsis()
+                .flex_none()
+                .gap(px(8.))
                 .relative()
                 .children(probe::region(&self.probe,format!("stored:{sid}"),None))
                 .when(selected, |item| item.bg(palette.selected))
+                .child(row_title(title.clone()))
                 .children(self.native_session_control(&sid,state==ActivityState::Idle,palette,cx))
                 .child(
                     div()
-                        .ml_auto()
+                        .flex_none()
                         .size(px(5.))
                         .rounded_full()
                         .bg(crate::activity_ui::activity_color(state, palette)),
@@ -581,16 +594,18 @@ impl Workspace {
             );
         }
         if history && let Some(error) = &self.history_error {
-            rows.push(muted(error.clone(), palette).px(px(10.)).into_any_element());
+            rows.push(muted(error.clone(), palette).flex_none().px(px(10.)).into_any_element());
         } else if loading {
             rows.push(
                 muted("Loading chats…", palette)
+                    .flex_none()
                     .px(px(10.))
                     .into_any_element(),
             );
         } else if history && sessions.is_empty() {
             rows.push(
                 muted("No sessions yet.", palette)
+                    .flex_none()
                     .px(px(10.))
                     .into_any_element(),
             );
@@ -598,6 +613,9 @@ impl Workspace {
         if cursor.is_some() && !loading {
             rows.push(
                 button("load-more", "Load more", palette)
+                    .relative()
+                    .flex_none()
+                    .children(probe::region(&self.probe, if history { "history-load-more" } else { "load-more" }, None))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if history {
                             app.search_history(true, cx);
@@ -1211,7 +1229,7 @@ impl Workspace {
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
-            Overlay::Reasoning => "reasoning", Overlay::UsageDetails => "usage-details",
+            Overlay::Reasoning => "reasoning",
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
@@ -1232,8 +1250,6 @@ impl Workspace {
             "portalIcons": self.portal_icons, "landingModel": self.landing_model,
             "sessionModel": tile.session.as_ref().and_then(|session| session.info.model.as_deref()),
             "approvalMode": self.chrome.approval, "effort": self.shown_effort(tile),
-            "usageDecided": self.chrome.metrics.as_ref().map(|value| value.decided),
-            "usageSend": self.chrome.metrics.as_ref().map(|value| value.send),
             "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
@@ -1336,7 +1352,6 @@ impl Workspace {
             Overlay::Tray => "Notifications & updates",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval | Overlay::FooterApproval | Overlay::Reasoning | Overlay::TilingMenu | Overlay::ModelPicker => unreachable!(),
-            Overlay::UsageDetails => "Help improve Hermes",
             Overlay::Page(page) => page.title(),
         };
         let card =
@@ -1425,7 +1440,6 @@ impl Workspace {
                             Overlay::Cleanup => self.cleanup_rows(palette, cx),
                             Overlay::Tray => self.tray_rows(palette, cx),
                             Overlay::Workspaces => self.workspace_rows(palette, cx),
-                            Overlay::UsageDetails => self.usage_details_rows(palette, cx),
                             Overlay::Approval
                             | Overlay::FooterApproval
                             | Overlay::Reasoning
@@ -1494,7 +1508,6 @@ impl Workspace {
         options.extend(self.native_port_settings(palette,cx));
         options.extend(self.native_nav(hermes_desktop_gpui::native_plugins::Area::Settings,palette,cx));
         options.push(self.writing_style_rows(palette, cx));
-        options.extend(self.usage_preference(palette, cx));
         options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
                 .relative()
@@ -1514,10 +1527,7 @@ impl Workspace {
     }
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut items = self
-            .usage_tray_entry(palette, cx)
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut items = Vec::new();
         if let Some(build) = self.release_available.as_ref() {
             items.push(
                 row()
@@ -1744,12 +1754,7 @@ impl Render for Workspace {
         }
         let notifications = std::mem::take(&mut self.chrome.focus_notifications);
         let new_chat = std::mem::take(&mut self.chrome.focus_new_chat);
-        let restore_card = std::mem::take(&mut self.chrome.restore_usage_card_focus);
-        if self.current_overlay().is_none()
-            && (notifications
-                || new_chat
-                || (restore_card && self.usage_card_focus.contains_focused(window, cx)))
-        {
+        if self.current_overlay().is_none() && (notifications || new_chat) {
             let focus = if notifications && (width >= px(COMPACT) || self.sidebar_sheet_open()) {
                 self.notifications_focus.clone()
             } else if !notifications && (self.sidebar_docked(width) || self.sidebar_sheet_open()) {

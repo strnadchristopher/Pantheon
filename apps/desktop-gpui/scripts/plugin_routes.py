@@ -25,7 +25,8 @@ def native_plugin_request(frame, profile, profile_id):
             raise ValueError("plugin_capability_denied")
         argv = ["--profile", profile, "quota"]
         argv += ["refresh"] if route["refresh"] else ["status", "--json", "--cached"]
-        return {"jsonrpc": "2.0", "id": frame["id"], "method": "cli.exec", "params": {"argv": argv}}
+        return {"jsonrpc": "2.0", "id": frame["id"], "method": "cli.exec",
+                "params": {"argv": argv, "timeout": timeout}}
     path, verb = route.get("path"), route.get("verb")
     if route.get("kind") != "rest" or verb not in ("GET", "PUT", "POST", "DELETE"):
         raise ValueError("invalid_plugin_request")

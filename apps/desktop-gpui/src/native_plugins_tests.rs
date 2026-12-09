@@ -702,3 +702,95 @@ fn saved_state_retry_recovers_without_overwriting_owned_ticks() {
     assert_eq!(h.views[&key].view.saved["0"], json!([0]));
     assert!(h.act(&key, &action).is_ok());
 }
+
+/// The live `plugins.manage list` row shape (`_plugin_rows`): no boolean
+/// `enabled`, a `status` string, the canonical `key`, and `install_dir`.
+fn live_row(name: &str, key: &str, dir: &str, status: &str) -> Value {
+    json!({"name":name,"key":key,"install_dir":dir,"status":status,"source":"user"})
+}
+
+#[test]
+fn inventory_joins_a_port_by_install_folder_like_electron() {
+    let mut h = Host::default();
+    h.bind(scope());
+    // A hand-installed package whose manifest name differs from its folder.
+    h.inventory(
+        serde_json::from_value(json!({"plugins":[
+            live_row("hermes-quota-plugin", "hermes-quota-plugin", "/synthetic/home/plugins/quota", "enabled"),
+        ]}))
+        .unwrap(),
+    );
+    assert!(h.plugin("quota").is_some(), "the installed quota package was not admitted");
+    assert_eq!(h.backend_key("quota"), Some("hermes-quota-plugin"));
+    // Disabled still wins, and the toggle addresses the row's own key.
+    h.inventory(
+        serde_json::from_value(json!({"plugins":[
+            live_row("hermes-quota-plugin", "hermes-quota-plugin", "/synthetic/home/plugins/quota", "disabled"),
+        ]}))
+        .unwrap(),
+    );
+    assert!(h.plugin("quota").is_none());
+    assert!(h.backend_owned("quota"));
+    // A nested category key stays unique and never claims a bare port id.
+    h.inventory(
+        serde_json::from_value(json!({"plugins":[
+            live_row("quota", "desktop/quota", "/synthetic/home/plugins/desktop/quota", "enabled"),
+        ]}))
+        .unwrap(),
+    );
+    assert!(h.plugin("quota").is_none());
+    assert!(!h.backend_owned("quota"));
+}
+
+#[test]
+fn quota_interval_reads_the_cache_and_only_refresh_contacts_providers() {
+    let h = host();
+    let p = h.plugin("quota").unwrap();
+    let rpc = h.handle("quota").unwrap();
+    let effects = p.poll(&View::default(), &rpc).unwrap();
+    let [Effect::Request { slot, request }] = effects.as_slice() else {
+        panic!("quota poll must issue exactly one request")
+    };
+    assert_eq!(slot, "data");
+    assert_eq!(request.route(), &Route::Quota { refresh: false });
+    let effects = p
+        .act(&View::default(), &Action::new("refresh", Value::Null), &rpc)
+        .unwrap();
+    let [Effect::Request { slot, request }] = effects.as_slice() else {
+        panic!("Refresh must issue exactly one request")
+    };
+    assert_eq!(slot, "refresh");
+    assert_eq!(request.route(), &Route::Quota { refresh: true });
+    assert_eq!(request.timeout_secs(), hermes_native_quota::REFRESH_TIMEOUT_SECS);
+}
+
+#[test]
+fn quota_status_reports_an_unreadable_cache_instead_of_vanishing() {
+    let p = hermes_native_quota::Quota;
+    let status = |data: Value| {
+        p.render(&View {
+            surface: "status".into(),
+            data,
+            ..View::default()
+        })
+    };
+    // Pending: the host owns the loading state.
+    assert!(status(Value::Null).children.is_empty());
+    for unreadable in [
+        json!({"blocked":true,"code":-1,"output":""}),
+        json!({"blocked":false,"code":1,"output":"quota: no cache yet"}),
+        json!({"blocked":false,"code":0,"output":"(no output)"}),
+    ] {
+        let tree = status(unreadable);
+        let [chip] = tree.children.as_slice() else {
+            panic!("an unreadable cache must leave one visible status")
+        };
+        assert_eq!(chip.text, "Quota unavailable");
+        assert_eq!(chip.action.as_ref().map(|a| a.name.as_str()), Some("open-pane"));
+    }
+    let tree = status(json!({"blocked":false,"code":0,"output":"{\"providers\":{\"synthetic\":{\"windows\":[{\"label\":\"5h\",\"used_percent\":25}]}},\"age_s\":30}"}));
+    assert_eq!(
+        tree.children.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        ["synthetic: 75%"]
+    );
+}

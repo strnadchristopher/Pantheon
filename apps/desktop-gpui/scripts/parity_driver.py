@@ -22,6 +22,9 @@ from frame_capture import CaptureError, screenshot
 
 DRAFT_SCENES = ("draft-focused", "draft-blurred", "draft-refocused")
 PLUGIN_SCENES=("plugin-block","plugin-page","plugin-workspace")
+# Probe anchors of the retired usage-stats card, details dialog and tray row.
+USAGE_OFFER_ANCHORS = frozenset(("usage-offer", "usage-details", "usage-share", "usage-decline",
+                                 "usage-later", "usage-review"))
 
 
 class Unavailable(RuntimeError):
@@ -503,9 +506,9 @@ def streaming(runner):
             return (state["boot"] == "ready" and not state["messages"] and state["draft"] == ""
                     and state["compact"] and state["landingModel"] == "mock-model"
                     and "compact-input-row" in anchors and "composer" in anchors
-                    and all(key in anchors for key in ("composer-approval", "composer-effort", "usage-offer"))
+                    and all(key in anchors for key in ("composer-approval", "composer-effort"))
+                    and not USAGE_OFFER_ANCHORS & anchors.keys()
                     and state["approvalMode"] == "off" and state["effort"] == "medium"
-                    and state["usageDecided"] is False
                     and "welcome" not in anchors and focused(frame, "draft")
                     and intro_layout(frame, "chat")
                     and anchors["chat"]["rect"] == welcome["anchors"]["welcome"]["rect"])
@@ -632,34 +635,13 @@ def exercise_intro_controls(w):
     escape_to("draft", "Escape after switching back to reasoning did not restore the draft", "textbox",
               effort="high", draft="")
 
-    w.click("usage-details")
-    wait_open("usage-details", "usage-share", "usage-decline")
-    escape_to("usage-details", "Escape from sidebar Details did not return to its opener", usageDecided=False)
-    w.ids.key("Return")
-    wait_open("usage-details", "usage-share", "usage-decline")
-    escape_to("usage-details", "keyboard-opened Details did not return to its opener", usageDecided=False)
-    w.click("usage-later")
-    w.wait(lambda f: "usage-offer" not in f["anchors"], "usage offer did not move to notifications")
-    w.click("rail-notifications")
-    wait_open("tray", "usage-review")
-    escape_to("rail-notifications", "Escape from the tray did not restore the bell", usageDecided=False)
-    w.ids.key("space")
-    wait_open("tray", "usage-review")
-    w.click("usage-review")
-    wait_open("usage-details", "usage-decline")
-    escape_to("rail-notifications", "Escape from a tray review reopened the tray or lost bell focus",
-              usageDecided=False)
-    w.click("rail-notifications")
-    w.click("usage-review")
-    wait_open("usage-details", "usage-decline")
-    w.click("usage-decline")
-    wait_closed("rail-notifications", "declining did not close Details and return to the bell",
-                usageDecided=True, usageSend=False, session=None, draft="")
+    # Pantheon native never offers usage-stats sharing, though the fixture's
+    # gateway still reports an undecided consent.
+    w.wait(lambda f: not USAGE_OFFER_ANCHORS & f["anchors"].keys(), "the usage-stats offer painted in the sidebar")
     w.click("rail-notifications")
     wait_open("tray")
-    w.wait(lambda f: "usage-review" not in f["anchors"], "the declined consent still appeared in the tray")
-    escape_to("rail-notifications", "Escape after declining left the tray open or lost bell focus",
-              usageDecided=True, usageSend=False, session=None, draft="")
+    w.wait(lambda f: not USAGE_OFFER_ANCHORS & f["anchors"].keys(), "the usage-stats offer painted in the tray")
+    escape_to("rail-notifications", "Escape from the tray did not restore the bell", session=None, draft="")
     w.submit()
     w.gate.touch()
     session = w.settled()["state"]["session"]
@@ -673,7 +655,7 @@ def exercise_intro_controls(w):
     escape_to("draft", "Escape after editing session effort did not restore the draft", "textbox",
               effort="low", session=session, draft="")
     print("Intro controls exercised by XTest: menu placement and switching, focus restoration, approval, "
-          "stay-open draft and session effort, and usage decline")
+          "stay-open draft and session effort, and no usage-stats offer")
 
 
 def draft_observed(frame, text, has_focus, at_end=False):

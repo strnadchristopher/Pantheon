@@ -134,7 +134,95 @@ impl Workspace {
         {
             return None;
         }
-        Some(self.render_native(&key, palette, cx))
+        // The status strip is a 20px row of chips beside the workspace label;
+        // the generic renderer's full-width, 30px controls do not fit in it.
+        let chips: Vec<AnyElement> = self
+            .native
+            .host
+            .render(&key)
+            .children
+            .into_iter()
+            .filter_map(|node| self.native_status_chip(&key, node, palette, cx))
+            .collect();
+        (!chips.is_empty()).then(|| {
+            row()
+                .relative()
+                .flex_none()
+                .gap(px(6.))
+                .children(probe::region(&self.probe, "native-status/quota", None))
+                .children(chips)
+                .into_any_element()
+        })
+    }
+    fn native_status_chip(
+        &self,
+        key: &ViewKey,
+        node: Node,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let chip = div()
+            .id(SharedString::from(format!("native-status/{}/{}", key.plugin, node.key)))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(20.))
+            .max_w(px(240.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .bg(palette.elevated)
+            .font_family("JetBrains Mono")
+            .text_size(px(12.))
+            .truncate()
+            .children(probe::region(
+                &self.probe,
+                format!("plugin-control/{}", node.key),
+                None,
+            ));
+        // An unreadable reply stays visible and opens the pane, which carries
+        // the full error and the explicit Retry; no value is invented here.
+        let action = match node.kind {
+            Kind::Button => node.action.clone(),
+            Kind::Error => Some(plugins::Action::new("open-pane", Value::Null)),
+            Kind::Muted => None,
+            _ => return None,
+        };
+        let text = if node.kind == Kind::Error {
+            "Quota unavailable".to_owned()
+        } else {
+            node.text.clone()
+        };
+        let chip = chip
+            .text_color(match node.kind {
+                Kind::Error => palette.brand_ink,
+                Kind::Muted => palette.muted,
+                _ => palette.ink,
+            })
+            .child(text);
+        let Some(action) = action else {
+            return Some(chip.into_any_element());
+        };
+        let focus = self
+            .native
+            .controls
+            .get(&(key.clone(), node.key.clone()))
+            .cloned();
+        let owner = key.clone();
+        Some(
+            chip.tab_index(0)
+                .cursor_pointer()
+                .hover(move |chip| chip.bg(palette.hover))
+                .when_some(focus.clone(), |chip, focus| chip.track_focus(&focus))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if let Some(focus) = &focus {
+                        focus.focus(window);
+                    }
+                    app.native_action(&owner, &action, window, cx);
+                    cx.stop_propagation();
+                }))
+                .into_any_element(),
+        )
     }
     pub(super) fn native_inventory(&mut self, reply: Reply, cx: &mut Context<Self>) {
         match reply.decode::<ReadInventory>() {
@@ -692,7 +780,11 @@ impl Workspace {
         for plugin in plugins::registry() {
             let id = plugin.id();
             let enabled = self.native.host.plugin(id).is_some();
-            let backend = self.native.host.backend_owned(id);
+            let backend = self
+                .native
+                .host
+                .backend_key(id)
+                .map(str::to_owned);
             rows.push(
                 row()
                     .justify_between()
@@ -704,12 +796,12 @@ impl Workspace {
                             palette,
                         )
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            if backend {
+                            if let Some(key) = backend.clone() {
                                 app.call(
                                     Operation::NativeToggle,
                                     SetEnabled {
                                         action: "toggle",
-                                        key: id.into(),
+                                        key,
                                         enable: !enabled,
                                     },
                                     cx,
@@ -765,6 +857,7 @@ impl Workspace {
             )
             .relative()
             .size(px(26.))
+            .flex_none()
             .px(px(4.))
             .text_color(if idle {
                 color.map(|c| rgb(c).into()).unwrap_or(palette.muted)

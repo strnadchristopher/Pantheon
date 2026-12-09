@@ -50,7 +50,6 @@ pub enum Overlay {
     Approval,
     FooterApproval,
     Reasoning,
-    UsageDetails,
     Workspaces,
     TilingMenu,
     ModelPicker,
@@ -230,7 +229,6 @@ enum Operation {
     WriteApproval,
     ReadEffort,
     WriteEffort { tile: u64, session: String },
-    ReadMetrics,
     Cleanup(cleanup::Action),
     ReadWritingStyle,
     ReadUpstream,
@@ -239,7 +237,6 @@ enum Operation {
     WriteWritingStyle,
     ReadModelCatalog,
     ReadForkQuotas,
-    WriteMetrics(chrome::MetricsOrigin),
     List(bool),
     Activity(String),
     ActiveList,
@@ -287,8 +284,6 @@ pub struct Workspace {
     pub new_chat_focus: FocusHandle,
     pub notifications_focus: FocusHandle,
     pub tiling_menu_focus: FocusHandle,
-    pub usage_details_focus: FocusHandle,
-    pub usage_card_focus: FocusHandle,
     pub close_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
@@ -316,7 +311,11 @@ pub struct Workspace {
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     pub probe: Option<crate::probe::Probe>,
+    /// Bundled SVG icons are always available; kept for callers that still
+    /// accept a text fallback (e.g. a stripped asset source).
     pub portal_icons: bool,
+    /// Fixture-only raster Portal art (`--portal-assets`): the default orb.
+    pub portal_art: bool,
     pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
     pub discovery_step: crate::discovery::Step,
     pub discovery_focus: FocusHandle,
@@ -360,7 +359,7 @@ impl Workspace {
         launch: Launch,
         state_dir: Option<std::path::PathBuf>,
         probe: Option<crate::probe::Probe>,
-        portal_icons: bool,
+        portal_art: bool,
         highlight_worker: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -404,8 +403,6 @@ impl Workspace {
             new_chat_focus: cx.focus_handle(),
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
-            usage_details_focus: cx.focus_handle(),
-            usage_card_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
@@ -437,7 +434,8 @@ impl Workspace {
             page_data: Default::default(),
             workflow_revision: 0,
             probe,
-            portal_icons,
+            portal_icons: true,
+            portal_art,
             highlighting,
             discovery_step: Default::default(),
             discovery_focus: cx.focus_handle(),
@@ -858,13 +856,11 @@ impl Workspace {
                     Err(reason) => self.banner = Some(reason),
                 }
             }
-            Operation::ReadMetrics => self.chrome.metrics = reply.decode::<ReadMetrics>().ok(),
             Operation::ReadModelCatalog => self.models.catalog = Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>()),
             Operation::ReadForkQuotas => {
                 self.models.quotas = reply.decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
                     .ok().filter(|quota| quota.enabled).map(|quota| quota.accounts).unwrap_or_default();
             }
-            Operation::WriteMetrics(origin) => self.metrics_written(origin, reply),
             Operation::Activity(session_id) => {
                 if let Ok(activity) = reply.decode::<ReadActivity>() {
                     self.activity.insert(session_id, (activity, Instant::now()));
