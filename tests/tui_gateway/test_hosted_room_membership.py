@@ -60,4 +60,3 @@ def test_membership_edit_keeps_old_replies_and_allows_same_thread_after_restart(
     after = restarted._events("team")
     assert after[:len(before)] == before
     assert [event["actor"]["id"] for event in after if event["kind"] == "message.member"] == ["helper", "reviewer"]
-

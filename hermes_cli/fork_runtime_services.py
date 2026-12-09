@@ -145,7 +145,8 @@ def _systemd_dir():
 def _read_dropin(path):
     if path.is_symlink():
         raise ValueError(f"Refusing a symbolic link at {path}")
-    return path.read_text(encoding="utf-8") if path.exists() else None
+    # Preserve BOMs and line endings so comparison and rollback use the exact on-disk bytes.
+    return path.read_bytes().decode("utf-8") if path.exists() else None
 
 
 def _write_dropin(path, text):
@@ -254,7 +255,7 @@ def _plan_apply(root, build, units, record, before, before_argv):
 def _service_transaction(root, action, build, journal, paths):
     allow_dirty = action == "rollback"
     units = [_snapshot(name, allow_dirty=allow_dirty) for name in UNITS]
-    record = json.loads(journal.read_text(encoding="utf-8")) if journal.exists() else None
+    record = json.loads(journal.read_text(encoding="utf-8-sig")) if journal.exists() else None
     if record and record["root"] != str(root):
         raise ValueError("Use the staging root recorded by the previous service change")
     if action == "verify":

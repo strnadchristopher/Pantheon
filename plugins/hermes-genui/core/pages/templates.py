@@ -27,7 +27,7 @@ def load_all() -> dict[str, dict]:
     found = {}
     for path in sorted((PLUGIN / "templates").glob("*.json")):
         try:
-            found[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+            found[path.stem] = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
     return found

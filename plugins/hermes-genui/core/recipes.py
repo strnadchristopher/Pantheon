@@ -50,6 +50,6 @@ def shipped(root: Path = RECIPES_DIR) -> list[Recipe]:
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         skill = folder / "SKILL.md"
         if skill.is_file():
-            head = frontmatter(skill.read_text(encoding="utf-8")) or {}
+            head = frontmatter(skill.read_text(encoding="utf-8-sig")) or {}
             found.append(Recipe(folder.name, skill, head.get("description", "")))
     return found

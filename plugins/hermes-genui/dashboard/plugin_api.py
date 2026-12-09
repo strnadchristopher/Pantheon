@@ -9,11 +9,18 @@ Hermes imports this file on its own (not as part of the plugin package), so core
 import importlib.util
 import json
 import math
+import os
+import shutil
+import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
+from agent.memory_provider import spawn_context_thread
+from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 
 
 def _load_store():
@@ -125,7 +132,6 @@ def job_command(job_id: str, root: Path) -> list[str]:
     """The Hermes command that runs a job now, in the profile this store belongs to:
     <home>/profiles/genui-test/plugin-data/hermes-genui/blocks → hermes -p genui-test cron run <job>; the root
     profile has no -p."""
-    import shutil
     home = root.parents[2] if len(root.parents) > 2 else root
     hermes = shutil.which("hermes") or str(Path.home() / ".local" / "bin" / "hermes")
     profile = ["-p", home.name] if home.parent.name == "profiles" else []
@@ -139,18 +145,21 @@ def run_job(job_id: str, root: Path, done=None) -> None:
     """Start a page's refresh job. `hermes cron run` runs the whole job before it returns (minutes for a dashboard),
     so a thread waits for it and calls `done(exit code, output)` when it ends (which also reaps the process). A
     failure within the first seconds (no such job, Hermes missing) is raised instead."""
-    import subprocess
-    import tempfile
-    import threading
+    home = root.parents[2] if len(root.parents) > 2 else root
     out = tempfile.TemporaryFile()
-    proc = subprocess.Popen(job_command(job_id, root), stdout=out, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        proc = spawn_owned(job_command(job_id, root), purpose="genui-page-refresh", stdout=out,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "HERMES_HOME": str(home), "HERMES_GATEWAY_PROFILE_PIN": "1"})
+    except OSError:
+        out.close()
+        raise
 
     def output() -> bytes:
-        out.seek(0)
-        text = out.read()
-        out.close()
-        return text
+        release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
+        with out:
+            out.seek(0)
+            return out.read()
 
     try:
         code = proc.wait(timeout=QUICK_FAIL_SECONDS)
@@ -163,7 +172,7 @@ def run_job(job_id: str, root: Path, done=None) -> None:
                     done(code, text)
                 except Exception:
                     pass
-        threading.Thread(target=wait, name=f"hermes-genui-refresh-{job_id}", daemon=True).start()
+        spawn_context_thread(wait, name=f"hermes-genui-refresh-{job_id}").start()
         return
     text = output()
     if code != 0:

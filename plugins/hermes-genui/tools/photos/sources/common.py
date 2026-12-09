@@ -20,7 +20,7 @@ BREAK = re.compile(r"<br\s*/?>|</p>|</div>|</li>", re.IGNORECASE)
 def site_name(url: str) -> str:
     """The credit line for a photo: its host without www. "https://www.cntraveller.com/x.jpg" → "cntraveller.com" """
     host = (urlsplit(url or "").hostname or "").lower()
-    return host[4:] if host.startswith("www.") else host
+    return host.removeprefix("www.")
 
 
 def _plain(value: object, limit: int) -> str:

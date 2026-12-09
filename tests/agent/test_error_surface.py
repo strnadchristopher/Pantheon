@@ -434,5 +434,3 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
     )
     assert nous_429_surface["provider"] == "nous" and "auth_kind" not in nous_429_surface
     assert before + 40 <= nous_429_surface["resets_at"] <= time.time() + 50
-
-

@@ -7,11 +7,17 @@ in the main toolset: assistant_setup (choose the source, get the scheduled task'
 """
 
 import json
-import re
+import os
 import shutil
 import subprocess
 from datetime import date, datetime
 from pathlib import Path
+
+from agent.memory_provider import spawn_context_thread
+from hermes_cli.config_backend import ConfigBackendUnavailable, read_config_doc_readonly
+from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from hermes_yaml import YAMLError
+from tools.mcp.models import mcp_server_enabled
 
 from ..core import store
 from ..core.assistant import demo, memory, monitor_template, track
@@ -60,7 +66,7 @@ def local_only() -> bool:
     A setting that can't be read counts as on: this switch fails closed."""
     try:
         value = _CONFIG[0](LOCAL_ONLY)
-    except Exception:  # noqa: BLE001 - an unreadable config must not turn the switch off
+    except Exception:  # an unreadable config must not turn the switch off
         return True
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")
@@ -68,30 +74,18 @@ def local_only() -> bool:
 
 
 def mcp_servers(home: Path) -> list[str]:
-    """Enabled MCP servers named in the profile's config.yaml (names only; no YAML library needed).
-
-    "mcp_servers:\\n  swisseph:\\n    enabled: true\\n  supabase:\\n    enabled: false" → ["swisseph"]
-    """
+    """Return enabled MCP server names from the owning profile's config backend."""
     try:
-        lines = (home / "config.yaml").read_text(encoding="utf-8").splitlines()
-    except OSError:
+        config = read_config_doc_readonly(home / "config.yaml")
+    except ConfigBackendUnavailable as exc:
+        raise RuntimeError(str(exc)) from exc
+    except (OSError, YAMLError):
         return []
-    servers, current, inside = {}, None, False
-    for line in lines:
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not line.startswith(" "):
-            inside = line.rstrip() == "mcp_servers:"
-            continue
-        if not inside:
-            continue
-        name = re.match(r"^  ([^\s:][^:]*):\s*$", line)
-        if name:
-            current = name.group(1)
-            servers[current] = True
-        elif current and re.match(r"^    enabled:\s*false\b", line):
-            servers[current] = False
-    return [name for name, enabled in servers.items() if enabled]
+    servers = config.get("mcp_servers") if isinstance(config, dict) else None
+    if not isinstance(servers, dict):
+        return []
+    return [name for name, entry in servers.items()
+            if isinstance(name, str) and isinstance(entry, dict) and mcp_server_enabled(entry)]
 
 
 OPEN_MAX = 60
@@ -137,7 +131,7 @@ def ideas_job_arguments() -> dict:
 
 def _job_id(home: Path, name: str) -> str | None:
     try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     jobs = data.get("jobs") if isinstance(data, dict) else data
@@ -154,13 +148,20 @@ def _hermes() -> str:
 
 
 def _cron_run(home: Path, job_id: str) -> None:
-    """Start a Hermes job now, detached, in the profile `home` belongs to (~/.hermes/profiles/<name>)."""
+    """Start an owned Hermes job in the profile that requested it."""
     command = [_hermes(), *(["-p", home.name] if home.parent.name == "profiles" else []), "cron", "run", job_id]
     try:
-        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        proc = spawn_owned(command, purpose="genui-assistant-cron", stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env={**os.environ, "HERMES_HOME": str(home), "HERMES_GATEWAY_PROFILE_PIN": "1"})
     except OSError:
-        pass  # retried after a later check (IDEAS_RETRY)
+        return  # retried after a later check (IDEAS_RETRY)
+
+    def reap() -> None:
+        proc.wait()
+        release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
+
+    spawn_context_thread(reap, name="hermes-genui-assistant-cron").start()
 
 
 LAUNCH = _cron_run
@@ -170,7 +171,7 @@ IDEAS_RETRY_HOURS = 6
 def _scheduled(home: Path, name: str) -> bool:
     """Whether the profile's Hermes jobs include one with this name."""
     try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
     jobs = data.get("jobs") if isinstance(data, dict) else data

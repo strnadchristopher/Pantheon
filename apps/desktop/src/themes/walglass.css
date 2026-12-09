@@ -130,7 +130,7 @@
   --portal-text-secondary: color-mix(in srgb, var(--theme-foreground) 85%, var(--theme-background-seed));
   --portal-text-tertiary: color-mix(in srgb, var(--theme-foreground) 78%, var(--theme-background-seed));
   --portal-text-quaternary: color-mix(in srgb, var(--theme-foreground) 74%, var(--theme-background-seed));
-  --portal-text-quiet-opacity: 1;
+  --portal-text-quiet-opacity: var(--portal-text-quiet-opacity-opaque);
 }
 
 :root[data-shell='portal'][data-archie-glass]

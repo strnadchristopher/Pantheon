@@ -15,7 +15,7 @@ TOKEN = re.compile(r"\{d([+-]\d+)\}")
 
 
 def load_seed() -> dict:
-    return json.loads(SEED.read_text(encoding="utf-8"))
+    return json.loads(SEED.read_text(encoding="utf-8-sig"))
 
 
 def render(text: str, day: date) -> str:

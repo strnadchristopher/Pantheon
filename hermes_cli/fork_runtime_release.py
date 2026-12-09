@@ -102,7 +102,7 @@ def _read_selection(root):
     path = root / "selection.json"
     if not path.exists():
         return {"current": None, "previous": None}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     for key in ("current", "previous"):
         if data[key] is not None and not BUILD.fullmatch(data[key]):
             raise ValueError("Invalid installed fork runtime selection")
@@ -139,13 +139,14 @@ def _git():
 
 
 def _run(argv, cwd, env, *, read=False):
-    return subprocess.run(argv, cwd=cwd, env=env, check=True, text=True,
-                          stdout=subprocess.PIPE if read else None).stdout
+    # Version and Git probes are quick. Staging can compile dependencies on a cold machine.
+    return subprocess.run(argv, cwd=cwd, env=env, check=True, text=True, encoding="utf-8",
+                          stdout=subprocess.PIPE if read else None, timeout=60 if read else 3600).stdout
 
 
 def _version(directory, env):
     source = directory / "source"
-    version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8-sig"))["project"]["version"]
     output = _run([str(directory / "venv/bin/python"), "-I", "-c",
                    "from importlib.metadata import version; from pathlib import Path; import run_agent, fastapi; "
                    "assert Path(run_agent.__file__).resolve().is_relative_to(Path.cwd()); print(version('hermes-agent'))"],
@@ -159,7 +160,7 @@ def _verified(root, build):
     if not isinstance(build, str) or not BUILD.fullmatch(build):
         raise ValueError("Invalid fork build ID")
     directory = root / "releases" / build
-    receipt = json.loads((directory / "verified.json").read_text(encoding="utf-8"))
+    receipt = json.loads((directory / "verified.json").read_text(encoding="utf-8-sig"))
     release = Release.parse(receipt["build"], receipt["commit"])
     if (release.build != build or not (directory / "venv/bin/hermes").is_file()
             or not (directory / "source/hermes_cli/web_dist/index.html").is_file()):

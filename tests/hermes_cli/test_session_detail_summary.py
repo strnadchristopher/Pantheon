@@ -165,5 +165,3 @@ def test_get_session_detail_handles_open_recovered_chat_with_untrusted_timestamp
     assert detail["id"] == "chat-recovered-untrusted"
     assert detail["last_active"] is None
     assert detail["is_active"] is False
-
-

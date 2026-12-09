@@ -136,5 +136,3 @@ def test_repairs_and_drift_report_the_missing_alias_without_raising(windows, mon
     legacy.write_text("@echo off\r\n", encoding="utf-8")
     done, warnings = gateway_windows.reconcile_autostart_launchers()
     assert done == [] and "App execution aliases" in warnings[0]
-
-

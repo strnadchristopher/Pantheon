@@ -65,7 +65,7 @@ def main():
             if address not in items:
                 items.append(address)
                 stage = out.with_suffix(".tmp")
-                stage.write_text(json.dumps(items))
+                stage.write_text(json.dumps(items), encoding="utf-8")
                 stage.replace(out)
         reply(invocation, None)
 

@@ -425,5 +425,3 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert [m["content"] for m in p3["messages"]] == [f"legacy-{i}" for i in range(4)]
             assert p3["pagination"]["has_more"] is False
             assert p3["pagination"]["next_cursor"] is None
-
-

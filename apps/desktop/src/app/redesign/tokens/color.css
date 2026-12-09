@@ -44,6 +44,7 @@
      by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17).
      Never below 60%: a dimmer line stops being readable (LB-08). */
   --portal-text-quiet-opacity: 0.6;
+  --portal-text-quiet-opacity-opaque: 1;
   /* What the rest of the first-time splash fades to while one of its rows is lit (Figma 18924:28709,
      18924:28895: everything but that row dims by a fifth): one value for the card's dimmed ink and,
      inverted, the navigation veil laid around the place the row points at. */

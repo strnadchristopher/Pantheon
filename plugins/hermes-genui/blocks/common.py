@@ -97,7 +97,7 @@ def short_text(value: object, limit: int) -> bool:
 def catalog_icons() -> frozenset[str]:
     """The icon names blocks may use, as listed in core/catalog.json (the web side keeps the same list in icons.ts)."""
     catalog = Path(__file__).resolve().parent.parent / "core" / "catalog.json"
-    return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["icons"])
+    return frozenset(json.loads(catalog.read_text(encoding="utf-8-sig"))["icons"])
 
 
 def needs_text(block: dict, path: str) -> list[tuple[str, str]]:

@@ -441,7 +441,7 @@ export function useComposerQueue({
     // Freeze `@terminal:` chips at enqueue. Persist the chip form; keep the
     // fenced selection in the runtime map so drain never re-resolves the live
     // label map and localStorage never stores terminal CONTENTS (#77078).
-    const frozen = text.trim() ? freezeQueuedDraftText(text, t.composer) : { text }
+    const frozen = freezeQueuedDraftText(text, t.composer)
 
     if (!frozen) {
       return false

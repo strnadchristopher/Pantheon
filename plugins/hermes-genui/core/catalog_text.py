@@ -14,7 +14,7 @@ def _example(entry: dict) -> str:
 
 def menu() -> str:
     """The show_blocks description in the menu guide: how to draw, then one line per block (core/menu.txt)."""
-    return MENU_PATH.read_text(encoding="utf-8").strip()
+    return MENU_PATH.read_text(encoding="utf-8-sig").strip()
 
 
 def spec(kind: str) -> str | None:
@@ -23,7 +23,7 @@ def spec(kind: str) -> str | None:
 
     spec("badge") → 'badge: write {"type": "badge", ...}. Fields: text. tone: good | warn (optional).\nExample: {...}'
     """
-    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8-sig"))
     entry = next((e for e in catalog["blocks"] if e["kind"] == kind), None)
     if entry is None:
         return None
@@ -32,7 +32,7 @@ def spec(kind: str) -> str | None:
 
 def icons_line() -> str:
     """The icons a block may use, as block_guide and a refusal list them for blocks with an icon field."""
-    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8-sig"))
     return "Icons (only these): " + ", ".join(catalog["icons"]) + "."
 
 
@@ -45,7 +45,7 @@ def describe() -> str:
     Atoms (small; fine in a row or grid):
     - badge: A small pill. Fields: text. tone: good | warn (optional). {"type":"badge","text":"Open now","tone":"good"}
     """
-    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8-sig"))
     lines = [catalog["about"], "Icons: " + ", ".join(catalog["icons"]) + ".", ""]
     atoms = [entry for entry in catalog["blocks"] if entry.get("group") == "atom"]
     for entry in catalog["blocks"]:

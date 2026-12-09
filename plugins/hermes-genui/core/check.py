@@ -15,8 +15,19 @@ from ..blocks.include import ID_PATTERN
 from ..blocks.layout import CONTAINERS, LAYOUT_TYPES
 from .catalog_text import CATALOG_PATH
 
-__all__ = ["CHECKERS", "CONTAINERS", "FORMULA_HELPERS", "ID_PATTERN", "IMAGE_URL_FIELDS", "MAX_BLOCKS", "MAX_NESTING",
-           "check_blocks", "chart_kind", "child_lists", "too_deep"]
+__all__ = [
+    "CHECKERS",
+    "CONTAINERS",
+    "FORMULA_HELPERS",
+    "ID_PATTERN",
+    "IMAGE_URL_FIELDS",
+    "MAX_BLOCKS",
+    "MAX_NESTING",
+    "chart_kind",
+    "check_blocks",
+    "child_lists",
+    "too_deep",
+]
 
 # The checkers that look at one block on its own (every type but the layout ones, which hold other blocks).
 CHECKERS = {kind: check for kind, (check, _) in TYPES.items() if kind not in LAYOUT_TYPES}
@@ -101,7 +112,7 @@ def guess_kinds(block: dict) -> list[str]:
     {"text": "Heads up", "tone": "warn"} → ["callout", "badge"]
     """
     if not _SHAPES:
-        catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8-sig"))
         _SHAPES.extend((entry["kind"], _shape(entry["example"])) for entry in catalog["blocks"])
     mine = _shape(block)
     scores = [(len(mine & theirs) / len(mine | theirs), kind) for kind, theirs in _SHAPES if mine & theirs]

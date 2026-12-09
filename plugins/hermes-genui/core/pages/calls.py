@@ -17,7 +17,7 @@ READ_VERBS = ("get", "list", "search", "read", "find", "fetch", "count", "query"
 SQL_KEYS = ("sql", "statement")
 SQL_TOOL_WORDS = ("sql", "query")
 SQL_WRITE = re.compile(r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|pragma|vacuum|grant|"
-                       r"truncate|merge|call|exec|execute)\b", re.I)
+                       r"truncate|merge|call|exec|execute)\b", re.IGNORECASE)
 CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,30}$")
 DATE = re.compile(r"\{today(?:-(\d{1,3}))?\}")
 
@@ -46,8 +46,8 @@ def _changes_things(tool: str) -> bool:
 
 def _bad_sql(text: str) -> bool:
     """Not one read-only statement: SELECT or WITH, nothing after a ;, no write keyword anywhere."""
-    body = re.sub(r"--[^\n]*|/\*.*?\*/", " ", text, flags=re.S).strip().rstrip(";").strip()
-    return (";" in body or not re.match(r"(select|with)\b", body, re.I) or bool(SQL_WRITE.search(body)))
+    body = re.sub(r"--[^\n]*|/\*.*?\*/", " ", text, flags=re.DOTALL).strip().rstrip(";").strip()
+    return (";" in body or not re.match(r"(select|with)\b", body, re.IGNORECASE) or bool(SQL_WRITE.search(body)))
 
 
 def _sql_args(tool: str, args: dict) -> list[str]:

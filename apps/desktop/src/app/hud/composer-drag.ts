@@ -1,6 +1,20 @@
+import { useStore } from '@nanostores/react'
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
+import { $hudMode } from '@/store/hud'
+
+export function useHudComposerWindowDrag() {
+  const hudMode = useStore($hudMode)
+  const windowing = window.hermesDesktop?.hud?.windowing
+  const nativeDrag = hudMode && windowing?.nativeDrag === true
+  const { grabbing, onPointerDown } = useHudComposerDrag(hudMode && !nativeDrag, {
+    controlDrag: windowing?.controlDrag === true,
+    workspaceTransfer: windowing?.workspaceTransfer === true
+  })
+
+  return { hudMode, hudNativeDrag: nativeDrag, hudGrabbing: grabbing, onHudDragPointerDown: onPointerDown }
+}
 
 /** Hold anywhere on the HUD composer before the bar becomes draggable. Short
  *  enough to feel like grabbing it, long enough that a click still clicks. */

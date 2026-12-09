@@ -55,7 +55,7 @@ def start(page: dict, now: datetime, run: Callable[[str], None], save: Callable[
     save(page)
     try:
         run(page["job_id"])
-    except Exception as exc:  # noqa: BLE001 - whatever stopped it, the page says so
+    except Exception as exc:  # whatever stopped it, the page says so
         output = getattr(exc, "output", None) or getattr(exc, "stderr", None) or ""
         text = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output)
         if "not found" in text.lower():

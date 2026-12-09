@@ -353,7 +353,7 @@ def _signal_reconnect_and_wait(
 
 
 def _ensure_mcp_loop():
-    
+
     with _store.lock:
         if _store.loop is not None and _store.loop.is_running():
             return
@@ -364,7 +364,7 @@ def _ensure_mcp_loop():
 
 
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
-    
+
     with _store.lock:
         if only_if_idle and (_store.servers or _store.connecting):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")

@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
-import { useHudComposerDrag } from '@/app/hud/composer-drag'
+import { useHudComposerWindowDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
 import { composerFloatingStrip, composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
@@ -15,15 +15,13 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
 import { $touchPointer } from '@/lib/touch-interaction'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
-import { parkQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { parkQueuedPrompts } from '@/store/composer-queue'
 import { hasNativeDrafts } from '@/store/fork-drafts'
-import { $hudMode } from '@/store/hud'
 import { notifyError } from '@/store/notifications'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
@@ -31,7 +29,6 @@ import { sessionBlockingPrompt } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { useForcedTextDirection } from '@/store/text-direction'
-import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
@@ -59,7 +56,7 @@ import { HelpHint } from './help-hint'
 import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
-import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
+import { useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
@@ -96,7 +93,7 @@ import {
   placeCaretEnd,
   RICH_INPUT_SLOT
 } from './rich-editor'
-import { useComposerScope, useComposerSurfaceId } from './scope'
+import { useComposerScope, useComposerScrolledUp } from './scope'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
@@ -187,20 +184,13 @@ export function ChatBar({
   // the draft. The first click after that lands there too, unless it drags out a selection;
   // typing or a later click places the caret normally.
   const caretToEndOnFocusRef = useRef(false)
-  const hudMode = useStore($hudMode)
   const redesigned = usePortalShell()
   // Behaviour, not looks: the classic first run's composer rules follow the window-independent
   // preference, so a HUD (classic look) never runs them while the redesign is preferred.
   const setupGuide = useStore($setupGuideOnboarding)
   const touchPointer = useStore($touchPointer)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
-  const hudWindowing = window.hermesDesktop?.hud?.windowing
-  const hudNativeDrag = hudMode && hudWindowing?.nativeDrag === true
-
-  const { grabbing: hudGrabbing, onPointerDown: onHudDragPointerDown } = useHudComposerDrag(hudMode && !hudNativeDrag, {
-    controlDrag: hudWindowing?.controlDrag === true,
-    workspaceTransfer: hudWindowing?.workspaceTransfer === true
-  })
+  const { hudMode, hudNativeDrag, hudGrabbing, onHudDragPointerDown } = useHudComposerWindowDrag()
 
   // Voice-stop interception + contributed middleware wrap every send.
   const { onSubmit, voiceStopRef } = useMiddlewareSubmit(onSubmitProp)
@@ -210,12 +200,7 @@ export function ChatBar({
   const scope = useComposerScope()
   const attachments = useStore(scope.attachments.$attachments)
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId ?? null), [sessionId]))
-  const surfaceId = useComposerSurfaceId()
-  const scrollSessionId = sessionId ?? surfaceId
-
-  const scrolledUp = useStoreSelector($threadScrolledUpBySession, map =>
-    Boolean(scrollSessionId && map[scrollSessionId])
-  )
+  const scrolledUp = useComposerScrolledUp(sessionId)
 
   const autoSpeak = useStore($autoSpeakReplies)
   const textDirection = useForcedTextDirection()
@@ -338,9 +323,8 @@ export function ChatBar({
   const emoji = useEmojiCompletions()
 
   const { t } = useI18n()
-  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
-  const queueOffline = disconnected && gatewayDisabled && !backendTransition && Boolean(queueSessionKey) &&
-    serverOwnsComposerQueue(sessionId ?? queueSessionKey)
+  const { backendTransition, controlsDisabled, disabled, inputDisabled, queueOffline, reconnecting } =
+    useComposerConnection(gatewayDisabled, profile, { disconnected, queueSessionKey, sessionId })
 
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
@@ -462,7 +446,8 @@ export function ChatBar({
     compacting,
     hasComposerPayload,
     hasSteerHandler: !!onSteer,
-    isSteerableText
+    isSteerableText,
+    queueOffline
   })
 
   // Resting / reconnecting / starting placeholder text, re-rolled only on a real
@@ -750,6 +735,55 @@ export function ChatBar({
     recordUndoPoint()
     insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
     scheduleFlushEditorToDraft(event.currentTarget)
+  }
+
+  function handlePlainEnter(event: KeyboardEvent<HTMLDivElement>) {
+    event.preventDefault()
+
+    // Decide from the DOM, not React state. `hasComposerPayload` is derived
+    // from the AUI composer state, which lags the latest keystroke by a
+    // render, so on fast typing / IME the just-typed text isn't in state yet.
+    // Without the live read, a real message typed while prompts are queued
+    // would drain the queue instead of sending. submitDraft() re-syncs and
+    // sends the live editor text.
+    const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+    const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
+
+    if (queueOffline) {
+      submitDraft()
+      return
+    }
+
+    if (enterLocked(disabled, replyPaused)) {
+      return
+    }
+
+    if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
+      void drainNextQueued()
+
+      return
+    }
+
+    // Empty Enter while busy. With prompts queued this is the double-send:
+    // the first Enter put the words in the queue, a second delivers them
+    // now — steered into the live turn when a steer can carry them, else
+    // promote + interrupt + drain on settle — mirroring the idle empty-Enter
+    // drain above. With nothing queued it stays a no-op — interrupting is
+    // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
+    // DOM payload (not the render-lagged composer state) so a message typed
+    // fast / via IME while busy still reaches submitDraft() and gets queued
+    // instead of being mistaken for an empty Enter.
+    if (busy && !hasLivePayload) {
+      const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
+
+      if (head) {
+        void deliverQueuedNow(head.id)
+      }
+
+      return
+    }
+
+    submitDraft()
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -1085,53 +1119,7 @@ export function ChatBar({
     }
 
     if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-
-      // Decide from the DOM, not React state. `hasComposerPayload` is derived
-      // from the AUI composer state, which lags the latest keystroke by a
-      // render, so on fast typing / IME the just-typed text isn't in state yet.
-      // Without the live read, a real message typed while prompts are queued
-      // would drain the queue instead of sending. submitDraft() re-syncs and
-      // sends the live editor text.
-      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
-
-      if (queueOffline) {
-        submitDraft()
-        return
-      }
-
-      if (enterLocked(disabled, replyPaused)) {
-        return
-      }
-
-      if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
-        void drainNextQueued()
-
-        return
-      }
-
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
-      if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
-
-        if (head) {
-          void deliverQueuedNow(head.id)
-        }
-
-        return
-      }
-
-      submitDraft()
-
+      handlePlainEnter(event)
       return
     }
 
@@ -1217,7 +1205,7 @@ export function ChatBar({
       autoSpeak={autoSpeak}
       busy={busy}
       {...pausedReplyControls(replyPaused, busyAction, canSteer ? () => steerDraft('steer') : undefined)}
-      canSubmit={queueOffline ? hasComposerPayload : canSubmit}
+      canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
       conversation={{
@@ -1230,7 +1218,7 @@ export function ChatBar({
         onToggleMute: conversation.toggleMute,
         status: conversation.status
       }}
-      disabled={controlsDisabled(disabled && !queueOffline, backendTransition)}
+      disabled={controlsDisabled}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}

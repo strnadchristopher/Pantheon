@@ -278,9 +278,9 @@ afterEach(() => {
 })
 
 // Let pending microtasks (awaits) AND the queued 0ms socket open/error fire.
-async function flushAsync() {
+async function flushAsync(ms = 0) {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(ms)
   })
 }
 
@@ -359,9 +359,7 @@ it('loads and tracks saved gateways without mounting the statusbar or Settings',
 // reconnect attempt actually runs (1s,2s,4s,8s,15s,15s…). Returns after the
 // attempt's async work settles.
 async function advanceBackoff() {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(15_000)
-  })
+  await flushAsync(15_000)
 }
 
 describe('default-route profile adoption', () => {
@@ -1906,14 +1904,10 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // closes only after two unanswered probes.
     FakeWebSocket.pingMode = 'silent'
     act(() => powerResume?.())
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_100)
-    })
+    await flushAsync(5_100)
 
     expect(staleSocket.readyState).toBe(FakeWebSocket.OPEN)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_150)
-    })
+    await flushAsync(5_150)
     expect(staleSocket.readyState).toBe(FakeWebSocket.CLOSED)
     // The probe-driven close schedules the regular backoff reconnect, which
     // revalidates the (possibly dead) remote descriptor before re-dialing.

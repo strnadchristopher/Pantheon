@@ -71,7 +71,7 @@ class SourceCache:
                         "value": held["value"], "fetched_at": held["fetched_at"], "stale": False}
             try:
                 value = fetch()
-            except Exception:  # noqa: BLE001 - any failure of a source is shown as stale, never as an error
+            except Exception:  # any failure of a source is shown as stale, never as an error
                 self._values[key] = {"value": held["value"] if held else None,
                                      "fetched_at": held["fetched_at"] if held else None, "failed": True, "at": now()}
                 return self.peek(key)

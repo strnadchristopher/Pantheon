@@ -6,10 +6,17 @@ import {
   changesBackend,
   transitionProfileKey
 } from '@/store/backend-transition'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import { shouldDisableComposerInput } from '../composer-utils'
+
+interface ComposerQueueConnection {
+  disconnected: boolean
+  queueSessionKey: string | null | undefined
+  sessionId: string | null | undefined
+}
 
 /**
  * The composer's view of its connection. `gatewayDisabled` is the chat's own
@@ -25,15 +32,24 @@ import { shouldDisableComposerInput } from '../composer-utils'
  *   stays usable with the connection down and the message waits in the chat's
  *   local queue (use-composer-submit, use-composer-queue).
  */
-export function useComposerConnection(gatewayDisabled: boolean, profile: null | string | undefined) {
+export function useComposerConnection(
+  gatewayDisabled: boolean,
+  profile: null | string | undefined,
+  { disconnected, queueSessionKey, sessionId }: ComposerQueueConnection
+) {
   const gatewayState = useStore($gatewayState)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
+  const disabled = gatewayDisabled && backendTransition !== 'restarting'
+  const queueOffline = disconnected && gatewayDisabled && !backendTransition && Boolean(queueSessionKey) &&
+    serverOwnsComposerQueue(sessionId ?? queueSessionKey)
 
   return {
     backendTransition,
-    disabled: gatewayDisabled && backendTransition !== 'restarting',
+    controlsDisabled: controlsDisabled(disabled && !queueOffline, backendTransition),
+    disabled,
     inputDisabled: shouldDisableComposerInput(gatewayDisabled, gatewayState),
+    queueOffline,
     reconnecting: gatewayState !== 'open'
   }
 }

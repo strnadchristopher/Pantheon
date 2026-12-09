@@ -19,4 +19,3 @@ capabilities:
   requires_env: []
 known_issues:
 - "On Hermes v0.23.6, the hand-written `mcp_servers.masko` entry from the setup steps replaces the package's ask-before-writing setting. Keep `trust: untrusted` in that entry so write tools still ask first; the next Hermes release keeps it automatically."
-
