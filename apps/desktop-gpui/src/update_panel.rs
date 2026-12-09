@@ -315,6 +315,12 @@ impl Workspace {
                     },
                     palette,
                 ))
+                .when_some(
+                    app.check_error.clone().filter(|_| app.release.is_none()),
+                    |card, error| {
+                        card.child(muted(format!("Could not check for updates: {error}"), palette))
+                    },
+                )
                 .when_some(app.error.clone(), |card, error| {
                     card.child(
                         div()
