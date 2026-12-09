@@ -1391,7 +1391,7 @@ impl Workspace {
                                     )
                                 },
                             ),
-                    ),
+                    )
     }
 
     fn thread_view(&self, tile: &Tile, cx: &mut Context<Self>) -> Entity<ThreadView> {
@@ -1425,7 +1425,7 @@ impl Workspace {
                 let view = AnyView::from(self.thread_view(tile, cx));
                 // The acceptance probe re-collects regions every frame, so it needs a live render.
                 if self.probe.is_some() {
-                    view.w_full().flex_1().min_h_0().into_any_element()
+                    div().w_full().flex_1().min_h_0().child(view).into_any_element()
                 } else {
                     view.cached(StyleRefinement::default().w_full().flex_1().min_h_0())
                         .into_any_element()
