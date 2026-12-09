@@ -9,7 +9,8 @@ def workflow_path(frame, profile):
     if route == "/api/sessions/{session_id}/messages":
         session_id = params.pop("session_id")
         route = f"/api/sessions/{quote(session_id, safe='')}/messages"
-    elif route not in ("/api/profiles/sessions", "/api/cron/jobs"):
+    elif route not in ("/api/profiles/sessions", "/api/cron/jobs", "/api/hermes/update/check",
+                       "/api/actions/hermes-update/status"):
         raise ValueError("unsupported_request")
     return f"{route}?{urlencode({**params, 'profile': profile})}"
 
@@ -17,9 +18,10 @@ def workflow_path(frame, profile):
 def workflow_request(frame, profile):
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
-    if frame.get("http_post") != "/api/cron/jobs":
+    route = frame.get("http_post")
+    if route not in ("/api/cron/jobs", "/api/hermes/update"):
         raise ValueError("unsupported_request")
-    return "POST", "/api/cron/jobs?" + urlencode({"profile": profile}), json.dumps(frame["params"]).encode()
+    return "POST", route + "?" + urlencode({"profile": profile}), json.dumps(frame["params"]).encode()
 
 
 def workflow_reply(request_id, *, result=None, error=None, code=-32603):

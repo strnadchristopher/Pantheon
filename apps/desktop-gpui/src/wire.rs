@@ -39,6 +39,64 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub expected_generation: u64,
     pub payload: ReasoningChange,
 });
+/// The connected backend's own update state; the same routes Electron's updates store calls.
+#[derive(Debug, Serialize)]
+pub struct BackendUpdateCheck { pub force: bool }
+impl Method for BackendUpdateCheck {
+    const NAME: &'static str = "/api/hermes/update/check";
+    const HTTP_GET: bool = true;
+    type Reply = BackendUpdate;
+}
+#[derive(Debug, Serialize)]
+pub struct BackendUpdateApply {}
+impl Method for BackendUpdateApply {
+    const NAME: &'static str = "/api/hermes/update";
+    const HTTP_POST: bool = true;
+    type Reply = BackendUpdateStarted;
+}
+#[derive(Debug, Serialize)]
+pub struct BackendUpdateStatus { pub lines: u32 }
+impl Method for BackendUpdateStatus {
+    const NAME: &'static str = "/api/actions/hermes-update/status";
+    const HTTP_GET: bool = true;
+    type Reply = BackendUpdateProgress;
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackendUpdate {
+    #[serde(default)]
+    pub current_version: Option<String>,
+    #[serde(default)]
+    pub source_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub can_apply: bool,
+    /// 0 current, -1 unknown count, null the check could not run.
+    #[serde(default)]
+    pub behind: Option<i64>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackendUpdateStarted {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackendUpdateProgress {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
 method!(ReadCleanup, "cleanup.status", CleanupStatus, {});
 method!(RunCleanup, "cleanup.run", CleanupStatus, {});
 method!(ConfigureCleanup, "cleanup.configure", CleanupStatus, {
@@ -106,6 +164,8 @@ method!(Onboarding, "onboarding.state", Guide, { pub sessionless: bool });
 method!(FinishGuide, "onboarding.set_run", Guide, { pub sessionless: bool, pub run: bool });
 method!(List, "session.list", SessionPage, {
     pub scope: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub picker: bool,
     pub limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -278,6 +338,11 @@ pub struct SessionRow {
     pub title: String,
     pub running: bool,
     pub resolved_id: Option<String>,
+    /// Present only when the list is requested with `picker: true`.
+    #[serde(default)]
+    pub last_active_at: Option<f64>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

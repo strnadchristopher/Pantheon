@@ -25,6 +25,7 @@ class Fixture:
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
+        self.update_polls = 0
         self.native_fixtures = Path(native_dir) if native_dir else None
         self.instance = os.environ.get("PARITY_NATIVE_INSTANCE", INSTANCE) if self.native_fixtures else INSTANCE
         self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
@@ -96,6 +97,8 @@ class Fixture:
                 "status": "enabled" if enabled else "disabled"}
 
     def plugin_inventory(self, params):
+        if params.get("action") == "onboarding":
+            return {"onboarding": [{"name": "spotify", "title": "Spotify", "description": "Play music and control playback."}]}
         if not self.native_fixtures:
             return {"plugins": []}
         if params.get("action") == "toggle":
@@ -257,9 +260,11 @@ class Fixture:
             return {"run": False, "eligible": self.desktop}
         if method == "session.list" and p.get("scope") == "stored":
             query = p.get("query", "").casefold()
-            rows = [{"session_id": key, "title": row["title"], "running": row["running"]}
-                    for key, row in reversed(self.sessions.items()) if row["messages"] and (query in key.casefold()
-                                                                                         or query in row["title"].casefold())]
+            now = time.time()
+            rows = [{"session_id": key, "title": row["title"], "running": row["running"],
+                     "last_active_at": now - index * 21600, "pinned": index < 2}
+                    for index, (key, row) in enumerate(reversed(self.sessions.items()))
+                    if row["messages"] and (query in key.casefold() or query in row["title"].casefold())]
             start = int(p.get("cursor") or 0)
             limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
             end = start + limit
@@ -327,9 +332,22 @@ class Fixture:
             }}
         if route == "/api/cron/jobs":
             return self.routines
+        if route == "/api/hermes/update/check":
+            if self.update_polls > 2:
+                return {"current_version": "0.15.0", "update_available": False, "can_apply": True, "behind": 0}
+            return {"current_version": "0.14.2", "source_version": "0.15.0", "update_available": True,
+                    "can_apply": True, "behind": 7}
+        if route == "/api/actions/hermes-update/status":
+            self.update_polls += 1
+            done = self.update_polls > 2
+            return {"running": not done, "exit_code": 0 if done else None,
+                    "lines": ["Pulling changes…" if not done else "Update complete."]}
         raise ValueError("unsupported_request")
 
     def http_post(self, route, params):
+        if route == "/api/hermes/update":
+            self.update_polls = 0
+            return {"ok": True, "name": "hermes-update"}
         if route != "/api/cron/jobs":
             raise ValueError("unsupported_request")
         routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,

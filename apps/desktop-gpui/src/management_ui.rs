@@ -698,6 +698,12 @@ impl Workspace {
                             )
                     }),
             );
+            let installed: Vec<String> = state
+                .plugins
+                .iter()
+                .flat_map(|plugin| [plugin.name.clone(), plugin.key.clone()])
+                .collect();
+            body = body.children(self.available_plugin_rows(&installed, &matches, palette, cx));
         }
         self.management_scroll(body, "capability-inventory")
     }
