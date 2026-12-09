@@ -29,7 +29,12 @@ for the parity driver; it is not included by default.
 
 The host reads `plugins.manage {action:"list"}` when its owning connection is
 bound and when the inventory is refreshed. It accepts the current
-`status:"enabled"` wire field and the older boolean `enabled` field. Missing
+`status:"enabled"` wire field and the older boolean `enabled` field. A row joins
+a compiled port the way Electron pairs desktop halves (`agentPackageName`): a
+nested `category/name` key stays unique; otherwise the row's install folder
+(which need not match its manifest name), then its manifest name and key. Only
+compiled port ids can be claimed, the first row to claim one owns it, and the
+Settings toggle sends that row's own key. Missing
 backend packages do not activate GenUI or quota. A disabled inventory row
 removes its UI contributions, closes its surfaces and refuses further requests.
 Settings also exposes compiled-port enable controls. Backend-backed controls use
@@ -61,7 +66,11 @@ enable it.
 - Optional `poll_interval(&View)` and `poll(&View, &ScopedRpc)` refresh visible
   contributions. Polling accepts request effects only, stops at scope changes,
   and keeps existing data visible while a refresh is pending. GenUI polls the
-  board door every five seconds; quota uses its persisted interval. A replacement
+  board door every five seconds. Quota's persisted interval only re-reads the
+  plugin's precomputed cache (`status --json --cached`); `quota refresh`, which
+  contacts providers, runs only from the user's Refresh (120 s budget). An
+  unreadable cached reply shows a "Quota unavailable" status chip that opens the
+  pane with the error and Refresh; it never invents values. A replacement
   board discards stale transient bindings while retaining persisted state.
 
 `View` contains the surface id, resource id, owning session, decoded data,

@@ -2,7 +2,7 @@ use super::{Boot, Operation, Overlay, Tile, Workspace};
 use crate::{
     probe,
     theme::Palette,
-    ui::{button, column, muted, row},
+    ui::{button, column, muted},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{drafts::UsageOffer, gateway::Reply, landing, wire::*};
@@ -33,15 +33,16 @@ const EFFORT_CHOICES: [Effort; 7] = [
 pub struct Controls {
     pub approval: Option<ApprovalMode>,
     pub default_effort: Option<Effort>,
-    pub metrics: Option<MetricsConsent>,
     pub writing_style: Option<Result<WritingStyle, String>>,
     pub(super) writing_style_request: WritingStyleRequest,
+    /// Pantheon native never offers usage-stats sharing: it neither reads nor
+    /// writes `shared_metrics.*`, so the gateway's consent stays exactly as the
+    /// user left it elsewhere. The saved placement is carried through unchanged
+    /// so the workspace file round-trips without inventing a decision.
     pub usage_offer: UsageOffer,
     pub saving_approval: bool,
-    saving_metrics: bool,
     pub focus_new_chat: bool,
     pub focus_notifications: bool,
-    pub restore_usage_card_focus: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -52,25 +53,12 @@ pub(super) enum WritingStyleRequest {
     Saving,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum MetricsOrigin {
-    Card,
-    Details,
-    Settings,
-}
-
 impl Controls {
     pub fn reset_connection(&mut self) {
         *self = Self {
             usage_offer: self.usage_offer,
             ..Self::default()
         };
-    }
-
-    fn offer_pending(&self) -> bool {
-        self.metrics
-            .as_ref()
-            .is_some_and(|consent| !consent.decided)
     }
 }
 
@@ -111,7 +99,6 @@ impl Workspace {
             },
             cx,
         );
-        self.call(Operation::ReadMetrics, ReadMetrics {}, cx);
     }
 
     fn choose_approval(&mut self, mode: ApprovalMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,57 +205,6 @@ impl Workspace {
         }
     }
 
-    fn show_usage_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let from_tray = self.current_overlay() == Some(Overlay::Tray);
-        self.show(Overlay::UsageDetails, window, cx);
-        // Review closes the tray. The removed row cannot take focus back.
-        self.return_focus = Some(if from_tray {
-            self.notifications_focus.clone()
-        } else {
-            self.usage_details_focus.clone()
-        });
-    }
-
-    fn answer_usage(&mut self, share: bool, origin: MetricsOrigin, cx: &mut Context<Self>) {
-        if self.boot == Boot::Ready && self.chrome.metrics.is_some() && !self.chrome.saving_metrics
-        {
-            self.chrome.saving_metrics = self.call(
-                Operation::WriteMetrics(origin),
-                SetMetrics {
-                    enabled: share,
-                    send: share,
-                    first_run: self.chrome.offer_pending(),
-                },
-                cx,
-            );
-        }
-    }
-
-    pub(super) fn metrics_written(&mut self, origin: MetricsOrigin, reply: Reply) {
-        self.chrome.saving_metrics = false;
-        match reply.decode::<SetMetrics>() {
-            Ok(consent) if consent.decided => {
-                self.chrome.metrics = Some(consent);
-                match origin {
-                    MetricsOrigin::Details if self.current_overlay() == Some(Overlay::UsageDetails) => {
-                        let from_tray =
-                            self.return_focus.as_ref() == Some(&self.notifications_focus);
-                        self.close_overlay();
-                        self.return_focus = None;
-                        self.chrome.focus_notifications = from_tray;
-                        self.chrome.focus_new_chat = !from_tray;
-                    }
-                    MetricsOrigin::Card | MetricsOrigin::Details if self.current_overlay().is_none() => {
-                        self.chrome.restore_usage_card_focus = true;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(_) => self.banner = Some("The gateway did not record a usage-stats answer".into()),
-            Err(reason) => self.banner = Some(reason),
-        }
-    }
-
     pub fn approval_chip(
         &self,
         footer: bool,
@@ -306,7 +242,7 @@ impl Workspace {
                     "chevron-down",
                     "⌄",
                     palette.ink.opacity(0.5),
-                    10.,
+                    12.,
                     self.portal_icons,
                 ))
             })
@@ -371,7 +307,7 @@ impl Workspace {
                     "chevron-down",
                     "⌄",
                     palette.ink.opacity(0.5),
-                    10.,
+                    12.,
                     self.portal_icons,
                 ))
                 .when(key == self.active, |chip| {
@@ -432,11 +368,13 @@ impl Workspace {
     }
 
     pub fn tiling_menu_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        button("tiling-menu-trigger", "⋯", palette)
+        button("tiling-menu-trigger", "", palette)
             .relative()
             .size(px(28.))
+            .flex_none()
             .px(px(0.))
             .justify_center()
+            .child(crate::theme::icon("ellipsis", "", palette.ink.opacity(0.70), 16., true))
             .track_focus(&self.tiling_menu_focus)
             .children(probe::region(&self.probe, "tiling-menu-trigger", Some(probe::Control {
                 role: "button",
@@ -664,57 +602,6 @@ impl Workspace {
             .on_mouse_move(move |_, window, _| focus.focus(window))
     }
 
-    pub fn usage_details_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![
-            muted("Share usage stats so we can find bugs and see what works. Your chats and files are never shared.", palette).into_any_element(),
-            muted("Sent once a day with a random ID. Turn it off anytime in Settings.", palette).into_any_element(),
-            self.usage_actions(MetricsOrigin::Details, palette, cx).into_any_element(),
-        ]
-    }
-
-    fn usage_actions(
-        &self,
-        origin: MetricsOrigin,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        row().gap(px(10.)).children(
-            [(true, "Share with Nous"), (false, "No thanks")]
-                .into_iter()
-                .map(|(share, label)| {
-                    button(label, label, palette)
-                        .relative()
-                        .children(probe::region(
-                            &self.probe,
-                            if share {
-                                "usage-share"
-                            } else {
-                                "usage-decline"
-                            },
-                            None,
-                        ))
-                        .px(px(0.))
-                        .h(px(20.))
-                        .text_color(if share { palette.ink } else { palette.muted })
-                        .when(share, |link| link.underline())
-                        .tab_stop(!self.chrome.saving_metrics)
-                        .when(!self.chrome.saving_metrics, |link| {
-                            link.on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    app.answer_usage(share, origin, cx)
-                                }),
-                            )
-                        })
-                }),
-        )
-    }
-
-    pub fn usage_offer_waiting(&self) -> bool {
-        self.boot == Boot::Ready
-            && self.chrome.offer_pending()
-            && self.chrome.usage_offer != UsageOffer::Cleared
-    }
-
     pub(super) fn load_writing_style(&mut self, cx: &mut Context<Self>) {
         if self.chrome.writing_style_request == WritingStyleRequest::Idle {
             if self.call(
@@ -777,154 +664,4 @@ impl Workspace {
         .into_any_element()
     }
 
-    pub fn usage_preference(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let consent = self.chrome.metrics.as_ref()?;
-        let shared = consent.enabled && consent.send;
-        let label = if shared {
-            "Turn off usage sharing"
-        } else {
-            "Share usage stats with Nous"
-        };
-        let control = button("settings-usage", label, palette)
-            .tab_stop(!self.chrome.saving_metrics)
-            .when(!self.chrome.saving_metrics, |control| {
-                control.on_click(cx.listener(move |app, _, _, cx| {
-                    app.answer_usage(!shared, MetricsOrigin::Settings, cx)
-                }))
-            });
-        Some(control.into_any_element())
-    }
-
-    pub fn classic_usage_strip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        self.usage_offer_waiting().then(|| {
-            row().px(px(8.)).gap(px(8.)).justify_between()
-                .child(muted("Share usage stats? Counts only. Never your messages or files.", palette))
-                .child(row().gap(px(8.))
-                    .child(self.usage_actions(MetricsOrigin::Card, palette, cx))
-                    .child(button("classic-usage-details", "Details", palette)
-                        .h(px(20.))
-                        .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::UsageDetails, window, cx)))))
-        })
-    }
-
-    pub fn usage_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.usage_offer_waiting() || self.chrome.usage_offer != UsageOffer::Card {
-            return None;
-        }
-        Some(
-            column()
-                .relative()
-                .track_focus(&self.usage_card_focus)
-                .mx(px(20.))
-                .mb(px(20.))
-                .pl(px(32.))
-                .pr(px(16.))
-                .py(px(16.))
-                .rounded(px(12.))
-                .bg(if palette.dark {
-                    Hsla::from(rgb(0x12122a))
-                } else {
-                    palette.elevated
-                })
-                .overflow_hidden()
-                .shadow_sm()
-                .gap(px(6.))
-                .children(probe::region(&self.probe, "usage-offer", None))
-                .when(palette.dark && self.portal_icons, |card| {
-                    card.child(
-                        row()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(px(66.))
-                            .overflow_hidden()
-                            .child(
-                                img(ImageSource::Resource(Resource::Embedded(
-                                    "usage-lattice.png".into(),
-                                )))
-                                .w(px(66.))
-                                .h(px(291.))
-                                .flex_none(),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Share usage stats?"),
-                )
-                .child(
-                    column()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(palette.muted)
-                        .child("Help improve your experience by")
-                        .child(
-                            row().gap(px(4.)).child("sharing Hermes usage.").child(
-                                button("usage-details", "Details", palette)
-                                    .relative()
-                                    .track_focus(&self.usage_details_focus)
-                                    .children(probe::region(
-                                        &self.probe,
-                                        "usage-details",
-                                        Some(probe::Control {
-                                            role: "button",
-                                            name: "Details".into(),
-                                            focus: self.usage_details_focus.clone(),
-                                            disabled: false,
-                                        }),
-                                    ))
-                                    .px(px(0.))
-                                    .h(px(20.))
-                                    .underline()
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.show_usage_details(window, cx)
-                                    })),
-                            ),
-                        ),
-                )
-                .child(self.usage_actions(MetricsOrigin::Card, palette, cx))
-                .child(
-                    button("usage-later", "×", palette)
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.))
-                        .size(px(22.))
-                        .px(px(0.))
-                        .justify_center()
-                        .children(probe::region(&self.probe, "usage-later", None))
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.chrome.usage_offer = UsageOffer::Tray;
-                            app.schedule_save(cx);
-                            app.chrome.focus_new_chat = true;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub fn usage_tray_entry(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (self.usage_offer_waiting() && self.chrome.usage_offer == UsageOffer::Tray).then(|| {
-            row()
-                .child(
-                    button("usage-review", "Share usage stats? · Review", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "usage-review", None))
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.show_usage_details(window, cx)),
-                        ),
-                )
-                .child(button("usage-clear", "×", palette).on_click(cx.listener(
-                    |app, _, window, cx| {
-                        app.chrome.usage_offer = UsageOffer::Cleared;
-                        app.schedule_save(cx);
-                        app.dismiss(window, cx);
-                    },
-                )))
-                .into_any_element()
-        })
-    }
 }

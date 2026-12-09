@@ -190,7 +190,7 @@ impl Workspace {
                                             } else {
                                                 palette.brand.opacity(0.10)
                                             })
-                                            .child(if self.portal_icons && default_agent {
+                                            .child(if self.portal_art && default_agent {
                                                 img(ImageSource::Resource(Resource::Embedded(
                                                     "default-orb.png".into(),
                                                 )))
@@ -255,16 +255,20 @@ impl Workspace {
                         .text_size(px(12.)),
                 )
             })
-            .children(self.usage_card(palette, cx))
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let icon_button = |id, label| {
-            button(id, label, palette)
+        // Electron's tiling controls (features/tiling/controls.tsx) draw these
+        // Codicons at 16px; Unicode stand-ins depended on the system's fallback fonts.
+        let glyph = palette.ink.opacity(0.70);
+        let icon_button = |id, icon: &str| {
+            button(id, "", palette)
                 .relative()
                 .size(px(28.))
+                .flex_none()
                 .px(px(0.))
                 .justify_center()
+                .child(crate::theme::icon(icon, "", glyph, 16., true))
         };
         row()
             .pt(px(8.))
@@ -276,10 +280,10 @@ impl Workspace {
                     .border_color(palette.line)
                     .children(
                         [
-                            (Layout::Grid, "▣"),
-                            (Layout::Master, "◧"),
-                            (Layout::Dwindle, "▤"),
-                            (Layout::Columns, "☰"),
+                            (Layout::Grid, "layout"),
+                            (Layout::Master, "layout-sidebar-left"),
+                            (Layout::Dwindle, "split-horizontal"),
+                            (Layout::Columns, "three-bars"),
                         ]
                         .into_iter()
                         .map(|(layout, glyph)| {
@@ -302,13 +306,13 @@ impl Workspace {
                     ),
             )
             .child(
-                icon_button("flip-layout", "⇄")
+                icon_button("flip-layout", "arrow-swap")
                     .children(probe::region(&self.probe, "flip", None))
                     .when(self.flipped, |button| button.bg(palette.selected))
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
             .child(
-                icon_button("fullscreen-tile", "⛶")
+                icon_button("fullscreen-tile", "screen-full")
                     .children(probe::region(&self.probe, "fullscreen", None))
                     .when(self.fullscreen.is_some(), |button| {
                         button.bg(palette.selected)
