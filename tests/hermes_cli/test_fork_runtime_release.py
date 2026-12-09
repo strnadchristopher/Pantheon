@@ -60,6 +60,9 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
         assert cwd == directory / "source"
         assert env["HERMES_RUNTIME_DIR"] == str(directory / "tools")
         assert env["HOME"] != str(tmp_path)
+        if argv[1] == "fetch":
+            assert argv[-2:] == ["https://github.com/strnadchristopher/Pantheon.git",
+                                 f"refs/tags/fork-{candidate.build}"]
         if argv[1:2] == ["rev-parse"]:
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:

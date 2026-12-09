@@ -7,7 +7,7 @@ import { type ForkPlatform, type ForkRelease, isNewerBuild, parseForkRelease } f
 import { ForkUpdatePhase, type ForkUpdateStatus, transitionForkUpdate } from './fork-update-state'
 import { INTERNAL_ARG_PREFIXES } from './launch-arg-prefixes'
 
-const DEFAULT_FEED = 'https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json'
+const DEFAULT_FEED = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json'
 const CHECK_INTERVAL_MS = 30 * 60_000
 
 export type { ForkUpdateStatus } from './fork-update-state'
