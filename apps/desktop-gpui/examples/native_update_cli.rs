@@ -12,7 +12,8 @@ fn main() {
             .as_str()
             .map(str::to_owned)
     });
-    let feed = std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| native_update::RELEASE_FEED.into());
+    let feed = std::env::var("HERMES_FORK_UPDATE_FEED")
+        .unwrap_or_else(|_| native_update::RELEASE_FEED.into());
     let check = || native_update::check(&feed, platform, installed.as_deref());
     let result = match std::env::args().nth(1).as_deref() {
         Some("check") => check().map(|r| match r {
@@ -20,7 +21,9 @@ fn main() {
             None => println!("up to date"),
         }),
         Some("apply") => check().and_then(|r| match r {
-            Some(r) => native_update::apply(&r).map(|_| println!("applied {}", r.identity.build_id)),
+            Some(r) => {
+                native_update::apply(&r).map(|_| println!("applied {}", r.identity.build_id))
+            }
             None => Ok(println!("up to date")),
         }),
         Some("rollback") => native_update::root(platform)
