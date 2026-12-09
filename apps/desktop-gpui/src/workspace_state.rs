@@ -1,8 +1,8 @@
-use hermes_desktop_gpui::workspace_lifecycle::Submission;
 use super::{Recovery, Tile, Workspace};
 use crate::{editor::Editor, theme};
 use gpui::{AppContext, Context, Entity};
 use hermes_desktop_gpui::drafts::{SavedWorkspace, State, Store, TileDraft};
+use hermes_desktop_gpui::workspace_lifecycle::Submission;
 use std::{collections::BTreeSet, time::Duration};
 
 impl Workspace {
@@ -23,7 +23,9 @@ impl Workspace {
         };
         let scope = if let Some(remote) = &self.launch.remote {
             format!("{}\n{}", remote.base, identity.profile_id)
-        } else { identity.profile_id.clone() };
+        } else {
+            identity.profile_id.clone()
+        };
         let mut store = Store::new(directory, &scope);
         let state = match store.load() {
             Ok(state) => state,
@@ -100,7 +102,10 @@ impl Workspace {
             tile.create_id = saved.create_id;
         }
         if let Some(text) = saved.unsettled {
-            tile.transition_submission(Submission::Recovery(Recovery { text, uncertain: true }));
+            tile.transition_submission(Submission::Recovery(Recovery {
+                text,
+                uncertain: true,
+            }));
         }
         tile.draft.update(cx, |editor, cx| {
             editor.expanded = saved.expanded;
@@ -160,7 +165,11 @@ impl Workspace {
             .submission
             .pending()
             .map(|sent| sent.text.clone())
-            .or_else(|| tile.submission.recovery().map(|recovery| recovery.text.clone()));
+            .or_else(|| {
+                tile.submission
+                    .recovery()
+                    .map(|recovery| recovery.text.clone())
+            });
         TileDraft {
             key: tile.key,
             create_id: tile.create_id.clone(),

@@ -1,42 +1,43 @@
+#[path = "chrome_controls.rs"]
+mod chrome;
+#[path = "cleanup_settings.rs"]
+mod cleanup;
+#[path = "machines_ui.rs"]
+mod machines;
+#[path = "management_ui.rs"]
+mod management;
+#[path = "model_picker.rs"]
+mod model_picker;
+#[path = "workspace_outbox.rs"]
+mod outbox;
+#[path = "plugin_install.rs"]
+mod plugin_install;
 #[path = "plugin_render.rs"]
 pub(crate) mod plugin_render;
 #[path = "plugin_ui.rs"]
 mod plugin_ui;
-#[path = "cleanup_settings.rs"]
-mod cleanup;
-#[path = "management_ui.rs"]
-mod management;
-#[path = "chrome_controls.rs"]
-mod chrome;
-#[path = "workspace_outbox.rs"]
-mod outbox;
-#[path = "machines_ui.rs"]
-mod machines;
 #[path = "workspace_state.rs"]
 mod state;
-#[path = "workflow_pages.rs"]
-mod workflow;
-#[path = "model_picker.rs"]
-mod model_picker;
-#[path = "updates_ui.rs"]
-mod updates;
 #[path = "update_panel.rs"]
 mod update_panel;
-#[path = "plugin_install.rs"]
-mod plugin_install;
+#[path = "updates_ui.rs"]
+mod updates;
+#[path = "workflow_pages.rs"]
+mod workflow;
 
 use crate::editor::Editor;
-use workflow::WorkflowRead;
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
-use hermes_desktop_gpui::workspace_lifecycle::{OverlayAction, OverlaySurface, Recovery, Sent, Submission};
+use hermes_desktop_gpui::workspace_lifecycle::{
+    OverlayAction, OverlaySurface, Recovery, Sent, Submission,
+};
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
     transcript::{TurnClock, retain_elapsed},
     wire::*,
 };
-use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -44,6 +45,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+use workflow::WorkflowRead;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -67,7 +69,11 @@ impl Overlay {
     pub fn is_chrome_menu(self) -> bool {
         matches!(
             self,
-            Self::Approval | Self::FooterApproval | Self::Reasoning | Self::TilingMenu | Self::ModelPicker
+            Self::Approval
+                | Self::FooterApproval
+                | Self::Reasoning
+                | Self::TilingMenu
+                | Self::ModelPicker
         )
     }
 }
@@ -118,7 +124,9 @@ pub struct Tile {
 
 impl Tile {
     fn transition_submission(&mut self, target: Submission) -> Submission {
-        self.submission.transition(target).unwrap_or_else(|error| panic!("{error}"))
+        self.submission
+            .transition(target)
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     fn take_recovery(&mut self) -> Option<Recovery> {
@@ -130,15 +138,25 @@ impl Tile {
     }
 
     pub fn has_thread(&self) -> bool {
-        self.is_updates() || !self.messages.is_empty() || self.running || self.submission.pending().is_some() || !self.outbox.is_empty()
+        self.is_updates()
+            || !self.messages.is_empty()
+            || self.running
+            || self.submission.pending().is_some()
+            || !self.outbox.is_empty()
     }
 
     pub fn prevents_update_restart(&self) -> bool {
-        self.running || self.submission.pending().is_some() || self.creating.is_some() || !self.outbox.is_empty()
+        self.running
+            || self.submission.pending().is_some()
+            || self.creating.is_some()
+            || !self.outbox.is_empty()
     }
 
     pub(super) fn is_updates(&self) -> bool {
-        self.session.as_ref().and_then(|snapshot| snapshot.info.source.as_deref()) == Some("updates")
+        self.session
+            .as_ref()
+            .and_then(|snapshot| snapshot.info.source.as_deref())
+            == Some("updates")
     }
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
@@ -200,7 +218,10 @@ impl Tile {
         self.turn_clock = TurnClock::default();
         if let Some(text) = snapshot.stream_text.take() {
             self.stream = text;
-        } else if !same_session || !snapshot.running || self.generation != snapshot.execution_generation {
+        } else if !same_session
+            || !snapshot.running
+            || self.generation != snapshot.execution_generation
+        {
             self.stream.clear();
         }
         self.tool = None;
@@ -388,7 +409,11 @@ impl Workspace {
             cx.observe(&model, |_, _, cx| cx.notify()).detach();
             model
         });
-        let machines = machines::Machines::new(state_dir.clone(), matches!(launch.mode, Mode::Attach { .. }), cx);
+        let machines = machines::Machines::new(
+            state_dir.clone(),
+            matches!(launch.mode, Mode::Attach { .. }),
+            cx,
+        );
         let mut app = Self {
             launch,
             machines,
@@ -502,14 +527,20 @@ impl Workspace {
         Self::watch_draft(&draft, cx);
         let palette = app.palette_input.clone();
         cx.observe(&palette, |_, _, cx| cx.notify()).detach();
-        if app.machines.error.is_none() { app.connect(cx); }
-        else { app.disconnected("Machines configuration could not be loaded".into()); }
+        if app.machines.error.is_none() {
+            app.connect(cx);
+        } else {
+            app.disconnected("Machines configuration could not be loaded".into());
+        }
         app.watch_release_status(cx);
         app
     }
 
     fn transition_boot(&mut self, target: Boot) {
-        self.boot = self.boot.transition(target).unwrap_or_else(|error| panic!("{error}"));
+        self.boot = self
+            .boot
+            .transition(target)
+            .unwrap_or_else(|error| panic!("{error}"));
         if target == Boot::Ready {
             self.outage_since = None;
         }
@@ -524,7 +555,10 @@ impl Workspace {
     }
 
     pub fn transition_overlay(&mut self, action: OverlayAction<Overlay>) {
-        self.overlay_surface = self.overlay_surface.transition(action).unwrap_or_else(|error| panic!("{error}"));
+        self.overlay_surface = self
+            .overlay_surface
+            .transition(action)
+            .unwrap_or_else(|error| panic!("{error}"));
     }
 
     pub fn close_overlay(&mut self) {
@@ -558,12 +592,19 @@ impl Workspace {
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
-        self.transition_boot(if self.opened_chat { Boot::Reconnecting } else { Boot::Connecting });
+        self.transition_boot(if self.opened_chat {
+            Boot::Reconnecting
+        } else {
+            Boot::Connecting
+        });
         self.boot_recovery.reset();
         self.banner = None;
         self.launch.remote = match self.machines.remote() {
             Ok(remote) => remote,
-            Err(error) => { self.disconnected(error); return; }
+            Err(error) => {
+                self.disconnected(error);
+                return;
+            }
         };
         match Gateway::launch(&self.launch) {
             Ok((gateway, frames)) => {
@@ -630,7 +671,9 @@ impl Workspace {
         self.models.reset();
         for tile in &mut self.tabs {
             if let Some(entry) = tile.outbox.first_mut()
-                && let Some(failed) = entry.delivery.transition(OutboxDelivery::Failed { retry_on_attach: true })
+                && let Some(failed) = entry.delivery.transition(OutboxDelivery::Failed {
+                    retry_on_attach: true,
+                })
             {
                 entry.delivery = failed;
             }
@@ -663,7 +706,8 @@ impl Workspace {
             cx.spawn(async move |app, cx| {
                 timer.await;
                 let _ = app.update(cx, |_, cx| cx.notify());
-            }).detach();
+            })
+            .detach();
         }
         let delay = Duration::from_millis(350 << self.reconnect_attempts.min(5));
         self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
@@ -677,7 +721,8 @@ impl Workspace {
                     app.dial(cx);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
@@ -688,10 +733,16 @@ impl Workspace {
             .and_then(|gateway| gateway.request(params));
         match result {
             Ok(id) => {
-                let timeout_secs = match &operation {Operation::DecideUpstream=>1200,Operation::Native(pending)=>u64::from(pending.request.timeout_secs())+5,_=>35};
+                let timeout_secs = match &operation {
+                    Operation::DecideUpstream => 1200,
+                    Operation::Native(pending) => u64::from(pending.request.timeout_secs()) + 5,
+                    _ => 35,
+                };
                 self.requests.insert(id, operation);
                 let generation = self.connection;
-                let timeout = cx.background_executor().timer(Duration::from_secs(timeout_secs));
+                let timeout = cx
+                    .background_executor()
+                    .timer(Duration::from_secs(timeout_secs));
                 cx.spawn(async move |app, cx| {
                     timeout.await;
                     let _ = app.update(cx, |this, cx| {
@@ -702,7 +753,13 @@ impl Workspace {
                             // The socket independently detects loss. Retry read-only handshake steps
                             // on the same transport, and settle other operations by their own rules.
                             Some(Operation::Capabilities) => {
-                                this.call(Operation::Capabilities, Capabilities { desktop_local: this.launch.remote.is_none() }, cx);
+                                this.call(
+                                    Operation::Capabilities,
+                                    Capabilities {
+                                        desktop_local: this.launch.remote.is_none(),
+                                    },
+                                    cx,
+                                );
                             }
                             Some(Operation::Describe) => {
                                 this.call(Operation::Describe, Describe {}, cx);
@@ -712,19 +769,23 @@ impl Workspace {
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
                             Some(Operation::ReadUpstream) => {
-                                this.updates.error = Some("Upstream briefing request timed out".into());
+                                this.updates.error =
+                                    Some("Upstream briefing request timed out".into());
                             }
                             Some(Operation::DecideUpstream) => {
                                 this.updates.busy = false;
-                                this.updates.error = Some("Upstream decision request timed out".into());
+                                this.updates.error =
+                                    Some("Upstream decision request timed out".into());
                             }
                             Some(Operation::OpenUpdates(_)) => {
                                 this.updates.opening = false;
                                 this.banner = Some("Opening Updates timed out".into());
                             }
                             Some(Operation::ReadWritingStyle) => {
-                                this.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
-                                this.chrome.writing_style = Some(Err("Writing style request timed out".into()));
+                                this.chrome.writing_style_request =
+                                    chrome::WritingStyleRequest::Idle;
+                                this.chrome.writing_style =
+                                    Some(Err("Writing style request timed out".into()));
                             }
                             Some(Operation::Resume(key)) => {
                                 if let Some(tile) = this.tile_mut(key) {
@@ -732,8 +793,11 @@ impl Workspace {
                                 }
                                 this.resume(key, cx);
                             }
-                            Some(operation) => this.response(operation,
-                                Reply::Refused(format!("Gateway did not answer {}", M::NAME)), cx),
+                            Some(operation) => this.response(
+                                operation,
+                                Reply::Refused(format!("Gateway did not answer {}", M::NAME)),
+                                cx,
+                            ),
                             None => return,
                         }
                         cx.notify();
@@ -743,7 +807,21 @@ impl Workspace {
                 true
             }
             Err(reason) => {
-                if !matches!(operation, Operation::BackendCheck | Operation::BackendApply | Operation::BackendStatus | Operation::PluginCatalog | Operation::PluginInstallCreate(_) | Operation::PluginInstallSubmit(_) | Operation::Workflow(..) | Operation::Manage(..) | Operation::Activity(_) | Operation::ActiveList | Operation::Cleanup(..) | Operation::ReadUpstream) {
+                if !matches!(
+                    operation,
+                    Operation::BackendCheck
+                        | Operation::BackendApply
+                        | Operation::BackendStatus
+                        | Operation::PluginCatalog
+                        | Operation::PluginInstallCreate(_)
+                        | Operation::PluginInstallSubmit(_)
+                        | Operation::Workflow(..)
+                        | Operation::Manage(..)
+                        | Operation::Activity(_)
+                        | Operation::ActiveList
+                        | Operation::Cleanup(..)
+                        | Operation::ReadUpstream
+                ) {
                     self.banner = Some(reason);
                 }
                 false
@@ -799,14 +877,20 @@ impl Workspace {
 
     fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
-            Operation::NativeInventory => self.native_inventory(reply,cx),
+            Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
-                    Ok(_) => { self.call(Operation::NativeInventory,hermes_desktop_gpui::native_plugins::ReadInventory::default(),cx); }
-                    Err(e) => self.banner=Some(e),
+                    Ok(_) => {
+                        self.call(
+                            Operation::NativeInventory,
+                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
+                            cx,
+                        );
+                    }
+                    Err(e) => self.banner = Some(e),
                 }
-            },
-            Operation::Native(pending) => self.finish_native(pending,reply,cx),
+            }
+            Operation::Native(pending) => self.finish_native(pending, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
@@ -814,7 +898,9 @@ impl Workspace {
                 }
                 self.call(Operation::Describe, Describe {}, cx);
             }
-            Operation::Manage(revision, request) => self.finish_management(revision, request, reply, cx),
+            Operation::Manage(revision, request) => {
+                self.finish_management(revision, request, reply, cx)
+            }
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::ReadUpstream => self.finish_upstream_read(reply),
@@ -824,8 +910,12 @@ impl Workspace {
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
             Operation::BackendStatus => self.finish_backend_status(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
-            Operation::PluginInstallCreate(name) => self.finish_plugin_install_create(name, reply, cx),
-            Operation::PluginInstallSubmit(name) => self.finish_plugin_install_submit(name, reply, cx),
+            Operation::PluginInstallCreate(name) => {
+                self.finish_plugin_install_create(name, reply, cx)
+            }
+            Operation::PluginInstallSubmit(name) => {
+                self.finish_plugin_install_submit(name, reply, cx)
+            }
             Operation::Setup => match reply.decode::<SetupStatus>() {
                 Ok(status) => {
                     self.configured = status.provider_configured;
@@ -897,10 +987,17 @@ impl Workspace {
                     Err(reason) => self.banner = Some(reason),
                 }
             }
-            Operation::ReadModelCatalog => self.models.catalog = Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>()),
+            Operation::ReadModelCatalog => {
+                self.models.catalog =
+                    Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>())
+            }
             Operation::ReadForkQuotas => {
-                self.models.quotas = reply.decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
-                    .ok().filter(|quota| quota.enabled).map(|quota| quota.accounts).unwrap_or_default();
+                self.models.quotas = reply
+                    .decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
+                    .ok()
+                    .filter(|quota| quota.enabled)
+                    .map(|quota| quota.accounts)
+                    .unwrap_or_default();
             }
             Operation::Activity(session_id) => {
                 if let Ok(activity) = reply.decode::<ReadActivity>() {
@@ -911,7 +1008,9 @@ impl Workspace {
             }
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
-                    self.activity_rows = page.sessions.into_iter()
+                    self.activity_rows = page
+                        .sessions
+                        .into_iter()
                         .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
                         .collect();
                 }
@@ -919,7 +1018,10 @@ impl Workspace {
             Operation::List(append) => {
                 self.listing = false;
                 let result = reply.decode::<List>();
-                if matches!(self.boot, Boot::Connecting | Boot::Reconnecting) && self.configured && !append {
+                if matches!(self.boot, Boot::Connecting | Boot::Reconnecting)
+                    && self.configured
+                    && !append
+                {
                     let fresh = result.as_ref().is_ok_and(|page| page.sessions.is_empty());
                     self.finish_startup(fresh, cx);
                 }
@@ -1084,7 +1186,8 @@ impl Workspace {
         }
         let sid = snapshot.session_id.clone();
         if let Some(tile) = self.tile_mut(key) {
-            let first = tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
+            let first =
+                tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
             if first && !tile.is_updates() {
                 tile.scroll.scroll_to_bottom();
@@ -1267,13 +1370,18 @@ impl Workspace {
             }
             "message.delta" => {
                 if let Some(text) = event.text("text") {
-                    if event.payload["offset"].as_u64().is_none_or(|offset| {
-                        offset == tile.stream.encode_utf16().count() as u64
-                    }) {
+                    if event.payload["offset"]
+                        .as_u64()
+                        .is_none_or(|offset| offset == tile.stream.encode_utf16().count() as u64)
+                    {
                         tile.stream.push_str(text);
                     }
                     tile.follow();
-                } else if event.payload.get("text").is_some_and(serde_json::Value::is_null) {
+                } else if event
+                    .payload
+                    .get("text")
+                    .is_some_and(serde_json::Value::is_null)
+                {
                     tile.stream.clear();
                 }
             }
@@ -1296,7 +1404,8 @@ impl Workspace {
                 // Keep the user row ahead of a completion that arrived before admission receipt.
                 if let Submission::AwaitingReceipt(sent) = &tile.submission {
                     let sent = sent.clone();
-                    tile.messages.push(Message::plain("user", sent.text.clone()));
+                    tile.messages
+                        .push(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                 }
                 let text = event
@@ -1364,11 +1473,17 @@ impl Workspace {
             self.held.push_back(event);
         } else {
             // A fresh snapshot from the owner repairs the gap without cycling the socket.
-            self.refresh_after_snapshot.extend(self.tabs.iter()
-                .filter(|tile| tile.refreshing && tile.session.as_ref().is_none_or(|session| {
-                    event.session_id.as_deref() == Some(&session.session_id)
-                }))
-                .map(|tile| tile.key));
+            self.refresh_after_snapshot.extend(
+                self.tabs
+                    .iter()
+                    .filter(|tile| {
+                        tile.refreshing
+                            && tile.session.as_ref().is_none_or(|session| {
+                                event.session_id.as_deref() == Some(&session.session_id)
+                            })
+                    })
+                    .map(|tile| tile.key),
+            );
         }
     }
 
@@ -1393,7 +1508,11 @@ impl Workspace {
             self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
-            let keys = self.tabs.iter().map(|tile| (tile.key, tile.stored.is_some())).collect::<Vec<_>>();
+            let keys = self
+                .tabs
+                .iter()
+                .map(|tile| (tile.key, tile.stored.is_some()))
+                .collect::<Vec<_>>();
             for (key, stored) in keys {
                 if stored {
                     self.resume(key, cx);
@@ -1434,22 +1553,39 @@ impl Workspace {
                     break;
                 }
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
-        let session_ids: Vec<_> = self.tabs.iter()
-            .filter_map(|tile| tile.session.as_ref().map(|session| session.session_id.clone()))
+        let session_ids: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tile| {
+                tile.session
+                    .as_ref()
+                    .map(|session| session.session_id.clone())
+            })
             .collect();
         self.activity.retain(|id, _| session_ids.contains(id));
         for session_id in session_ids {
-            if !self.requests.values().any(|operation| {
-                matches!(operation, Operation::Activity(id) if id == &session_id)
-            }) {
-                self.call(Operation::Activity(session_id.clone()), ReadActivity { session_id }, cx);
+            if !self
+                .requests
+                .values()
+                .any(|operation| matches!(operation, Operation::Activity(id) if id == &session_id))
+            {
+                self.call(
+                    Operation::Activity(session_id.clone()),
+                    ReadActivity { session_id },
+                    cx,
+                );
             }
         }
-        if !self.requests.values().any(|operation| matches!(operation, Operation::ActiveList)) {
+        if !self
+            .requests
+            .values()
+            .any(|operation| matches!(operation, Operation::ActiveList))
+        {
             self.call(Operation::ActiveList, ReadActiveList {}, cx);
         }
     }
@@ -1640,15 +1776,22 @@ impl Workspace {
             return;
         };
         let tile = &mut self.tabs[index];
-        if tile.submission.pending().is_some() || tile.refreshing
-            || tile.outbox.first().is_some_and(|entry| entry.delivery == OutboxDelivery::Sending)
+        if tile.submission.pending().is_some()
+            || tile.refreshing
+            || tile
+                .outbox
+                .first()
+                .is_some_and(|entry| entry.delivery == OutboxDelivery::Sending)
         {
             tile.notice = Some("Wait for the chat request before closing this tile".into());
             cx.notify();
             return;
         }
         let tile = self.tabs.remove(index);
-        if tile.submission.recovery().is_some() || !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty() {
+        if tile.submission.recovery().is_some()
+            || !tile.draft.read(cx).text.is_empty()
+            || !tile.outbox.is_empty()
+        {
             let saved = Self::draft_values(&tile, cx);
             if self.parked_drafts.len() >= 32 {
                 self.tabs.insert(index, tile);
@@ -1743,32 +1886,36 @@ impl Workspace {
     }
 
     fn can_queue_offline(&self, tile: &Tile) -> bool {
-        self.opened_chat && matches!(self.boot, Boot::Offline | Boot::Reconnecting)
-            && self.current_overlay().is_none() && tile.creating.is_none()
+        self.opened_chat
+            && matches!(self.boot, Boot::Offline | Boot::Reconnecting)
+            && self.current_overlay().is_none()
+            && tile.creating.is_none()
     }
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
-        self.can_queue_offline(tile) ||
-        self.boot == Boot::Ready
-            && self.current_overlay().is_none()
-            && !tile.refreshing
-            && !tile.editing_effort
-            && !self.chrome.saving_approval
-            && (tile.draft_model.is_none() || self.model_choice_supported())
-            && (tile.draft_effort.is_none()
-                || self
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|owner| owner.session_create.allows("reasoning")))
-            && !tile.running
-            && tile.outbox.is_empty()
-            && tile.submission.pending().is_none()
-            && tile.submission.recovery().is_none()
-            && (tile.session.is_some() || tile.stored.is_none())
+        self.can_queue_offline(tile)
+            || self.boot == Boot::Ready
+                && self.current_overlay().is_none()
+                && !tile.refreshing
+                && !tile.editing_effort
+                && !self.chrome.saving_approval
+                && (tile.draft_model.is_none() || self.model_choice_supported())
+                && (tile.draft_effort.is_none()
+                    || self
+                        .runtime
+                        .as_ref()
+                        .is_some_and(|owner| owner.session_create.allows("reasoning")))
+                && !tile.running
+                && tile.outbox.is_empty()
+                && tile.submission.pending().is_none()
+                && tile.submission.recovery().is_none()
+                && (tile.session.is_some() || tile.stored.is_none())
     }
 
     pub fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current_overlay() == Some(Overlay::History) && self.search.read(cx).focus.is_focused(window) {
+        if self.current_overlay() == Some(Overlay::History)
+            && self.search.read(cx).focus.is_focused(window)
+        {
             self.search_history(false, cx);
             return;
         }
@@ -1846,9 +1993,14 @@ impl Workspace {
                 session_id,
                 input_id: Uuid::new_v4().to_string(),
                 text: text.clone(),
-                typed_style: (typed && self.runtime.as_ref().is_some_and(|runtime| {
-                    runtime.capabilities.iter().any(|capability| capability == WRITING_STYLE_CAPABILITY)
-                })).then_some(true),
+                typed_style: (typed
+                    && self.runtime.as_ref().is_some_and(|runtime| {
+                        runtime
+                            .capabilities
+                            .iter()
+                            .any(|capability| capability == WRITING_STYLE_CAPABILITY)
+                    }))
+                .then_some(true),
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -1862,7 +2014,9 @@ impl Workspace {
             tile.notice = None;
             tile.scroll.scroll_to_bottom();
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {
@@ -1983,11 +2137,15 @@ impl Workspace {
     pub(crate) fn load_page(&mut self, page: crate::pages::Page, cx: &mut Context<Self>) {
         use crate::pages::Page;
         self.page_data.0.remove(&page);
-        if page == Page::Machines { return; }
+        if page == Page::Machines {
+            return;
+        }
         if page != Page::Library {
             self.open_management(page, cx);
         } else if !self.start_workflow(page, cx) {
-            self.page_data.0.insert(page, Err("Gateway unavailable".into()));
+            self.page_data
+                .0
+                .insert(page, Err("Gateway unavailable".into()));
         }
     }
 
@@ -2018,7 +2176,10 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|runtime| runtime.session_create.allows("reasoning"))
         });
-        let model = tile.draft_model.clone().filter(|_| self.model_choice_supported());
+        let model = tile
+            .draft_model
+            .clone()
+            .filter(|_| self.model_choice_supported());
         if self.call(
             Operation::Create(key),
             Create {
@@ -2067,9 +2228,10 @@ impl Workspace {
             self.return_focus = window.focused(cx);
         }
         let action = match (overlay, self.current_overlay()) {
-            (Overlay::FooterApproval, Some(page @ Overlay::Page(_))) => {
-                OverlayAction::ShowOver { overlay, background: page }
-            }
+            (Overlay::FooterApproval, Some(page @ Overlay::Page(_))) => OverlayAction::ShowOver {
+                overlay,
+                background: page,
+            },
             _ => OverlayAction::Show(overlay),
         };
         self.transition_overlay(action);

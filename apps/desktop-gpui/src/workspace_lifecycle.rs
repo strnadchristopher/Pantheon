@@ -62,7 +62,16 @@ impl<T: Copy> OverlaySurface<T> {
         use OverlaySurface::*;
         match (self, action) {
             (_, Show(overlay)) => Ok(Overlay(overlay)),
-            (_, ShowOver { overlay, background }) => Ok(OverlayOver { overlay, background }),
+            (
+                _,
+                ShowOver {
+                    overlay,
+                    background,
+                },
+            ) => Ok(OverlayOver {
+                overlay,
+                background,
+            }),
             (OverlayOver { background, .. }, DismissOverlay) => Ok(Overlay(background)),
             (SidebarSheet, ToggleSidebarSheet | DismissSidebarSheet)
             | (Overlay(_), DismissOverlay)
@@ -129,7 +138,10 @@ mod tests {
     #[test]
     fn opened_chat_can_disconnect_redial_and_return_to_ready() {
         assert_eq!(Boot::Ready.transition(Boot::Offline), Ok(Boot::Offline));
-        assert_eq!(Boot::Offline.transition(Boot::Reconnecting), Ok(Boot::Reconnecting));
+        assert_eq!(
+            Boot::Offline.transition(Boot::Reconnecting),
+            Ok(Boot::Reconnecting)
+        );
         assert_eq!(Boot::Reconnecting.transition(Boot::Ready), Ok(Boot::Ready));
         assert!(Boot::Offline.transition(Boot::Ready).is_err());
     }
@@ -208,10 +220,12 @@ mod tests {
         use OverlayAction::*;
         use OverlaySurface::*;
         let page = Overlay("settings");
-        let approval = page.transition(ShowOver {
-            overlay: "approval",
-            background: "settings",
-        }).unwrap();
+        let approval = page
+            .transition(ShowOver {
+                overlay: "approval",
+                background: "settings",
+            })
+            .unwrap();
         assert_eq!(approval.overlay(), Some("approval"));
         assert_eq!(approval.background(), Some("settings"));
         assert_eq!(approval.transition(DismissOverlay), Ok(page));

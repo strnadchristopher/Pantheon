@@ -33,7 +33,11 @@ impl State {
 }
 
 fn last_line(lines: &[String]) -> Option<String> {
-    lines.iter().rev().find(|line| !line.trim().is_empty()).map(|line| line.trim().chars().take(160).collect())
+    lines
+        .iter()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().chars().take(160).collect())
 }
 
 impl Workspace {
@@ -48,7 +52,8 @@ impl Workspace {
         if self.backend_update.checking || self.backend_update.applying || self.gateway.is_none() {
             return;
         }
-        self.backend_update.checking = self.call(Operation::BackendCheck, BackendUpdateCheck { force }, cx);
+        self.backend_update.checking =
+            self.call(Operation::BackendCheck, BackendUpdateCheck { force }, cx);
     }
 
     pub(super) fn finish_backend_check(&mut self, reply: Reply, cx: &mut Context<Self>) {
@@ -115,12 +120,22 @@ impl Workspace {
         if !self.backend_update.applying {
             return false;
         }
-        if self.backend_update.deadline.is_some_and(|deadline| Instant::now() > deadline) {
-            self.stop_backend_update(Some("The update is taking too long. Check the backend.".into()));
+        if self
+            .backend_update
+            .deadline
+            .is_some_and(|deadline| Instant::now() > deadline)
+        {
+            self.stop_backend_update(Some(
+                "The update is taking too long. Check the backend.".into(),
+            ));
             cx.notify();
             return false;
         }
-        self.call(Operation::BackendStatus, BackendUpdateStatus { lines: 40 }, cx);
+        self.call(
+            Operation::BackendStatus,
+            BackendUpdateStatus { lines: 40 },
+            cx,
+        );
         true
     }
 
@@ -140,7 +155,9 @@ impl Workspace {
         match progress.exit_code {
             Some(code) if code != 0 => {
                 let detail = last_line(&progress.lines).unwrap_or_default();
-                self.stop_backend_update(Some(format!("The update failed (exit {code}). {detail}")));
+                self.stop_backend_update(Some(format!(
+                    "The update failed (exit {code}). {detail}"
+                )));
             }
             _ => {
                 self.stop_backend_update(None);
@@ -153,9 +170,21 @@ impl Workspace {
 
     pub(crate) fn update_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = &self.backend_update;
-        let card = || column().gap(px(6.)).p(px(12.)).rounded(px(8.)).bg(palette.ink.opacity(0.03));
+        let card = || {
+            column()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(palette.ink.opacity(0.03))
+        };
         let header = |title: &str, current: String| {
-            row().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+            row()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.to_owned()),
+                )
                 .child(muted(current, palette).text_size(px(12.)))
         };
         let mut rows = Vec::new();
@@ -163,53 +192,98 @@ impl Workspace {
         // Backend.
         let (current, line) = match &state.status {
             Some(Ok(status)) => (
-                status.current_version.clone().unwrap_or_else(|| "unknown".into()),
+                status
+                    .current_version
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into()),
                 if status.update_available {
                     match status.source_version.as_deref() {
                         Some(next) => format!("Version {next} is available."),
                         None => "An update is available.".into(),
                     }
                 } else if status.behind.is_none() && status.can_apply {
-                    status.message.clone().unwrap_or_else(|| "Couldn't check for updates.".into())
+                    status
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "Couldn't check for updates.".into())
                 } else if !status.can_apply {
-                    status.message.clone().unwrap_or_else(|| "This backend updates outside Pantheon.".into())
+                    status
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "This backend updates outside Pantheon.".into())
                 } else {
                     "Up to date.".into()
                 },
             ),
             Some(Err(error)) => ("—".into(), format!("Couldn't check: {error}")),
-            None => ("—".into(), if state.checking { "Checking…".into() } else { "Not checked yet.".into() }),
+            None => (
+                "—".into(),
+                if state.checking {
+                    "Checking…".into()
+                } else {
+                    "Not checked yet.".into()
+                },
+            ),
         };
         let can_apply = !matches!(&state.status, Some(Ok(status)) if !status.can_apply);
-        let label = if state.applying { "Updating…" } else { "Update backend" };
+        let label = if state.applying {
+            "Updating…"
+        } else {
+            "Update backend"
+        };
         rows.push(
             card()
                 .child(header("Backend", current))
                 .child(muted(line, palette))
-                .when_some(state.progress.clone().filter(|_| state.applying || state.done), |card, text| {
-                    card.child(muted(text, palette).text_size(px(12.)))
+                .when_some(
+                    state
+                        .progress
+                        .clone()
+                        .filter(|_| state.applying || state.done),
+                    |card, text| card.child(muted(text, palette).text_size(px(12.))),
+                )
+                .when_some(state.error.clone(), |card, error| {
+                    card.child(
+                        div()
+                            .text_color(palette.brand_ink)
+                            .text_size(px(12.))
+                            .child(error),
+                    )
                 })
-                .when_some(state.error.clone(), |card, error| card.child(div().text_color(palette.brand_ink).text_size(px(12.)).child(error)))
                 .child(
-                    row().gap(px(8.))
+                    row()
+                        .gap(px(8.))
                         .child(
                             button("update-backend", label, palette)
                                 .relative()
                                 .children(crate::probe::region(&self.probe, "update-backend", None))
                                 .when(state.applying || !can_apply, |b| b.opacity(0.5))
                                 .when(!state.applying && can_apply, |b| {
-                                    b.on_click(cx.listener(|app, _, _, cx| app.apply_backend_update(cx)))
+                                    b.on_click(
+                                        cx.listener(|app, _, _, cx| app.apply_backend_update(cx)),
+                                    )
                                 }),
                         )
                         .child(
-                            button("update-recheck", if state.checking { "Checking…" } else { "Check again" }, palette)
-                                .when(state.checking || state.applying, |b| b.opacity(0.5))
-                                .when(!state.checking && !state.applying, |b| {
+                            button(
+                                "update-recheck",
+                                if state.checking {
+                                    "Checking…"
+                                } else {
+                                    "Check again"
+                                },
+                                palette,
+                            )
+                            .when(state.checking || state.applying, |b| b.opacity(0.5))
+                            .when(
+                                !state.checking && !state.applying,
+                                |b| {
                                     b.on_click(cx.listener(|app, _, _, cx| {
                                         app.check_backend_update(true, cx);
                                         cx.notify();
                                     }))
-                                }),
+                                },
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -228,15 +302,27 @@ impl Workspace {
         };
         rows.push(
             card()
-                .child(header("App", format!("{} · {build}", env!("CARGO_PKG_VERSION"))))
+                .child(header(
+                    "App",
+                    format!("{} · {build}", env!("CARGO_PKG_VERSION")),
+                ))
                 .child(muted(
                     match &app.release {
-                        Some(release) => format!("Build {} is available.", release.identity.build_id),
+                        Some(release) => {
+                            format!("Build {} is available.", release.identity.build_id)
+                        }
                         None => "Up to date.".into(),
                     },
                     palette,
                 ))
-                .when_some(app.error.clone(), |card, error| card.child(div().text_color(palette.brand_ink).text_size(px(12.)).child(error)))
+                .when_some(app.error.clone(), |card, error| {
+                    card.child(
+                        div()
+                            .text_color(palette.brand_ink)
+                            .text_size(px(12.))
+                            .child(error),
+                    )
+                })
                 .child(
                     row().child(
                         button("update-app", app_label, palette)
@@ -244,7 +330,9 @@ impl Workspace {
                             .children(crate::probe::region(&self.probe, "update-app", None))
                             .when(app.release.is_none() || app.busy, |b| b.opacity(0.5))
                             .when(app.release.is_some() && !app.busy, |b| {
-                                b.on_click(cx.listener(|app, _, _, cx| app.install_native_update(cx)))
+                                b.on_click(
+                                    cx.listener(|app, _, _, cx| app.install_native_update(cx)),
+                                )
                             }),
                     ),
                 )
@@ -256,10 +344,15 @@ impl Workspace {
             rows.push(
                 card()
                     .child(header("Upstream", format!("{count} new")))
-                    .child(muted("Changes from Nous Research's Hermes are waiting for review.", palette))
-                    .child(row().child(button("update-upstream", "Review changes", palette).on_click(
-                        cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
-                    )))
+                    .child(muted(
+                        "Changes from Nous Research's Hermes are waiting for review.",
+                        palette,
+                    ))
+                    .child(row().child(
+                        button("update-upstream", "Review changes", palette).on_click(
+                            cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
+                        ),
+                    ))
                     .into_any_element(),
             );
         }

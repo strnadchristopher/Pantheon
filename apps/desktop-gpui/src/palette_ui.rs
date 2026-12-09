@@ -237,8 +237,15 @@ impl Workspace {
             .into_iter()
             .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
         {
-            let target=contribution.target();
-            self.open_native(id,target.surface,target.pane,target.recent_resource,window,cx);
+            let target = contribution.target();
+            self.open_native(
+                id,
+                target.surface,
+                target.pane,
+                target.recent_resource,
+                window,
+                cx,
+            );
             return;
         }
         if let Some(command) = GROUPS

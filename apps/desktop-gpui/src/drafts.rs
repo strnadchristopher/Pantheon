@@ -45,15 +45,19 @@ pub enum OutboxDelivery {
     Queued,
     Sending,
     Sent,
-    Failed { retry_on_attach: bool },
+    Failed {
+        retry_on_attach: bool,
+    },
 }
 
 impl OutboxDelivery {
     pub fn transition(self, next: Self) -> Option<Self> {
         use OutboxDelivery::*;
-        matches!((self, next),
+        matches!(
+            (self, next),
             (Queued | Failed { .. }, Sending) | (Sending, Sent | Failed { .. })
-        ).then_some(next)
+        )
+        .then_some(next)
     }
 }
 
@@ -225,17 +229,26 @@ mod tests {
             id: "reliable-input".into(),
             text: "queued while disconnected".into(),
             typed: true,
-            delivery: OutboxDelivery::Queued.transition(OutboxDelivery::Sending).unwrap(),
+            delivery: OutboxDelivery::Queued
+                .transition(OutboxDelivery::Sending)
+                .unwrap(),
         };
         let saved = serde_json::to_string(&TileDraft {
             outbox: vec![prompt.clone()],
             ..TileDraft::default()
-        }).unwrap();
+        })
+        .unwrap();
         let restored: TileDraft = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.outbox[0].id, prompt.id);
         assert_eq!(restored.outbox[0].delivery, OutboxDelivery::Queued);
-        assert_eq!(prompt.delivery.transition(OutboxDelivery::Sent), Some(OutboxDelivery::Sent));
-        assert_eq!(OutboxDelivery::Sent.transition(OutboxDelivery::Sending), None);
+        assert_eq!(
+            prompt.delivery.transition(OutboxDelivery::Sent),
+            Some(OutboxDelivery::Sent)
+        );
+        assert_eq!(
+            OutboxDelivery::Sent.transition(OutboxDelivery::Sending),
+            None
+        );
     }
 
     #[test]

@@ -59,7 +59,10 @@ impl Workspace {
             && tile.key == self.active
             && tile.stored.is_none()
             && !tile.refreshing;
-        let label = if tile.stored.is_none() && tile.draft_model.is_none() && !self.models.quotas.is_empty() {
+        let label = if tile.stored.is_none()
+            && tile.draft_model.is_none()
+            && !self.models.quotas.is_empty()
+        {
             "Auto".into()
         } else {
             model_label(&model)
@@ -156,7 +159,12 @@ impl Workspace {
             .collect()
     }
 
-    fn choose_model(&mut self, model: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_model(
+        &mut self,
+        model: Option<ModelChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tile().stored.is_some() || !self.model_choice_supported() {
             return;
         }
@@ -186,34 +194,60 @@ impl Workspace {
         };
         column()
             .gap(px(10.))
-            .child(div().px(px(4.)).border_b_1().border_color(palette.line).child(self.models.input.clone()))
-            .when(self.models.input.read(cx).text.trim().is_empty() && status.is_none(), |menu| {
-                menu.child(button("model-auto", "Auto", palette)
-                    .on_click(cx.listener(|app, _, window, cx| app.choose_model(None, window, cx))))
-            })
+            .child(
+                div()
+                    .px(px(4.))
+                    .border_b_1()
+                    .border_color(palette.line)
+                    .child(self.models.input.clone()),
+            )
+            .when(
+                self.models.input.read(cx).text.trim().is_empty() && status.is_none(),
+                |menu| {
+                    menu.child(button("model-auto", "Auto", palette).on_click(
+                        cx.listener(|app, _, window, cx| app.choose_model(None, window, cx)),
+                    ))
+                },
+            )
             .when_some(status, |menu, status| {
                 menu.child(muted(status.to_owned(), palette))
             })
-            .children(
-                visible
-                    .into_iter()
-                    .enumerate()
-                    .scan(None, |previous, (index, (model, label))| {
-                        let anchor = format!("model-option-{label}");
-                        let group = (previous.as_ref() != Some(&model.provider))
-                            .then(|| self.models.catalog.as_ref()?.as_ref().ok()?.providers.iter()
-                                .find(|provider| provider.slug == model.provider).map(|provider| provider.name.to_uppercase()))
-                            .flatten();
-                        *previous = Some(model.provider.clone());
-                        Some(column().children(group.map(|group| muted(group, palette).px(px(9.)).text_size(px(12.))))
-                            .child(button(("model-choice", index), label, palette)
-                            .relative()
-                            .children(probe::region(&self.probe, anchor, None))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.choose_model(Some(model.clone()), window, cx);
-                            }))))
-                    }),
-            )
+            .children(visible.into_iter().enumerate().scan(
+                None,
+                |previous, (index, (model, label))| {
+                    let anchor = format!("model-option-{label}");
+                    let group = (previous.as_ref() != Some(&model.provider))
+                        .then(|| {
+                            self.models
+                                .catalog
+                                .as_ref()?
+                                .as_ref()
+                                .ok()?
+                                .providers
+                                .iter()
+                                .find(|provider| provider.slug == model.provider)
+                                .map(|provider| provider.name.to_uppercase())
+                        })
+                        .flatten();
+                    *previous = Some(model.provider.clone());
+                    Some(
+                        column()
+                            .children(
+                                group.map(|group| {
+                                    muted(group, palette).px(px(9.)).text_size(px(12.))
+                                }),
+                            )
+                            .child(
+                                button(("model-choice", index), label, palette)
+                                    .relative()
+                                    .children(probe::region(&self.probe, anchor, None))
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        app.choose_model(Some(model.clone()), window, cx);
+                                    })),
+                            ),
+                    )
+                },
+            ))
     }
 
     pub fn fork_quota_row(&self, palette: Palette) -> Option<Div> {

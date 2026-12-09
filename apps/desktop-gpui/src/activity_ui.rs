@@ -28,9 +28,10 @@ impl Workspace {
             Boot::Reconnecting => Some(("Reconnecting", palette.brand_ink)),
             _ => None,
         } {
-            return row().px(px(8.)).py(px(4.)).child(
-                muted(label, palette).text_color(color)
-            );
+            return row()
+                .px(px(8.))
+                .py(px(4.))
+                .child(muted(label, palette).text_color(color));
         }
         let Some((activity, observed)) = tile
             .session

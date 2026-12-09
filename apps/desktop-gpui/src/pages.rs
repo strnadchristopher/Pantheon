@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use hermes_desktop_gpui::workflow_reads::Rows;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Page {
@@ -31,7 +31,10 @@ impl Page {
         }
     }
     pub fn index(self) -> usize {
-        Self::ALL.iter().position(|page| *page == self).expect("known page")
+        Self::ALL
+            .iter()
+            .position(|page| *page == self)
+            .expect("known page")
     }
     pub fn title(self) -> &'static str {
         match self {
@@ -80,7 +83,10 @@ pub struct PageContent {
 
 impl From<Rows> for PageContent {
     fn from(rows: Rows) -> Self {
-        Self { rows, warning: None }
+        Self {
+            rows,
+            warning: None,
+        }
     }
 }
 

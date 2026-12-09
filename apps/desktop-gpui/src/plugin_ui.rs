@@ -162,7 +162,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let chip = div()
-            .id(SharedString::from(format!("native-status/{}/{}", key.plugin, node.key)))
+            .id(SharedString::from(format!(
+                "native-status/{}/{}",
+                key.plugin, node.key
+            )))
             .relative()
             .flex()
             .flex_none()

@@ -720,7 +720,10 @@ fn inventory_joins_a_port_by_install_folder_like_electron() {
         ]}))
         .unwrap(),
     );
-    assert!(h.plugin("quota").is_some(), "the installed quota package was not admitted");
+    assert!(
+        h.plugin("quota").is_some(),
+        "the installed quota package was not admitted"
+    );
     assert_eq!(h.backend_key("quota"), Some("hermes-quota-plugin"));
     // Disabled still wins, and the toggle addresses the row's own key.
     h.inventory(
@@ -761,7 +764,10 @@ fn quota_interval_reads_the_cache_and_only_refresh_contacts_providers() {
     };
     assert_eq!(slot, "refresh");
     assert_eq!(request.route(), &Route::Quota { refresh: true });
-    assert_eq!(request.timeout_secs(), hermes_native_quota::REFRESH_TIMEOUT_SECS);
+    assert_eq!(
+        request.timeout_secs(),
+        hermes_native_quota::REFRESH_TIMEOUT_SECS
+    );
 }
 
 #[test]
@@ -786,11 +792,19 @@ fn quota_status_reports_an_unreadable_cache_instead_of_vanishing() {
             panic!("an unreadable cache must leave one visible status")
         };
         assert_eq!(chip.text, "Quota unavailable");
-        assert_eq!(chip.action.as_ref().map(|a| a.name.as_str()), Some("open-pane"));
+        assert_eq!(
+            chip.action.as_ref().map(|a| a.name.as_str()),
+            Some("open-pane")
+        );
     }
-    let tree = status(json!({"blocked":false,"code":0,"output":"{\"providers\":{\"synthetic\":{\"windows\":[{\"label\":\"5h\",\"used_percent\":25}]}},\"age_s\":30}"}));
+    let tree = status(
+        json!({"blocked":false,"code":0,"output":"{\"providers\":{\"synthetic\":{\"windows\":[{\"label\":\"5h\",\"used_percent\":25}]}},\"age_s\":30}"}),
+    );
     assert_eq!(
-        tree.children.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+        tree.children
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>(),
         ["synthetic: 75%"]
     );
 }

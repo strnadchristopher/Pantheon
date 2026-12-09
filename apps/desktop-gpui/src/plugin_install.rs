@@ -21,7 +21,9 @@ pub(super) struct PluginCatalog {
 
 impl Default for PluginCatalog {
     fn default() -> Self {
-        Self { action: "onboarding" }
+        Self {
+            action: "onboarding",
+        }
     }
 }
 
@@ -67,7 +69,11 @@ apps/desktop-gpui/plugins/REFERENCES.md and apps/desktop-gpui/PLUGINS.md) and \
 apps/desktop-gpui/src/native_plugins.rs as the examples for the manifest, surfaces and routes. \
 When you finish, say what was installed and ported, or exactly what blocked you.",
         name = plugin.name,
-        description = if plugin.description.is_empty() { plugin.title.as_str() } else { plugin.description.as_str() },
+        description = if plugin.description.is_empty() {
+            plugin.title.as_str()
+        } else {
+            plugin.description.as_str()
+        },
     )
 }
 
@@ -85,27 +91,53 @@ impl Workspace {
 
     /// Starts a background chat. A second click while one is starting or running does nothing.
     fn install_plugin(&mut self, name: String, cx: &mut Context<Self>) {
-        if matches!(self.installs.state.get(&name), Some(Install::Starting | Install::Running(_))) {
+        if matches!(
+            self.installs.state.get(&name),
+            Some(Install::Starting | Install::Running(_))
+        ) {
             return;
         }
         let client = self
             .runtime
             .as_ref()
             .filter(|runtime| runtime.session_create.allows("client"))
-            .map(|_| ClientIdentity { name: "hermes-desktop-gpui", version: env!("CARGO_PKG_VERSION") });
+            .map(|_| ClientIdentity {
+                name: "hermes-desktop-gpui",
+                version: env!("CARGO_PKG_VERSION"),
+            });
         self.installs.state.insert(name.clone(), Install::Starting);
         if !self.call(
             Operation::PluginInstallCreate(name.clone()),
-            Create { source: "gui", request_id: Uuid::new_v4().to_string(), client, reasoning: None, model: None },
+            Create {
+                source: "gui",
+                request_id: Uuid::new_v4().to_string(),
+                client,
+                reasoning: None,
+                model: None,
+            },
             cx,
         ) {
-            self.installs.state.insert(name, Install::Failed("Not connected to the backend.".into()));
+            self.installs.state.insert(
+                name,
+                Install::Failed("Not connected to the backend.".into()),
+            );
         }
         cx.notify();
     }
 
-    pub(super) fn finish_plugin_install_create(&mut self, name: String, reply: Reply, cx: &mut Context<Self>) {
-        let Some(plugin) = self.installs.catalog.iter().find(|plugin| plugin.name == name).cloned() else {
+    pub(super) fn finish_plugin_install_create(
+        &mut self,
+        name: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plugin) = self
+            .installs
+            .catalog
+            .iter()
+            .find(|plugin| plugin.name == name)
+            .cloned()
+        else {
             return;
         };
         match reply.decode::<Create>() {
@@ -113,12 +145,21 @@ impl Workspace {
                 let stored = session.stored_session_id.clone();
                 let sent = self.call(
                     Operation::PluginInstallSubmit(name.clone()),
-                    Submit { session_id: session.session_id, input_id: Uuid::new_v4().to_string(), text: prompt(&plugin), typed_style: None },
+                    Submit {
+                        session_id: session.session_id,
+                        input_id: Uuid::new_v4().to_string(),
+                        text: prompt(&plugin),
+                        typed_style: None,
+                    },
                     cx,
                 );
                 self.installs.state.insert(
                     name,
-                    if sent { Install::Running(stored) } else { Install::Failed("Could not send the install request.".into()) },
+                    if sent {
+                        Install::Running(stored)
+                    } else {
+                        Install::Failed("Could not send the install request.".into())
+                    },
                 );
                 // The new chat is listed in the sidebar without being opened.
                 self.refresh_list(false, cx);
@@ -130,7 +171,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn finish_plugin_install_submit(&mut self, name: String, reply: Reply, cx: &mut Context<Self>) {
+    pub(super) fn finish_plugin_install_submit(
+        &mut self,
+        name: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(error) = reply.decode::<Submit>() {
             self.installs.state.insert(name, Install::Failed(error));
             cx.notify();
@@ -150,7 +196,9 @@ impl Workspace {
             if let Install::Running(stored) = install {
                 let stored = stored.clone();
                 let title = format!("Install {name}");
-                let installed_now = installed.iter().any(|plugin| plugin.eq_ignore_ascii_case(name));
+                let installed_now = installed
+                    .iter()
+                    .any(|plugin| plugin.eq_ignore_ascii_case(name));
                 rows.push(
                     row().gap(px(10.)).p(px(10.)).bg(palette.panel)
                         .child(div().flex_1().child(muted(
@@ -172,33 +220,70 @@ impl Workspace {
             .installs
             .catalog
             .iter()
-            .filter(|plugin| !installed.iter().any(|name| name.eq_ignore_ascii_case(&plugin.name)))
-            .filter(|plugin| matches(&plugin.name) || matches(&plugin.title) || matches(&plugin.description))
+            .filter(|plugin| {
+                !installed
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&plugin.name))
+            })
+            .filter(|plugin| {
+                matches(&plugin.name) || matches(&plugin.title) || matches(&plugin.description)
+            })
             .collect();
         if available.is_empty() {
             return rows;
         }
-        rows.push(muted("Available plugins", palette).mt(px(10.)).into_any_element());
+        rows.push(
+            muted("Available plugins", palette)
+                .mt(px(10.))
+                .into_any_element(),
+        );
         for plugin in available {
             let name = plugin.name.clone();
             let state = self.installs.state.get(&name);
             let busy = matches!(state, Some(Install::Starting | Install::Running(_)));
             rows.push(
-                row().gap(px(16.)).p(px(10.)).bg(palette.panel)
+                row()
+                    .gap(px(16.))
+                    .p(px(10.))
+                    .bg(palette.panel)
                     .child(
-                        column().flex_1()
-                            .child(if plugin.title.is_empty() { plugin.name.clone() } else { plugin.title.clone() })
+                        column()
+                            .flex_1()
+                            .child(if plugin.title.is_empty() {
+                                plugin.name.clone()
+                            } else {
+                                plugin.title.clone()
+                            })
                             .child(muted(plugin.description.clone(), palette))
-                            .when_some(match state { Some(Install::Failed(error)) => Some(error.clone()), _ => None }, |c, error| {
-                                c.child(div().text_color(palette.brand_ink).text_size(px(12.)).child(error))
-                            }),
+                            .when_some(
+                                match state {
+                                    Some(Install::Failed(error)) => Some(error.clone()),
+                                    _ => None,
+                                },
+                                |c, error| {
+                                    c.child(
+                                        div()
+                                            .text_color(palette.brand_ink)
+                                            .text_size(px(12.))
+                                            .child(error),
+                                    )
+                                },
+                            ),
                     )
                     .child(
-                        button(SharedString::from(format!("install-plugin/{name}")), if busy { "Installing…" } else { "Install" }, palette)
-                            .relative()
-                            .children(crate::probe::region(&self.probe, "install-plugin", None))
-                            .when(busy, |b| b.opacity(0.5))
-                            .when(!busy, |b| b.on_click(cx.listener(move |app, _, _, cx| app.install_plugin(name.clone(), cx)))),
+                        button(
+                            SharedString::from(format!("install-plugin/{name}")),
+                            if busy { "Installing…" } else { "Install" },
+                            palette,
+                        )
+                        .relative()
+                        .children(crate::probe::region(&self.probe, "install-plugin", None))
+                        .when(busy, |b| b.opacity(0.5))
+                        .when(!busy, |b| {
+                            b.on_click(cx.listener(move |app, _, _, cx| {
+                                app.install_plugin(name.clone(), cx)
+                            }))
+                        }),
                     )
                     .into_any_element(),
             );
