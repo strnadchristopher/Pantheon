@@ -7,7 +7,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 impl Workspace {
     pub(super) fn watch_draft(draft: &Entity<Editor>, cx: &mut Context<Self>) {
-        cx.observe(draft, |app, _, cx| {
+        cx.observe(draft, |app, draft, cx| {
+            app.adopt_pasted_images(&draft, cx);
             // Only the editor repaints per keystroke: notifying the workspace would
             // re-lay out the whole transcript on every character typed.
             app.schedule_save(cx);
@@ -311,3 +312,32 @@ impl Workspace {
         cx.notify();
     }
 }
+
+impl Workspace {
+    fn adopt_pasted_images(&mut self, draft: &Entity<Editor>, cx: &mut Context<Self>) {
+        let pasted = draft.update(cx, |editor, _| std::mem::take(&mut editor.pasted));
+        if pasted.is_empty() {
+            return;
+        }
+        let Some(tile) = self.tabs.iter_mut().find(|tile| tile.draft == *draft) else {
+            return;
+        };
+        for (ext, bytes) in pasted {
+            if bytes.len() > MAX_PASTED_IMAGE || tile.images.len() >= MAX_PASTED_IMAGES {
+                tile.notice = Some("Image is too large or too many images are attached".into());
+                continue;
+            }
+            tile.next_image += 1;
+            tile.images.push(crate::workspace::PastedImage {
+                id: tile.next_image,
+                ext,
+                bytes,
+                staged: None,
+            });
+        }
+        cx.notify();
+    }
+}
+
+const MAX_PASTED_IMAGE: usize = 8 * 1024 * 1024;
+const MAX_PASTED_IMAGES: usize = 8;

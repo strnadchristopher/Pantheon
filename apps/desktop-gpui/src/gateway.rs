@@ -432,6 +432,7 @@ mod tests {
                 input_id: "test-input".into(),
                 text: text.clone(),
                 typed_style: None,
+ attachments: Vec::new(),
             },
         );
         let SubmitReply::Admission(receipt) = receipt.unwrap() else {
@@ -463,6 +464,7 @@ mod tests {
                 input_id: "test-input".into(),
                 text,
                 typed_style: None,
+ attachments: Vec::new(),
             },
         );
         assert!(replay.0.is_ok() && replay.1.is_empty());
@@ -517,6 +519,7 @@ mod tests {
                     input_id: "detached".into(),
                     text: "Detached".into(),
                     typed_style: None,
+ attachments: Vec::new(),
                 }
             )
             .0
@@ -781,6 +784,7 @@ mod tests {
                 input_id: "ask".into(),
                 text: "fixture approval".into(),
                 typed_style: None,
+ attachments: Vec::new(),
             },
         );
         let prompt: PendingPrompt = serde_json::from_value(
@@ -827,6 +831,7 @@ mod tests {
                 input_id: "clarify".into(),
                 text: "fixture clarify".into(),
                 typed_style: None,
+ attachments: Vec::new(),
             },
         );
         let clarification: PendingPrompt = serde_json::from_value(
@@ -863,6 +868,7 @@ mod tests {
                 input_id: "hold".into(),
                 text: "fixture hold".into(),
                 typed_style: None,
+ attachments: Vec::new(),
             },
         )
         .0

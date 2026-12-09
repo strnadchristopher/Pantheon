@@ -85,8 +85,20 @@ pub enum Theme {
     Dark,
 }
 
+/// A clipboard image attached to the composer; uploaded with the prompt.
+pub struct PastedImage {
+    pub id: u64,
+    pub ext: &'static str,
+    pub bytes: Vec<u8>,
+    pub staged: Option<Attachment>,
+}
+
 pub struct Tile {
     pub key: u64,
+    pub images: Vec<PastedImage>,
+    pub next_image: u64,
+    /// Images are uploading ahead of a submit; further sends wait.
+    pub staging: bool,
     pub title: String,
     pub draft: Entity<Editor>,
     pub pane_focus: FocusHandle,
@@ -163,6 +175,9 @@ impl Tile {
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
         Self {
             key,
+            images: Vec::new(),
+            next_image: 0,
+            staging: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             pane_focus: cx.focus_handle(),
@@ -286,6 +301,7 @@ enum Operation {
     Create(u64),
     Resume(u64),
     Submit(u64),
+    StageImage(u64, u64, String, bool),
     DeliverOutbox(u64, String),
     Interrupt(u64),
     Answer(u64, PromptKind),
@@ -1070,6 +1086,9 @@ impl Workspace {
             Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::Submit(key) => self.submitted(key, reply, cx),
+            Operation::StageImage(key, id, text, typed) => {
+                self.image_staged(key, id, text, typed, reply, cx)
+            }
             Operation::Interrupt(key) => {
                 if let Some(tile) = self.tile_mut(key) {
                     tile.interrupting = false;
@@ -1230,6 +1249,31 @@ impl Workspace {
         if !self.tabs.iter().any(|tile| tile.refreshing) {
             self.held.clear();
         }
+    }
+
+    fn image_staged(
+        &mut self,
+        key: u64,
+        id: u64,
+        text: String,
+        typed: bool,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        tile.staging = false;
+        match reply.decode::<StageImage>() {
+            Ok(staged) => {
+                if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
+                    image.staged = Some(staged.attachment(image.ext));
+                }
+                self.submit_text(key, text, typed, cx);
+            }
+            Err(reason) => tile.notice = Some(format!("Image upload failed: {reason}")),
+        }
+        cx.notify();
     }
 
     fn submitted(&mut self, key: u64, reply: Reply, cx: &mut Context<Self>) {
@@ -1496,7 +1540,7 @@ impl Workspace {
             .expect("active tile")
     }
 
-    fn tile_mut(&mut self, key: u64) -> Option<&mut Tile> {
+    pub(crate) fn tile_mut(&mut self, key: u64) -> Option<&mut Tile> {
         self.tabs.iter_mut().find(|tile| tile.key == key)
     }
 
@@ -1965,7 +2009,8 @@ impl Workspace {
         }
         let draft = tile.draft.read(cx);
         if draft.is_composing()
-            || draft.text.trim().is_empty()
+            || (draft.text.trim().is_empty() && tile.images.is_empty())
+            || tile.staging
             || tile.running
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
@@ -1973,7 +2018,11 @@ impl Workspace {
         {
             return;
         }
-        let text = draft.text.clone();
+        let text = if draft.text.trim().is_empty() {
+            "[User attached an image]".to_owned()
+        } else {
+            draft.text.clone()
+        };
         let typed = draft.has_typed_provenance();
         if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
@@ -1991,6 +2040,33 @@ impl Workspace {
         };
         let sequence = tile.sequence;
         let session_id = session.session_id.clone();
+        if let Some(image) = tile.images.iter().find(|image| image.staged.is_none()) {
+            use base64::Engine;
+            let (id, ext) = (image.id, image.ext);
+            let content_base64 = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+            let sent = self.call(
+                Operation::StageImage(key, id, text, typed),
+                StageImage {
+                    session_id,
+                    content_base64,
+                    ext: ext.to_owned(),
+                },
+                cx,
+            );
+            if let Some(tile) = self.tile_mut(key) {
+                tile.staging = sent;
+                if !sent {
+                    tile.notice = Some("Could not upload the image".into());
+                }
+            }
+            return sent;
+        }
+        let attachments: Vec<Attachment> = tile
+            .images
+            .iter()
+            .filter_map(|image| image.staged.clone())
+            .collect();
+        let typed = typed && attachments.is_empty();
         if self.call(
             Operation::Submit(key),
             Submit {
@@ -2005,10 +2081,12 @@ impl Workspace {
                             .any(|capability| capability == WRITING_STYLE_CAPABILITY)
                     }))
                 .then_some(true),
+                attachments,
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
         {
+            tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
                     editor.set_text(String::new(), cx);

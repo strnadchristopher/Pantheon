@@ -65,6 +65,8 @@ pub struct Editor {
     focus_listener: Option<Subscription>,
     pub observation: Option<(crate::probe::Probe, String, &'static str)>,
     scroll: Pixels,
+    /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
+    pub pasted: Vec<(&'static str, Vec<u8>)>,
 }
 
 const LINE: Pixels = px(22.);
@@ -111,6 +113,7 @@ impl Editor {
             focus_listener: None,
             observation: None,
             scroll: px(0.),
+            pasted: Vec::new(),
         }
     }
 
@@ -755,12 +758,40 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    if !text.is_empty() && this.replace(this.selection(), &text, cx).is_ok() {
+                let Some(item) = cx.read_from_clipboard() else {
+                    return;
+                };
+                if let Some(text) = item.text().filter(|text| !text.is_empty()) {
+                    if this.replace(this.selection(), &text, cx).is_ok() {
                         this.typed_only = false;
+                    }
+                } else if !this.single_line {
+                    this.pasted.extend(clipboard_images(&item));
+                    if !this.pasted.is_empty() {
+                        cx.notify();
                     }
                 }
             }))
             .child(EditorElement(cx.entity()))
     }
+}
+
+/// Raster images on the clipboard in formats the gateway accepts.
+pub(crate) fn clipboard_images(item: &ClipboardItem) -> Vec<(&'static str, Vec<u8>)> {
+    item.entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::Image(image) if !image.bytes.is_empty() => {
+                let ext = match image.format {
+                    ImageFormat::Png => "png",
+                    ImageFormat::Jpeg => "jpg",
+                    ImageFormat::Gif => "gif",
+                    ImageFormat::Webp => "webp",
+                    _ => return None,
+                };
+                Some((ext, image.bytes.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }

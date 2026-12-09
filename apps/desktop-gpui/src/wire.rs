@@ -209,7 +209,44 @@ method!(Submit, "prompt.submit", SubmitReply, {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typed_style: Option<bool>,
+    /// Images staged with `image.attach_bytes`; generated input, so never with `typed_style`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 });
+#[derive(Clone, Debug, Serialize)]
+pub struct Attachment {
+    pub path: String,
+    pub mime: String,
+}
+method!(StageImage, "image.attach_bytes", StagedImage, {
+    pub session_id: String,
+    pub content_base64: String,
+    pub ext: String,
+});
+#[derive(Debug, Deserialize)]
+pub struct StagedImage {
+    pub path: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub text: String,
+}
+impl StagedImage {
+    pub fn attachment(&self, ext: &str) -> Attachment {
+        let mime = if self.mime.is_empty() {
+            match ext {
+                "jpg" | "jpeg" => "image/jpeg",
+                "gif" => "image/gif",
+                "webp" => "image/webp",
+                _ => "image/png",
+            }
+            .to_owned()
+        } else {
+            self.mime.clone()
+        };
+        Attachment { path: self.path.clone(), mime }
+    }
+}
 method!(Interrupt, "session.interrupt", InterruptReply, {
     pub session_id: String,
     pub execution_generation: u64,
@@ -373,6 +410,29 @@ impl SessionRow {
             .filter_map(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
             .next()
             .map_or_else(|| "Untitled".to_owned(), str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn submit_sends_attachments_only_when_present() {
+        let mut submit = Submit {
+            session_id: "s".into(),
+            input_id: "i".into(),
+            text: "t".into(),
+            typed_style: None,
+            attachments: Vec::new(),
+        };
+        assert!(serde_json::to_value(&submit).unwrap().get("attachments").is_none());
+        let staged: StagedImage = serde_json::from_str(r#"{"path":"/p/a.jpg"}"#).unwrap();
+        submit.attachments.push(staged.attachment("jpg"));
+        assert_eq!(
+            serde_json::to_value(&submit).unwrap()["attachments"],
+            serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
+        );
     }
 }
 
