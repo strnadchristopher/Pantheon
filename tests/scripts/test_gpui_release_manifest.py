@@ -35,19 +35,25 @@ def test_real_manifest_entrypoint_writes_all_four_hashes_and_sizes(tmp_path):
         assert ("Hermes-gpui-" in asset["name"]) == key.endswith("-gpui")
 
 
+def _break_artifacts(directory, problem):
+    windows = directory / f"Hermes-gpui-{BUILD}-win32-x64.zip"
+    linux = directory / f"Hermes-gpui-{BUILD}-linux-x64.tar.gz"
+    breakers = {
+        "missing-native": windows.unlink,
+        "missing-native-linux": linux.unlink,
+        "empty-native": lambda: windows.write_bytes(b""),
+        "wrong-build": lambda: windows.rename(directory / windows.name.replace("1200", "1201")),
+        "wrong-commit": lambda: None,
+    }
+    breakers[problem]()
+
+
 @pytest.mark.parametrize("problem", ["missing-native", "missing-native-linux", "empty-native", "wrong-build", "wrong-commit"])
 def test_incomplete_or_mismatched_artifacts_never_produce_a_feed(tmp_path, problem):
     archives(tmp_path)
-    windows = tmp_path / f"Hermes-gpui-{BUILD}-win32-x64.zip"
-    if problem == "missing-native":
-        windows.unlink()
-    elif problem == "missing-native-linux":
-        (tmp_path / f"Hermes-gpui-{BUILD}-linux-x64.tar.gz").unlink()
-    elif problem == "empty-native":
-        windows.write_bytes(b"")
-    elif problem == "wrong-build":
-        windows.rename(tmp_path / windows.name.replace("1200", "1201"))
-    result = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), "b" * 40 if problem == "wrong-commit" else COMMIT, "owner/fork"], capture_output=True, check=False)
+    _break_artifacts(tmp_path, problem)
+    commit = "b" * 40 if problem == "wrong-commit" else COMMIT
+    result = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), commit, "owner/fork"], capture_output=True, check=False)
     assert result.returncode != 0
     assert not (tmp_path / "latest.json").exists()
 
@@ -57,6 +63,7 @@ def test_publisher_downloads_and_uploads_both_clients_with_the_shared_feed(tmp_p
     fixtures.mkdir()
     archives(fixtures)
     (fixtures / "install-gpui.ps1").write_text("# synthetic bootstrap\n", encoding="utf-8")
+    (fixtures / "install-gpui.sh").write_text("# synthetic bootstrap\n", encoding="utf-8")
     tools = tmp_path / "bin"
     tools.mkdir()
     gh = tools / "gh"
@@ -88,4 +95,30 @@ else:
     for asset in published["manifest"]["assets"].values():
         assert asset["name"] in published["args"]
     assert "install-gpui.ps1" in published["args"]
+    assert "install-gpui.sh" in published["args"]
+    assert "install-gpui.sh | bash" in published["notes"]
     assert "Invoke-WebRequest" in published["notes"]
+
+
+def test_publisher_refuses_a_release_without_the_linux_installer(tmp_path):
+    fixtures = tmp_path / "artifacts"
+    fixtures.mkdir()
+    archives(fixtures)
+    (fixtures / "install-gpui.ps1").write_text("# synthetic bootstrap\n", encoding="utf-8")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    gh = tools / "gh"
+    gh.write_text(
+        "#!/usr/bin/env python3\nimport os, pathlib, shutil, sys\na = sys.argv[1:]\n"
+        "if a[:2] == ['auth', 'token']: print('t')\n"
+        "elif a[:2] == ['run', 'list']: print('1\\tcompleted\\tsuccess')\n"
+        "elif a[0] == 'api': print(os.environ['C'] if any('/git/ref/' in x for x in a) else '[]')\n"
+        "elif a[:2] == ['run', 'download']: shutil.copytree(os.environ['A'], pathlib.Path(a[a.index('-D') + 1]) / 'f')\n"
+        "else: raise SystemExit('unexpected ' + repr(a))\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "C": COMMIT, "A": str(fixtures)}
+    result = subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert "found 5" in result.stderr
