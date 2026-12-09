@@ -1,0 +1,704 @@
+use super::*;
+use serde_json::json;
+fn scope() -> Scope {
+    Scope {
+        connection: "fixture".into(),
+        profile: "/fixture/home".into(),
+        epoch: 1,
+    }
+}
+fn host() -> Host {
+    let mut h = Host::default();
+    h.bind(scope());
+    h.inventory(serde_json::from_value(json!({"plugins":registry().iter().map(|p|json!({"name":p.id(),"status":"enabled"})).collect::<Vec<_>>()})).unwrap());
+    h
+}
+#[test]
+fn inventory_is_authority_and_missing_disabled_plugins_have_no_contributions() {
+    let mut h = host();
+    assert!(
+        h.contributions(Area::Directive)
+            .iter()
+            .any(|(id, c)| *id == "hermes-genui" && c.id == "blocks")
+    );
+    h.inventory(Inventory::default());
+    assert!(h.contributions(Area::Directive).is_empty());
+    assert!(h.handle("quota").is_err());
+}
+#[test]
+fn rpc_refuses_encoded_scope_escapes_and_foreign_cli() {
+    let h = host();
+    let rpc = h.handle("hermes-genui").unwrap();
+    for p in [
+        "//evil",
+        "/../config",
+        "/%2e%2e/config",
+        "/%2Fconfig",
+        "/%252e%252e",
+        "/a\\b",
+        "/a#frag",
+        "/a?profile=foreign",
+        "/a?%70rofile=foreign",
+        "/%xx",
+    ] {
+        assert!(rpc.get::<Value>(p).is_err(), "{p}");
+    }
+    assert!(rpc.quota::<Value>(false).is_err());
+    assert!(rpc.get::<Value>("/blocks/7f3a09bc").is_ok());
+}
+#[test]
+fn old_scope_and_disabled_request_cannot_commit() {
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let request = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    assert!(h.admits(&request));
+    let mut next = scope();
+    next.epoch += 1;
+    h.bind(next);
+    assert!(!h.admits(&request));
+    h.finish(&key, &scope(), "data", Ok(json!({"providers":{}})));
+    assert!(h.views.is_empty());
+}
+#[test]
+fn every_catalog_block_has_a_native_tree() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let data: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let blocks = data["blocks"].as_array().unwrap();
+    let types = hermes_native_genui::PUBLIC_TYPES
+        .iter()
+        .chain(hermes_native_genui::PAGE_TYPES);
+    for t in types {
+        let b = blocks
+            .iter()
+            .find(|b| b["type"] == *t)
+            .unwrap_or_else(|| panic!("Missing {t}"));
+        let node = p.render(&View {
+            data: json!({"blocks":[b]}),
+            ..View::default()
+        });
+        let expected = match *t {
+            "chart" => "Revenue vs profit",
+            "kpis" => "72275",
+            "timeline" => "Fushimi Inari",
+            "images" => "Fushimi Inari",
+            "table" => "Pixel 10a",
+            "callout" => "Pixel for photos",
+            "source" => "Screener",
+            "list" => "Third Wave",
+            "progress" => "32000",
+            "streak" => "Mon",
+            "heatmap" => "JPM",
+            "flip" => "Most golds?",
+            "actions" => "Analyze",
+            "tiles" => "Arashiyama",
+            "checklist" => "Jacket",
+            "calendar" => "Standup",
+            "upnext" => "Emma's birthday",
+            "weather" => "Pune",
+            "calculator" => "34712.93",
+            "simulate" => "1744940",
+            "form" => "Weekend",
+            "flow" => "Tokens",
+            "steps" => "Into",
+            "layers" => "Routes packets",
+            "row" => "18400",
+            "section" => "Getting there",
+            "grid" => "7200",
+            "columns" => "Revenue, $B",
+            "tabs" => "45000",
+            "include" => "7f3a09bc",
+            "heading" => "Ooty",
+            "text" => "Leaves at 7:10",
+            "stat" => "12500",
+            "badge" => "Open now",
+            "link" => "Book on IRCTC",
+            "button" => "Plan day 2",
+            "bar" => "62",
+            "briefing" => "2 need you",
+            "tracker" => "Fixture task",
+            "prepared" => "Park walk",
+            "divider" | "image" => "",
+            _ => panic!("Missing render contract for {t}"),
+        };
+        assert!(
+            node.walk().any(|n| n.text.contains(expected)),
+            "{t} lost its fixture content: {expected}"
+        );
+        if *t == "divider" {
+            assert!(node.walk().any(|n| n.kind == Kind::Divider));
+        }
+        if *t == "image" {
+            assert!(node.walk().any(|n| matches!(n.kind, Kind::Image { .. })));
+        }
+        assert!(
+            !node.walk().any(|n| n.text.starts_with("Unsupported block")),
+            "{t}"
+        );
+    }
+}
+#[test]
+fn checklist_saves_exact_positional_wire_state() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"checklist","items":["One","Two"]}]})),
+    );
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{"0":[1]}})));
+    let node = h.render(&key);
+    let tick = node
+        .walk()
+        .find(|n| n.kind == Kind::Check(false))
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    let effects = h.act(&key, &tick).unwrap();
+    assert!(matches!(&effects[0],Effect::Save{key,value} if key=="0"&&*value==json!([0,1])));
+}
+#[test]
+fn structured_table_tick_sends_its_rows_and_aggregates() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"table","interactive":true,"columns":[{"id":"name","label":"Name"},{"id":"price","label":"Price","kind":"currency","unit":"$"}],"rows":[{"name":"A","price":2},{"name":"B","price":3}],"aggregates":[{"column":"price","op":"sum","label":"Total"}]}]})));
+    assert!(h.render(&key).walk().any(|n| n.text == "Total: 5.00"));
+    h.local(&key, "0/selected".into(), json!([1]));
+    let effects = h
+        .act(&key, &Action::new("table-send", json!({"path":"0"})))
+        .unwrap();
+    assert!(
+        matches!(&effects[0],Effect::Send{text,force:true} if text.contains("Name: B")&&text.contains("Price: $3")&&!text.contains("Name: A"))
+    );
+}
+#[test]
+fn form_required_validation_edit_submit_and_sent_guard() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"form","id":"trip","fields":[{"id":"name","kind":"text","required":true}]}]})));
+    let submit = Action::new("form-submit", json!({"path":"0"}));
+    assert!(h.act(&key, &submit).is_err());
+    let effects = h
+        .act(
+            &key,
+            &Action::new(
+                "form-field",
+                json!({"path":"0","field":"name","value":"Asha"}),
+            ),
+        )
+        .unwrap();
+    for e in effects {
+        if let Effect::Local { key: k, value } = e {
+            h.local(&key, k, value);
+        }
+    }
+    let effects = h.act(&key, &submit).unwrap();
+    assert!(matches!(&effects[0],Effect::Send{text,..} if text=="Form: trip\nname: Asha"));
+    for e in effects {
+        if let Effect::Save { key: k, value } = e {
+            h.saved(&key, k, value);
+        }
+    }
+    assert!(h.act(&key, &submit).is_err());
+}
+#[test]
+fn quota_parses_diagnostics_preserves_unknown_and_accounts() {
+    let p = hermes_native_quota::Quota;
+    let data = json!({"code":0,"output":"diagnostic [\n{\"providers\":{\"openai-codex\":{\"accounts\":[{\"label\":\"Fixture\",\"windows\":[{\"label\":\"Weekly\",\"used_percent\":18}]},{\"unavailable_reason\":\"unsupported\"}]}}}"});
+    let n = p.render(&View {
+        data,
+        ..View::default()
+    });
+    assert!(n.walk().any(|n| n.text == "Weekly: 82% left"));
+    assert!(n.walk().any(|n| n.text == "Unavailable (unsupported)"));
+    assert!(hermes_native_quota::payload(json!({"code":1,"output":""})).is_err());
+}
+#[test]
+fn memory_filters_are_encoded_and_queries_stay_in_namespace() {
+    let h = host();
+    let p = h.plugin("hermes-memory-ui").unwrap();
+    let mut v = View::default();
+    v.local.insert("search".into(), json!("a&profile=foreign"));
+    let e = p.load(&v, &h.handle(p.id()).unwrap()).unwrap();
+    assert!(
+        matches!(&e[0],Effect::Request{request,..} if matches!(request.route(),Route::Rest{path,..} if path.contains("a%26profile%3Dforeign")))
+    );
+    let n=p.render(&View{data:json!({"builtin":{"stores":[{"entries":["Synthetic memory"]}]},"mem0":{"provider_configured":true,"entries":["Provider entry"]}}),..View::default()});
+    assert!(n.walk().any(|n| n.text == "Synthetic memory"));
+    assert!(n.walk().any(|n| n.text == "Provider entry"));
+}
+#[test]
+fn appearance_uses_session_scoped_maps_and_rejects_bad_colors() {
+    let h = host();
+    let p = h.plugin("better-session-appearance").unwrap();
+    let v = View {
+        session: Some("s1".into()),
+        ..View::default()
+    };
+    assert!(
+        p.act(
+            &v,
+            &Action::new("color", json!("red;script")),
+            &h.handle(p.id()).unwrap()
+        )
+        .is_err()
+    );
+    let e = p
+        .act(
+            &v,
+            &Action::new("glyph", json!("heart")),
+            &h.handle(p.id()).unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(&e[0],Effect::Save{key,value} if key=="glyphs"&&value["s1"]=="heart"));
+}
+#[test]
+fn directive_parser_is_literal_and_fence_parser_keeps_examples_as_code() {
+    assert_eq!(
+        directive("::blocks{id=\"7f3a09bc\"}"),
+        Some(("blocks", "7f3a09bc".into()))
+    );
+    assert!(directive("::blocks{id=../config}").is_none());
+    assert!(matches!(
+        crate::transcript::blocks("```\n::blocks{id=7f3a09bc}\n```")[0],
+        crate::transcript::Block::Code { .. }
+    ));
+}
+
+#[test]
+fn typed_request_rejects_wrong_wire_shape_before_commit() {
+    let h = host();
+    let rpc = h.handle("hermes-genui").unwrap();
+    let request = rpc
+        .get::<hermes_native_genui::Board>("/blocks/7f3a09bc")
+        .unwrap()
+        .erase();
+    assert!(request.decode(json!({"blocks":"broken"})).is_err());
+    assert!(request.decode(json!({"blocks":[]})).is_ok());
+}
+
+#[test]
+fn living_checklist_and_form_keys_match_electron_vectors() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let rpc = h.handle(p.id()).unwrap();
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/genui/identity-vectors.json"
+    ))
+    .unwrap();
+    for vector in vectors.as_array().unwrap() {
+        let mut data = vector["board"].clone();
+        data["version"] = json!(2);
+        let view = View {
+            data,
+            ..View::default()
+        };
+        let node = p.render(&view);
+        for slot in vector["slots"].as_array().unwrap() {
+            let action = if slot["kind"] == "checklist" {
+                node.walk()
+                    .find(|n| n.action.as_ref().is_some_and(|a| a.name == "tick"))
+                    .unwrap()
+                    .action
+                    .clone()
+                    .unwrap()
+            } else {
+                node.walk()
+                    .find(|n| n.action.as_ref().is_some_and(|a| a.name == "form-submit"))
+                    .unwrap()
+                    .action
+                    .clone()
+                    .unwrap()
+            };
+            let mut view = view.clone();
+            if slot["kind"] == "form" {
+                let path = action.value["path"].as_str().unwrap();
+                view.local
+                    .insert(format!("{path}/draft"), json!({"name":"Asha"}));
+            }
+            let effects = p.act(&view, &action, &rpc).unwrap();
+            let key = effects
+                .iter()
+                .find_map(|e| {
+                    if let Effect::Save { key, .. } = e {
+                        Some(key)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                key,
+                slot["key"].as_str().unwrap(),
+                "{} control identity",
+                slot["kind"]
+            );
+        }
+    }
+}
+
+#[test]
+fn response_revision_preserves_newer_refresh_intent() {
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let req = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    let first = h.start(&key, "data", &req).unwrap();
+    let second = h.start(&key, "data", &req).unwrap();
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        second,
+        Ok(json!({"providers":{"new":{}}})),
+    );
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        first,
+        Ok(json!({"providers":{"old":{}}})),
+    );
+    assert!(h.views[&key].view.data["providers"]["new"].is_object());
+    assert!(h.views[&key].view.data["providers"].get("old").is_none());
+}
+
+#[test]
+fn desktop_only_local_enable_cannot_override_gateway_disable() {
+    let mut h = Host::default();
+    h.bind(scope());
+    h.inventory(Inventory::default());
+    h.frontend_enabled("better-session-appearance", true)
+        .unwrap();
+    assert!(h.plugin("better-session-appearance").is_some());
+    h.inventory(
+        serde_json::from_value(
+            json!({"plugins":[{"name":"better-session-appearance","status":"disabled"}]}),
+        )
+        .unwrap(),
+    );
+    assert!(h.plugin("better-session-appearance").is_none());
+    assert!(
+        h.frontend_enabled("better-session-appearance", true)
+            .is_err()
+    );
+}
+
+#[test]
+fn calculator_grammar_matches_financial_helpers_and_has_a_work_budget() {
+    use hermes_native_genui::evaluate_formula as eval;
+    let vars = BTreeMap::new();
+    for (formula, want) in [
+        ("2+3*4", 14.),
+        ("2^3^2", 512.),
+        ("if(2>1, 42, 1/0)", 42.),
+        ("pct(25,200)", 12.5),
+        ("round(2.345,2)", 2.35),
+        ("emi(1200,0,1)", 100.),
+        ("balance(1200,0,1,0.5)", 600.),
+        ("principal_paid(1200,0,1,0.5)", 600.),
+        ("sip(100,0,1)", 1200.),
+        ("1e3+2", 1002.),
+    ] {
+        assert!(
+            (eval(formula, &vars).unwrap() - want).abs() < 0.001,
+            "{formula}"
+        );
+    }
+    assert!(eval("window.run()", &vars).is_none());
+    assert!(eval("prepay_years(1000,8,101,0)", &vars).is_none());
+    assert!(eval(&"(".repeat(300), &vars).is_none());
+}
+
+#[test]
+fn plugin_view_cannot_admit_another_plugins_handle() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-memory-ui", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let foreign = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    assert!(h.admits(&foreign));
+    assert!(h.start(&key, "data", &foreign).is_none());
+}
+
+#[test]
+fn reopen_never_reuses_an_earlier_requests_revision() {
+    let mut h = host();
+    let key = ViewKey::new("quota", "page", "", None);
+    h.open(key.clone()).unwrap();
+    let req = h
+        .handle("quota")
+        .unwrap()
+        .quota::<Value>(false)
+        .unwrap()
+        .erase();
+    let old = h.start(&key, "data", &req).unwrap();
+    h.open(key.clone()).unwrap();
+    let new = h.start(&key, "data", &req).unwrap();
+    assert!(new > old);
+    h.finish_revision(
+        &key,
+        &scope(),
+        "data",
+        old,
+        Ok(json!({"providers":{"old":{}}})),
+    );
+    assert!(h.views[&key].view.data.is_null());
+}
+
+#[test]
+fn quota_balance_keeps_endpoint_decimal_precision() {
+    let p = hermes_native_quota::Quota;
+    let tree=p.render(&View{data:json!({"providers":{"balance":{"account_balances":[{"currency":"USD","total_balance":"9007199254740993.00001"}],"api_calls_available":true}}}),..View::default()});
+    assert!(tree.walk().any(|n| n.text == "USD 9007199254740993.00001"));
+    assert!(tree.walk().any(|n| n.text == "API calls available: Yes"));
+}
+
+#[test]
+fn calculator_graph_samples_the_same_financial_formula_as_its_readout() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let b = fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "calculator")
+        .unwrap();
+    let tree = p.render(&View {
+        data: json!({"blocks":[b]}),
+        ..View::default()
+    });
+    let (_, values) = tree
+        .walk()
+        .find_map(|n| {
+            if let Kind::Chart { labels, series, .. } = &n.kind {
+                Some((labels, series))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(values[0].name, "Balance (₹)");
+    assert_eq!(values[0].values.len(), 21);
+    assert_eq!(values[0].values[0], Some(4_000_000.));
+    assert!(values[0].values[20].unwrap().abs() < 0.01);
+    assert!(values[1].values[20].unwrap() > 4_000_000.);
+}
+#[test]
+fn financial_change_and_file_sources_keep_their_meaning() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let tree=p.render(&View{data:json!({"blocks":[{"type":"kpis","items":[{"label":"Churn","value":2.4,"previous":3.1,"unit":"%"}]},{"type":"source","items":[{"label":"Export","kind":"file","accessed":"2026-11-18","note":"Screener CSV"}]}]}),..View::default()});
+    assert!(tree.walk().any(|n| n.text == "-0.70 pt"));
+    assert!(tree.walk().any(
+        |n| n.text.contains("Export · file · 2026-11-18 · Screener CSV") && n.action.is_none()
+    ));
+    assert!(!tree.walk().any(|n| n.kind == Kind::Error));
+}
+
+#[test]
+fn board_navigation_changes_tabs_and_the_flow_owned_by_steps() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap()),
+    );
+    for target in ["13/1", "28/tab/1"] {
+        let action = h
+            .render(&key)
+            .walk()
+            .find(|n| n.key == target)
+            .unwrap()
+            .action
+            .clone()
+            .unwrap();
+        for effect in h.act(&key, &action).unwrap() {
+            if let Effect::Local { key: k, value } = effect {
+                h.local(&key, k, value);
+            }
+        }
+    }
+    let tree = h.render(&key);
+    assert!(tree.walk().any(|n| n.text == "▶ Attention"));
+    assert!(
+        tree.walk()
+            .any(|n| n.key == "12/1/holds" && n.text == "mixed")
+    );
+    assert!(tree.walk().any(|n| n.text.contains("52000")));
+    assert!(!tree.walk().any(|n| n.text.contains("45000")));
+}
+
+#[test]
+fn structured_table_pages_keep_global_aggregates_and_selected_row_identity() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    let rows: Vec<_> = (0..12)
+        .map(|i| json!({"cells":{"name":format!("Item {i}"),"amount":i}}))
+        .collect();
+    h.finish(&key,&scope(),"data",Ok(json!({"blocks":[{"type":"table","page":2,"interactive":true,"columns":[{"id":"name","label":"Name"},{"id":"amount","label":"Amount"}],"rows":rows,"aggregates":[{"column":"amount","op":"sum","label":"Total"}]}]})));
+    let tree = h.render(&key);
+    assert!(tree.walk().any(|n| n.text == "Item 10"));
+    assert!(!tree.walk().any(|n| n.text == "Item 0"));
+    assert!(tree.walk().any(|n| n.text == "Total: 66.00"));
+    let tick = tree
+        .walk()
+        .find(|n| n.key == "0/tick10")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    for effect in h.act(&key, &tick).unwrap() {
+        if let Effect::Local { key: k, value } = effect {
+            h.local(&key, k, value);
+        }
+    }
+    let send = h
+        .render(&key)
+        .walk()
+        .find(|n| n.key == "0/send")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    assert!(
+        matches!(&h.act(&key,&send).unwrap()[0],Effect::Send{text,force:true} if text.contains("Item 10")&&!text.contains("Item 0"))
+    );
+}
+
+#[test]
+fn preferences_survive_gateway_restart_and_remain_profile_scoped() {
+    let original = scope();
+    let mut changed = original.clone();
+    changed.epoch += 1;
+    assert_eq!(storage_key(&original), storage_key(&changed));
+    changed.connection = "restarted-gateway-instance".into();
+    assert_eq!(storage_key(&original), storage_key(&changed));
+    changed = original.clone();
+    changed.profile = "another-profile".into();
+    assert_ne!(storage_key(&original), storage_key(&changed));
+}
+
+#[test]
+fn simulation_visualizes_compounding_over_time_with_the_same_formula_values() {
+    let h = host();
+    let p = h.plugin("hermes-genui").unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let block = fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "simulate")
+        .unwrap();
+    let tree = p.render(&View {
+        data: json!({"blocks":[block]}),
+        ..View::default()
+    });
+    let series = tree
+        .walk()
+        .find_map(|n| {
+            if let Kind::Chart { series, .. } = &n.kind {
+                Some(series)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(series[0].values.first(), Some(&Some(100_000.)));
+    assert_eq!(series[0].values.last(), Some(&Some(400_000.)));
+    assert!((series[1].values.last().unwrap().unwrap() - 1_744_940.226888645).abs() < 0.01);
+}
+
+#[test]
+fn board_poll_keeps_controls_visible_and_replaces_stale_transient_bindings() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"form","id":"old","fields":[{"id":"old","kind":"text"}]}]})),
+    );
+    h.local(&key, "0/draft".into(), json!({"old":"Owned draft"}));
+    h.saved(&key, "persisted".into(), json!(true));
+    let p = h.plugin("hermes-genui").unwrap();
+    let effects = p
+        .poll(&h.views[&key].view, &h.handle(p.id()).unwrap())
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    let Effect::Request { slot, request } = &effects[0] else {
+        panic!("poll must request data")
+    };
+    assert_eq!(slot, "data");
+    let revision = h.start(&key, slot, request).unwrap();
+    assert!(!h.render(&key).walk().any(|n| n.key == "loading"));
+    h.finish_revision(
+        &key,
+        &scope(),
+        slot,
+        revision,
+        Ok(json!({"blocks":[{"type":"form","id":"new","fields":[{"id":"new","kind":"text"}]}]})),
+    );
+    assert!(!h.views[&key].view.local.contains_key("0/draft"));
+    assert_eq!(h.views[&key].view.saved["persisted"], true);
+}
+
+#[test]
+fn saved_state_retry_recovers_without_overwriting_owned_ticks() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"checklist","items":["A"]}]})),
+    );
+    h.saved(&key, "0".into(), json!([0]));
+    h.finish(&key, &scope(), "saved", Err("offline".into()));
+    let action = h
+        .render(&key)
+        .walk()
+        .find(|n| n.action.as_ref().is_some_and(|a| a.name == "tick"))
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    assert!(h.act(&key, &action).is_err());
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{"0":[]}})));
+    assert_eq!(h.views[&key].view.saved["0"], json!([0]));
+    assert!(h.act(&key, &action).is_ok());
+}

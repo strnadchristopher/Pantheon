@@ -133,21 +133,6 @@ def test_desktop_is_told_when_to_publish_and_other_surfaces_not_to_call():
     assert len(deliverable.TEXT_RULE) <= plugin.PROMPT_MAX_CHARS
 
 
-def test_register_adds_the_tool_and_the_prompt_section():
-    seen = {}
-
-    class Ctx:
-        def register_tool(self, **kwargs):
-            seen["tool"] = kwargs
-
-        def register_system_prompt_section(self, section_id, content, *, max_chars):
-            seen["section"] = (section_id, content, max_chars)
-
-    plugin.register(Ctx())
-    assert seen["tool"]["name"] == "deliverable" and seen["tool"]["toolset"] == "hermes_deliverables"
-    assert seen["section"][0] == "hermes-deliverables"
-
-
 def test_manifest_lists_the_registered_tool():
     import hermes_yaml as yaml
     from pathlib import Path
@@ -170,7 +155,7 @@ def test_bundled_plugin_is_discovered_but_not_loaded_by_default():
     assert not loaded.enabled and not loaded.tools_registered
 
 
-def test_enabled_plugin_registers_the_tool_and_renders_only_off_desktop(_isolate_env):
+def test_enabled_plugin_registers_the_tool_and_renders_platform_guidance(_isolate_env):
     import hermes_yaml as yaml
     from hermes_cli import plugins as pmod
     from tools.registry import registry
@@ -183,12 +168,14 @@ def test_enabled_plugin_registers_the_tool_and_renders_only_off_desktop(_isolate
         assert loaded.enabled, loaded.error
         assert loaded.tools_registered == ["deliverable"]
         entry = registry.get_entry("deliverable", scope=mgr.scope_key)
+        assert entry is not None
+        assert (entry.name, entry.toolset) == ("deliverable", "hermes_deliverables")
         assert json.loads(entry.handler({"id": "t", "domain": "d", "value": 3})) == {
             "ok": True, "id": "t", "kind": "metric"}
-        desktop = [s.content for s in mgr.render_system_prompt_sections({"platform": "desktop"})]
-        telegram = [s.content for s in mgr.render_system_prompt_sections({"platform": "telegram"})]
-        assert any(deliverable.DESKTOP_RULE in text for text in desktop)
-        assert not any(deliverable.TEXT_RULE in text for text in desktop)
-        assert any(deliverable.TEXT_RULE in text for text in telegram)
+        desktop = {s.id: s.content for s in mgr.render_system_prompt_sections({"platform": "desktop"})}
+        telegram = {s.id: s.content for s in mgr.render_system_prompt_sections({"platform": "telegram"})}
+        assert desktop["hermes-deliverables"] == deliverable.DESKTOP_RULE
+        assert not any(deliverable.TEXT_RULE in text for text in desktop.values())
+        assert telegram["hermes-deliverables"] == deliverable.TEXT_RULE
     finally:
         mgr.unload("hermes-deliverables")

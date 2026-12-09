@@ -12,11 +12,17 @@ use std::{
 
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 const BRIDGE: &str = concat!(
-    include_str!("../scripts/workflow_routes.py"), "\n",
+    include_str!("../scripts/plugin_routes.py"),
+    "\n",
+    include_str!("../scripts/workflow_routes.py"),
+    "\n",
     include_str!("../scripts/gateway_bridge.py")
 );
 const FIXTURE: &str = concat!(
-    include_str!("../scripts/workflow_routes.py"), "\n",
+    include_str!("../scripts/plugin_routes.py"),
+    "\n",
+    include_str!("../scripts/workflow_routes.py"),
+    "\n",
     include_str!("../scripts/fixture.py")
 );
 
@@ -138,7 +144,9 @@ impl Gateway {
     pub fn request<M: Method>(&mut self, params: M) -> Result<u64, String> {
         self.next_id += 1;
         let id = self.next_id;
-        let frame = if M::HTTP_GET {
+        let frame = if M::NATIVE_PLUGIN {
+            json!({"native_plugin": params, "id": id})
+        } else if M::HTTP_GET {
             json!({ "http_get": M::NAME, "id": id, "params": params })
         } else if M::HTTP_POST {
             json!({ "http_post": M::NAME, "id": id, "params": params })
@@ -490,7 +498,15 @@ mod tests {
         let runtime = configure(&mut gateway, &inbox);
         assert!(runtime.capabilities.iter().any(|cap| cap == WRITING_STYLE_CAPABILITY));
         let read = |gateway: &mut Gateway| {
-            rpc(gateway, &inbox, ReadWritingStyle { key: WRITING_STYLE_KEY }).0.unwrap()
+            rpc(
+                gateway,
+                &inbox,
+                ReadWritingStyle {
+                    key: WRITING_STYLE_KEY,
+                },
+            )
+            .0
+            .unwrap()
         };
         let current = read(&mut gateway);
         assert!(current.value);
@@ -499,8 +515,13 @@ mod tests {
             let saved = rpc(
                 &mut gateway,
                 &inbox,
-                SetWritingStyle { key: WRITING_STYLE_KEY, value: enabled },
-            ).0.unwrap();
+                SetWritingStyle {
+                    key: WRITING_STYLE_KEY,
+                    value: enabled,
+                },
+            )
+            .0
+            .unwrap();
             assert_eq!(saved.value, enabled);
             let current = read(&mut gateway);
             assert_eq!(current.value, enabled);

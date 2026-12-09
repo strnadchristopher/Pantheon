@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 from frame_capture import CaptureError, screenshot
 
 DRAFT_SCENES = ("draft-focused", "draft-blurred", "draft-refocused")
+PLUGIN_SCENES=("plugin-block","plugin-page","plugin-workspace")
 
 
 class Unavailable(RuntimeError):
@@ -230,7 +231,7 @@ def apply_rect(anchor):
 
 class Window:
     def __init__(self, runner, first=False, gate=False, private=None, boot_error=False,
-                 socket_port=None, archie_palette=None, fork_quota=False, feed=None):
+                 socket_port=None, archie_palette=None, fork_quota=False, feed=None, native_plugins=False):
         self.runner = runner
         self.ids = runner.x11
         self.private = private or Path(tempfile.mkdtemp(prefix="gpui-window-", dir=runner.private))
@@ -243,6 +244,9 @@ class Window:
         if boot_error:
             self.failure_gate.touch()
             env["HERMES_GPUI_STARTUP_FAILURE"] = str(self.failure_gate)
+        if native_plugins:
+            env["PARITY_NATIVE_PLUGIN_FIXTURES"]=str(Path(__file__).resolve().parents[1]/"tests/fixtures")
+            env["PARITY_NATIVE_PROBE_ONLY"]="1"
         if socket_port is not None:
             env["HERMES_GPUI_FIXTURE_SOCKET_PORT"] = socket_port
         if feed:
@@ -1190,6 +1194,46 @@ def tray(runner):
             watcher.wait(timeout=3)
 
 
+def native_plugins(runner):
+    with Window(runner,native_plugins=True) as w:
+        w.ready()
+        w.click("stored:fixture-seed",from_edge=(18,20))
+        w.settled()
+        def views(f):
+            return f["state"].get("nativePlugins",[])
+        if runner.scene in (None,"plugin-block"):
+            mounted=w.wait(lambda f:any(v["plugin"]=="parity-block" for v in views(f)) and "blockAction" in f["anchors"],"compiled directive did not mount")
+            require(observed_button(mounted,"blockAction","Increment fixture"),"native plugin action not accessible")
+            for _ in range(80):
+                current=w.read()
+                if current and current["anchors"].get("blockAction",{}).get("ax",{}).get("focused"):
+                    break
+                previous=w.observe.stat().st_mtime_ns
+                w.ids.key("Tab")
+                w.wait(lambda _f:w.observe.stat().st_mtime_ns!=previous,"Tab did not refresh the focus observation")
+                time.sleep(0.06)
+            else:
+                raise Unavailable("Tab did not reach the native plugin button")
+            w.ids.key("Return")
+            active=w.wait(lambda f:any(v["plugin"]=="parity-block" and v["local"].get("activations")==1 for v in views(f)),"Enter did not activate directive")
+            focused_action=bool(active["anchors"]["blockAction"]["ax"]["focused"])
+            w.capture("plugin-block",{"pluginMounted":True,"buttonAccessible":True,"activatedByEnter":True,"focusStayed":focused_action})
+        if runner.scene in (None,"plugin-page"):
+            w.click("native-nav/contract-probe/page")
+            opened=w.state(overlay="native-plugin")
+            require("close" in opened["anchors"] and "pluginContent" in opened["anchors"],"native page missing content or Close")
+            w.capture("plugin-page",{"pluginMounted":True,"closeClear":True})
+            w.click("close")
+            w.state(overlay=None)
+        if runner.scene in (None,"plugin-workspace"):
+            w.ids.key("k","Control_L")
+            w.state(overlay="palette")
+            w.ids.type_ascii("Probe: open workspace")
+            w.ids.key("Return")
+            w.wait(lambda f:"native-pane/contract-probe/workspace" in f["anchors"] and "pluginContent" in f["anchors"],"native workspace command did not mount its pane")
+            w.capture("plugin-workspace",{"paletteCommandMounted":True})
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     def capture_argv(value):
@@ -1205,7 +1249,7 @@ def parse_args(argv=None):
     parser.add_argument("--portal-assets", type=Path, help="directory of prepared native assets from the reference build")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--intro-only", action="store_true", help="exercise just welcome and empty; the full contract stays incomplete")
-    selection.add_argument("--scene", choices=DRAFT_SCENES, help="run just the draft journey through the selected checkpoint")
+    selection.add_argument("--scene", choices=(*DRAFT_SCENES,*PLUGIN_SCENES), help="run one draft or native plugin checkpoint")
     parser.add_argument("--exercise-intro-controls", action="store_true",
                         help="after intro captures, use XTest to exercise approval, effort and usage consent")
     parser.add_argument("binary", type=Path)
@@ -1217,12 +1261,16 @@ def parse_args(argv=None):
 
 
 def run_scenarios(runner):
+    if runner.scene in PLUGIN_SCENES:
+        runner.run(native_plugins)
+        return {runner.scene}
     if runner.scene is not None:
         runner.run(draft_lifecycle)
         return {runner.scene}
     runner.run(streaming)
     if not runner.intro_only:
         runner.run(draft_lifecycle)
+        runner.run(native_plugins)
         for page in ("capabilities", "connections", "library", "routines", "agents"):
             runner.run(overlay, page)
         runner.run(layouts)
