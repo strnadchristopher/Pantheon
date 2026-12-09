@@ -559,6 +559,7 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
             ),
         ),
         patch("agent.file_safety._resolve_active_profile_name", return_value="default"),
+        patch("hermes_cli.plugins.render_system_prompt_sections", return_value=[]),
         patch("hermes_time.now", return_value=datetime(2026, 1, 2)),
     ):
         prompt = build_system_prompt(agent, system_message="SYSTEM_MESSAGE")

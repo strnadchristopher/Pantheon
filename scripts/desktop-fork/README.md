@@ -130,12 +130,13 @@ the four-row summary for 120 seconds, and the CLI reads the provider-native
 sources on demand.
 
 A new Desktop chat's Auto pick is pinned when the owner creates it. It selects
-the eligible Claude seat with the most fresh 5h quota remaining above 5%, with Opus
-5.5 medium, breaking ties in seat order. OpenAI GPT 6.2 Sol high is selected when
-both fresh Claude values are at or below 5%. With insufficient data, Auto asks
-for an explicit choice or a retry. The selected seat survives resume independently
-of the DirectSDK login pool order. The user can change a chat's selection through
-the existing model picker.
+the Claude seat with the most fresh 5h quota remaining above 5%, excluding any
+seat known to have exhausted its weekly allowance. Claude uses Opus 5.5 medium,
+breaking ties in seat order. If neither seat qualifies, Auto uses the OpenAI
+subscription (GPT 6.2 Sol high), unless OpenAI is known exhausted and a Claude
+seat's quota is unread. A chat can still open when every subscription is out;
+the first turn may need a different model. The selected seat survives resume
+independently of the DirectSDK login pool order. Use the model picker to change it.
 
 ## Fork agent runtime updates on Linux
 

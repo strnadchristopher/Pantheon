@@ -67,7 +67,7 @@ else
   if [[ $tag < $newest ]]; then latest=false; fi
   [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during download."; exit 0; }
   gh release create "$tag" -R "$repo" --target "$sha" --latest="$latest" \
-    --title "Hermes Fork $build_id" --notes "Desktop build for $sha." "$linux" "$windows" latest.json
+    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes "Desktop build for $sha." "$linux" "$windows" latest.json
   tags=$(jq -c --arg t "$tag" '. + [$t]' <<< "$tags")
   echo "Published $tag."
 fi
