@@ -462,7 +462,12 @@ impl Workspace {
                             .when(selected, |button| button.bg(palette.selected))
                             .hover(move |button| button.bg(palette.hover))
                             .child(crate::theme::icon(
-                                "plug",
+                                match plugin {
+                                    "quota" => "chart",
+                                    "hermes-memory-ui" => "folder",
+                                    "hermes-genui" => "zap",
+                                    _ => "plug",
+                                },
                                 "▦",
                                 if selected { palette.ink } else { rail_color },
                                 20.,
