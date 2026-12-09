@@ -51,6 +51,8 @@ class Fixture:
         if self.native_fixtures:
             self.seed_native_session()
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
+        if os.environ.get("PARITY_REALISTIC") == "1":
+            self.seed_realistic()
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -90,6 +92,35 @@ class Fixture:
                 {"role": "user", "content": f"Synthetic prompt {index}"},
                 {"role": "assistant", "content": f"Synthetic reply {index}"}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    def seed_realistic(self):
+        """Opt-in (PARITY_REALISTIC=1): ~30 titled chats and one long transcript with tall tool/log blocks."""
+        titles = ["Fix the Windows launcher crash on startup", "Plan the Q1 roadmap for Pantheon", "Why does the gateway restart loop?",
+                  "Summarize last week's pull requests", "Refactor the quota plugin status chips", "Draft release notes for v0.12",
+                  "Debug flaky remote_gateway test", "Cron: nightly backup report", "Investigate disk usage on Noah",
+                  "Write a migration for state.db sessions", "Compare OpenAI and Claude rate limits", "Tidy the sidebar row layout",
+                  "Set up Tailscale funnel for the dashboard", "Explain the GPUI scroll model", "Review PR 4412: composer paste images",
+                  "Brainstorm names for the memory pane", "Translate README to Spanish", "Triage open issues in hermes-agent",
+                  "Benchmark typing latency in the composer", "Configure copilot provider credentials", "Antigravity CLI quota questions",
+                  "Rewrite the installer script for Windows", "Nous portal login not working", "DeepSeek model routing rules",
+                  "Grok API timeouts at night", "Help me write a cover letter", "Optimize the SQLite query for session list",
+                  "Add dark theme tokens", "Generate icons for plugin pages", "Weekly planning with the family calendar"]
+        for index, title in enumerate(titles, 1):
+            sid = f"synthetic-{index:03d}"
+            self.sessions[sid] = {"title": title, "messages": [
+                {"role": "user", "content": title}, {"role": "assistant", "content": f"Sure. Here is a first pass on: {title}."}],
+                "running": False, "seq": 0, "generation": 0, "prompts": []}
+        log = "\n".join(f"2026-12-09 14:{i % 60:02d}:{(i * 7) % 60:02d} INFO gateway.request id={i:05d} path=/v1/sessions status=200 took={i % 97}ms" for i in range(120))
+        messages = []
+        for turn in range(1, 9):
+            messages.append({"role": "user", "content": f"Turn {turn}: please inspect the gateway logs and report what you find."})
+            messages.append({"role": "assistant", "content": f"Looking at the logs for turn {turn}.\n\n" + "This paragraph explains the finding in detail. " * 12})
+            messages.append({"role": "tool", "name": "terminal", "content": log})
+            messages.append({"role": "assistant", "content": f"Turn {turn} summary:\n\n- first point\n- second point\n- third point\n\n```python\n" + "\n".join(f"print({i})" for i in range(25)) + "\n```"})
+        messages.append({"role": "user", "content": "Anything else at the very end?"})
+        messages.append({"role": "assistant", "content": "LAST-MESSAGE-START\n\n" + "\n\n".join(f"Closing paragraph {i}: " + "wrap this text so the final message is tall. " * 8 for i in range(6)) + "\n\nLAST-MESSAGE-END"})
+        self.sessions[SEED] = {"title": "Long transcript with tall logs", "messages": messages,
+                               "running": False, "seq": 0, "generation": 0, "prompts": []}
 
     def plugin_row(self, plugin, enabled):
         name = self.PACKAGE_NAMES.get(plugin, plugin)

@@ -143,7 +143,7 @@ pub fn heading(id: &str, label: &str) -> String {
 pub const REFRESH_TIMEOUT_SECS: u16 = 120;
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Quota", Area::Page),
-    Contribution::new("pane", "Quota", Area::Pane).docked("showDockedPane", true),
+    Contribution::new("pane", "Quota", Area::Pane).docked("showDockedPane", false),
     Contribution::new("open", "Open Quota", Area::Command).opens("pane", true, false),
     Contribution::new("settings", "Quota settings", Area::Settings),
     Contribution::new("status", "Quota", Area::Status),
@@ -248,7 +248,7 @@ impl Plugin for Quota {
         if view.surface == "settings" {
             for (key, label, default) in [
                 ("showStatusBar", "Show status bar indicator", true),
-                ("showDockedPane", "Show docked quota pane", true),
+                ("showDockedPane", "Show docked quota pane", false),
                 ("dense", "Show resets and details", true),
             ] {
                 let on = view
