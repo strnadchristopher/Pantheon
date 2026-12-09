@@ -124,6 +124,12 @@ impl Workspace {
         })
         .detach();
     }
+    pub(crate) fn open_quota_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ViewKey::new("quota", "status", "", None);
+        if self.native.host.plugin("quota").is_some() {
+            self.native_action(&key, &plugins::Action::new("open-pane", Value::Null), window, cx);
+        }
+    }
     pub(crate) fn native_status(
         &self,
         palette: Palette,
