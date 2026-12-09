@@ -344,7 +344,10 @@ pub struct SessionPage {
 #[derive(Debug, Deserialize)]
 pub struct SessionRow {
     pub session_id: String,
+    #[serde(default, deserialize_with = "null_default")]
     pub title: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub preview: String,
     pub running: bool,
     pub resolved_id: Option<String>,
     /// Present only when the list is requested with `picker: true`.
@@ -352,6 +355,46 @@ pub struct SessionRow {
     pub last_active_at: Option<f64>,
     #[serde(default)]
     pub pinned: Option<bool>,
+}
+
+fn null_default<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
+impl SessionRow {
+    /// Sidebar label: the title, else the preview's first line, else "Untitled".
+    pub fn display_title(&self) -> String {
+        [self.title.as_str(), self.preview.as_str()]
+            .into_iter()
+            .filter_map(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+            .next()
+            .map_or_else(|| "Untitled".to_owned(), str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod session_row_tests {
+    use super::SessionRow;
+
+    fn row(json: &str) -> SessionRow {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn titles_fall_back_to_preview_then_untitled() {
+        let base = r#""session_id":"a","running":false,"resolved_id":null"#;
+        assert_eq!(row(&format!("{{{base},\"title\":\"Hi\"}}")).display_title(), "Hi");
+        assert_eq!(
+            row(&format!("{{{base},\"title\":\"\",\"preview\":\"\\n first line\\nx\"}}")).display_title(),
+            "first line"
+        );
+        assert_eq!(row(&format!("{{{base},\"title\":null}}")).display_title(), "Untitled");
+        assert_eq!(row(&format!("{{{base}}}")).display_title(), "Untitled");
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

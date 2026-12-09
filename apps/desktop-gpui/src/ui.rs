@@ -441,6 +441,47 @@ impl Workspace {
                     app.show(Overlay::Page(page), window, cx)
                 }))
             }))
+            .children(
+                self.native
+                    .host
+                    .contributions(hermes_desktop_gpui::native_plugins::Area::Page)
+                    .into_iter()
+                    .map(|(plugin, c)| {
+                        let id = SharedString::from(format!("native-nav/{plugin}/{}", c.id));
+                        let selected = self.native.selected.as_ref().is_some_and(|key| {
+                            key.plugin == plugin && self.current_overlay() == Some(Overlay::NativePlugin)
+                        });
+                        row()
+                            .id(id.clone())
+                            .tab_index(0)
+                            .size(px(RAIL_BUTTON))
+                            .justify_center()
+                            .rounded(px(6.))
+                            .relative()
+                            .cursor_pointer()
+                            .when(selected, |button| button.bg(palette.selected))
+                            .hover(move |button| button.bg(palette.hover))
+                            .child(crate::theme::icon(
+                                "plug",
+                                "▦",
+                                if selected { palette.ink } else { rail_color },
+                                20.,
+                                self.portal_icons,
+                            ))
+                            .children(probe::region(&self.probe, id.to_string(), None))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                let target = c.target();
+                                app.open_native(
+                                    plugin,
+                                    target.surface,
+                                    target.pane,
+                                    target.recent_resource,
+                                    w,
+                                    cx,
+                                )
+                            }))
+                    }),
+            )
             .child(
                 icon_button(
                     "rail-updates",
@@ -613,7 +654,7 @@ impl Workspace {
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let title = session.title.clone();
+            let title = session.display_title();
             let selected = self.tile().stored.as_deref() == Some(sid.as_str());
             let state = self
                 .activity
