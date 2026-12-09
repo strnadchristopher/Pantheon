@@ -88,12 +88,6 @@ The **Electron desktop is shipping**. The **native GPUI desktop is in progress o
 
 <sub>Real application screenshots from a scripted parity fixture using a mock model. These demonstrate the interfaces, not a live model run or a completed user task.</sub>
 
-## 54 seconds on why Pantheon
-
-[![Watch the Pantheon explainer: an agent that keeps going and shows you when it cannot](assets/pantheon/video-poster.webp)](assets/pantheon/pantheon-explainer.mp4)
-
-**[Watch or download the MP4](assets/pantheon/pantheon-explainer.mp4)** · 1920 × 1080 · 54 seconds · silent, with on-screen explanations.
-
 ## Updates you can review
 
 The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnadchristopher/Pantheon/releases)** for self-updates. Versioned installs retain the previous version for safe rollback. Check the release's hashes before installing, and keep a known-good archive.

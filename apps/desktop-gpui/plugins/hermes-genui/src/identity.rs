@@ -115,16 +115,23 @@ fn canonical(v: &Value, root: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-        Value::Object(m) => format!(
-            "{{{}}}",
-            m.iter()
-                .filter(
-                    |(k, _)| k.as_str() != "path" || !m.get("type").is_some_and(Value::is_string)
-                )
-                .map(|(k, v)| format!("{}:{}", json!(k), canonical(v, false)))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+        Value::Object(m) => {
+            let positional = m.get("type").is_some_and(Value::is_string);
+            let mut entries: Vec<_> = m
+                .iter()
+                .filter(|(key, _)| !positional || key.as_str() != "path")
+                .collect();
+            // GPUI enables serde_json's preserve_order, but Electron sorts by UTF-16.
+            entries.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+            format!(
+                "{{{}}}",
+                entries
+                    .into_iter()
+                    .map(|(k, v)| format!("{}:{}", json!(k), canonical(v, false)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
         Value::Number(n) => n
             .as_f64()
             .map(|v| {
