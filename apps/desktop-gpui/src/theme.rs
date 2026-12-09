@@ -120,9 +120,16 @@ struct ArchieFile {
 }
 
 impl ArchieColors {
+    fn path() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share/wal-glass/palette.json"))
+    }
+
+    pub fn available() -> bool {
+        Self::path().is_some_and(|path| path.is_file())
+    }
+
     pub fn load() -> Option<Self> {
-        let path =
-            PathBuf::from(std::env::var_os("HOME")?).join(".local/share/wal-glass/palette.json");
+        let path = Self::path()?;
         if !fs::symlink_metadata(&path).ok()?.is_file() {
             return None;
         }
@@ -209,9 +216,14 @@ impl crate::workspace::Workspace {
         &self,
         palette: Palette,
         cx: &mut gpui::Context<Self>,
-    ) -> [AnyElement; 2] {
+    ) -> Vec<AnyElement> {
         use gpui::prelude::*;
-        ["Portal", "Archie Glass"].map(|label| {
+        // Archie Glass paints from a desktop palette file that only exists on that machine;
+        // elsewhere the choice would only ever fail, so it isn't offered.
+        if self.archie.is_none() && !ArchieColors::available() {
+            return Vec::new();
+        }
+        ["Portal", "Archie Glass"].into_iter().map(|label| {
             let archie = label == "Archie Glass";
             let id = if archie {
                 "theme-archie"
@@ -240,7 +252,7 @@ impl crate::workspace::Workspace {
                     cx.notify();
                 }))
                 .into_any_element()
-        })
+        }).collect()
     }
 }
 

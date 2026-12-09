@@ -335,7 +335,12 @@ fn workflow_route(
                 .push("messages");
             url.path().to_owned()
         }
-        (false, "/api/profiles/sessions" | "/api/cron/jobs") | (true, "/api/cron/jobs") => {
+        (
+            false,
+            "/api/profiles/sessions" | "/api/cron/jobs" | "/api/hermes/update/check"
+            | "/api/actions/hermes-update/status",
+        )
+        | (true, "/api/cron/jobs" | "/api/hermes/update") => {
             route.to_owned()
         }
         _ => return Err(Failure::InvalidResponse),

@@ -13,17 +13,8 @@ impl Workspace {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let profile = self
-            .tile()
-            .session
-            .as_ref()
-            .and_then(|snapshot| snapshot.info.profile_name.as_deref())
-            .unwrap_or("Local");
         let online = self.boot != Boot::Offline && self.identity.is_some();
         let no_chats = !self.listing && self.rows.is_empty() && self.parked_drafts.is_empty();
-        let chat_count = (!self.listing && self.cursor.is_none() && !self.rows.is_empty())
-            .then_some(self.rows.len());
-        let default_agent = matches!(profile, "Local" | "default" | "hermes");
         let header_left = px(30.);
         let header_right = px(28.);
         let search_size = px(30.);
@@ -132,110 +123,15 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                     )
-                    .child(
-                        column()
-                            .child(
-                                muted("Agents", palette)
-                                    .h(px(32.))
-                                    .px(px(12.))
-                                    .pt(px(6.))
-                                    .text_size(px(14.)),
-                            )
-                            .child(
-                                column()
-                                    .rounded(px(12.))
-                                    .bg(palette.ink.opacity(0.02))
-                                    .p(px(5.))
-                                    .child(
-                                        row()
-                                            .h(px(46.))
-                                            .px(px(8.))
-                                            .gap(px(12.))
-                                            .child(div().size(px(5.)).rounded_full().bg(
-                                                if online {
-                                                    palette.online
-                                                } else {
-                                                    palette.muted
-                                                },
-                                            ))
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(self.machines.registry.active().label.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .ml_auto()
-                                                    .text_size(px(12.))
-                                                    .text_color(if online {
-                                                        palette.online
-                                                    } else {
-                                                        palette.muted
-                                                    })
-                                                    .child(if online {
-                                                        "CONNECTED"
-                                                    } else {
-                                                        self.machine_status()
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        row()
-                                            .h(px(60.))
-                                            .gap(px(12.))
-                                            .px(px(6.))
-                                            .rounded(px(9.))
-                                            .bg(if palette.dark {
-                                                Hsla::from(rgb(0x1a1a9c))
-                                            } else {
-                                                palette.brand.opacity(0.10)
-                                            })
-                                            .child(if self.portal_art && default_agent {
-                                                img(ImageSource::Resource(Resource::Embedded(
-                                                    "default-orb.png".into(),
-                                                )))
-                                                .size(px(32.))
-                                                .rounded_full()
-                                                .into_any_element()
-                                            } else {
-                                                svg()
-                                                    .path("agent.svg")
-                                                    .size(px(32.))
-                                                    .text_color(palette.brand_ink)
-                                                    .into_any_element()
-                                            })
-                                            .child(
-                                                column()
-                                                    .child(
-                                                        div()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .child(if default_agent {
-                                                                "Hermes".to_owned()
-                                                            } else {
-                                                                profile.to_owned()
-                                                            }),
-                                                    )
-                                                    .when(no_chats, |card| {
-                                                        card.child(
-                                                            muted("No chats yet", palette)
-                                                                .text_size(px(12.)),
-                                                        )
-                                                    })
-                                                    .when_some(chat_count, |card, count| {
-                                                        let label = if count == 1 {
-                                                            "1 chat".to_owned()
-                                                        } else {
-                                                            format!("{count} chats")
-                                                        };
-                                                        card.child(
-                                                            muted(label, palette)
-                                                                .text_size(px(12.)),
-                                                        )
-                                                    }),
-                                            ),
-                                    ),
-                            ),
-                    ),
+                    .when(!online, |column| {
+                        column.child(
+                            row()
+                                .gap(px(8.))
+                                .px(px(4.))
+                                .child(div().size(px(5.)).rounded_full().bg(palette.muted))
+                                .child(muted(self.machine_status(), palette).text_size(px(12.))),
+                        )
+                    }),
             )
             .child(
                 column()
@@ -244,6 +140,7 @@ impl Workspace {
                     .flex_1()
                     .overflow_y_scroll()
                     .px(px(20.))
+                    .pt(px(8.))
                     .pb(px(16.))
                     .children(self.session_rows(false, palette, cx)),
             )
