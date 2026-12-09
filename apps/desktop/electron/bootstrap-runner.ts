@@ -433,7 +433,7 @@ function installerEnv(hermesHome, forkClone = false) {
   const env: NodeJS.ProcessEnv = { ...process.env, HERMES_HOME: hermesHome || process.env.HERMES_HOME || '' }
 
   if (forkClone && !env.HERMES_REPO_URL) {
-    env.HERMES_REPO_URL = 'https://github.com/strnadchristopher/hermes-agent.git'
+    env.HERMES_REPO_URL = 'https://github.com/strnadchristopher/Pantheon.git'
   }
 
   const key = pathEnvKey(env)

@@ -5,8 +5,8 @@ use serde::Deserialize;
 use std::{process::Command, sync::LazyLock, time::Duration};
 
 const RELEASE_FEED: &str =
-    "https://github.com/strnadchristopher/hermes-agent/releases/latest/download/latest.json";
-pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/hermes-agent/releases/latest";
+    "https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json";
+pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/Pantheon/releases/latest";
 const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 // The feed describes the fork's desktop bundles. GPUI can surface a release

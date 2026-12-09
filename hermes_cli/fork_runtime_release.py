@@ -19,7 +19,7 @@ import httpx
 
 from hermes_platform.resolver import locate_command
 
-FORK = "https://github.com/strnadchristopher/hermes-agent"
+FORK = "https://github.com/strnadchristopher/Pantheon"
 FEED = FORK + "/releases/latest/download/latest.json"
 BUILD = re.compile(r"(\d{8}\.\d{4})-([0-9a-f]{12})")
 SHA = re.compile(r"[0-9a-f]{40}")
