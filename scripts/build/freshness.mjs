@@ -73,13 +73,21 @@ function skipInput(product) {
 
 // Pre-order walk: a directory is reported before its sorted children.
 function walkTree(root, inputs, skip, onEntry) {
-  function visit(name) {
+  function visit(name, entry) {
     if (osMetadata(name) || skip(name)) return
     const file = join(root, name)
-    if (!existsSync(file)) return onEntry(name, 'missing')
-    if (!statSync(file).isDirectory()) return onEntry(name, 'file')
+    // A Dirent already describes ordinary children. Follow links and resolve
+    // top-level inputs as before, including missing or dangling inputs.
+    let directory
+    if (!entry || entry.isSymbolicLink()) {
+      if (!existsSync(file)) return onEntry(name, 'missing')
+      directory = statSync(file).isDirectory()
+    } else directory = entry.isDirectory()
+    if (!directory) return onEntry(name, 'file')
     onEntry(name, 'directory')
-    for (const child of readdirSync(file).sort()) visit(`${name}/${child}`)
+    const children = readdirSync(file, { withFileTypes: true })
+    children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const child of children) visit(`${name}/${child.name}`, child)
   }
   for (const input of inputs) visit(input)
 }
