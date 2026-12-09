@@ -467,3 +467,12 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
     drop(prepared);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
+    let (old, new) = ("20261209.1636-b942c66385a1", "20261209.1719-afa6f5b48716");
+    assert!(newer(new, Some(old)));
+    assert!(!newer(old, Some(new)));
+    assert!(next_check_delay(true) <= Duration::from_secs(120));
+    assert!(next_check_delay(false) <= Duration::from_secs(15 * 60));
+}

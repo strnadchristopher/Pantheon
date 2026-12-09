@@ -6,7 +6,7 @@ use hermes_desktop_gpui::{
 };
 use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
+use native_update::next_check_delay;
 
 #[derive(Default)]
 pub struct NativeUpdate {
@@ -14,6 +14,8 @@ pub struct NativeUpdate {
     pub ready: Option<PreparedUpdate>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Last failed check, shown in the Updates panel instead of a silent "Up to date".
+    pub check_error: Option<String>,
 }
 
 impl Workspace {
@@ -53,16 +55,20 @@ impl Workspace {
                         native_update::check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
                     })
                     .await;
+                let failed = release.is_err();
                 if app
                     .update(cx, |app, cx| {
                         // A transient check failure keeps the last known offer.
-                        if !app.native_update.busy
-                            && app.native_update.ready.is_none()
-                            && let Ok(release) = release
-                        {
-                            app.release_available =
-                                release.as_ref().map(|r| r.identity.build_id.clone());
-                            app.native_update.release = release;
+                        if !app.native_update.busy && app.native_update.ready.is_none() {
+                            match release {
+                                Ok(release) => {
+                                    app.release_available =
+                                        release.as_ref().map(|r| r.identity.build_id.clone());
+                                    app.native_update.release = release;
+                                    app.native_update.check_error = None;
+                                }
+                                Err(error) => app.native_update.check_error = Some(error),
+                            }
                             cx.notify();
                         }
                     })
@@ -71,7 +77,9 @@ impl Workspace {
                 {
                     return;
                 }
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                cx.background_executor()
+                    .timer(next_check_delay(failed))
+                    .await;
             }
         })
         .detach();
