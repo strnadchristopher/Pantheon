@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { StrictMode } from 'react'
+import { type ReactNode, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readOutbox } from '@/lib/ui-preferences/outbox'
@@ -201,8 +201,33 @@ describe('ErrorBoundary assistant-ui lookup recovery', () => {
   })
 
   it.each([
+    ['root', (children: ReactNode) => <RootErrorBoundary>{children}</RootErrorBoundary>],
+    [
+      'the contrib workspace pane',
+      (children: ReactNode) => (
+        <ErrorBoundary fallback={() => <div>pane fallback</div>} label="contrib:workspace">
+          {children}
+        </ErrorBoundary>
+      )
+    ]
+  ])('auto-recovers a stale streaming-id Key not found error in %s', (_label, wrap) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const box: { error: Error | null } = {
+      error: new Error('useClientLookup: Key "assistant-stream-1796827446438-3" not found')
+    }
+    const Bomb = makeBomb(box)
+
+    render(wrap(<Bomb />))
+    box.error = null
+    act(() => vi.runOnlyPendingTimers())
+
+    expect(screen.getByText('recovered')).toBeTruthy()
+    expect(recoveryWarningCount(warnSpy.mock.calls)).toBe(1)
+  })
+
+  it.each([
     ['a differently cased classifier near-miss', new Error('UseClientLookup: Index 6 out of bounds (length: 2)')],
-    ['a non-bounds lookup error', new Error('useClientLookup: Key "missing" not found')],
+    ['a key-not-found error with trailing text', new Error('useClientLookup: Key "missing" not found in thread')],
     ['an unrelated render error', new Error('some unrelated application error')]
   ])('does not auto-recover %s at root', (_label, error) => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
