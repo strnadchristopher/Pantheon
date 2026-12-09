@@ -2268,8 +2268,15 @@ impl Render for Workspace {
                                         ))
                                 }))
                                 .children(self.approval_chip(true, palette, cx))
-                                .children(self.fork_quota_row(palette))
-                                .children(self.native_status(palette, cx)),
+                                .children(self.fork_quota_row(palette, cx))
+                                .children(
+                                    // The plugin chips duplicate the subscription chips.
+                                    if self.models.quotas.iter().any(|q| q.has_data()) {
+                                        None
+                                    } else {
+                                        self.native_status(palette, cx)
+                                    },
+                                ),
                         )
                     })
             })

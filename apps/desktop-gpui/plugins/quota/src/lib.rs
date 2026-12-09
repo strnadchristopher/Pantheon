@@ -68,6 +68,78 @@ pub fn payload(reply: Value) -> Result<Payload, String> {
     }
     Err("Quota output has no providers".into())
 }
+/// Seconds since the epoch for an RFC 3339 / ISO 8601 timestamp (`2026-12-09T17:24:59Z`,
+/// optional fraction, `Z` or `±hh:mm`). `None` when it is not one.
+pub fn parse_iso(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let (date, rest) = t.split_once(['T', ' '])?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    if d.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let split = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(split);
+    let mut c = clock.split(':');
+    let h: i64 = c.next()?.parse().ok()?;
+    let mi: i64 = c.next()?.parse().ok()?;
+    let sec: i64 = c.next().map_or(Some(0), |s| s.split('.').next()?.parse().ok())?;
+    let offset = match zone.as_bytes().first() {
+        None | Some(b'Z' | b'z') => 0,
+        Some(sign) => {
+            let (zh, zm) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
+            let o = zh.parse::<i64>().ok()? * 3600 + zm.parse::<i64>().ok()? * 60;
+            if *sign == b'-' { -o } else { o }
+        }
+    };
+    // Days from civil (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + sec - offset)
+}
+
+/// "resets in 2d 3h" / "resets in 45m" / "reset" for a timestamp relative to `now` (epoch s).
+/// Unparseable text is passed through unchanged so nothing is hidden.
+pub fn humanize_reset(reset_at: &str, now: i64) -> String {
+    let Some(at) = parse_iso(reset_at) else {
+        return format!("Resets {reset_at}");
+    };
+    let left = at - now;
+    if left <= 0 {
+        return "Reset due".into();
+    }
+    let (d, h, m) = (left / 86400, left % 86400 / 3600, left % 3600 / 60);
+    let text = match (d, h, m) {
+        (0, 0, 0) => "under a minute".into(),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    };
+    format!("Resets in {text}")
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Heading for one account: the account label when it adds something, never "x x".
+pub fn heading(id: &str, label: &str) -> String {
+    let label = label.trim();
+    if label.is_empty() || label.eq_ignore_ascii_case(id) {
+        id.to_owned()
+    } else if label.to_lowercase().contains(&id.to_lowercase()) {
+        label.to_owned()
+    } else {
+        format!("{id} · {label}")
+    }
+}
+
 pub const REFRESH_TIMEOUT_SECS: u16 = 120;
 const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("page", "Quota", Area::Page),
@@ -161,14 +233,11 @@ impl Plugin for Quota {
                     } else {
                         None
                     };
+                    // Unknown / unsupported providers are not worth a chip.
+                    let Some(remaining) = remaining else { continue };
                     status.children.push(Node::button(
                         format!("quota-status/{id}"),
-                        format!(
-                            "{id}: {}",
-                            remaining
-                                .map(|n| format!("{n:.0}%"))
-                                .unwrap_or_else(|| "Unknown".into())
-                        ),
+                        format!("{id}: {remaining:.0}%"),
                         "open-pane",
                         Value::Null,
                     ));
@@ -237,6 +306,8 @@ impl Plugin for Quota {
                     root.children
                         .push(Node::new("empty", Kind::Muted, "No quota data yet"));
                 }
+                let now = now();
+                let mut hidden = 0usize;
                 for (id, provider) in data.providers {
                     if view.saved.get(&format!("disabled:{id}")) == Some(&Value::Bool(true)) {
                         continue;
@@ -247,7 +318,12 @@ impl Plugin for Quota {
                         provider.accounts
                     };
                     for (ai, p) in accounts.into_iter().enumerate() {
-                        if p.unavailable_reason.as_deref() == Some("no-credentials") {
+                        if p.unavailable_reason.is_some()
+                            || (p.windows.is_empty()
+                                && p.account_balances.is_empty()
+                                && p.api_calls_available.is_none())
+                        {
+                            hidden += 1;
                             continue;
                         }
                         let key = format!("{id}/{ai}");
@@ -261,15 +337,17 @@ impl Plugin for Quota {
                         root.children.push(Node::new(
                             format!("{key}/title"),
                             Kind::Heading,
-                            format!("{id} {label}"),
+                            heading(&id, &label),
                         ));
-                        if let Some(reason) = p.unavailable_reason {
-                            root.children.push(Node::new(
-                                format!("{key}/reason"),
-                                Kind::Muted,
-                                format!("Unavailable ({reason})"),
-                            ));
-                        } else if p.windows.is_empty() {
+                        let mut seen: Vec<String> = Vec::new();
+                        let mut note = |root: &mut Node, k: String, text: String| {
+                            let lower = text.trim().to_lowercase();
+                            if !lower.is_empty() && !seen.contains(&lower) {
+                                seen.push(lower);
+                                root.children.push(Node::new(k, Kind::Muted, text));
+                            }
+                        };
+                        if p.windows.is_empty() {
                             root.children.push(Node::new(
                                 format!("{key}/unknown"),
                                 Kind::Muted,
@@ -300,7 +378,7 @@ impl Plugin for Quota {
                                         root.children.push(Node::new(
                                             format!("{key}/reset{wi}"),
                                             Kind::Muted,
-                                            format!("Reset {reset}"),
+                                            humanize_reset(&reset, now),
                                         ));
                                     }
                                 }
@@ -318,25 +396,28 @@ impl Plugin for Quota {
                             }
                         }
                         if let Some(available) = p.api_calls_available {
-                            root.children.push(Node::new(
+                            note(
+                                &mut root,
                                 format!("{key}/available"),
-                                Kind::Muted,
                                 format!(
                                     "API calls available: {}",
                                     if available { "Yes" } else { "No" }
                                 ),
-                            ));
+                            );
                         }
                         if dense {
                             for (i, d) in p.details.into_iter().enumerate() {
-                                root.children.push(Node::new(
-                                    format!("{key}/d{i}"),
-                                    Kind::Muted,
-                                    d,
-                                ));
+                                note(&mut root, format!("{key}/d{i}"), d);
                             }
                         }
                     }
+                }
+                if hidden > 0 {
+                    root.children.push(Node::new(
+                        "unavailable",
+                        Kind::Muted,
+                        format!("{hidden} unavailable"),
+                    ));
                 }
             }
         }
