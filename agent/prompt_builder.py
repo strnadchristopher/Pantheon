@@ -1117,17 +1117,11 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
-        for filename in ("SKILL.md", "DESCRIPTION.md"):
-            path = os.path.join(root, filename)
-            try:
-                if filename in files:
-                    st = os.stat(path)
-                    manifest[path[prefix_len:]] = list(file_cache_version(path, st, always_digest=True))
-            except OSError:
-                pass
+    for path in map(str, iter_skill_index_files(skills_dir, "SKILL.md", "DESCRIPTION.md")):
+        try:
+            manifest[path[prefix_len:]] = list(file_cache_version(path, os.stat(path), always_digest=True))
+        except OSError:
+            pass
     return manifest
 
 
