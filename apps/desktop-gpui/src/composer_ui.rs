@@ -55,7 +55,7 @@ impl Workspace {
         } else {
             None
         };
-        let disabled = !self.can_send_tile(tile) || tile.draft.read(cx).text.trim().is_empty();
+        let disabled = !self.can_send_tile(tile) || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let model = tile
             .session
@@ -278,6 +278,31 @@ impl Workspace {
                                     20.,
                                     self.portal_icons,
                                 )))
+                            })
+                            .when(!tile.images.is_empty(), |lane| {
+                                lane.child(
+                                    row().flex_wrap().gap(px(6.)).children(
+                                        tile.images.iter().enumerate().map(|(index, image)| {
+                                            let id = image.id;
+                                            let ready = image.staged.is_some();
+                                            button(
+                                                ("remove-image", id as usize),
+                                                if ready {
+                                                    format!("Image {} ✓  ×", index + 1)
+                                                } else {
+                                                    format!("Image {}  ×", index + 1)
+                                                },
+                                                palette,
+                                            )
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                if let Some(tile) = app.tile_mut(key) {
+                                                    tile.images.retain(|image| image.id != id);
+                                                }
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    ),
+                                )
                             })
                             .child(
                                 div()
