@@ -1,6 +1,8 @@
 pub mod gateway;
 pub mod local_runtime;
+pub mod machines;
 pub mod native_update;
+pub mod remote;
 pub mod window_chrome;
 pub mod wire;
 pub mod workflow_reads;

@@ -247,6 +247,7 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
                 Mode::Attach { .. } => hermes_desktop_gpui::local_runtime::resolve_python(),
             }),
             mode,
+            remote: None,
         },
         state_dir,
         observation,

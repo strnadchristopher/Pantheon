@@ -305,6 +305,7 @@ impl Workspace {
             ),
             Page::Routines => self.start_workflow(page, cx),
             Page::Library => unreachable!(),
+            Page::Machines => return,
         };
         if !requested {
             self.management.error = Some("Gateway unavailable".into());
@@ -547,13 +548,14 @@ impl Workspace {
     }
 
     pub fn management_page(&self, page: Page, palette: Palette, cx: &mut Context<Self>) -> Div {
+        if page == Page::Machines { return self.machines_page(palette, cx); }
         let error = self.management.error.as_ref();
         let body = match page {
             Page::Capabilities => self.capability_inventory(palette, cx),
             Page::Connections => self.connection_inventory(palette, cx),
             Page::Agents => self.agent_inventory(palette, cx),
             Page::Routines => self.routine_inventory(palette, cx),
-            Page::Library => unreachable!(),
+            Page::Library | Page::Machines => unreachable!(),
         };
         column()
             .flex_1()
