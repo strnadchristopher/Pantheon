@@ -32,6 +32,10 @@ export const electronOutputs = Object.freeze({
   main: 'electron-main.mjs', preload: 'electron-preload.js', previewGuestPreload: 'preview-guest-preload.js',
 })
 
+const electronOutputNames = new Set(Object.values(electronOutputs))
+/** True for a dist entry name that bundleElectronMain writes (and so bakes the stamp). */
+export const isElectronOutput = name => electronOutputNames.has(name)
+
 /** Bundle main/preload using only the prepared workspace's compiler. */
 export async function bundleElectronMain({ source, out, stamp, dev = false }) {
   source = resolve(source)

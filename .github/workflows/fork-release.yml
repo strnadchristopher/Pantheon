@@ -52,6 +52,9 @@ jobs:
         run: |
           npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
           pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install Linux HUD build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxi-dev
       - name: Rebuild Linux native dependencies
         if: runner.os == 'Linux'
         run: |
@@ -154,6 +157,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang cmake pkg-config
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.12"
       - name: Select stable Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: Locate Windows shader compiler
