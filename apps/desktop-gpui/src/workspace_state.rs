@@ -8,8 +8,9 @@ use std::{collections::BTreeSet, time::Duration};
 impl Workspace {
     pub(super) fn watch_draft(draft: &Entity<Editor>, cx: &mut Context<Self>) {
         cx.observe(draft, |app, _, cx| {
+            // Only the editor repaints per keystroke: notifying the workspace would
+            // re-lay out the whole transcript on every character typed.
             app.schedule_save(cx);
-            cx.notify();
         })
         .detach();
     }
