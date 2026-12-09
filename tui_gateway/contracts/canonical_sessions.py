@@ -191,6 +191,8 @@ class CanonicalListParams(ProfileParams):
     workspace: str | None = None
     # Each row also carries the picker fields below (off by default: a live-list poll does not pay for them).
     picker: bool = False
+    # Leave out scheduler (cron) runs, as the REST sidebar's recents do (``exclude=cron``).
+    chats_only: bool = False
     # Stored scope only. ``query``: conversations whose title or id contains this text (1-200 characters).
     # ``cursor``: an earlier stored page's ``next_cursor``, valid only with that page's ``workspace``,
     # ``query`` and ``include_hidden``.

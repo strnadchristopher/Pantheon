@@ -121,6 +121,30 @@ class FaultProxy:
         self.thread.join(5)
 
 
+def seed_history(home):
+    """Rows shaped like a long-lived Electron-era home: unowned, login-stamped and owner-stamped
+    desktop chats, a CLI chat, and newer cron runs that must not crowd the chats out."""
+    from gateway.owner_identity import host_owner_subject
+    from hermes_state import SessionDB
+    db = SessionDB(home / 'state.db')
+    rows = [('desktop', None, 'Seeded unowned desktop chat'), ('desktop', 'basic:alice', 'Seeded login desktop chat'),
+            ('desktop', host_owner_subject(), 'Seeded owner desktop chat'), ('cli', None, 'Seeded cli chat'),
+            ('gui', host_owner_subject(), 'Seeded gui chat')]
+    for index, (source, owner, title) in enumerate(rows):
+        sid = f'seed-chat-{index}'
+        db.create_session(sid, source, user_id=owner)
+        db.append_message(sid, 'user', title)
+        db.append_message(sid, 'assistant', 'ok')
+        db.set_session_title(sid, title)
+    for index in range(100):
+        sid = f'seed-cron-{index}'
+        db.create_session(sid, 'cron', user_id='cron-owner')
+        db.append_message(sid, 'user', 'cron prompt')
+        db.append_message(sid, 'assistant', 'ok')
+        db.set_session_title(sid, f'Seeded cron run {index}')
+    db.close()
+
+
 def emit(value):
     print(json.dumps(value), flush=True)
 
@@ -167,6 +191,7 @@ def main():
         except (httpx.HTTPError, AssertionError) as error:
             # Never print the callback URL, response or bearer/cookie material.
             (private / 'browser-error.txt').write_text(type(error).__name__, encoding='utf-8')
+    seed_history(home)
     try:
         with daemon(ROOT, home, env, barrier=False) as (_, descriptor):
             target = urlsplit(descriptor['api_origin'])

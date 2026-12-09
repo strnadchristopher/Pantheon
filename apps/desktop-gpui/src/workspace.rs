@@ -1600,6 +1600,7 @@ impl Workspace {
             List {
                 scope: "stored",
                 picker: true,
+                chats_only: true,
                 limit: 80,
                 cursor,
                 query: None,
@@ -1639,6 +1640,7 @@ impl Workspace {
             List {
                 scope: "stored",
                 picker: true,
+                chats_only: true,
                 limit: 80,
                 cursor: self.history_cursor.clone(),
                 query: (!query.is_empty()).then_some(query),

@@ -214,6 +214,7 @@ async fn run(
         let mut identity = false;
         let mut pending_identity: Option<Identity> = None;
         let mut profile_name = String::new();
+        let mut profile_id = String::new();
         let mut early = Vec::new();
         let mut early_bytes = 0;
         let bootstrap_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -255,6 +256,7 @@ async fn run(
                                 profile_name = profiles.profiles.into_iter().find(|row| row.path.as_deref() == Some(&id.profile_id))
                                     .map(|row| row.name).ok_or(Failure::InvalidResponse)?;
                                 identity = true;
+                                profile_id = id.profile_id.clone();
                                 enqueue(Incoming::Connected(id), text.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
                             } else if let Some(frame) = decode(text.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
@@ -275,7 +277,14 @@ async fn run(
                 frame = outgoing.recv(), if identity => {
                     let frame = frame.map_err(|_| Failure::Network)?;
                     let value: Value = serde_json::from_str(&frame).map_err(|_| Failure::InvalidResponse)?;
-                    if value.get("http_get").is_some() || value.get("http_post").is_some() {
+                    if value.get("native_plugin").is_some() {
+                        // Same narrow translation as the local bridge: quota only, fixed argv.
+                        match plugin_frame(&value, &profile_name, &profile_id) {
+                            Ok(frame) => socket.send(Message::Text(frame.to_string().into())).await.map_err(|_| Failure::Network)?,
+                            Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
+                                reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
+                        }
+                    } else if value.get("http_get").is_some() || value.get("http_post").is_some() {
                         if reads.len() >= 4 {
                             enqueue(crate::gateway::Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway busy".into()) }, 64)?;
@@ -307,6 +316,28 @@ async fn run(
     spool.close();
     let _ = delivery.await;
     result
+}
+
+/// Translate a native plugin frame into the one backend call a remote client may make for it.
+/// Only the quota plugin's quota route is served, with a fixed argv pinned to the connection's
+/// profile; plugins cannot choose argv, methods or profiles.
+fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Value, Failure> {
+    let request = &frame["native_plugin"];
+    let route = &request["route"];
+    let timeout = request["timeout_secs"].as_u64().unwrap_or(30);
+    if request["scope"]["profile"] != profile_id
+        || request["plugin"] != "quota"
+        || route["kind"] != "quota"
+        || !(1..=180).contains(&timeout)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    let argv = if route["refresh"].as_bool().ok_or(Failure::InvalidResponse)? {
+        json!(["--profile", profile, "quota", "refresh"])
+    } else {
+        json!(["--profile", profile, "quota", "status", "--json", "--cached"])
+    };
+    Ok(json!({"jsonrpc":"2.0","id":frame["id"],"method":"cli.exec","params":{"argv":argv,"timeout":timeout}}))
 }
 
 fn workflow_route(
@@ -415,6 +446,25 @@ mod tests {
             Some("ws")
         );
     }
+    #[test]
+    fn quota_plugin_frames_become_the_fixed_cli_exec_and_nothing_else_is_served() {
+        let frame = |plugin: &str, route: Value, profile: &str| json!({"id":7,"native_plugin":{
+            "plugin":plugin,"scope":{"connection":"c","profile":profile,"epoch":1},"timeout_secs":30,"route":route}});
+        let read = plugin_frame(&frame("quota", json!({"kind":"quota","refresh":false}), "/p"), "noah", "/p").unwrap();
+        assert_eq!(read["method"], "cli.exec");
+        assert_eq!(read["id"], 7);
+        assert_eq!(read["params"]["argv"], json!(["--profile", "noah", "quota", "status", "--json", "--cached"]));
+        let refresh = plugin_frame(&frame("quota", json!({"kind":"quota","refresh":true}), "/p"), "noah", "/p").unwrap();
+        assert_eq!(refresh["params"]["argv"], json!(["--profile", "noah", "quota", "refresh"]));
+        for refused in [
+            frame("other", json!({"kind":"quota","refresh":false}), "/p"),
+            frame("quota", json!({"kind":"quota","refresh":false}), "/elsewhere"),
+            frame("quota", json!({"kind":"rest","verb":"GET","path":"/x","body":null}), "/p"),
+        ] {
+            assert!(plugin_frame(&refused, "noah", "/p").is_err());
+        }
+    }
+
     #[test]
     fn workflow_paths_are_allowlisted_scoped_and_escape_session_ids() {
         let (_, path, _) = workflow_route(&json!({"http_get":"/api/sessions/{session_id}/messages","params":{"session_id":"a/b?c","limit":30}}), "default").unwrap();

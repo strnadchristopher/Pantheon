@@ -5702,6 +5702,7 @@ export interface CanonicalListParams {
   include_hidden?: boolean
   workspace?: string | null
   picker?: boolean
+  chats_only?: boolean
   query?: string | null
   cursor?: string | null
 }
