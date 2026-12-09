@@ -147,7 +147,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Account & Plan", None),
             ("Accounts", None),
             ("API keys", None),
-            ("Machines", page(Page::Connections)),
+            ("Machines", page(Page::Machines)),
             ("Tools", None),
             ("Settings", None),
             ("Chats & History", Some(Open(Overlay::History))),

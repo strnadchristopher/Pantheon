@@ -21,7 +21,10 @@ impl Workspace {
         let (Some(directory), Some(identity)) = (&self.state_dir, &self.identity) else {
             return;
         };
-        let mut store = Store::new(directory, &identity.profile_id);
+        let scope = if let Some(remote) = &self.launch.remote {
+            format!("{}\n{}", remote.base, identity.profile_id)
+        } else { identity.profile_id.clone() };
+        let mut store = Store::new(directory, &scope);
         let state = match store.load() {
             Ok(state) => state,
             Err(_) => {
@@ -119,6 +122,10 @@ impl Workspace {
     }
 
     pub fn flush_workspace(&mut self, cx: &mut Context<Self>) -> bool {
+        self.persist_workspace(cx)
+    }
+
+    pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(store) = &mut self.state_store else {
             return true;
         };

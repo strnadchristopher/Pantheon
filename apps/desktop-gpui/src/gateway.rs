@@ -36,6 +36,7 @@ pub enum Mode {
 pub struct Launch {
     pub python: PathBuf,
     pub mode: Mode,
+    pub remote: Option<crate::remote::Remote>,
 }
 
 #[derive(Debug)]
@@ -45,6 +46,7 @@ pub enum Incoming {
     Reply { id: u64, reply: Reply },
     ServerRequest { id: String, method: String },
     Disconnected(String),
+    SignInRequired,
 }
 
 #[derive(Debug)]
@@ -70,13 +72,18 @@ impl Reply {
 }
 
 pub struct Gateway {
-    child: Child,
+    child: Option<Child>,
+    cancel: Option<Sender<()>>,
     outgoing: Sender<String>,
     next_id: u64,
 }
 
 impl Gateway {
     pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
+        if let Some(remote) = &launch.remote {
+            let (outgoing, incoming, cancel) = crate::remote::launch(remote.clone());
+            return Ok((Self { child: None, cancel: Some(cancel), outgoing, next_id: 0 }, incoming));
+        }
         let (script, argument) = match launch.mode {
             Mode::Attach { start: false } => (BRIDGE, "--attach"),
             Mode::Attach { start: true } => (BRIDGE, "--start"),
@@ -133,7 +140,8 @@ impl Gateway {
         });
         Ok((
             Self {
-                child,
+                child: Some(child),
+                cancel: None,
                 outgoing,
                 next_id: 0,
             },
@@ -179,8 +187,11 @@ impl Drop for Gateway {
     fn drop(&mut self) {
         self.outgoing.close();
         // This is our pipe transport, never the discovered gateway process.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(cancel) = self.cancel.take() { cancel.close(); }
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -205,7 +216,7 @@ fn reason_code(value: &Value) -> Option<&str> {
     })
 }
 
-fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
+pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
     let value: Value = serde_json::from_slice(line)?;
     let frame: Frame = serde_json::from_value(value.clone())?;
     match frame.bridge.as_deref() {
@@ -275,6 +286,7 @@ mod tests {
         Gateway::launch(&Launch {
             python: python.into(),
             mode: Mode::Fixture { first_run },
+            remote: None,
         })
         .expect("synthetic fixture process")
     }

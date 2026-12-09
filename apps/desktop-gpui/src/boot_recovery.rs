@@ -143,6 +143,24 @@ with path.open("rb") as stream:
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        if let Some(remote) = &self.launch.remote {
+            let diagnostics = remote.diagnostics.clone();
+            return column().id("remote-connection-error").size_full()
+                .items_center().justify_center().gap(px(12.)).bg(palette.stage)
+                .child(div().text_size(px(24.)).child("Could not connect to the remote machine"))
+                .child(muted(self.banner.clone().unwrap_or_else(|| "Gateway disconnected".into()), palette))
+                .child(row().gap(px(8.))
+                    .child(button("remote-retry", "Reconnect", palette)
+                        .on_click(cx.listener(|app, _, _, cx| app.connect(cx))))
+                    .child(button("remote-machines", "Machines", palette)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.boot_recovery.reset();
+                            app.show(crate::workspace::Overlay::Page(crate::pages::Page::Machines), window, cx);
+                        })))
+                    .when_some(diagnostics, |actions, path| actions.child(
+                        button("remote-diagnostics", "Open connection log", palette)
+                            .on_click(move |_, _, cx| cx.reveal_path(&path)))));
+        }
         let title = "Hermes couldn't start";
         let reason = self
             .banner
@@ -257,7 +275,10 @@ with path.open("rb") as stream:
                     .child(button("repair-guide", "Repair install", palette)
                         .on_click(|_, _, cx| cx.open_url(DESKTOP_DOCS)))
                     .child(button("machine-settings", "Machine settings", palette)
-                        .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(false, cx))))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.boot_recovery.reset();
+                            app.show(crate::workspace::Overlay::Page(crate::pages::Page::Machines), window, cx);
+                        })))
                     .child(button("open-logs", "Open logs", palette)
                         .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))))
                 .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(px(12.)))

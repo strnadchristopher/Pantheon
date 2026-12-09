@@ -1,0 +1,288 @@
+//! Real remote authentication, stream and TCP recovery. No machine credentials.
+use hermes_desktop_gpui::{
+    gateway::{Gateway, Incoming, Launch, Mode},
+    remote::{
+        Remote,
+        auth::{Failure, Session, TokenStore, Tokens},
+    },
+    wire::*,
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Default)]
+struct MemoryStore(Mutex<Option<Tokens>>);
+impl TokenStore for MemoryStore {
+    fn load(&self, _: &str) -> Result<Option<Tokens>, Failure> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn save(&self, _: &str, tokens: &Tokens) -> Result<(), Failure> {
+        *self.0.lock().unwrap() = Some(tokens.clone());
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), Failure> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+struct Fixture {
+    child: Child,
+    input: Arc<Mutex<ChildStdin>>,
+    output: BufReader<ChildStdout>,
+    directory: PathBuf,
+}
+impl Fixture {
+    fn start() -> (Self, String) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let directory = root.join("../../.lane").join(format!(
+            "remote-integration-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let mut command =
+            Command::new(std::env::var_os("HERMES_PYTHON").unwrap_or_else(|| "python3".into()));
+        command.env_clear();
+        for key in [
+            "PATH",
+            "LANG",
+            "TZ",
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "COMSPEC",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "PROGRAMDATA",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
+            .env("HOME", directory.join("bootstrap-user"))
+            .env("USERPROFILE", directory.join("bootstrap-user"))
+            .env("HERMES_HOME", directory.join("bootstrap-home"))
+            .arg(root.join("scripts/remote_fixture.py"))
+            .arg(&directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut fixture = Self {
+            child,
+            input,
+            output,
+            directory,
+        };
+        let ready = fixture.read();
+        assert_eq!(ready["ready"], true);
+        let base = ready["base"].as_str().unwrap().to_owned();
+        (fixture, base)
+    }
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("fixture status JSON")
+    }
+    fn command(&mut self, command: &str) -> Value {
+        writeln!(self.input.lock().unwrap(), "{}", json!({"command":command})).unwrap();
+        self.read()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = writeln!(self.input.lock().unwrap(), "{}", json!({"command":"stop"}));
+        // Only this fixture child and its own daemon are terminated.
+        for _ in 0..100 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn next(rx: &async_channel::Receiver<Incoming>) -> Incoming {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(40), async { rx.recv().await.unwrap() }).await
+        })
+        .expect("gateway frame deadline")
+}
+fn rpc<M: Method>(
+    gateway: &mut Gateway,
+    rx: &async_channel::Receiver<Incoming>,
+    method: M,
+) -> M::Reply {
+    let id = gateway.request(method).unwrap();
+    loop {
+        match next(rx) {
+            Incoming::Reply { id: got, reply } if got == id => return reply.decode::<M>().unwrap(),
+            Incoming::Event(..) => {}
+            other => panic!("unexpected gateway frame: {other:?}"),
+        }
+    }
+}
+#[test]
+fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
+    let (mut fixture, base) = Fixture::start();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let mut session = Session::new(base.clone(), store.clone()).unwrap();
+    let input = fixture.input.clone();
+    runtime
+        .block_on(session.sign_in(move |url| {
+            writeln!(input.lock().unwrap(), "{}", json!({"open":url})).map_err(|_| Failure::Network)
+        }))
+        .expect("real PKCE login through owned OIDC");
+    let session = Arc::new(tokio::sync::Mutex::new(session));
+    let launch = Launch {
+        python: "must-never-spawn-python-for-remote".into(),
+        mode: Mode::Attach { start: false },
+        remote: Some(Remote {
+            base,
+            session: session.clone(),
+            diagnostics: Some(fixture.directory.join("remote.log")),
+        }),
+    };
+    let (mut gateway, inbox) = Gateway::launch(&launch).unwrap();
+    let first = next(&inbox);
+    assert!(
+        matches!(first, Incoming::Connected(_)),
+        "bootstrap: {first:?}"
+    );
+    rpc(
+        &mut gateway,
+        &inbox,
+        Capabilities {
+            desktop_local: false,
+        },
+    );
+    let snapshot = rpc(
+        &mut gateway,
+        &inbox,
+        Create {
+            source: "gui",
+            request_id: "remote-create".into(),
+            client: None,
+            reasoning: None,
+            model: None,
+        },
+    );
+    let sid = snapshot.session_id;
+    let submit = || Submit {
+        session_id: sid.clone(),
+        input_id: "remote-once".into(),
+        text: "Stream a long synthetic reply".into(),
+        typed_style: None,
+    };
+    rpc(&mut gateway, &inbox, submit());
+    loop {
+        if matches!(next(&inbox), Incoming::Event(ref e, _) if e.kind == "message.delta") {
+            break;
+        }
+    }
+    assert_eq!(fixture.command("drop")["dropped"], true);
+    loop {
+        if matches!(next(&inbox), Incoming::Disconnected(_)) {
+            break;
+        }
+    }
+    drop(gateway);
+    assert_eq!(fixture.command("restore")["restored"], true);
+    let (mut gateway, inbox) = Gateway::launch(&launch).unwrap();
+    let first = next(&inbox);
+    assert!(
+        matches!(first, Incoming::Connected(_)),
+        "bootstrap: {first:?}"
+    );
+    rpc(
+        &mut gateway,
+        &inbox,
+        Capabilities {
+            desktop_local: false,
+        },
+    );
+    let recovered = rpc(
+        &mut gateway,
+        &inbox,
+        Resume {
+            session_id: sid.clone(),
+            display_projection: true,
+        },
+    );
+    assert!(recovered.running || recovered.messages.iter().any(|m| m.role == "assistant"));
+    // Retry the durable input ID as a recovering outbox does after ambiguous delivery.
+    rpc(&mut gateway, &inbox, submit());
+    if recovered.running {
+        loop {
+            if matches!(next(&inbox), Incoming::Event(ref e, _) if e.kind == "message.complete") {
+                break;
+            }
+        }
+    }
+    let snapshot = rpc(
+        &mut gateway,
+        &inbox,
+        Resume {
+            session_id: sid,
+            display_projection: true,
+        },
+    );
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .filter(|m| m.role == "user")
+            .count(),
+        1
+    );
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count(),
+        1
+    );
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .find(|m| m.role == "assistant")
+            .unwrap()
+            .text()
+            .len()
+            > 1000
+    );
+    assert_eq!(fixture.command("status")["turn_calls"], 1);
+    assert!(
+        !std::fs::read_to_string(fixture.directory.join("remote.log"))
+            .unwrap_or_default()
+            .contains(&store.load("").unwrap().unwrap().access_token)
+    );
+    runtime.block_on(session.lock()).sign_out().unwrap();
+    assert!(store.load("").unwrap().is_none());
+}
