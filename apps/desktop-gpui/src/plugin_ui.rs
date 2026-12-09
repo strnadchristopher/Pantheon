@@ -767,59 +767,6 @@ impl Workspace {
             }
         }
     }
-    pub(crate) fn native_port_settings(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows = vec![
-            muted("Native plugin ports", palette)
-                .mt(px(14.))
-                .into_any_element(),
-        ];
-        for plugin in plugins::registry() {
-            let id = plugin.id();
-            let enabled = self.native.host.plugin(id).is_some();
-            let backend = self
-                .native
-                .host
-                .backend_key(id)
-                .map(str::to_owned);
-            rows.push(
-                row()
-                    .justify_between()
-                    .child(plugin.name())
-                    .child(
-                        button(
-                            SharedString::from(format!("native-enable/{id}")),
-                            if enabled { "Disable" } else { "Enable" },
-                            palette,
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(key) = backend.clone() {
-                                app.call(
-                                    Operation::NativeToggle,
-                                    SetEnabled {
-                                        action: "toggle",
-                                        key,
-                                        enable: !enabled,
-                                    },
-                                    cx,
-                                );
-                            } else {
-                                match app.native.host.frontend_enabled(id, !enabled) {
-                                    Ok(()) => app.write_native_storage(),
-                                    Err(e) => app.banner = Some(e),
-                                }
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        rows
-    }
     pub(crate) fn native_observation(&self) -> Value {
         json!(self.native.host.views.iter().map(|(k,s)|json!({"plugin":k.plugin,"surface":k.surface,"resource":k.resource,"session":k.session,"loading":s.loading,"error":s.error,"saved":s.view.saved,"local":s.view.local,"nodes":self.native.host.render(k).walk().map(|n|json!({"key":n.key,"text":n.text,"kind":n.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>())
     }
