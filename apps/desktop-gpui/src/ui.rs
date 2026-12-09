@@ -1864,6 +1864,13 @@ impl Workspace {
                 .into_any_element(),
         );
         options.push(
+            button("use-electron", "Use Electron app instead", palette)
+                .relative()
+                .children(probe::region(&self.probe, "use-electron", None))
+                .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
+                .into_any_element(),
+        );
+        options.push(
             button("open-cleanup-settings", "Disk cleanup", palette)
                 .relative()
                 .children(probe::region(&self.probe, "cleanup-settings", None))
@@ -2353,8 +2360,15 @@ impl Render for Workspace {
                                         ))
                                 }))
                                 .children(self.approval_chip(true, palette, cx))
-                                .children(self.fork_quota_row(palette))
-                                .children(self.native_status(palette, cx)),
+                                .children(self.fork_quota_row(palette, cx))
+                                .children(
+                                    // The plugin chips duplicate the subscription chips.
+                                    if self.models.quotas.iter().any(|q| q.has_data()) {
+                                        None
+                                    } else {
+                                        self.native_status(palette, cx)
+                                    },
+                                ),
                         )
                     })
             })

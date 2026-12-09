@@ -222,7 +222,8 @@ fn quota_parses_diagnostics_preserves_unknown_and_accounts() {
         ..View::default()
     });
     assert!(n.walk().any(|n| n.text == "Weekly: 82% left"));
-    assert!(n.walk().any(|n| n.text == "Unavailable (unsupported)"));
+    assert!(n.walk().any(|n| n.text == "1 unavailable"));
+    assert!(!n.walk().any(|n| n.text.contains("unsupported")));
     assert!(hermes_native_quota::payload(json!({"code":1,"output":""})).is_err());
 }
 #[test]
@@ -807,4 +808,40 @@ fn quota_status_reports_an_unreadable_cache_instead_of_vanishing() {
             .collect::<Vec<_>>(),
         ["synthetic: 75%"]
     );
+}
+
+#[test]
+fn quota_pane_has_single_headings_deduped_rows_and_humane_resets() {
+    use hermes_native_quota::{heading, humanize_reset, parse_iso};
+    assert_eq!(heading("anthropic", "anthropic"), "anthropic");
+    assert_eq!(heading("anthropic", "Anthropic"), "anthropic");
+    assert_eq!(heading("anthropic", ""), "anthropic");
+    assert_eq!(heading("openai-codex", "Work"), "openai-codex · Work");
+    let now = parse_iso("2026-12-09T12:00:00Z").unwrap();
+    assert_eq!(humanize_reset("2026-12-11T15:30:00Z", now), "Resets in 2d 3h");
+    assert_eq!(humanize_reset("2026-12-09T12:45:10+00:00", now), "Resets in 45m");
+    assert_eq!(humanize_reset("2026-12-09T14:05:00.5Z", now), "Resets in 2h 5m");
+    assert_eq!(humanize_reset("2026-12-09T11:00:00Z", now), "Reset due");
+    assert_eq!(humanize_reset("soon", now), "Resets soon");
+    let payload = json!({"providers":{
+        "deepseek":{"label":"deepseek","api_calls_available":false,"details":["API calls available: no"],
+            "windows":[{"label":"Daily","used_percent":10,"reset_at":"2999-01-01T00:00:00Z"}]},
+        "copilot":{"unavailable_reason":"opt-in-disabled"},
+        "grok":{"unavailable_reason":"no-credentials"}}});
+    let n = hermes_native_quota::Quota.render(&View { data: payload, ..View::default() });
+    let texts: Vec<_> = n.walk().map(|n| n.text.clone()).collect();
+    assert_eq!(texts.iter().filter(|t| t.as_str() == "deepseek").count(), 1);
+    assert_eq!(
+        texts.iter().filter(|t| t.to_lowercase().starts_with("api calls available")).count(),
+        1
+    );
+    assert!(texts.iter().any(|t| t == "2 unavailable"));
+    assert!(!texts.iter().any(|t| t.contains("2999-01-01")));
+    // Unknown providers get no status chip.
+    let status = hermes_native_quota::Quota.render(&View {
+        surface: "status".into(),
+        data: json!({"providers":{"deepseek":{"windows":[]},"ok":{"windows":[{"label":"5h","used_percent":3}]}}}),
+        ..View::default()
+    });
+    assert_eq!(status.children.len(), 1);
 }
