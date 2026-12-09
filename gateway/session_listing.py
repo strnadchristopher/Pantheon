@@ -56,6 +56,11 @@ def _decode_cursor(cursor, binding):
     return offset
 
 
+# Scheduler runs: a stored listing newest-first is flooded by them (thousands on a busy host), which
+# pushes every conversation past the first pages. ``chats_only`` is the REST sidebar's ``exclude=cron``.
+_AUTOMATED_SOURCES = ('cron',)
+
+
 def _excluded_sources():
     """Main's picker listed every source but the internal ones; the API transport has its own restore.
     Plugin platforms are ``Platform`` pseudo-members enum iteration never yields, so the query
@@ -101,19 +106,19 @@ def legacy_readable(authority, actor, sid):
 
 
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
-                           query=None, cursor=None):
+                           query=None, cursor=None, chats_only=False):
     """Offer legacy local rows only to the same native transport that may resume them.
 
     Canonical sessions are already in the live feed. Old local rows have no policy
     receipt until explicit resume; listing them must not claim or restore anything.
     *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the picker
     fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
-    *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
+    *chats_only*: leave out scheduler (cron) runs. *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    binding = (workspace, query, include_hidden)
+    binding = (workspace, query, include_hidden, *(('chats_only',) if chats_only else ()))
     offset = _decode_cursor(cursor, binding) if cursor is not None else 0
     if not _native_reader(authority, actor):
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
@@ -122,7 +127,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
-    listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder.LAST_ACTIVE,
+    listing = SessionQuery(exclude_sources=(*_excluded_sources(), *(_AUTOMATED_SOURCES if chats_only else ())), order=SessionOrder.LAST_ACTIVE,
                            include_hidden=include_hidden, workspace_key=workspace, search_text=query)
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:

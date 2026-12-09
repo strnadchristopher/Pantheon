@@ -286,3 +286,71 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
     runtime.block_on(session.lock()).sign_out().unwrap();
     assert!(store.load("").unwrap().is_none());
 }
+
+/// A signed-in remote gateway over the owned fixture, past bootstrap.
+fn remote(fixture: &Fixture, base: String) -> (Gateway, async_channel::Receiver<Incoming>, Identity) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut session = Session::new(base.clone(), Arc::new(MemoryStore::default())).unwrap();
+    let input = fixture.input.clone();
+    runtime
+        .block_on(session.sign_in(move |url| {
+            writeln!(input.lock().unwrap(), "{}", json!({"open":url})).map_err(|_| Failure::Network)
+        }))
+        .expect("real PKCE login through owned OIDC");
+    let launch = Launch {
+        python: "must-never-spawn-python-for-remote".into(),
+        mode: Mode::Attach { start: false },
+        remote: Some(Remote {
+            base,
+            session: Arc::new(tokio::sync::Mutex::new(session)),
+            diagnostics: None,
+        }),
+    };
+    let (mut gateway, inbox) = Gateway::launch(&launch).unwrap();
+    let Incoming::Connected(identity) = next(&inbox) else {
+        panic!("bootstrap")
+    };
+    rpc(&mut gateway, &inbox, Capabilities { desktop_local: false });
+    (gateway, inbox, identity)
+}
+
+#[test]
+fn remote_quota_plugin_request_is_served_through_the_pinned_quota_route() {
+    use hermes_desktop_gpui::native_plugins::{Call, Scope, ScopedRpc};
+    let (fixture, base) = Fixture::start();
+    let (mut gateway, inbox, identity) = remote(&fixture, base);
+    let rpc_handle = ScopedRpc::bind(
+        "quota",
+        Scope { connection: "remote".into(), profile: identity.profile_id, epoch: 1 },
+    )
+    .unwrap();
+    let request = rpc_handle.quota::<Value>(false).unwrap().erase();
+    let reply = rpc(&mut gateway, &inbox, Call(request));
+    // The cli.exec envelope, not "unknown method"/an unparseable reply.
+    assert_eq!(reply["blocked"], false, "{reply}");
+    assert!(reply["code"].is_i64(), "{reply}");
+}
+
+#[test]
+fn remote_stored_listing_shows_the_chats_not_just_cron_runs() {
+    let (fixture, base) = Fixture::start();
+    let (mut gateway, inbox, _) = remote(&fixture, base);
+    let page = rpc(
+        &mut gateway,
+        &inbox,
+        List { scope: "stored", picker: true, chats_only: true, limit: 80, cursor: None, query: None },
+    );
+    let titles: Vec<_> = page.sessions.iter().map(|row| row.title.as_str()).collect();
+    for expected in [
+        "Seeded unowned desktop chat",
+        "Seeded login desktop chat",
+        "Seeded owner desktop chat",
+        "Seeded cli chat",
+        "Seeded gui chat",
+    ] {
+        assert!(titles.contains(&expected), "{expected} missing from {titles:?}");
+    }
+}

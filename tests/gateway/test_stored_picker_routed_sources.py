@@ -123,3 +123,39 @@ async def test_a_bundled_plugin_platform_conversation_is_listed_and_resumes(tmp_
     assert 'plugin-chat' in {row['id'] for row in listed['result']['sessions']}, listed
     resumed = await native.dispatch({'id': 2, 'method': 'session.resume', 'params': {'session_id': 'plugin-chat'}})
     assert 'result' in resumed, resumed
+
+
+@pytest.mark.asyncio
+async def test_chats_only_pages_past_scheduler_runs_that_flood_a_newest_first_listing(tmp_path, monkeypatch):
+    """A busy host's cron runs fill every page; ``chats_only`` (REST ``exclude=cron``) leaves them off."""
+    from gateway.session_controls import AuthorityConnection
+
+    authority, db = await _owner(tmp_path, monkeypatch)
+    for sid in ('chat-a', 'chat-b'):
+        seed_session(db, sid, 'cli', model='m')
+        seed_messages(db, sid, {'role': 'user', 'content': sid + ' question'}, {'role': 'assistant', 'content': 'ok'})
+        db.sessions.end(sid, 'cli_exit')
+    cron_run = await _finished_cron_run(authority, db, tmp_path)
+    native = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': 'native',
+                                                       'profile_id': str(tmp_path), 'instance_id': 'owner'},
+                                 operator=True)
+
+    async def listing(**params):
+        reply = await native.dispatch({'id': 1, 'method': 'session.list',
+                                       'params': {'scope': 'stored', 'picker': True, **params}})
+        assert 'result' in reply, reply
+        return reply['result']
+
+    assert cron_run in {r['id'] for r in (await listing())['sessions']}
+    first = await listing(chats_only=True, limit=1)
+    assert first['next_cursor'] and first['sessions'][0]['source'] == 'cli'
+    rest = await listing(chats_only=True, limit=5, cursor=first['next_cursor'])
+    assert rest['next_cursor'] is None
+    ids = {first['sessions'][0]['id'], *(r['id'] for r in rest['sessions'])}
+    assert ids == {'chat-a', 'chat-b'}
+    # A cursor is bound to the filter that minted it.
+    refused = await native.dispatch({'id': 2, 'method': 'session.list',
+                                     'params': {'scope': 'stored', 'limit': 1, 'cursor': first['next_cursor']}})
+    assert 'error' in refused
+    assert 'error' in await native.dispatch({'id': 3, 'method': 'session.list',
+                                             'params': {'scope': 'stored', 'chats_only': 'yes'}})

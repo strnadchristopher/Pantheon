@@ -365,6 +365,7 @@ mod tests {
             List {
                 scope: "stored",
                 picker: false,
+                chats_only: false,
                 limit: 80,
                 cursor: None,
                 query: None,
@@ -381,6 +382,7 @@ mod tests {
                 List {
                     scope: "stored",
                     picker: false,
+                    chats_only: false,
                     limit: 80,
                     cursor: None,
                     query: Some("missing term".into()),
@@ -398,6 +400,7 @@ mod tests {
                 List {
                     scope: "stored",
                     picker: false,
+                    chats_only: false,
                     limit: 80,
                     cursor: None,
                     query: Some("checklist".into()),
@@ -725,6 +728,7 @@ mod tests {
             List {
                 scope: "stored",
                 picker: false,
+                chats_only: false,
                 limit: 80,
                 cursor: None,
                 query: None,

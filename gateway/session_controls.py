@@ -678,8 +678,10 @@ class AuthorityConnection:
         if 'session:read' not in self.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
         limit, workspace, picker = params.get('limit', 200), params.get('workspace'), params.get('picker', False)
-        if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor'}
-                or type(limit) is not int or not 1 <= limit <= 200
+        chats_only = params.get('chats_only', False)
+        if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor',
+                           'chats_only'}
+                or type(limit) is not int or not 1 <= limit <= 200 or type(chats_only) is not bool
                 or (workspace is not None and not (isinstance(workspace, str) and workspace))
                 or type(picker) is not bool):
             raise AuthorityRefusal('invalid_params')
@@ -691,7 +693,7 @@ class AuthorityConnection:
         if params.get('scope') == 'stored':
             return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'))
+                query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only)
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here

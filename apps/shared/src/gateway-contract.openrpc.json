@@ -9709,6 +9709,11 @@
             "title": "Picker",
             "type": "boolean"
           },
+          "chats_only": {
+            "default": false,
+            "title": "Chats Only",
+            "type": "boolean"
+          },
           "query": {
             "anyOf": [
               {

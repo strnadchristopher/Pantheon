@@ -172,6 +172,9 @@ method!(List, "session.list", SessionPage, {
     pub scope: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub picker: bool,
+    /// Leave out scheduler runs, which otherwise fill the newest-first pages.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chats_only: bool,
     pub limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
