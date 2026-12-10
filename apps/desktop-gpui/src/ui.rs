@@ -1288,8 +1288,11 @@ impl Workspace {
                 let item = &tile.messages[msg_ix];
                 self.native_directive(item, key, palette, cx)
                     .unwrap_or_else(|| {
+                        let cached = (item.role == "assistant")
+                            .then(|| tile.parsed_blocks(msg_ix));
                         render_message(
                             item,
+                            cached.as_deref().map(Vec::as_slice),
                             palette,
                             probe,
                             self.highlighting.as_ref().map(|model| (model, &**cx)),
@@ -1303,6 +1306,7 @@ impl Workspace {
                 };
                 render_message(
                     &Message::plain("user", sent.text.clone()),
+                    None,
                     palette,
                     None,
                     None,
@@ -1311,6 +1315,7 @@ impl Workspace {
             }
             crate::workspace::ThreadItem::Stream => render_message(
                 &Message::plain("assistant", tile.stream.clone()),
+                None,
                 palette,
                 probe,
                 None,
@@ -1331,6 +1336,7 @@ impl Workspace {
                     .items_end()
                     .child(render_message(
                         &Message::plain("user", entry.text.clone()),
+                        None,
                         palette,
                         None,
                         None,
@@ -1983,13 +1989,18 @@ pub(crate) fn render_transcript_block(
 
 fn render_message(
     message: &Message,
+    cached_blocks: Option<&[transcript::OwnedBlock]>,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     running: bool,
 ) -> Div {
-    let text = message.text();
-    if text.is_empty() {
+    let text = if cached_blocks.is_some() {
+        String::new()
+    } else {
+        message.text()
+    };
+    if cached_blocks.is_none() && text.is_empty() {
         return div();
     }
     match message.role.as_str() {
@@ -2019,14 +2030,21 @@ fn render_message(
                     .child(text),
             ),
         "assistant" => {
-            let blocks = transcript::blocks(&text);
+            let owned;
+            let blocks = match cached_blocks {
+                Some(blocks) => blocks,
+                None => {
+                    owned = transcript::parse_owned_blocks(&text);
+                    &owned
+                }
+            };
             if blocks.is_empty() {
                 return div();
             }
             let body = column().w_full().gap(px(12.)).children(
-                blocks
-                    .into_iter()
-                    .map(|block| render_transcript_block(block, palette, probe, highlighting)),
+                blocks.iter().map(|block| {
+                    render_transcript_block(block.as_block(), palette, probe, highlighting)
+                }),
             );
             column()
                 .w_full()
