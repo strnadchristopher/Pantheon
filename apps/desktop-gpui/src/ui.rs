@@ -1559,16 +1559,24 @@ impl Workspace {
             }
             crate::workspace::ThreadItem::Working => {
                 let label = muted(
-                    tile.tool
-                        .as_ref()
-                        .map(|tool| format!("Working on {tool}…"))
-                        .unwrap_or_else(|| "Working…".into()),
+                    if tile.interrupting {
+                        "Waiting for the turn to stop".into()
+                    } else {
+                        tile.tool
+                            .as_ref()
+                            .map(|tool| format!("Working on {tool}…"))
+                            .unwrap_or_else(|| "Working…".into())
+                    },
                     palette,
                 )
-                .text_color(palette.brand_ink);
+                .text_color(if tile.interrupting {
+                    palette.muted
+                } else {
+                    palette.brand_ink
+                });
                 // A slow breath so a long wait still reads as alive; static
                 // under reduced motion.
-                if crate::shell_widgets::reduced_motion() {
+                if tile.interrupting || crate::shell_widgets::reduced_motion() {
                     div().child(label)
                 } else {
                     div().child(label.with_animation(
