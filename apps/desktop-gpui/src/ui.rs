@@ -334,7 +334,7 @@ impl Workspace {
             .size(px(20.))
             .justify_center()
             .rounded(px(6.))
-            .bg(palette.elevated)
+            .bg(palette.chip())
             .hover(move |view| view.bg(palette.hover))
             .cursor_pointer()
             .child(
@@ -683,13 +683,15 @@ impl Workspace {
             if !history {
                 let label = session_group(session, now);
                 if label != group {
+                    let first = group.is_empty();
                     group = label;
+                    // Groups breathe: more air above a heading than below it.
                     rows.push(
                         muted(label, palette)
                             .flex_none()
-                            .h(px(28.))
+                            .h(px(if first { 26. } else { 38. }))
                             .px(px(10.))
-                            .pt(px(10.))
+                            .pt(px(if first { 4. } else { 16. }))
                             .text_size(px(12.))
                             .into_any_element(),
                     );
@@ -3008,7 +3010,7 @@ impl Render for Workspace {
                                             .h(px(20.))
                                             .px(px(6.))
                                             .rounded(px(6.))
-                                            .bg(palette.elevated)
+                                            .bg(palette.chip())
                                             .font_family("JetBrains Mono")
                                             .children(probe::region(
                                                 &self.probe,

@@ -115,7 +115,7 @@ pub fn render_background_result(
                         .child(title),
                 )
                 .child(muted(meta, palette).text_size(px(12.)))
-                .child(muted(if open { "⌃" } else { "⌄" }, palette))
+                .child(disclosure(open, palette))
                 .on_click(
                     cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
                 ),
@@ -140,6 +140,24 @@ pub fn render_background_result(
             )
         })
         .into_any_element()
+}
+
+/// The disclosure chevron every expandable activity row ends with. A bundled
+/// icon, not a "⌄" glyph, so it keeps one size and weight in every font.
+pub(crate) fn disclosure(open: bool, palette: Palette) -> Div {
+    let turn = if open { std::f32::consts::PI } else { 0. };
+    div()
+        .w(px(16.))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .child(
+            svg()
+                .path("chevron-down.svg")
+                .size(px(12.))
+                .text_color(palette.muted)
+                .with_transformation(Transformation::rotate(radians(turn))),
+        )
 }
 
 pub(crate) fn duration(seconds: f64) -> String {
@@ -230,7 +248,7 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                 .when_some(call.duration_s, |view, seconds| {
                     view.child(muted(duration(seconds), palette).text_size(px(12.)))
                 })
-                .child(muted(if open { "⌃" } else { "⌄" }, palette))
+                .child(disclosure(open, palette))
                 .on_click(
                     cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
                 ),
@@ -327,7 +345,7 @@ pub(crate) fn render_tool_rows(
                 .hover(move |style| style.bg(palette.hover))
                 .child(muted(if failed { "✗" } else { "✓" }, palette))
                 .child(muted(format!("{} tool calls", indices.len()), palette).flex_1())
-                .child(muted(if open { "⌃" } else { "⌄" }, palette))
+                .child(disclosure(open, palette))
                 .on_click(
                     cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
                 ),

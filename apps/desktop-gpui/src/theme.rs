@@ -121,6 +121,16 @@ impl Palette {
         self
     }
 
+    /// Small status chips: a faint ink wash over glass (an opaque slab reads
+    /// as a black block on the wallpaper), the raised surface otherwise.
+    pub fn chip(&self) -> Hsla {
+        if self.glass {
+            self.ink.opacity(0.08)
+        } else {
+            self.elevated
+        }
+    }
+
     pub fn classic(mut self) -> Self {
         let color = |light, dark| rgb(if self.dark { dark } else { light }).into();
         self.classic = true;

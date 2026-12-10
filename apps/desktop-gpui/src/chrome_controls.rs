@@ -255,7 +255,7 @@ impl Workspace {
             })
             .when(footer, |chip| {
                 chip.h(px(20.))
-                    .bg(palette.elevated)
+                    .bg(palette.chip())
                     .font_family("JetBrains Mono")
             })
             .track_focus(focus)
