@@ -19,6 +19,11 @@ pub(crate) struct Shell {
     /// the dark palette stands in.
     pub(crate) walglass_missing: bool,
     pub(crate) archived: Archived,
+    /// Set each frame: the sidebar is docked beside the stage.
+    pub(crate) sidebar_docked: bool,
+    /// The tile at the stage's top-left corner, whose header carries the
+    /// sidebar button while the sidebar is hidden.
+    pub(crate) leading_tile: std::cell::Cell<Option<u64>>,
 }
 
 #[derive(Default)]

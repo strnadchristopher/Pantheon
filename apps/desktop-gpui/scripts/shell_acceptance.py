@@ -163,6 +163,124 @@ def shell_lane(window, out):
     window.ids.key("Escape")
     window.ready()
     shell_shot(window, out, "walglass-glass")
+    shell_sidebar(window, out)
+    shell_tiles(window, out)
+
+
+def shell_hover(window, name, settle=1.2):
+    """Rest the pointer on a control long enough for its tooltip."""
+    left, top, right, bottom = apply_rect(window.wait(lambda f: name in f["anchors"], f"{name} not painted")
+                                          ["anchors"][name])
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    time.sleep(settle)
+
+
+def shell_visible_rows(frame):
+    """Chat rows fully inside the sidebar's scroll viewport, top first."""
+    _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
+    visible = [name for name, rect in rows(frame).items() if rect[1] >= top + 150 and rect[3] <= bottom - 4]
+    require(visible, "no chat row is visible in the sidebar")
+    return sorted(visible, key=lambda name: rows(frame)[name][1])
+
+
+def shell_png(window, out, name):
+    window.png(out / f"shell-{name}.png")
+
+
+def shell_sidebar(window, out):
+    """Update badge, tooltips, hidden blank chats, archive and restore."""
+    anchors = window.read()["anchors"]
+    for gone in ("fullscreen", "tiling-menu-trigger"):
+        require(gone not in anchors, f"{gone} is still in the sidebar")
+    require("sidebar-update" in anchors, "fixture update did not show the update button")
+    shell_hover(window, "layout-grid")
+    shell_png(window, out, "tooltip-layout")
+    shell_hover(window, "sidebar-update")
+    shell_png(window, out, "update-badge")
+    state = window.read()["state"]["shell"]
+    require(state["blankRowsHidden"] == 2, f"blank chats not loaded/hidden: {state}")
+    require(not any(name.startswith("stored:blank-") for name in window.read()["anchors"]),
+            "a blank chat row was painted")
+    require(state["archivedSupported"] is True, "fixture archived list was not detected")
+
+    # Archive a chat from its row's hover action.
+    victim = shell_visible_rows(window.read())[0]
+    sid = victim.split(":", 1)[1]
+    shell_hover(window, victim, settle=0.4)
+    window.click(f"archive:{sid}")
+    shell_look(window, archivedRows=[sid, "archived-003", "archived-002", "archived-001"])
+    require(victim not in window.read()["anchors"], "archived chat is still in the list")
+
+    # Archived list: open, restore one, go back.
+    for _ in range(40):
+        frame = window.read()
+        if "sidebar-archived" in frame["anchors"]:
+            break
+        scroll_rows(window, (170, 400), 6)
+    window.click("sidebar-archived")
+    shell_look(window, archivedOpen=True)
+    window.wait(lambda f: "stored:archived-001" in f["anchors"], "archived rows did not paint")
+    shell_hover(window, "stored:archived-001", settle=1.2)
+    shell_png(window, out, "archived-list")
+    window.click("unarchive:archived-001")
+    window.wait(lambda f: "archived-001" not in f["state"]["shell"]["archivedRows"], "restore did not apply")
+    shell_hover(window, f"stored:{sid}", settle=0.4)
+    window.click(f"unarchive:{sid}")
+    window.wait(lambda f: sid not in f["state"]["shell"]["archivedRows"], "restore did not apply")
+    window.click("archived-back")
+    shell_look(window, archivedOpen=False)
+
+
+def shell_tiles(window, out):
+    """One header for a lone chat and for tiles; 1px seams where tiles meet."""
+    frame = window.state(tabs=1)
+    draft_close = [name for name in frame["anchors"] if name.startswith("tile-close-")]
+    require(len(draft_close) == 1, f"expected one tile close button, saw {draft_close}")
+    first = shell_visible_rows(frame)[0]
+    window.click(first)
+    window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat did not open")
+    # Opening a chat adds a tile; close the empty draft so the chat stands alone.
+    window.click(draft_close[0])
+    window.state(tabs=1)
+    window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat lost focus")
+    time.sleep(0.4)
+    anchors = window.read()["anchors"]
+    for gone in ("back", "forward"):
+        require(gone not in anchors, f"header still has {gone}")
+    shell_shot(window, out, "single-header")
+    window.ids.key("b", "Control_L")
+    window.wait(lambda f: "show-sidebar" in f["anchors"], "hidden sidebar left no way back")
+    shell_hover(window, "show-sidebar")
+    shell_png(window, out, "header-sidebar-hidden")
+    window.click("show-sidebar")
+    window.wait(lambda f: "sidebar" in f["anchors"], "sidebar did not come back")
+
+    window.ids.key("Return", "Control_L", "Alt_L")
+    window.state(tabs=2)
+    shell_shot(window, out, "two-tiles", settle=0.6)
+    window.ids.key("Return", "Control_L", "Alt_L")
+    window.state(tabs=3)
+    shell_shot(window, out, "three-tiles", settle=0.6)
+    # The same in plain Dark.
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("appearance-dark")
+    window.click("setting-transparent")
+    shell_look(window, appearance="Dark", transparent=False)
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    shell_shot(window, out, "three-tiles-dark", settle=0.6)
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("appearance-walglass")
+    window.click("setting-transparent")
+    shell_look(window, appearance="Walglass", transparent=True)
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    for count in (2, 1):
+        window.ids.key("w", "Control_L", "Alt_L")
+        window.state(tabs=count)
+    window.ready()
 # --- end shell lane -----------------------------------------------------------
 
 
