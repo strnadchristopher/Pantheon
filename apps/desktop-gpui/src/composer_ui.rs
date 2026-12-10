@@ -1,6 +1,6 @@
 use crate::{
     probe::{self, Control},
-    theme::{CONTENT_PAD, Palette},
+    theme::{CHAT_WIDTH, CONTENT_PAD, Palette},
     ui::{button, column, muted, row},
     workspace::{Boot, Tile, Workspace},
 };
@@ -54,7 +54,12 @@ impl Workspace {
         } else {
             None
         };
-        let disabled = !self.can_send_tile(tile)
+        let disabled = tile.staging
+            || tile
+                .images
+                .iter()
+                .any(|image| image.uploading || image.error.is_some())
+            || !self.can_send_tile(tile)
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let model = tile
@@ -71,6 +76,8 @@ impl Workspace {
         column()
             .relative()
             .w_full()
+            .items_center()
+            .px(px(if landing { 0. } else { 16. }))
             .gap(px(8.))
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(muted(notice, palette).text_color(palette.error))
@@ -187,8 +194,12 @@ impl Workspace {
             .child(
                 column()
                     .w_full()
+                    .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
+                        app.attach_paths(key, paths.paths().to_vec(), cx)
+                    }))
                     .border_t_1()
                     .border_color(palette.line.opacity(0.55))
+                    .max_w(px(CHAT_WIDTH))
                     .px(px(if !landing && self.tight_composer {
                         12.
                     } else {
@@ -197,36 +208,25 @@ impl Workspace {
                     .py(px(12.))
                     .gap(px(10.))
                     .when(!tile.images.is_empty(), |card| {
-                        card.child(row().flex_wrap().gap(px(6.)).children(
-                            tile.images.iter().enumerate().map(|(index, image)| {
-                                let id = image.id;
-                                button(
-                                    ("remove-image", id as usize),
-                                    format!("Image {}  ×", index + 1),
-                                    palette,
-                                )
-                                .text_size(px(12.))
-                                .on_click(cx.listener(
-                                    move |app, _, _, cx| {
-                                        if let Some(tile) = app.tile_mut(key) {
-                                            tile.images.retain(|image| image.id != id);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                        ))
+                        card.child(self.attachment_chips(tile, palette, cx))
                     })
                     .child(tile.draft.clone())
                     .child(
                         row()
                             .gap(px(6.))
+                            .flex_wrap()
                             .child(
                                 button("attach-files", "+", palette)
                                     .size(px(28.))
-                                    .text_size(px(20.)),
+                                    .text_size(px(20.))
+                                    .tooltip(move |_, cx| hint("Attach files", palette, cx))
+                                    .relative()
+                                    .children(probe::region(&probe, "composer-attach", None))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.pick_attachments(key, cx)
+                                    })),
                             )
-                            .child(button("dictate", "♩", palette).size(px(28.)))
+                            .child(self.dictation_button(tile, palette, cx))
                             .children(self.session_cwd_chip(tile, palette))
                             .child(div().flex_1())
                             .child(self.model_pill(tile, model, palette, cx))
@@ -272,6 +272,9 @@ impl Workspace {
                                 .px(px(8.))
                                 .text_size(px(12.))
                                 .text_color(palette.ink.opacity(if disabled { 0.45 } else { 1. }))
+                                .tooltip(move |_, cx| {
+                                    hint("Enter to send or steer · Alt+Enter to queue", palette, cx)
+                                })
                                 .relative()
                                 .track_focus(&tile.send_focus)
                                 .children(probe::region(

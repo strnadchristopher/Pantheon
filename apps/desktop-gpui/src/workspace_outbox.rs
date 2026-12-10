@@ -74,6 +74,7 @@ impl Workspace {
             input_id: id.clone(),
             text: entry.text.clone(),
             typed_style: typed.then_some(true),
+            queued: None,
  attachments: Vec::new(),
         };
         if self.call(Operation::DeliverOutbox(key, id), submit, cx)

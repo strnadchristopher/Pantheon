@@ -7,7 +7,10 @@ use std::{collections::BTreeSet, time::Duration};
 
 impl Workspace {
     pub(super) fn watch_draft(draft: &Entity<Editor>, cx: &mut Context<Self>) {
-        cx.observe(draft, |app, draft, cx| {
+        let mut has_content = draft.read(cx).has_content;
+        cx.observe(draft, move |app, draft, cx| {
+            let current = draft.read(cx).has_content;
+            if current != has_content { has_content = current; cx.notify(); }
             app.adopt_pasted_images(&draft, cx);
             // Only the editor repaints per keystroke: notifying the workspace would
             // re-lay out the whole transcript on every character typed.
@@ -40,6 +43,7 @@ impl Workspace {
         let Some(state) = state else {
             return;
         };
+        self.models.selections = state.model_choices;
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
         let mut ids = BTreeSet::new();
@@ -141,6 +145,7 @@ impl Workspace {
         };
         let state = State {
             active: self.active,
+            model_choices: self.models.selections.clone(),
             layout: self.layout,
             flipped: self.flipped,
             sidebar_width: self.sidebar_width,
@@ -336,6 +341,10 @@ impl Workspace {
                 ext,
                 bytes,
                 staged: None,
+                name: format!("Pasted image.{}", ext),
+                reference: None,
+                error: None,
+                uploading: false,
             });
         }
         cx.notify();

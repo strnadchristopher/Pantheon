@@ -432,6 +432,7 @@ mod tests {
                 input_id: "test-input".into(),
                 text: text.clone(),
                 typed_style: None,
+                queued: None,
  attachments: Vec::new(),
             },
         );
@@ -464,6 +465,7 @@ mod tests {
                 input_id: "test-input".into(),
                 text,
                 typed_style: None,
+                queued: None,
  attachments: Vec::new(),
             },
         );
@@ -519,6 +521,7 @@ mod tests {
                     input_id: "detached".into(),
                     text: "Detached".into(),
                     typed_style: None,
+                queued: None,
  attachments: Vec::new(),
                 }
             )
@@ -784,6 +787,7 @@ mod tests {
                 input_id: "ask".into(),
                 text: "fixture approval".into(),
                 typed_style: None,
+                queued: None,
  attachments: Vec::new(),
             },
         );
@@ -831,6 +835,7 @@ mod tests {
                 input_id: "clarify".into(),
                 text: "fixture clarify".into(),
                 typed_style: None,
+                queued: None,
  attachments: Vec::new(),
             },
         );
@@ -868,6 +873,7 @@ mod tests {
                 input_id: "hold".into(),
                 text: "fixture hold".into(),
                 typed_style: None,
+                queued: None,
  attachments: Vec::new(),
             },
         )
