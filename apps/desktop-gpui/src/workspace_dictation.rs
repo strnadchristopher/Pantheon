@@ -149,7 +149,9 @@ impl Workspace {
         let level = tile.recorder.as_ref().map_or(0., Recorder::level);
         button("dictate", "", palette)
             .h(px(28.))
-            .px(px(6.))
+            .min_w(px(28.))
+            .justify_center()
+            .px(px(4.))
             .gap(px(6.))
             .relative()
             .children(probe::region(&self.probe, "composer-mic", None))

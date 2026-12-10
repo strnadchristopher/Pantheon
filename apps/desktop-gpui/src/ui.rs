@@ -1210,9 +1210,10 @@ impl Workspace {
                 if transcript::is_machine_notice(item)
                     || hermes_desktop_gpui::activity_state::machine_notice(item)
                 {
+                    // Same inset as tool rows: activity lines share one left edge.
                     return column()
                         .w_full()
-                        .px(px(36.))
+                        .px(px(16.))
                         .py(px(8.))
                         .children(probe.map(|p| p.region("transcript-background-result", None)))
                         .children(probe.map(|p| p.region("activity-result", None)))

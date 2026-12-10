@@ -238,9 +238,17 @@ impl Workspace {
                             .gap(px(6.))
                             .flex_wrap()
                             .child(
-                                button("attach-files", "+", palette)
+                                button("attach-files", "", palette)
                                     .size(px(28.))
-                                    .text_size(px(20.))
+                                    .px(px(0.))
+                                    .justify_center()
+                                    .child(crate::theme::icon(
+                                        "plus",
+                                        "+",
+                                        palette.muted,
+                                        18.,
+                                        self.portal_icons,
+                                    ))
                                     .tooltip(move |_, cx| hint("Attach files", palette, cx))
                                     .relative()
                                     .children(probe::region(&probe, "composer-attach", None))

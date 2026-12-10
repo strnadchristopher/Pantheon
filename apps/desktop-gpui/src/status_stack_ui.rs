@@ -372,11 +372,11 @@ impl Workspace {
                                             None,
                                         ))
                                     })
-                                    .on_click(cx.listener(
-                                        move |app, _, _, cx| {
-                                            app.stop_stack_work(key, stop_id.clone(), true, cx)
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        app.stop_stack_work(key, stop_id.clone(), true, cx);
+                                        // The button leaves with the process; keep keys live.
+                                        app.focus_draft(window, cx);
+                                    })),
                                 )
                             })),
                     )
@@ -667,8 +667,10 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.stop_stack_work(key, stop_id.clone(), false, cx)
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.stop_stack_work(key, stop_id.clone(), false, cx);
+                                // The bar leaves with the worker; keep keys live.
+                                app.focus_draft(window, cx);
                             })),
                         ),
                     ),

@@ -73,10 +73,16 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .gap(px(5.))
+                            // A clamped semibold line painted its first
+                            // glyphs at the regular weight; truncate instead.
                             .child(
-                                row_title(item.title.clone())
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(14.5))
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(item.title.clone()),
                             )
                             .child(
                                 muted(

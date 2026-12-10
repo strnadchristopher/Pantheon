@@ -294,7 +294,11 @@ impl Workspace {
                                 Some("Ctrl Alt B"),
                                 palette,
                             ))
-                            .on_click(cx.listener(|app, _, _, cx| app.toggle_right_sidebar(cx))),
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.toggle_right_sidebar(cx);
+                                // The opener goes away with the click; keep typing.
+                                app.focus_draft(window, cx);
+                            })),
                     )
                 },
             )
