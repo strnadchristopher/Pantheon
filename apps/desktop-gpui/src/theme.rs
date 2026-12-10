@@ -16,7 +16,6 @@ pub const CHAT_WIDTH: f32 = hermes_desktop_gpui::landing::CONVERSATION_WIDTH;
 pub const LANDING_WIDTH: f32 = 640.;
 pub const CONTENT_PAD: f32 = hermes_desktop_gpui::landing::COMPOSER_INSET;
 pub const COMPOSER_FLOOR: f32 = hermes_desktop_gpui::landing::COMPOSER_FLOOR;
-pub const WIDE: f32 = 1024.;
 pub const COMPACT: f32 = hermes_desktop_gpui::landing::COMPACT_WIDTH;
 
 #[derive(Clone, Copy)]
@@ -119,6 +118,22 @@ impl Palette {
             ..base
         };
         self
+    }
+
+    /// Over a painted backdrop: glass surfaces, with the window's veil at
+    /// `veil` (0..1) of the theme's canvas, so the painting dims (or pales,
+    /// in Light) to keep text legible.
+    pub fn veiled(self, veil: f32) -> Self {
+        let veil = veil.clamp(0., 1.);
+        let mut palette = self.glass();
+        // Dark ink on a pale veil needs more cover than light ink on a dark
+        // one: Light keeps the same steps but closes 45% of the remaining gap.
+        palette.backdrop.a = if palette.dark {
+            veil
+        } else {
+            veil + (1. - veil) * 0.45
+        };
+        palette
     }
 
     /// Small status chips: a faint ink wash over glass (an opaque slab reads
@@ -308,6 +323,27 @@ mod tests {
     }
 
     #[test]
+    fn a_painting_is_veiled_more_heavily_in_light() {
+        let dark = Palette::new(Theme::Dark, WindowAppearance::Dark).veiled(0.62);
+        let light = Palette::new(Theme::Light, WindowAppearance::Light).veiled(0.62);
+        assert!(
+            dark.glass && light.glass,
+            "surfaces stay clear over the painting"
+        );
+        assert_eq!(dark.backdrop.a, 0.62);
+        assert!(light.backdrop.a > 0.75 && light.backdrop.a < 1.);
+        assert_eq!(dark.canvas.a, 0.);
+        // Out-of-range veils clamp instead of hiding (or baring) the painting.
+        assert_eq!(
+            Palette::new(Theme::Dark, WindowAppearance::Dark)
+                .veiled(4.)
+                .backdrop
+                .a,
+            1.
+        );
+    }
+
+    #[test]
     fn walglass_is_opaque_until_glass_is_applied() {
         let colors = ArchieColors {
             background: 0x1b1f2a,
@@ -337,29 +373,16 @@ pub fn portal_paint(paint: hermes_desktop_gpui::landing::Paint) -> Hsla {
     gpui::Rgba { r, g, b, a }.into()
 }
 
+/// A Pantheon icon (see `icons.rs`). The text `fallback` and `has_icons` are
+/// kept for existing callers but ignored: icons are always bundled SVGs, never
+/// font glyphs. New code should call `crate::icons::icon`.
 pub fn icon(
     name: &str,
-    fallback: &'static str,
+    _fallback: &'static str,
     color: Hsla,
     size: f32,
-    has_icons: bool,
+    _has_icons: bool,
 ) -> AnyElement {
     use gpui::prelude::*;
-    if has_icons || name == "rail-robot" {
-        gpui::svg()
-            .path(format!("{name}.svg"))
-            .size(gpui::px(size))
-            .text_color(color)
-            .into_any_element()
-    } else {
-        gpui::div()
-            .size(gpui::px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(gpui::px(size * 0.8))
-            .text_color(color)
-            .child(fallback)
-            .into_any_element()
-    }
+    crate::icons::icon(name, color, size).into_any_element()
 }

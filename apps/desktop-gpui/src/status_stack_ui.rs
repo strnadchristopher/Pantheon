@@ -207,7 +207,11 @@ impl Workspace {
                                             ))
                                         })
                                         .hover(|style| style.bg(palette.hover))
-                                        .child(lead(muted("✓", palette).text_size(px(12.))))
+                                        .child(lead(crate::icons::icon(
+                                            "checkbox-checked",
+                                            palette.muted,
+                                            13.,
+                                        )))
                                         .child(
                                             div()
                                                 .min_w_0()
@@ -260,17 +264,15 @@ impl Workspace {
                                             matches!(todo.status.as_str(), "completed" | "done");
                                         row()
                                             .gap(px(10.))
-                                            .child(lead(
-                                                muted(
-                                                    match todo.status.as_str() {
-                                                        "completed" | "done" => "✓",
-                                                        "in_progress" => "◌",
-                                                        _ => "○",
-                                                    },
-                                                    palette,
-                                                )
-                                                .text_size(px(12.)),
-                                            ))
+                                            .child(lead(crate::icons::icon(
+                                                match todo.status.as_str() {
+                                                    "completed" | "done" => "circle-check",
+                                                    "in_progress" => "pending",
+                                                    _ => "circle",
+                                                },
+                                                palette.muted,
+                                                13.,
+                                            )))
                                             .child(
                                                 div()
                                                     .text_size(px(12.))
@@ -327,7 +329,15 @@ impl Workspace {
                                                 .text_size(px(12.))
                                                 .text_color(palette.muted)
                                                 .when(failed, |view| view.text_color(palette.error))
-                                                .child(if failed { "✗" } else { "✓" }),
+                                                .child(crate::icons::icon(
+                                                    if failed { "cross" } else { "check" },
+                                                    if failed {
+                                                        palette.error
+                                                    } else {
+                                                        palette.muted
+                                                    },
+                                                    13.,
+                                                )),
                                         )
                                     })
                                     .child(
@@ -450,7 +460,11 @@ impl Workspace {
                                             ))
                                         })
                                         .hover(|style| style.bg(palette.hover))
-                                        .child(lead(muted("⑂", palette).text_size(px(12.))))
+                                        .child(lead(crate::icons::icon(
+                                            "branch",
+                                            palette.muted,
+                                            13.,
+                                        )))
                                         .child(
                                             div()
                                                 .min_w_0()

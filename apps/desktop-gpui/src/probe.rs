@@ -59,6 +59,16 @@ impl Probe {
         self.path.with_extension("composer-animation-hold").is_file()
     }
 
+    /// Show Pantheon's icon contact sheet over the window.
+    pub(crate) fn show_icon_sheet(&self) -> bool {
+        self.path.with_extension("icon-sheet").is_file()
+    }
+
+    /// Freeze the sidebar halfway through its slide for a mid-motion capture.
+    pub(crate) fn hold_sidebar_motion(&self) -> bool {
+        self.path.with_extension("sidebar-animation-hold").is_file()
+    }
+
     pub fn reply_target(&self, text: &str) -> bool {
         text == self.reply.0 || text == self.reply.1
     }

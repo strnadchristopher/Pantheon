@@ -182,7 +182,7 @@ impl Workspace {
             .when(!recording && !working, |button| {
                 button.child(crate::theme::icon(
                     "mic",
-                    "♩",
+                    "",
                     palette.muted,
                     18.,
                     self.portal_icons,

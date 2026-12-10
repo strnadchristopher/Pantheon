@@ -150,10 +150,12 @@ impl Workspace {
                     .border_color(palette.line)
                     .child(
                         row().justify_between().child("Activity evidence").child(
-                            button(("close-activity", key), "×", palette)
-                                .tooltip(move |_, cx| {
-                                    crate::composer_ui::hint("Close activity evidence", palette, cx)
-                                })
+                            button(("close-activity", key), "", palette)
+                                .px_0()
+                                .w(px(30.))
+                                .justify_center()
+                                .child(crate::icons::icon("close", palette.muted, 14.))
+                                .tooltip(crate::shell_widgets::tooltip("Close activity evidence", palette))
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.activity_open = None;
                                     cx.notify();

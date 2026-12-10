@@ -49,6 +49,71 @@ impl Appearance {
     }
 }
 
+/// What fills the window behind the UI. `Window` keeps the window look
+/// (glass over the wallpaper, or plain, per Transparent and Blur); the others
+/// are Pantheon's paintings, cover-fitted, softened and veiled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backdrop {
+    Hero,
+    Conclave,
+    Liveness,
+    Janitor,
+    TalkLikeMe,
+    Measured,
+    /// Unknown future values fall back to the window look.
+    #[default]
+    #[serde(other)]
+    Window,
+}
+
+impl Backdrop {
+    pub const ARTWORKS: [Backdrop; 6] = [
+        Self::Hero,
+        Self::Conclave,
+        Self::Liveness,
+        Self::Janitor,
+        Self::TalkLikeMe,
+        Self::Measured,
+    ];
+
+    /// The painting's file stem in `assets/pantheon/`, if this is one.
+    pub fn artwork(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Window => return None,
+            Self::Hero => "hero",
+            Self::Conclave => "conclave",
+            Self::Liveness => "liveness",
+            Self::Janitor => "janitor",
+            Self::TalkLikeMe => "talk-like-me",
+            Self::Measured => "measured",
+        })
+    }
+
+    /// The painting's name in Settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Window => "Window",
+            Self::Hero => "Cathedral",
+            Self::Conclave => "Conclave",
+            Self::Liveness => "Vigil",
+            Self::Janitor => "Ashes",
+            Self::TalkLikeMe => "Scribe",
+            Self::Measured => "Scales",
+        }
+    }
+}
+
+/// How strongly the veil darkens (or, in Light, pales) an artwork, in
+/// percent. Higher reads more calmly; lower shows more of the painting.
+pub const VEIL_DEFAULT: u8 = 62;
+pub const VEIL_MIN: u8 = 35;
+pub const VEIL_MAX: u8 = 90;
+
+fn veil() -> u8 {
+    VEIL_DEFAULT
+}
+
 fn yes() -> bool {
     true
 }
@@ -64,6 +129,10 @@ pub struct UiSettings {
     pub window_transparent: bool,
     #[serde(default = "yes")]
     pub window_blur: bool,
+    #[serde(default)]
+    pub backdrop: Backdrop,
+    #[serde(default = "veil")]
+    pub backdrop_veil: u8,
     /// The backend's auto-archiver reads this key from the profile's
     /// `desktop/ui-settings.json`, so it keeps its snake_case name on disk.
     #[serde(
@@ -83,6 +152,8 @@ impl Default for UiSettings {
             appearance: Appearance::default(),
             window_transparent: true,
             window_blur: true,
+            backdrop: Backdrop::Window,
+            backdrop_veil: VEIL_DEFAULT,
             auto_archive_inactive: true,
         }
     }
@@ -97,6 +168,8 @@ pub struct WindowLook {
     pub appearance: Appearance,
     pub transparent: bool,
     pub blur: bool,
+    pub backdrop: Backdrop,
+    pub backdrop_veil: u8,
 }
 
 impl Default for WindowLook {
@@ -139,6 +212,8 @@ impl UiSettings {
             appearance: self.appearance,
             transparent: self.window_transparent,
             blur: self.window_blur,
+            backdrop: self.backdrop,
+            backdrop_veil: self.backdrop_veil,
         }
     }
 
@@ -146,6 +221,8 @@ impl UiSettings {
         self.appearance = look.appearance;
         self.window_transparent = look.transparent;
         self.window_blur = look.blur;
+        self.backdrop = look.backdrop;
+        self.backdrop_veil = look.backdrop_veil.clamp(VEIL_MIN, VEIL_MAX);
     }
 
     pub fn shows(&self, item: StatusItem) -> bool {
@@ -219,6 +296,35 @@ mod tests {
     }
 
     #[test]
+    fn backdrop_round_trips_and_old_or_future_documents_fall_back() {
+        let old = UiSettings::from_value(serde_json::json!({"appearance": "dark"}));
+        assert_eq!(old.backdrop, Backdrop::Window);
+        assert_eq!(old.backdrop_veil, VEIL_DEFAULT);
+        let mut s = UiSettings::default();
+        s.set_look(WindowLook {
+            backdrop: Backdrop::TalkLikeMe,
+            backdrop_veil: 200,
+            ..s.look()
+        });
+        assert_eq!(s.backdrop_veil, VEIL_MAX, "the veil is clamped");
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["backdrop"], "talk-like-me");
+        assert_eq!(v["backdropVeil"], VEIL_MAX);
+        assert_eq!(UiSettings::from_value(v), s);
+        let future = UiSettings::from_value(serde_json::json!({"backdrop": "nebula"}));
+        assert_eq!(future.backdrop, Backdrop::Window);
+        // An old local look cache (no backdrop yet) still loads.
+        let cached: WindowLook =
+            serde_json::from_value(serde_json::json!({"appearance": "light"})).unwrap();
+        assert_eq!(cached.backdrop, Backdrop::Window);
+        assert_eq!(cached.backdrop_veil, VEIL_DEFAULT);
+        for art in Backdrop::ARTWORKS {
+            assert!(art.artwork().is_some() && !art.label().is_empty());
+        }
+        assert_eq!(Backdrop::Window.artwork(), None);
+    }
+
+    #[test]
     fn window_look_cache_round_trips_and_tolerates_garbage() {
         let dir = std::env::temp_dir().join(format!("ui-look-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -227,6 +333,8 @@ mod tests {
             appearance: Appearance::Dark,
             transparent: false,
             blur: true,
+            backdrop: Backdrop::Conclave,
+            backdrop_veil: 70,
         };
         look.store(Some(&dir));
         assert_eq!(WindowLook::load(Some(&dir)), look);

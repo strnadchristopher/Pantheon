@@ -143,7 +143,9 @@ impl Workspace {
                     .child(tile.title.clone()),
             )
             .child(
-                button("classic-close", "×", palette)
+                button("classic-close", "", palette)
+                    .child(crate::icons::icon("close", palette.muted, 14.))
+                    .tooltip(crate::shell_widgets::tooltip("Close chat", palette))
                     .on_click(cx.listener(move |app, _, w, cx| app.close_tile(key, w, cx))),
             )
             .child(div().flex_1())
@@ -216,52 +218,53 @@ impl Workspace {
                 .children(self.effort_chip(tile, palette, cx))
                 .child(theme::icon(
                     "mic",
-                    "♩",
+                    "",
                     palette.muted,
                     16.,
                     self.portal_icons,
                 ))
                 .child(
-                    button(
-                        ("classic-send", key),
-                        if tile.running { "■" } else { "↑" },
-                        palette,
-                    )
-                    .size(px(26.))
-                    .px_0()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(palette.ink)
-                    .text_color(palette.stage)
-                    .relative()
-                    .track_focus(&tile.send_focus)
-                    .children(probe::region(
-                        &self.probe.clone().filter(|_| key == self.active),
-                        if tile.running { "stop" } else { "send" },
-                        Some(Control {
-                            role: "button",
-                            name: if tile.running { "Stop" } else { "Send" }.into(),
-                            focus: tile.send_focus.clone(),
-                            disabled: if tile.running {
-                                tile.interrupting
-                            } else {
-                                disabled
-                            },
-                        }),
-                    ))
-                    .when(
-                        (tile.running && !tile.interrupting) || !disabled,
-                        |control| {
-                            control.on_click(cx.listener(move |app, _, _, cx| {
-                                app.activate_tile(key, cx);
-                                if app.tile().running {
-                                    app.interrupt(cx);
+                    button(("classic-send", key), "", palette)
+                        .child(crate::icons::icon(
+                            if tile.running { "stop" } else { "arrow-up" },
+                            palette.stage,
+                            14.,
+                        ))
+                        .size(px(26.))
+                        .px_0()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(palette.ink)
+                        .text_color(palette.stage)
+                        .relative()
+                        .track_focus(&tile.send_focus)
+                        .children(probe::region(
+                            &self.probe.clone().filter(|_| key == self.active),
+                            if tile.running { "stop" } else { "send" },
+                            Some(Control {
+                                role: "button",
+                                name: if tile.running { "Stop" } else { "Send" }.into(),
+                                focus: tile.send_focus.clone(),
+                                disabled: if tile.running {
+                                    tile.interrupting
                                 } else {
-                                    app.click_send(cx);
-                                }
-                            }))
-                        },
-                    ),
+                                    disabled
+                                },
+                            }),
+                        ))
+                        .when(
+                            (tile.running && !tile.interrupting) || !disabled,
+                            |control| {
+                                control.on_click(cx.listener(move |app, _, _, cx| {
+                                    app.activate_tile(key, cx);
+                                    if app.tile().running {
+                                        app.interrupt(cx);
+                                    } else {
+                                        app.click_send(cx);
+                                    }
+                                }))
+                            },
+                        ),
                 ),
         )
     }

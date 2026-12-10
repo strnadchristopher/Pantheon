@@ -63,7 +63,7 @@ impl Workspace {
                     ))
                     .child(theme::icon(
                         glyph,
-                        "▤",
+                        "",
                         palette.muted,
                         20.,
                         self.portal_icons,

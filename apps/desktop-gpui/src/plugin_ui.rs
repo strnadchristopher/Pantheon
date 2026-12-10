@@ -1172,7 +1172,9 @@ impl Workspace {
                             .text_size(px(12.))
                             .line_height(px(20.))
                             .text_color(palette.muted)
-                            .child(format!("⏱ {}", transcript::elapsed_label(duration))),
+                            .gap(px(5.))
+                            .child(crate::icons::icon("clock", palette.muted, 12.))
+                            .child(transcript::elapsed_label(duration)),
                     )
                 },
             )
