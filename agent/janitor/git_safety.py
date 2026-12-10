@@ -71,9 +71,36 @@ def _pointer(path: Path, prefix: str = "") -> Path:
 def linked_admin(path: Path) -> Path:
     admin = _pointer(path / ".git", "gitdir: ")
     if (admin.parent.name != "worktrees" or not stat.S_ISDIR(safe_stat(admin).st_mode)
-            or _pointer(admin / "gitdir") != path / ".git"):
+            or admin_worktree(admin) != path):
         raise UnverifiedGit("checkout does not have reciprocal linked worktree metadata")
     return admin
+
+
+def admin_worktree(admin: Path) -> Path:
+    pointer = _pointer(admin / "gitdir")
+    if pointer.name != ".git":
+        raise UnverifiedGit("worktree metadata does not point to a checkout")
+    return pointer.parent
+
+
+def registered_worktree_paths(repo: Path) -> set[Path]:
+    paths = {Path(record["worktree"]) for record in worktrees(repo)}
+    if repo not in paths:
+        raise UnverifiedGit("recorded repository no longer matches Git's worktree list")
+    root = common_dir(repo) / "worktrees"
+    try:
+        if not stat.S_ISDIR(safe_stat(root).st_mode):
+            raise UnverifiedGit("worktree metadata directory is unsafe")
+    except FileNotFoundError:
+        if not os.path.lexists(root):
+            return paths
+        raise
+    # Git can omit admin directories whose gitdir pointer was lost or damaged.
+    # Keep ownership when any such directory could still belong to a missing checkout.
+    for admin in root.iterdir():
+        if admin.is_dir() or admin.is_symlink():
+            paths.add(admin_worktree(admin))
+    return paths
 
 
 def linked_record(records: list[dict[str, str]], path: Path) -> dict[str, str]:

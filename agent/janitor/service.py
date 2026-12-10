@@ -191,7 +191,10 @@ class CleanupPass:
         if reason is None:
             try:
                 checkout = worktrees.inspect(entry, self.config.rebuildable)
-                entry = replace(entry, repo=checkout.repo)
+                if entry.repo != checkout.repo:
+                    entry = replace(entry, repo=checkout.repo)
+                    if self.apply:
+                        self.ledger.put(self.db, entry)
                 decision = self.checkout_decision(entry, checkout)
                 reason = decision.reason
             except OBSERVATION_ERRORS as exc:
@@ -319,12 +322,25 @@ def _plan(cleanup: CleanupPass, entries: list[Entry], protected: tuple[Path, ...
     return rows
 
 
-def _drop_missing(ledger: Ledger, db, missing: list[Entry], *, apply: bool) -> list[Result]:
+def _drop_missing(db, missing: list[Entry], *, apply: bool) -> list[Result]:
     rows = []
+    registrations: dict[Path, set[Path]] = {}
     for entry in missing:
         if not _gone(entry.path):
             rows.append(Result(str(entry.path), entry.kind.value, "path reappeared during cleanup", "keep"))
             continue
+        if entry.kind is Kind.WORKTREE:
+            try:
+                if entry.repo is None:
+                    raise git_safety.UnverifiedGit("repository provenance is missing")
+                if entry.repo not in registrations:
+                    registrations[entry.repo] = git_safety.registered_worktree_paths(entry.repo)
+            except OBSERVATION_ERRORS as exc:
+                rows.append(Result(str(entry.path), entry.kind.value, f"could not verify Git metadata: {exc}", "keep"))
+                continue
+            if entry.path in registrations[entry.repo]:
+                rows.append(Result(str(entry.path), entry.kind.value, "worktree still has Git metadata", "keep"))
+                continue
         rows.append(Result(str(entry.path), entry.kind.value, "settle ledger record because its path is already gone",
                            "drop" if apply else "would drop"))
         if apply:
@@ -347,7 +363,7 @@ def run(*, apply: bool = False, automatic: bool = False, purge: bool = False, pr
         missing = [entry for entry in entries if _gone(entry.path)]
         missing_paths = {entry.path for entry in missing}
         rows = prune_missing(ledger, db, missing, config, now, apply=apply, purge=purge)
-        rows.extend(_drop_missing(ledger, db, missing, apply=apply))
+        rows.extend(_drop_missing(db, missing, apply=apply))
         cleanup = CleanupPass(ledger, db, config, now, apply, automatic, purge, pressure, set(), None)
         rows.extend(_plan(cleanup, [entry for entry in entries if entry.path not in missing_paths], protected))
         if apply:

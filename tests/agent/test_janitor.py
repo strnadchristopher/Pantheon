@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.janitor import disk, service
+from agent.janitor import disk, service, worktrees
 from agent.janitor.ledger import Ledger
 from agent.janitor.policy import DAY, Entry, Evidence, Kind, decide
 from agent.janitor.service import Settings, run
@@ -186,8 +186,9 @@ def test_prune_only_when_every_missing_worktree_is_owned(checkout, tmp_path):
     git(repo, "worktree", "add", "-b", "external", str(old))
     shutil.rmtree(old)
     shutil.rmtree(tree)
-    plan = run(ledger=ledger, now=later(), purge=True)
-    assert any("unowned" in row["reason"] for row in plan["items"]), plan
+    blocked = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert any("unowned" in row["reason"] for row in blocked["items"]), blocked
+    assert decision(blocked, tree)["action"] == "keep"
     assert (repo / ".git/worktrees" / tree.name).exists()
     # Restore the unregistered directory from the Git fixture so it is no longer stale.
     # The fixture then exercises a prune containing only the known missing checkout.
@@ -290,7 +291,68 @@ def test_missing_worktree_with_staged_work_keeps_git_metadata(checkout):
     shutil.rmtree(tree)
     report = run(ledger=ledger, now=later(), apply=True, purge=True)
     assert any("staged changes" in row["reason"] for row in report["items"]), report
+    assert decision(report, tree)["action"] == "keep"
+    with ledger.connect() as db:
+        assert ledger.get(db, tree) is not None
     assert (repo / ".git/worktrees" / tree.name / "index").is_file()
+
+
+def test_missing_worktree_keeps_ownership_until_prune_is_due(checkout):
+    _, tree, ledger = checkout
+    admin = Path(git(tree, "rev-parse", "--absolute-git-dir"))
+    shutil.rmtree(tree)
+    early = run(ledger=ledger, apply=True)
+    assert decision(early, tree)["action"] == "keep" and admin.is_dir()
+    due = run(ledger=ledger, now=later(), apply=True)
+    assert decision(due, admin)["action"] == "remove"
+    with ledger.connect() as db:
+        assert ledger.get(db, tree) is None
+    assert not admin.exists()
+
+
+def test_missing_worktree_keeps_ownership_when_git_omits_damaged_metadata(checkout):
+    repo, tree, ledger = checkout
+    admin = Path(git(tree, "rev-parse", "--absolute-git-dir"))
+    shutil.rmtree(tree)
+    (admin / "gitdir").unlink()
+    assert str(tree) not in git(repo, "worktree", "list", "--porcelain")
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, tree)["action"] == "keep"
+    with ledger.connect() as db:
+        assert ledger.get(db, tree) is not None
+    assert (admin / "index").is_file()
+
+
+def test_missing_worktree_can_be_pruned_after_its_linked_source_is_removed(checkout, tmp_path):
+    repo, source, ledger = checkout
+    child = add_tree(source, tmp_path / "child", "child")
+    ledger.record(child, Kind.WORKTREE, "fixture", "created from another lane", repo=source, branch="child")
+    admin = Path(git(child, "rev-parse", "--absolute-git-dir"))
+    assert decision(run(ledger=ledger, apply=True), child)["action"] == "keep"
+    git(repo, "worktree", "remove", str(source))
+    shutil.rmtree(child)
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, admin)["action"] == "remove"
+    assert not admin.exists()
+
+
+def test_prune_rechecks_git_metadata_after_starting_audit(checkout, monkeypatch):
+    repo, tree, ledger = checkout
+    admin = Path(git(tree, "rev-parse", "--absolute-git-dir"))
+    shutil.rmtree(tree)
+    begin = ledger.begin_removal
+
+    def begin_with_staged_change(*args, **kwargs):
+        audit_id = begin(*args, **kwargs)
+        git(repo, f"--git-dir={admin}", f"--work-tree={repo}", "update-index", "--force-remove", "README")
+        return audit_id
+
+    monkeypatch.setattr(ledger, "begin_removal", begin_with_staged_change)
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, tree)["action"] == "keep"
+    assert (admin / "index").is_file()
+    [audit] = ledger.audit()
+    assert audit["outcome"] == "error" and "candidates changed" in audit["reason"]
 
 
 def test_interrupted_removal_has_a_durable_audit_entry(tmp_path):
@@ -583,6 +645,27 @@ def test_default_roots_follow_pantheon_checkout_convention(local_worktrees, monk
     report = run(ledger=ledger, now=later(), automatic=True, apply=True)
     assert decision(report, lane)["action"] == "remove"
     assert not lane.exists() and outside.exists()
+
+
+def test_workspace_inside_linked_checkout_discovers_siblings(local_worktrees, monkeypatch):
+    repo, _, ledger = local_worktrees
+    managed = repo / ".worktrees"
+    managed.mkdir()
+    source = add_tree(repo, managed / "source", "source")
+    sibling = add_tree(repo, managed / "sibling", "sibling")
+    monkeypatch.chdir(source)
+    report = run(ledger=ledger, now=later(), automatic=True, apply=True, protected=(source,))
+    assert decision(report, sibling)["action"] == "remove"
+    assert source.is_dir() and not sibling.exists()
+
+
+def test_implicit_roots_skip_bare_repository_with_linked_workspace(checkout):
+    repo, _, _ = checkout
+    bare = Path(git(repo, "remote", "get-url", "origin"))
+    managed = bare / ".worktrees"
+    managed.mkdir()
+    tree = add_tree(bare, managed / "bare-lane", "bare-lane")
+    assert worktrees.implicit_roots([], [tree]) == {}
 
 
 @pytest.mark.parametrize("signal", ["cwd", "argument"])
