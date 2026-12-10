@@ -161,6 +161,7 @@ pub struct Tile {
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
     parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
+    pub animated_from: usize,
     pub stream: String,
     pub stream_utf16: usize,
     pub reveal: Reveal,
@@ -247,6 +248,7 @@ impl Tile {
             cwd: None,
             messages: Vec::new(),
             parsed_messages: Vec::new(),
+            animated_from: 0,
             stream: String::new(),
             stream_utf16: 0,
             reveal: Reveal::default(),
@@ -293,6 +295,7 @@ impl Tile {
         }
         self.messages = messages;
         self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
+        self.animated_from = self.messages.len();
         self.turn_clock = TurnClock::default();
         self.completing = None;
         self.resume_after_reveal = false;
