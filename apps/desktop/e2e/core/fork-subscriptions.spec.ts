@@ -79,11 +79,11 @@ test('fork quota and the first composer picker after reconnect use the live sess
       await expect(page.locator('[data-slot="discovery-splash"]')).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(page.locator('[data-slot="discovery-splash"]')).toBeHidden()
-      // Simple mode normally starts with the bar collapsed. The four quota
+      // Simple mode normally starts with the bar collapsed. The quota
       // rows must be available without the user opening the System menu.
       const status = page.locator('[data-slot="portal-status-bar-items"]')
 
-      for (const label of ['OpenAI', 'Claude 1', 'Claude 2', 'Antigravity CLI']) {
+      for (const label of ['Claude Max', 'OpenAI', 'Claude 1', 'Claude 2', 'Antigravity CLI']) {
         await expect(status.getByText(label, { exact: true })).toBeVisible()
       }
 

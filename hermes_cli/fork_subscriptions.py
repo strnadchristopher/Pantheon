@@ -31,7 +31,9 @@ from hermes_platform.resolver import locate_command
 from providers import get_provider_profile
 
 CODEX = "openai"
-CLAUDE_SEATS = ("claude-1", "claude-2")
+# The first seat is the preferred (default) Claude subscription.
+CLAUDE_SEATS = ("claude-max", "claude-1", "claude-2")
+PRIMARY_SEAT = CLAUDE_SEATS[0]
 ANTIGRAVITY = "antigravity-cli"
 SWITCHBOARD = "fork-switchboard"
 AUTO = "fork-auto"
@@ -40,7 +42,9 @@ DIRECTSDK = "claude-subscription-directsdk-experimental"
 OPUS = "claude-opus-5-5"
 SOL = "gpt-6.2-sol"
 ROUTES = (*CLAUDE_SEATS, OPENAI_ROUTE, SWITCHBOARD)
-LABELS = dict(zip((CODEX, *CLAUDE_SEATS, ANTIGRAVITY), ("OpenAI", "Claude 1", "Claude 2", "Antigravity CLI")))
+# Quota rows are listed in this order (Claude Max first).
+LABELS = {PRIMARY_SEAT: "Claude Max", CODEX: "OpenAI", "claude-1": "Claude 1", "claude-2": "Claude 2",
+          ANTIGRAVITY: "Antigravity CLI"}
 SWITCHBOARD_HEADERS = {"X-Inference-Task": "hermes.chat"}
 SWITCHBOARD_CONTROLS = "_switchboard_controls"
 ARCHIE_ENGINES = frozenset(("bonsai", "ollama"))
@@ -68,7 +72,7 @@ class Seat:
 class Bindings:
     enabled: bool
     openai_sha256: str
-    claude: tuple[Seat | None, Seat | None]
+    claude: tuple[Seat | None, ...]
     antigravity: bool
     switchboard: str
     engines: tuple[str, ...]
@@ -138,11 +142,13 @@ def _switchboard_url(value) -> str:
 def bindings(config: dict) -> Bindings:
     raw = _mapping(config.get("fork_subscriptions"))
     accounts = _mapping(raw.get("accounts"))
-    first = _seat(accounts.get(CLAUDE_SEATS[0]))
-    second = _seat(accounts.get(CLAUDE_SEATS[1]))
-    seats = (first, second)
-    if first and second and (first.directory == second.directory or first.identity_sha256 == second.identity_sha256):
-        seats = (None, None)
+    bound = [_seat(accounts.get(key)) for key in CLAUDE_SEATS]
+    # Seats that share a directory or an identity are ambiguous: unbind every one involved.
+    seats = tuple(
+        seat if seat and not any(other and other is not seat and (
+            other.directory == seat.directory or other.identity_sha256 == seat.identity_sha256) for other in bound)
+        else None
+        for seat in bound)
     switchboard = _mapping(raw.get("switchboard"))
     engines = switchboard.get("engines")
     engines = tuple(key for key in engines if isinstance(key, str) and key and "/" not in key) if isinstance(engines, list) else ()
@@ -334,12 +340,12 @@ def _read_row(key, probe, now):
 
 
 def _collect(bound, now):
-    jobs = [(CODEX, lambda: _openai(bound, now))]
+    probes = {CODEX: lambda: _openai(bound, now),
+              ANTIGRAVITY: (lambda: _antigravity(now)) if bound.antigravity else None}
     for key, seat in zip(CLAUDE_SEATS, bound.claude):
-        jobs.append((key, (lambda key=key, seat=seat: _claude(key, seat, now)) if seat else None))
-    jobs.append((ANTIGRAVITY, (lambda: _antigravity(now)) if bound.antigravity else None))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(copy_context().run, _read_row, key, probe, now) for key, probe in jobs]
+        probes[key] = (lambda key=key, seat=seat: _claude(key, seat, now)) if seat else None
+    with ThreadPoolExecutor(max_workers=len(LABELS)) as pool:
+        futures = [pool.submit(copy_context().run, _read_row, key, probes[key], now) for key in LABELS]
         return {"enabled": True, "ttl_s": TTL, "accounts": [future.result() for future in futures]}
 
 
@@ -412,7 +418,8 @@ def _spent(row: dict, window: str) -> bool:
 def auto_pick(data: dict) -> tuple[str, str, str]:
     """Pick Auto's route. Always returns one so a new chat opens even when quota is out.
 
-    A Claude seat wins only with fresh headroom. Otherwise OpenAI, unless its fresh reading
+    A Claude seat wins only with fresh headroom; Claude Max (the primary seat) wins whenever it
+    has some, otherwise the seat with the most. Otherwise OpenAI, unless its fresh reading
     says it is spent and a Claude seat is merely unread. The chat then opens on a route that
     may refuse the first turn, and the owner can switch models in it.
     """
@@ -421,6 +428,8 @@ def auto_pick(data: dict) -> tuple[str, str, str]:
     known = {key: row["five_hour"]["remaining_pct"] for key, row in seats.items()
              if row["five_hour"]["status"] == "known"}
     eligible = [key for key, pct in known.items() if pct > 5 and not _spent(seats[key], "weekly")]
+    if PRIMARY_SEAT in eligible:
+        return PRIMARY_SEAT, OPUS, "medium"
     if eligible:
         return max(eligible, key=known.__getitem__), OPUS, "medium"
     openai = rows.get(CODEX, {})
@@ -494,7 +503,7 @@ def catalog(config, provider="", model=""):
     bound = bindings(config)
     if not bound.enabled:
         return {"fork_subscriptions": False, "providers": [], "provider": provider, "model": model}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=len(CLAUDE_SEATS) + 2) as pool:
         claude = [pool.submit(copy_context().run, _claude_models, seat) for seat in bound.claude]
         codex = pool.submit(copy_context().run, _codex_models, bound)
         local = pool.submit(copy_context().run, _local_models, bound)

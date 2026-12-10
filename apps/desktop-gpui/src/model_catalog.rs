@@ -57,12 +57,14 @@ impl QuotaAccount {
     pub fn has_data(&self) -> bool {
         self.five_hour.has_data() || self.weekly.has_data()
     }
+    /// A window the provider does not have (OpenAI has no 5h limit) is left out, not shown as a dash.
     pub fn remaining(&self) -> String {
-        format!(
-            "{} / {}",
-            self.five_hour.remaining(),
-            self.weekly.remaining()
-        )
+        [&self.five_hour, &self.weekly]
+            .into_iter()
+            .filter(|window| !matches!(window.status, QuotaStatus::Unsupported))
+            .map(QuotaWindow::remaining)
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
 }
 
@@ -96,5 +98,26 @@ impl QuotaWindow {
             QuotaStatus::Stale => "Stale".into(),
             QuotaStatus::Unsupported => "—".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(five_hour: &str, weekly: &str) -> QuotaAccount {
+        serde_json::from_value(serde_json::json!({
+            "label": "Fixture",
+            "five_hour": {"status": five_hour, "remaining_pct": 82.0},
+            "weekly": {"status": weekly, "remaining_pct": 37.0},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_window_the_provider_lacks_is_left_out() {
+        assert_eq!(account("unsupported", "known").remaining(), "37%");
+        assert_eq!(account("known", "known").remaining(), "82% / 37%");
+        assert_eq!(account("unknown", "stale").remaining(), "Unknown / Stale");
     }
 }
