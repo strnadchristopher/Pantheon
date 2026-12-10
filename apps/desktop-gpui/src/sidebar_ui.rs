@@ -172,7 +172,7 @@ impl Workspace {
                                     self.sidebar_icon_button(
                                         "sidebar-update",
                                         "download",
-                                        "↓",
+                                        "",
                                         rgb(0x171719).into(),
                                         palette,
                                     ),

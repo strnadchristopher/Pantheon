@@ -375,3 +375,18 @@ These limits are recorded explicitly because a complete block catalog fixture
 is broader than the interaction and visual acceptance evidence. Installed
 backends, credentials, private boards and external provider services are not
 part of the synthetic verification.
+
+### Native icon and JSON presentation
+
+`Node.icon` is an optional Pantheon name such as `check`, `eye`, or `chevron-down`.
+The desktop resolves it through its embedded set; plugins never supply SVG paths.
+Omitting it preserves older protocol-v1 trees. Unknown names leave the text visible.
+Python helpers accept `node(..., icon="eye")` and `button(..., icon="check")`.
+Persisted session appearance names retain their aliases in the same set.
+
+Use `json_view("record-data", {"checks": 3})` from `hermes_cli.native_plugin_ui`
+for structured data (`Kind::Json` in Rust, with JSON encoded in `Node.text`).
+It shares the transcript inspector: typed fields, nested disclosure, Raw/Structured,
+bounded previews, complete Copy, and a scroll viewport that consumes wheel events
+at both ends. The ordinary text/tree budgets still apply. Older desktop hosts
+predating this addition need upgrading before consuming `Json` nodes.

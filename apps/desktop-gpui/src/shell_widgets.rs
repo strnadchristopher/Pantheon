@@ -18,8 +18,15 @@ pub(crate) fn ease_out(t: f32) -> f32 {
 pub(crate) fn reduced_motion() -> bool {
     static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REDUCED.get_or_init(|| {
-        if let Some(value) = std::env::var_os("PANTHEON_REDUCE_MOTION") {
-            return !matches!(value.to_str(), Some("" | "0" | "false"));
+        if [
+            "PANTHEON_REDUCE_MOTION",
+            "PANTHEON_REDUCED_MOTION",
+            "HERMES_GPUI_REDUCED_MOTION",
+        ]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false")))
+        {
+            return true;
         }
         gtk_animations_disabled()
     })

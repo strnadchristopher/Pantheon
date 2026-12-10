@@ -4,6 +4,25 @@ from unittest.mock import patch
 
 from tui_gateway import server
 
+
+def test_plugins_manage_native_declarations_survive_the_real_result_contract(tmp_path):
+    native = tmp_path / "native-probe"
+    native.mkdir()
+    (native / "plugin.yaml").write_text(
+        "name: native-probe\nnative_ui:\n  version: 1\n  entry: ui.py\n"
+        "  contributions: [{id: page, title: Native probe, area: Page}]\n")
+    (native / "ui.py").write_text('raise RuntimeError("discovery must not import me")')
+    with patch("hermes_cli.plugins_cmd._discover_all_plugins", return_value=[
+        ("native-probe", "1.0", "Probe", "user", native, "native-probe")
+    ]), patch("hermes_cli.plugins_cmd._get_enabled_set", return_value={"native-probe"}), \
+         patch("hermes_cli.plugins_cmd._get_disabled_set", return_value=set()), \
+         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+        resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
+    declaration = resp["result"]["plugins"][0]["native_ui"]
+    assert declaration["version"] == 1
+    assert declaration["contributions"][0]["area"] == "Page"
+    assert declaration["entry"] == "ui.py"
+
 def test_plugins_manage_install_missing_identifier():
     resp = server.handle_request(
         {

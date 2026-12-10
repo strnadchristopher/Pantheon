@@ -249,11 +249,18 @@ impl Workspace {
             node.text.clone()
         };
         let chip = chip
+            .gap(px(6.))
             .text_color(match node.kind {
                 Kind::Error => palette.brand_ink,
                 Kind::Muted => palette.muted,
                 _ => palette.ink,
             })
+            .children(
+                node.icon
+                    .as_deref()
+                    .and_then(crate::icons::canonical)
+                    .map(|name| crate::icons::icon(name, palette.muted, 12.)),
+            )
             .child(text);
         let Some(action) = action else {
             return Some(chip.into_any_element());
@@ -866,7 +873,7 @@ impl Workspace {
             saved: saved.cloned().unwrap_or_default(),
             ..View::default()
         };
-        Some((appearance.render(&row_view).text.into(), color))
+        Some((appearance.render(&row_view).icon?.into(), color))
     }
 
     /// A chat's chosen color tag. Uncolored chats show nothing: a grey glyph
@@ -877,8 +884,7 @@ impl Workspace {
             div()
                 .flex_none()
                 .text_size(px(13.))
-                .text_color(color?)
-                .child(text)
+                .child(crate::icons::icon(&text, color?, 13.))
                 .into_any_element(),
         )
     }
@@ -895,7 +901,7 @@ impl Workspace {
         Some(
             button(
                 SharedString::from(format!("session-appearance/{sid}")),
-                text,
+                "",
                 palette,
             )
             .relative()
@@ -905,7 +911,11 @@ impl Workspace {
             .rounded(px(6.))
             .justify_center()
             .text_size(px(13.))
-            .text_color(color.unwrap_or(palette.ink.opacity(0.8)))
+            .child(crate::icons::icon(
+                &text,
+                color.unwrap_or(palette.ink.opacity(0.8)),
+                13.,
+            ))
             .tooltip(crate::shell_widgets::tooltip("Chat appearance", palette))
             .children(probe::region(
                 &self.probe,

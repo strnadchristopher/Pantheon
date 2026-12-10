@@ -15,6 +15,7 @@ Primary commit: `3540d9ffdd`. Follow-ups: `6f4e104028`, `bbed99969f`, `886423b5b
 Verification:
 
 - `remote_genui_reads_today_board_and_persists_state_in_the_owning_profile`: real `remote_fixture.py` gateway/OIDC/tickets, bundled GenUI board/Today routes, state write/read, and the actual local bridge HTTP reader with native grants. The same test discovers/invokes the Python example through both transports.
+<!-- no-tmp: ok - historical negative-control artifact from the original lane report -->
 - This GenUI remote regression was run in an isolated checkout of `84162bd6fba9` and **failed on base with `plugin_request_refused`**. Evidence: `/tmp/pantheon-genui-base-regression.log`.
 - Library regressions include `genui_retry_reissues_requests_keeps_content_and_reports_missing_backend_honestly`, `native_error_messages_survive_the_real_gateway_wire_decoder`, `known_genui_directive_names_missing_and_disabled_backends_without_a_retry`, and `empty_genui_today_explains_how_to_add_content_without_inventing_an_error`.
 - Existing GenUI catalog/state/poll, quota, memory and appearance contracts pass. Memory and quota also have rendered regression captures.

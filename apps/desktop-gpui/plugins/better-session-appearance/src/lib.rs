@@ -37,33 +37,9 @@ const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("settings", "Session appearance", Area::Settings),
 ];
 pub fn glyph(name: &str) -> &'static str {
-    match name {
-        "star-full" => "★",
-        "heart" => "♥",
-        "lightbulb" => "☼",
-        "beaker" => "⚗",
-        "rocket" => "↗",
-        "zap" => "ϟ",
-        "flame" => "♨",
-        "book" => "▤",
-        "bookmark" => "⚑",
-        "bug" => "◇",
-        "gear" => "⚙",
-        "tools" => "⚒",
-        "terminal" => ">_",
-        "database" => "▥",
-        "cloud" => "☁",
-        "globe" => "◎",
-        "law" => "⚖",
-        "pulse" => "∿",
-        "shield" => "⬡",
-        "wand" => "⁕",
-        "sparkle" => "✧",
-        "note" => "♪",
-        "piano" => "♬",
-        _ => "●",
-    }
+    GLYPHS.iter().copied().find(|candidate| *candidate == name).unwrap_or("circle-filled")
 }
+
 pub fn color_valid(hex: &str) -> bool {
     hex.len() == 7 && hex.starts_with('#') && hex[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -92,10 +68,7 @@ impl Plugin for Appearance {
             );
         };
         if v.surface == "session-row" {
-            return Node::text(
-                "glyph",
-                glyph(session_value(v, "glyphs", sid).unwrap_or("circle-filled")),
-            );
+            return Node::text("glyph", "").icon(glyph(session_value(v, "glyphs", sid).unwrap_or("circle-filled")));
         }
         let mut root = Node::new("appearance", Kind::Column, "").children([Node::new(
             "title",
@@ -142,8 +115,9 @@ impl Plugin for Appearance {
                                         session_value(v, "glyphs", sid).unwrap_or("circle-filled")
                                             == *g,
                                     ),
-                                    format!("{} {g}", glyph(g)),
+                                    g.replace('-', " "),
                                 )
+                                .icon(glyph(g))
                                 .action("glyph", json!(g)),
                             ])
                         }),

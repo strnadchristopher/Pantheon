@@ -24,7 +24,7 @@ REQUESTS = (
 )
 # Text glyphs that used to stand in for icons. Keyboard labels (⌘), the
 # en dash in diff counts and markdown's list bullets are text, not icons.
-GLYPHS = "⏱✓✗✎⚙🔔♙♩☑☐○◌⧉↻⑂⌕▤▦▣▥▭▱◷⌁"
+GLYPHS = "⏱✓✗✎⚙🔔♙♩☑☐○◌⧉↻⑂⌕▤▦▣▥▭▱◷⌁★♥☼⚗↗ϟ♨⚑⚒☁◎⚖∿⬡⁕✧♪♬▸▾↑↓●"
 # Files whose glyphs are data, not icons: markdown's task-marker contract
 # (rendered as icons by ui.rs), fixtures and tests.
 GLYPH_DATA = {"markdown.rs", "pages.rs", "landing.rs"}
@@ -32,7 +32,7 @@ GLYPH_DATA = {"markdown.rs", "pages.rs", "landing.rs"}
 
 def requested_icons():
     names = set()
-    for path in SOURCE.glob("*.rs"):
+    for path in [*SOURCE.glob("*.rs"), *(ROOT / "plugins").rglob("*.rs")]:
         text = path.read_text(encoding="utf-8")
         for pattern in REQUESTS:
             names.update(re.findall(pattern, text))
@@ -74,6 +74,7 @@ class BundledIcons(unittest.TestCase):
             self.assertLess(len(data), 2048, f"{name} is not a small icon")
             root = re.match(rb"\s*<svg\s+([^>]+)>", data)
             self.assertIsNotNone(root, name)
+            assert root is not None
             attrs = root[1]
             self.assertRegex(attrs, rb'\bviewBox="0 0 16 16"')
             self.assertRegex(attrs, rb'\bstroke="currentColor"', f"{name} cannot take the shell's ink")
@@ -95,7 +96,7 @@ class BundledIcons(unittest.TestCase):
 
     def test_no_text_glyph_stands_in_for_an_icon(self):
         found = []
-        for path in sorted(SOURCE.glob("*.rs")):
+        for path in sorted([*SOURCE.glob("*.rs"), *(ROOT / "plugins").rglob("*.rs")]):
             if path.name in GLYPH_DATA:
                 continue
             for number, line in code_lines(path):

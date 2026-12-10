@@ -47,6 +47,28 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
     "zap",
     "tool",
     "eye",
+    "arrow-right",
+    "sort",
+    "star",
+    "heart",
+    "lightbulb",
+    "beaker",
+    "rocket",
+    "flame",
+    "book",
+    "bookmark",
+    "bug",
+    "terminal",
+    "database",
+    "cloud",
+    "globe",
+    "law",
+    "pulse",
+    "shield",
+    "wand",
+    "sparkle",
+    "note",
+    "piano",
     "layout-grid",
     "layout-master",
     "layout-dwindle",
@@ -78,6 +100,10 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
 /// Electron rail robot and the old transcript glyphs). Code written against
 /// them keeps working and gets the Pantheon drawing.
 const LEGACY: &[(&str, &str)] = &[
+    ("circle-filled", "dot"),
+    ("star-full", "star"),
+    ("gear", "settings"),
+    ("tools", "tool"),
     ("settings-cog", "settings"),
     ("robot", "agent"),
     ("rail-robot", "agent"),
@@ -221,6 +247,14 @@ mod tests {
             );
             assert!(text.contains("currentColor"), "{name} cannot take ink");
             assert!(!text.contains("http://") || text.contains("www.w3.org/2000/svg"));
+        }
+    }
+
+    #[cfg(feature = "plugin-session-appearance")]
+    #[test]
+    fn every_persisted_session_sigil_resolves_to_the_house_set() {
+        for name in hermes_native_session_appearance::GLYPHS {
+            assert!(canonical(name).is_some(), "missing session sigil {name}");
         }
     }
 

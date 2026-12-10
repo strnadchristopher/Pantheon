@@ -248,7 +248,10 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Link, _, cx| {
-                if this.single_line {
+                let selection = this.selection();
+                if this.single_line
+                    || (selection.is_empty() && smart::word(&this.text, this.caret).is_empty())
+                {
                     cx.propagate();
                 } else {
                     this.apply(smart::link(&this.text, this.selection(), None), cx);

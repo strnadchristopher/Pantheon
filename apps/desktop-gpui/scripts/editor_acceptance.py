@@ -105,6 +105,21 @@ def editor_journey(window, out):
     from shell_acceptance import rightbar_theme, reset_journey_chat
     measurements = []
     window.resize('wide')
+    draft(window, '')
+    window.ids.key('k', 'Control_L')
+    window.state(overlay='palette', draft='')
+    window.ids.key('Escape')
+    window.ready()
+    draft(window, 'linked word')
+    window.ids.key('a', 'Control_L')
+    window.ids.key('k', 'Control_L')
+    window.state(draft='[linked word](https://)', overlay=None)
+    window.ids.key('z', 'Control_L')
+    window.state(draft='linked word')
+    window.ids.key('p', 'Control_L')
+    window.state(overlay='palette', draft='linked word')
+    window.ids.key('Escape')
+    window.ready()
     for count in (1, 12, 40, 400):
         text = '\n'.join(f'Line {n + 1}: A long draft at the editor wrapping boundary.' for n in range(count))
         draft(window, text)

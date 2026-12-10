@@ -1,5 +1,5 @@
 #[path = "transcript_tool_ui.rs"]
-mod tool_ui;
+pub(crate) mod tool_ui;
 
 // Compact, expandable transcript activity. Machine-authored notices never become user bubbles.
 use crate::{
@@ -43,14 +43,7 @@ fn expanded(id: &str, cx: &App) -> bool {
 }
 
 pub(super) fn reduced_motion() -> bool {
-    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCED.get_or_init(|| {
-        ["PANTHEON_REDUCED_MOTION", "HERMES_GPUI_REDUCED_MOTION"]
-            .iter()
-            .any(|name| {
-                std::env::var(name).is_ok_and(|value| matches!(value.as_str(), "1" | "true"))
-            })
-    })
+    crate::shell_widgets::reduced_motion()
 }
 
 fn transition(id: &str, cx: &App) -> Option<bool> {
@@ -224,6 +217,7 @@ fn tool_row(
     column()
         .w_full()
         .min_w_0()
+        .when(open, |view| view.pb(px(8.)))
         .child(
             row()
                 .id(SharedString::from(id.clone()))

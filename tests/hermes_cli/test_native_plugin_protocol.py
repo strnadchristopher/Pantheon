@@ -28,6 +28,9 @@ def test_python_plugin_real_worker_actions_render_and_preferences_are_data(tmp_p
     reply = execute(EXAMPLE, spec, tmp_path, call())
     assert reply['version'] == 1
     assert reply['tree']['children'][0]['text'] == 'Observatory'
+    assert reply['tree']['children'][3]['icon'] == 'check'
+    assert reply['tree']['children'][-1]['kind'] == 'Json'
+    assert json.loads(reply['tree']['children'][-1]['text']) == {'checks': 0, 'quiet': False}
     state = view()
     state['local']['count'] = 3
     action = {'name': 'record', 'value': {'payload': 3}}
@@ -47,6 +50,21 @@ def test_manifest_discovery_never_imports_and_refuses_symlink_escape(tmp_path):
     (tmp_path / 'ui.py').symlink_to(outside)
     assert descriptor(tmp_path, 'probe') is None
     assert '/' not in native_id('category/probe')
+
+
+@pytest.mark.parametrize('patch', [
+    {'version': True},
+    {'routes': [{}]},
+    {'routes': [{'verb': 3, 'path': '/data'}]},
+    {'contributions': [{'id': 'page', 'title': 'Probe', 'area': 'Page', 'open': 'page'}]},
+    {'contributions': [{'id': 'page', 'title': 'Probe', 'area': 'Page', 'open': {'surface': 'page', 'pane': 'yes'}}]},
+    {'contributions': [{'id': 'page', 'title': 'Probe', 'area': 'Page', 'dock': {'preference': 42}}]},
+])
+def test_bad_native_metadata_is_omitted_before_the_inventory_result_contract(tmp_path, patch):
+    spec = {'version': 1, 'entry': 'ui.py', 'contributions': [{'id': 'page', 'title': 'Probe', 'area': 'Page'}]}
+    (tmp_path / 'plugin.yaml').write_text(json.dumps({'name': 'probe', 'native_ui': {**spec, **patch}}))
+    (tmp_path / 'ui.py').write_text('raise RuntimeError("discovery must not import")')
+    assert descriptor(tmp_path, 'probe') is None
 
 
 def test_plugin_failure_and_deadline_do_not_block_another_plugin(tmp_path, monkeypatch):
@@ -110,6 +128,11 @@ def test_python_appearance_uses_the_compiled_surface_state_contract(tmp_path):
     swatches = reply['tree']['children'][1]['children']
     assert len(swatches) == 8
     assert swatches[5]['kind'] == {'Swatch': {'color': 0x3b82f6, 'selected': True}}
+    choices = reply['tree']['children'][3]['children']
+    assert [choice['icon'] for row in choices for choice in row['children']] == [
+        'circle-filled', 'star-full', 'heart', 'lightbulb', 'beaker', 'rocket', 'zap', 'flame',
+        'book', 'bookmark', 'bug', 'gear', 'tools', 'terminal', 'database', 'cloud', 'globe',
+        'law', 'pulse', 'shield', 'wand', 'sparkle', 'note', 'piano']
     action = {'name': 'glyph', 'value': {'payload': 'shield'}}
     reply = execute(directory, spec, tmp_path, call('act', state, action))
     assert reply['effects'][0] == {'kind': 'save', 'key': 'glyphs', 'value': {'synthetic-chat': 'shield'}}

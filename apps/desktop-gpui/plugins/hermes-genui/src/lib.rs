@@ -354,10 +354,10 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     .unwrap_or(b["collapsed"] == true);
                 root.children.push(Node::button(
                     format!("{path}/toggle"),
-                    format!("{} {}", if collapsed { "▸" } else { "▾" }, title(b)),
+                    title(b),
                     "select",
                     json!({"key": collapsed_key, "value": !collapsed}),
-                ));
+                ).icon(if collapsed { "chevron-right" } else { "chevron-down" }));
                 if collapsed {
                     return root;
                 }
@@ -546,27 +546,16 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 if i > 0 {
                     flow.children.push(Node::text(
                         format!("{path}/arrow/{i}"),
-                        if b["direction"] == "down" {
-                            "↓"
-                        } else {
-                            "→"
-                        },
-                    ));
+                        "",
+                    ).icon(if b["direction"] == "down" { "arrow-down" } else { "arrow-right" }));
                 }
                 flow.children.push(
                     Node::new(
                         format!("{path}/{i}"),
                         Kind::Callout,
-                        format!(
-                            "{}{}",
-                            if active == n["id"].as_str() && active.is_some() {
-                                "▶ "
-                            } else {
-                                ""
-                            },
-                            named(n)
-                        ),
+                        named(n),
                     )
+                    .icon(if active == n["id"].as_str() && active.is_some() { "chevron-right" } else { "circle" })
                     .children([
                         Node::text(format!("{path}/{i}/note"), desc(n)),
                         Node::text(

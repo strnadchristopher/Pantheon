@@ -639,7 +639,7 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(search)
                     .child(
-                        button("inventory-agent-settings", "Agent settings →", palette).on_click(
+                        button("inventory-agent-settings", "Agent settings", palette).on_click(
                             cx.listener(|app, _, window, cx| {
                                 app.show(Overlay::Page(Page::Agents), window, cx)
                             }),

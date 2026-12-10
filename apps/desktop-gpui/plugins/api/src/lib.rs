@@ -96,6 +96,9 @@ pub struct Node {
     pub key: String,
     pub kind: Kind,
     pub text: String,
+    /// Optional Pantheon icon name, resolved by the host without external assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub children: Vec<Node>,
     pub action: Option<Action>,
 }
@@ -105,6 +108,8 @@ pub enum Kind {
     Row,
     Heading,
     Text,
+    /// Structured JSON in `Node.text`, inspected with the transcript's bounded viewer.
+    Json,
     Muted,
     Callout,
     Divider,
@@ -146,12 +151,17 @@ impl Node {
             key: key.into(),
             kind,
             text: text.into(),
+            icon: None,
             children: vec![],
             action: None,
         }
     }
     pub fn children(mut self, children: impl IntoIterator<Item = Node>) -> Self {
         self.children.extend(children);
+        self
+    }
+    pub fn icon(mut self, name: impl Into<String>) -> Self {
+        self.icon = Some(name.into());
         self
     }
     pub fn action(mut self, name: impl Into<String>, value: Value) -> Self {
