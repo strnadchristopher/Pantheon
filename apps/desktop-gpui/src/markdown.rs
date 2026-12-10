@@ -13,6 +13,7 @@ pub struct Style {
 pub struct Inline {
     pub text: String,
     pub spans: Vec<(std::ops::Range<usize>, Style)>,
+    pub links: Vec<(std::ops::Range<usize>, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +30,10 @@ pub enum MdBlock {
         lang: String,
         text: String,
     },
+    TableRow {
+        cells: Vec<Inline>,
+        header: bool,
+    },
     Rule,
 }
 
@@ -37,8 +42,12 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
     let mut inline = Inline {
         text: String::new(),
         spans: Vec::new(),
+        links: Vec::new(),
     };
     let mut style = Style::default();
+    let mut link = None;
+    let mut table_header = false;
+    let mut table_cells = Vec::new();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut heading: Option<u8> = None;
     let mut quote = 0u8;
@@ -59,6 +68,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
             Inline {
                 text: String::new(),
                 spans: Vec::new(),
+                links: Vec::new(),
             },
         );
         out.push(if let Some(level) = heading {
@@ -78,7 +88,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
 
     for event in Parser::new_ext(
         src,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES,
     ) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
@@ -211,8 +221,34 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
             Event::End(TagEnd::Emphasis) => style.italic = false,
             Event::Start(Tag::Strikethrough) => style.strike = true,
             Event::End(TagEnd::Strikethrough) => style.strike = false,
-            Event::Start(Tag::Link { .. }) => style.link = true,
-            Event::End(TagEnd::Link) => style.link = false,
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                style.link = true;
+                link = Some((inline.text.len(), dest_url.to_string()));
+            }
+            Event::End(TagEnd::Link) => {
+                style.link = false;
+                if let Some((start, url)) = link.take() {
+                    inline.links.push((start..inline.text.len(), url));
+                }
+            }
+            Event::Start(Tag::TableHead) => table_header = true,
+            Event::End(TagEnd::TableCell) => {
+                table_cells.push(std::mem::replace(
+                    &mut inline,
+                    Inline {
+                        text: String::new(),
+                        spans: Vec::new(),
+                        links: Vec::new(),
+                    },
+                ));
+            }
+            Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
+                out.push(MdBlock::TableRow {
+                    cells: std::mem::take(&mut table_cells),
+                    header: table_header,
+                });
+                table_header = false;
+            }
             Event::Rule => {
                 flush(
                     &mut out,
@@ -271,6 +307,49 @@ fn push(inline: &mut Inline, text: &str, style: Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_rows_remain_separate() {
+        assert_eq!(
+            parse("| Check | State |\n| --- | --- |\n| Build | Ready |\n| Tests | Passed |\n")
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn links_keep_destinations_and_tables_preserve_cell_styles() {
+        let blocks = parse(
+            "Read [the notes](https://example.com/releases).\n\n| Name | State |\n| --- | --- |\n| **Build** | `ready` |\n",
+        );
+        let MdBlock::Paragraph(p) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.links,
+            vec![(5..14, "https://example.com/releases".into())]
+        );
+        let MdBlock::TableRow {
+            cells,
+            header: true,
+        } = &blocks[1]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["Name", "State"]
+        );
+        let MdBlock::TableRow {
+            cells,
+            header: false,
+        } = &blocks[2]
+        else {
+            panic!()
+        };
+        assert!(cells[0].spans[0].1.bold);
+        assert!(cells[1].spans[0].1.code);
+    }
 
     #[test]
     fn heading_and_bold() {
