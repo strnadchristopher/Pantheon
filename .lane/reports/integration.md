@@ -81,3 +81,78 @@ The Glass captures use synthetic palettes and a private headless display. Real w
 The shared outer runner at `/home/christopher/.cache/pantheon-polish/run-shell-acceptance` was given a **240-second timeout instead of 100 seconds** to accommodate all three journeys together. Its previous contents were saved as `integration-run-shell-acceptance.before` beside it. This is an external test-harness adjustment, not a tracked application change; the command remains exactly `bash /home/christopher/.cache/pantheon-polish/acc`.
 
 The supplied `recon.out.md` was absent. Contracts were checked against source, the shared/lane briefs, and the preserved lane reports.
+
+## Round 2: right sidebar and shell
+
+Integrated on `noah/polish` after round 1 (`ea5c6f29db`).
+
+| Change | Commit |
+| --- | --- |
+| Merge right sidebar | `12b4df58d9` |
+| Merge shell | `77a881c9c0` |
+| Integration glue, fixes, formatting and acceptance coverage | `26374eb2dd` |
+| Shared review refresh, stream anchor fix and deterministic acceptance timing | `ab35c13eaa` |
+
+All five UI lane tips are ancestors of the integrated tree. Rightbar and shell reports are preserved byte-for-byte as `reports/rightbar.md` and `reports/shell.md`. Nothing was pushed, rebased or amended; no lane worktree was changed. All commits used `LEFTHOOK=0`.
+
+### Conflicts and resolutions
+
+- **Rightbar: `fixture.py`.** Kept transcript seeding and added rightbar seeding. Kept the activity-specific Git fixture and the rightbar Git/file dispatcher, plus both audio and Git mutation POST handlers. Completed activity file rows with the sidebar's required `staged` field. Synthetic Git totals now agree between activity and the sidebar.
+- **Rightbar: `shell_acceptance.py`.** Retained activity/reset helpers and the entire rightbar journey, plus the composer and transcript journeys and final quota-refresh assertion.
+- **Rightbar: `workflow_routes.py`, `remote/transport.rs`.** Combined the read allowlists and preserved audio transcription alongside Git stage/revert/commit. Profile-bound transport and explicit fixed routes remain in place.
+- **Rightbar: `workspace.rs`.** Retained both operation/reply handlers and artifact collection during snapshot hydration. Preserved the composer's model state instead of the incoming older unconditional model reset.
+- **Shell: `main.rs`, `workspace.rs`, `ui.rs`.** Retained all feature modules, shell state, rightbar state, fixture observations, and both render synchronization hooks. Shell owns the appearance defaults, Settings, headers, left sidebar, tile seams and controls. Removed the stale transcript fade call to `ArchieColors::backdrop`; it now reads the shell palette's backdrop in glass and stage color otherwise. Split the combined fixture JSON into separate assignments to stay below the macro recursion limit.
+- **Shell: `shell_acceptance.py`.** Retained the shell's icon inventory and complete shell journey. Shell runs before other journeys so first-launch Glass is tested before any palette is written. Each subsequent lane starts from its own empty tile. All lane appearance helpers now use the shell's Light/Dark/Walglass selector and Transparent switch; no removed Portal/Archie buttons are required.
+- **Automatically merged `wire.rs`.** Removed duplicate `tool_calls`/`tool_call_id` fields and constructors. Kept the activity lane's coherent `Vec<Value>` contract and null-to-empty decoder, adapting artifact collection to that contract. Removed the newly unused `UpstreamStatus` test import.
+- **Bundled icon contract.** Bounded the icon scanner to actual `icon` calls and added the rightbar helper's icon argument. Added a notice for the original transcript icons and preserved their stroked appearance inside a `fill="none"` group under the required `currentColor` SVG root. The current icon test fails on an isolated pre-glue merge-tree copy (missing notice) and passes after the fix. The initial combined Python run also exposed two failures in this file; the final complete run is green.
+
+The first complete acceptance run passed in `acceptance.eFnf3eeG`. Repeated pre-settlement failures exposed a real live-row invalidation defect: GPUI's `ListState::splice` resets an anchor inside the replaced row to offset zero. The same invalidation line exists in the released base (`7d3bf598d3`, introduced by `51dcdcc14c`); both live invalidation call sites were checked. The deterministic paused run in `acceptance.Dovg5E9f` showed the reader pushed from the stream into the previous message. After extracting the existing invalidation into a helper, its regression test failed with **0px instead of 180px** before preservation was added (`integration2-stream-regression-before.log`).
+
+The helper now restores a detached anchor after invalidation, and completed reveal state no longer triggers redundant invalidation every frame. The regression test covers repeated invalidation inside the stream, a history anchor, and tail-follow. The rendered check pauses the synthetic transport at 12,000 characters, returns to the live tail when needed, detaches, then resumes the remaining 6,000 characters. It requires a positive detached offset, a persisted message anchor after settlement, and preservation of that exact offset within 1px. The final run detached at 6,070px inside the live row and passed settlement with that offset preserved.
+
+Diagnostic failures are retained, not counted as passes: `acceptance.DyuJa2Ow` first exposed the detach failure; `acceptance.1zjajDQA` and `acceptance.Y7rCkoUI` still used the earlier embedded fixture before release was rebuilt; `acceptance.OGZeytzr` passed the shared review/commit assertion then caught a preferences assertion racing mouse-up persistence. The latter now waits for the persisted width, which was correct on inspection. Logs are `integration2-acceptance-{detach,follow,embedded-fixture,width,stream-anchor}-failure.log`; each artifact directory also retains its runner log.
+
+### Cross-lane glue
+
+- Clicking **Made changes** activates its owning tile, preserves the existing expandable file shelf, and calls `Workspace::open_right_sidebar(RightTab::Changes, cx)`. Successful sidebar mutations also refresh the owning tile's activity Git summary and its expanded review list. The rendered commit check requires both to reach zero files, while preserving the chat's messages.
+- Transcript **file links** and **code language headers** open `RightTab::Artifacts` through a tile-owned selection event and Workspace subscription. This preserves ownership across tiles. Ordinary web and mail links retain external navigation, and code Copy remains independent. Rendered checks exercise both entry points; a unit test covers file/web destination classification.
+- Composer, transcript and rightbar tooltip views now use `shell_widgets::Tooltip`. The composer's existing `hint` helper remains a thin adapter for its existing callers.
+- The rightbar's left seam is exactly one `palette.hairline` pixel; its surface is `palette.sidebar`. This reuses the shell's darker wallpaper-derived glass veil, including transparent Light/Dark and missing-Walglass fallback, instead of the older independent elevated 90% fill.
+- Ran `cargo fmt` and retained formatting only for shell-touched Rust files and intentional integration glue. Other Rust files were restored byte-for-byte, including unrelated formatting in `wire.rs`. All **15 shell-touched Rust files** pass targeted `rustfmt --check --edition 2024 --config skip_children=true`. Whole-repository formatting drift from round 1 remains outside this work.
+
+### Combined gates
+
+Cargo commands used `CARGO_TARGET_DIR=/home/christopher/.cache/pantheon-polish/target` and `CARGO_BUILD_JOBS=8`.
+
+| Gate | Result |
+| --- | --- |
+| `cargo test --locked --manifest-path apps/desktop-gpui/Cargo.toml --no-default-features --lib` | **129 passed**, 0 failed, 0 ignored |
+| `cargo test --locked --manifest-path apps/desktop-gpui/Cargo.toml --bin hermes-desktop-gpui` | **23 passed**, 0 failed, 0 ignored |
+| `cargo build --locked --release --manifest-path apps/desktop-gpui/Cargo.toml` | Passed |
+| `cargo check --locked --manifest-path apps/desktop-gpui/Cargo.toml --features full-shell` | Passed |
+| `scripts/run_tests.sh apps/desktop-gpui/scripts/test_*.py` | **35 passed**, 0 failed, **1 skipped**, across **11 files** |
+| `python scripts/check` | **26 checks passed**, 0 blocking/advisory health findings |
+| Targeted shell formatting | **15 files passed** |
+| `bash /home/christopher/.cache/pantheon-polish/acc` | Passed all five lane journeys and final quota refresh |
+| `git diff --check` | Passed |
+
+The Python skip remains the optional prepared Shiki-worker check. Release and full-shell retain the four pre-existing MVP warnings (`pages::glyph`, `LANDING_WIDTH`, `NativeToggle`, `portal_art`) and the dependency future-compatibility notice for `proc-macro-error2`; no new warnings remain.
+
+Logs are `/home/christopher/.cache/pantheon-polish/integration2-{lib,bin,release,full-shell,python-tests,check,format,base-icons,acceptance}.log`. The existing external 240-second acceptance timeout was sufficient and was not changed in round 2.
+
+### Rendered acceptance and remaining limits
+
+Final passing artifact directory:
+
+`/home/christopher/.cache/pantheon-polish/acceptance.PNzke4Rn`
+
+Contains **91 named acceptance PNGs**: shell 19, composer 17, transcript 18, activity 18, rightbar 15, integration 4, plus the runner's `frame.png`. Reviewed the named captures through 16 labeled contact sheets in `visual-review/` and key images at full size.
+
+- `integration-combined-glass.png` shows one chat with the shell header/sidebar, a transcript code block and live tool row, two subagents, todo progress, a background process, Made changes, a multiline transparent composer, and the right sidebar open on Changes. The matching Dark capture also passes. The journey requires the code, composer, workers and changed-file anchors together.
+- `integration-transcript-artifacts.png` and `integration-transcript-file-link.png` verify the code-header and file-link entry points. Rightbar coverage retains resize/persistence, active-tile ownership, image/code previews, retry, staged diff, confirmed revert cancellation, commit without chat submission, and keyboard toggle.
+- Shell appearance combinations, archived/restore controls, first-launch fallback, update badge/tooltip, hidden-sidebar recovery and two/three-tile seams remain intact. Composer steer/queue/recovery, attachment retry, dictation, model persistence and height animation remain intact. Transcript selection/Copy/edit/fork, syntax colors, top fade and detached stream settlement remain intact. Activity stop/recovery, grouped tools and expanded reports remain intact.
+- No new clipping, overlapping controls, doubled tile/sidebar seams, or mismatched rightbar glass surface was found. The blank draft tile in some isolated lane captures and the small retained tile header during fullscreen are existing tiling behavior, not new integration chrome.
+- The native session-control plugin still paints the grey controls/dots on sidebar rows; those are outside the shell lane's idle-dot treatment and were not redesigned. The closed rightbar retains its lane's 34px opener rail.
+- All wallpaper, chats, Git mutations and audio are synthetic and isolated. Real compositor blur/wallpaper, physical microphone input, external file handlers and compatibility with the deployed backend are not established by this run. The rightbar report's existing partial items (metadata enrichment, remote binary download, Files tab) remain partial. No installed client/backend was restarted and no live model was used.
+
+The design guidance was rechecked against the captures for cohesion, typography, contrast, spacing, clipped edges, centered controls, restrained surfaces/motion and working interactions. The user's specific hairline/Glass design and the shell lane's tokens were preserved; no redesign was introduced.
