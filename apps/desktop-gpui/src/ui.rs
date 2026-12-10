@@ -875,7 +875,8 @@ impl Workspace {
                             format!("tileHeader{index}"),
                             None,
                         ))
-                        .px(px(8.))
+                        .pl(px(8.))
+                        .pr(px(4.))
                         .when(
                             !self.classic && self.tight_composer && index == 1,
                             |strip| strip.pl(px(46.)),
@@ -902,11 +903,11 @@ impl Workspace {
                                 ),
                         )
                         .when(caption_edge, |strip| {
-                            strip.child(div().w(px(if cfg!(target_os = "macos") {
-                                8.
-                            } else {
-                                landing::CAPTION_RESERVE + 12.
-                            })))
+                            strip.child(
+                                div()
+                                    .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
+                                    .flex_none(),
+                            )
                         }),
                 )
             })
@@ -923,7 +924,8 @@ impl Workspace {
             return row()
                 .h(px(landing::CHAT_BAR_HEIGHT))
                 .flex_none()
-                .px(px(8.))
+                .pl(px(8.))
+                .pr(px(4.))
                 .border_b_1()
                 .border_color(palette.line)
                 .child(
@@ -948,11 +950,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .w(px(if cfg!(target_os = "macos") {
-                            8.
-                        } else {
-                            landing::CAPTION_RESERVE + 12.
-                        }))
+                        .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
                         .flex_none(),
                 );
         }
@@ -1568,13 +1566,7 @@ impl Workspace {
                         .child(self.management_page(page, palette, cx)),
                 )
             })
-            .child(close.absolute().top(px(14.)).right(px(
-                if self.classic || cfg!(target_os = "macos") {
-                    14.
-                } else {
-                    landing::CAPTION_RESERVE + 6.
-                },
-            )))
+            .child(close.absolute().top(px(14.)).right(px(14.)))
     }
 
     pub(crate) fn workflow_body(
