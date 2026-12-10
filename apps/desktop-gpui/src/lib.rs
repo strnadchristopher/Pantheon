@@ -26,5 +26,7 @@ pub mod workspace_lifecycle;
 
 pub mod native_plugins;
 
-pub mod dictation;
 pub mod activity_state;
+pub mod dictation;
+
+pub mod optimistic_send;

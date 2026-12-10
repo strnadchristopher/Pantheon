@@ -1,4 +1,5 @@
 use crate::{
+    probe,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::{Tile, Workspace},
@@ -49,25 +50,28 @@ impl Workspace {
                 (age + observed.elapsed().as_secs_f64()) as u64
             ));
         }
-        row().px(px(8.)).py(px(4.)).child(
-            button(("session-activity", key), "", palette)
-                .gap(px(6.))
-                .h(px(24.))
-                .rounded_full()
-                .bg(palette.elevated)
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(activity_color(state.state, palette)),
-                )
-                .child(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.activity_open = (app.activity_open != Some(key)).then_some(key);
-                    cx.notify();
-                })),
-        )
+        row()
+            .relative()
+            .children(probe::region(&self.probe, "composer-activity-pill", None))
+            .child(
+                button(("session-activity", key), "", palette)
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .rounded_full()
+                    .bg(palette.elevated)
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(activity_color(state.state, palette)),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.activity_open = (app.activity_open != Some(key)).then_some(key);
+                        cx.notify();
+                    })),
+            )
     }
 
     pub(crate) fn activity_popover(
@@ -120,14 +124,22 @@ impl Workspace {
 
         div()
             .absolute()
-            .top(px(32.))
+            .bottom(px(32.))
             .left(px(8.))
             .right(px(8.))
-            .max_w(px(360.))
+            .flex()
+            .justify_end()
+            .children(probe::region(
+                &self.probe,
+                "composer-activity-popover",
+                None,
+            ))
             .child(
                 column()
                     .id(("activity-evidence", key))
                     .occlude()
+                    .w_full()
+                    .max_w(px(360.))
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .gap(px(4.))
@@ -136,15 +148,18 @@ impl Workspace {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.line)
-                    .shadow_lg()
-                    .child(row().justify_between().child("Activity evidence").child(
-                        button(("close-activity", key), "×", palette).on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.activity_open = None;
-                                cx.notify();
-                            },
-                        )),
-                    ))
+                    .child(
+                        row().justify_between().child("Activity evidence").child(
+                            button(("close-activity", key), "×", palette)
+                                .tooltip(move |_, cx| {
+                                    crate::composer_ui::hint("Close activity evidence", palette, cx)
+                                })
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.activity_open = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
                     .children(evidence.into_iter().map(|line| muted(line, palette))),
             )
     }

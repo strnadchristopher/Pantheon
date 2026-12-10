@@ -230,12 +230,17 @@ impl Workspace {
                 if let Some((text, typed)) = continuation {
                     self.submit_text(key, text, typed, cx);
                 } else {
-                    self.stage_attachment(key, None, cx);
+                    if !self.stage_attachment(key, None, cx) {
+                        self.drain_outbox(key, false, cx);
+                    }
                 }
             }
             Err(reason) => {
                 image.error = Some(reason);
                 tile.notice = Some("Attachment upload failed · retry or remove the file".into());
+                if let Some(send) = &mut tile.optimistic {
+                    send.fail(false);
+                }
             }
         }
         cx.notify();

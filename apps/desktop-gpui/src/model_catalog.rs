@@ -17,12 +17,12 @@ impl Method for ReadModelCatalog {
     type Reply = ModelCatalog;
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelCatalog {
     pub providers: Vec<ModelProvider>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelProvider {
     pub slug: String,
     pub name: String,
@@ -33,7 +33,7 @@ pub struct ModelProvider {
     pub capabilities: std::collections::BTreeMap<String, ModelCapabilities>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelCapabilities {
     #[serde(default = "reasoning_enabled")]
     pub reasoning: bool,

@@ -23,6 +23,30 @@ INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
 
 
+def composer_before_request(fixture, method, params):
+    if not fixture.quota_log_path:
+        return None
+    directory = fixture.quota_log_path.parent
+    kind = {"session.create": "create", "prompt.submit": "send"}.get(method)
+    if method == "session.mutate":
+        kind = {"reasoning": "effort", "model": "model"}.get(params.get("operation"))
+    if kind:
+        gate = directory / ("composer-" + kind + "-hold")
+        deadline = time.monotonic() + 20
+        while gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        failure = directory / ("composer-" + kind + "-fail")
+        if failure.exists():
+            failure.unlink()
+            raise ValueError("Synthetic composer save failed; retry is available")
+    if method == "session.activity" and params.get("session_id") in fixture.sessions:
+        running = fixture.sessions[params["session_id"]]["running"]
+        return {"state": "working" if running else "idle", "name": "Fixture", "reason": "Synthetic model call is healthy",
+                "last_activity_at": time.time() - 12, "seconds_since_activity": 12,
+                "last_model_call": None, "last_tool_call": None, "background": [], "events": []}
+    return None
+
+
 def write(frame):
     print(json.dumps(frame, separators=(",", ":")), flush=True)
 
@@ -584,7 +608,7 @@ class Fixture:
         composer_log = os.environ.get("PARITY_COMPOSER_LOG") or (str(self.quota_log_path.with_name("composer-calls.jsonl")) if self.quota_log_path else None)
         if composer_log:
             with open(composer_log, "a", encoding="utf-8") as log:
-                log.write(json.dumps({"method": method, "session_id": p.get("session_id"), "queued": p.get("queued")}) + "\n")
+                log.write(json.dumps({"method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
 
     def composer_catalog(self):
         name = "Local inference (Archie)" if os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1" else "Mock"
@@ -594,6 +618,9 @@ class Fixture:
 
     # Composer lane fixtures: policy edits, uploads and busy-input controls are isolated here.
     def composer_request(self, method, p):
+        handled = composer_before_request(self, method, p)
+        if handled is not None:
+            return handled
         sid = p.get("session_id")
         row = self.sessions.get(sid)
         if method == "session.mutate" and row and p.get("operation") == "model":

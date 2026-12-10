@@ -16,6 +16,10 @@ use hermes_desktop_gpui::{
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
     pub quotas: Vec<QuotaAccount>,
+    pub(super) requested: Option<std::time::Instant>,
+    opened: std::cell::Cell<Option<std::time::Instant>>,
+    scope: Option<String>,
+    pub(super) refresh_error: Option<String>,
     pub selections: std::collections::BTreeMap<String, ModelChoice>,
     input: Entity<Editor>,
     pub(super) trigger: FocusHandle,
@@ -28,19 +32,102 @@ impl Picker {
         Self {
             catalog: None,
             quotas: Vec::new(),
+            requested: None,
+            opened: std::cell::Cell::new(None),
+            scope: None,
+            refresh_error: None,
             selections: Default::default(),
             input,
             trigger: cx.focus_handle(),
         }
     }
 
+    pub(super) fn bind_scope(&mut self, scope: String) {
+        if self.scope.as_ref() != Some(&scope) {
+            self.catalog = None;
+            self.selections.clear();
+            self.scope = Some(scope);
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.catalog = None;
+        // bind_scope clears catalogs when the machine/profile changes; a reconnect keeps rows.
+        self.requested = None;
+        self.refresh_error = None;
         self.quotas.clear();
     }
 }
 
 impl Workspace {
+    pub(super) fn warm_model_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.models.requested.is_some() {
+            return;
+        }
+        self.models.requested = Some(std::time::Instant::now());
+        if !self.call(
+            Operation::ReadModelCatalog,
+            ReadModelCatalog {
+                explicit_only: true,
+            },
+            cx,
+        ) {
+            self.models.requested = None;
+            self.models.refresh_error = Some("Models unavailable · reconnect and retry".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn catalog_received(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let rpc = self.models.requested.take().map(|at| at.elapsed());
+        let start = std::time::Instant::now();
+        let result = reply.decode::<ReadModelCatalog>();
+        if self.probe.is_some() {
+            eprintln!(
+                "model catalog: RPC {:?}, decode {:?}",
+                rpc.unwrap_or_default(),
+                start.elapsed()
+            );
+        }
+        match result {
+            Ok(mut catalog) => {
+                // Preserve familiar row positions when a connection refresh discovers new models.
+                if let Some(Ok(previous)) = &self.models.catalog {
+                    catalog.providers.sort_by_key(|p| {
+                        previous
+                            .providers
+                            .iter()
+                            .position(|old| old.slug == p.slug)
+                            .unwrap_or(usize::MAX)
+                    });
+                    for provider in &mut catalog.providers {
+                        if let Some(old) = previous
+                            .providers
+                            .iter()
+                            .find(|old| old.slug == provider.slug)
+                        {
+                            provider.models.sort_by_key(|model| {
+                                old.models
+                                    .iter()
+                                    .position(|old| old == model)
+                                    .unwrap_or(usize::MAX)
+                            });
+                        }
+                    }
+                }
+                self.models.catalog = Some(Ok(catalog));
+                self.models.refresh_error = None;
+                self.schedule_save(cx);
+            }
+            Err(error) => {
+                self.models.refresh_error = Some(error.clone());
+                if !matches!(self.models.catalog, Some(Ok(_))) {
+                    self.models.catalog = Some(Err(error));
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn read_fork_quotas(&mut self, cx: &mut Context<Self>) {
         self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
     }
@@ -62,7 +149,12 @@ impl Workspace {
             && tile.key == self.active
             && !tile.running
             && !tile.editing_effort
-            && !tile.refreshing;
+            && !tile.refreshing
+            && tile.submission.pending().is_none()
+            && !tile
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight());
         let label = tile
             .draft_model
             .as_ref()
@@ -120,8 +212,8 @@ impl Workspace {
                     if app.current_overlay() != Some(Overlay::ModelPicker) {
                         return;
                     }
+                    app.models.opened.set(Some(std::time::Instant::now()));
                     app.return_focus = Some(app.models.trigger.clone());
-                    app.models.catalog = None;
                     let probe = app.probe.clone();
                     app.models.input.update(cx, |editor, cx| {
                         editor.set_text(String::new(), cx);
@@ -129,13 +221,9 @@ impl Workspace {
                             probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
                         editor.focus.focus(window);
                     });
-                    app.call(
-                        Operation::ReadModelCatalog,
-                        ReadModelCatalog {
-                            explicit_only: true,
-                        },
-                        cx,
-                    );
+                    if !matches!(app.models.catalog, Some(Ok(_))) {
+                        app.warm_model_catalog(cx);
+                    }
                 }))
             })
     }
@@ -193,6 +281,8 @@ impl Workspace {
             };
             let key = tile.key;
             let session = snapshot.session_id.clone();
+            let previous = tile.draft_model.clone();
+            let optimistic = model.clone();
             let change = ModelChange {
                 model: model
                     .as_ref()
@@ -217,6 +307,8 @@ impl Workspace {
             ) && let Some(tile) = self.tile_mut(key)
             {
                 tile.editing_effort = true;
+                tile.model_rollback = Some(previous);
+                tile.draft_model = optimistic;
             }
         } else if self.model_choice_supported() {
             if let Some(tile) = self.tile_mut(self.active) {
@@ -248,7 +340,16 @@ impl Workspace {
             return;
         };
         tile.editing_effort = false;
-        match reply.decode::<SetModel>() {
+        let previous = tile.model_rollback.take();
+        let result = reply.decode::<SetModel>();
+        let saved = matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation);
+        if !matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation)
+        {
+            if let Some(previous) = previous {
+                tile.draft_model = previous;
+            }
+        }
+        match result {
             Ok(receipt)
                 if receipt.session_id == session
                     && receipt.execution_generation == tile.generation =>
@@ -276,6 +377,8 @@ impl Workspace {
             }
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
+        self.settle_composer_settings(key, saved, cx);
+        self.schedule_save(cx);
         cx.notify();
     }
 
@@ -286,7 +389,18 @@ impl Workspace {
     }
 
     pub fn model_picker_contents(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let built_at = std::time::Instant::now();
         let visible = self.visible_models(cx);
+        if !visible.is_empty()
+            && let Some(opened) = self.models.opened.take()
+        {
+            eprintln!(
+                "model picker: open-to-row-build {:?}, filter {:?}, {} rows",
+                opened.elapsed(),
+                built_at.elapsed(),
+                visible.len()
+            );
+        }
         let status = match &self.models.catalog {
             None => Some("Loading models…"),
             Some(Err(error)) => Some(error.as_str()),
@@ -304,8 +418,19 @@ impl Workspace {
         };
         column()
             .gap(px(10.))
+            .when_some(self.models.refresh_error.clone(), |menu, error| {
+                menu.child(muted(format!("Could not refresh · {error}"), palette))
+                    .child(
+                        button("retry-models", "Retry", palette)
+                            .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
+                    )
+            })
             .when(self.tile().composer_width.get() < px(540.), |menu| {
-                menu.children(self.effort_chip(self.tile(), palette, cx))
+                menu.child(div().w(px(180.)).h(px(50.)).children(self.effort_chip(
+                    self.tile(),
+                    palette,
+                    cx,
+                )))
             })
             .child(
                 div()
@@ -375,6 +500,20 @@ impl Workspace {
                     )
                 },
             ))
+            .child(
+                button(
+                    "refresh-models",
+                    if self.models.requested.is_some() {
+                        "Refreshing…"
+                    } else {
+                        "Refresh models"
+                    },
+                    palette,
+                )
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
+            )
     }
 
     /// The one compact quota set: a chip per real account. Accounts whose windows are all

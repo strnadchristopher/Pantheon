@@ -692,6 +692,8 @@ def journey(window, out, log):
     rightbar_journey(window, out)
     reset_journey_chat(window)
     composer_journey(window, out, log)
+    from composer_round3_acceptance import journey as composer_round3
+    composer_round3(window, out, log)
     from transcript_acceptance import transcript_journey
     reset_journey_chat(window)
     transcript_journey(window, out)
@@ -786,9 +788,11 @@ def composer_journey(window, out, quota_log):
     window.ids.key("Up")
     window.state(draft="Composer acceptance chat")
     clear()
+    model_open_at = time.monotonic()
     window.click("model-pill")
     window.state(overlay="model-picker")
     window.wait(lambda frame: "model-option-Second Model" in frame["anchors"], "existing-session model picker did not open")
+    print(f"Composer model click-to-observed-rows: {(time.monotonic() - model_open_at) * 1000:.1f}ms", flush=True)
     shot("model-open")
     window.click("model-option-Second Model")
     window.ready()

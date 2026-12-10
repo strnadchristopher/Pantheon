@@ -608,7 +608,7 @@ def _group_display_name(display_name: str) -> str:
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
-    fast_custom_probe: bool) -> tuple[list | None, bool]:
+    fast_custom_probe: bool, non_blocking: bool = False) -> tuple[list | None, bool]:
     """Return ``(models, native_catalog_empty)`` for a custom endpoint row.
 
     ``probe_live`` runs the native-aware picker fetch; otherwise, when discovery is allowed, a
@@ -622,6 +622,19 @@ def _discover_endpoint_models(
     still deserves the full budget when it is the one surface that live-probes the current
     custom endpoint."""
     timeout = 1.5 if fast_custom_probe else 5.0
+    if probe_live and non_blocking:
+        from hermes_cli.models import _custom_endpoint_fingerprint, _spawn_swr_refresh
+        fingerprint = _custom_endpoint_fingerprint(api_key, api_mode, headers)
+
+        def _warm():
+            _fetch_picker_live_models(
+                api_key, api_url, native_catalog_provider, has_explicit_models,
+                headers=headers, timeout=timeout, api_mode=api_mode)
+            # The native-aware fetch owns its fingerprinted cache write.
+
+        # This helper deduplicates workers and binds the calling profile via copy_context.
+        _spawn_swr_refresh(f"picker:{api_url}#{fingerprint}", _warm)
+        probe_live = False
     if probe_live:
         try:
             live_models = _fetch_picker_live_models(
@@ -815,7 +828,8 @@ class _PickerBuild:
         discovered, native_catalog_empty = _discover_endpoint_models(
             api_key, api_url, native_provider, has_explicit_models,
             headers=headers, api_mode=api_mode, probe_live=probe_live,
-            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe)
+            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe,
+            non_blocking=self.non_blocking_catalogs)
         return discovered, native_catalog_empty, probe_live
 
 
@@ -1097,7 +1111,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             probe_key, api_url, "custom", False, headers=None, api_mode=None,
             probe_live=bool(b.refresh or (b.probe_current_custom_provider and is_current)),
             discovery_allowed=True,
-            fast_custom_probe=b.resolved_fast_custom_probe)
+            fast_custom_probe=b.resolved_fast_custom_probe, non_blocking=b.non_blocking_catalogs)
         if discovered is not None:
             models = discovered
     except Exception:

@@ -1,6 +1,6 @@
 use crate::{
     probe::{self, Control},
-    theme::{CHAT_WIDTH, CONTENT_PAD, Palette},
+    theme::{CONTENT_PAD, Palette},
     ui::{button, column, muted, row},
     workspace::{Boot, Tile, Workspace},
 };
@@ -79,34 +79,47 @@ impl Workspace {
             .relative()
             .w_full()
             .items_center()
-            .px(px(if landing { 0. } else { 16. }))
+            .px(px(0.))
             .gap(px(8.))
             .child(self.status_stack(tile, palette, cx))
-            .when_some(tile.notice.clone(), |view, notice| {
-                view.child(muted(notice, palette).text_color(palette.error))
-            })
-            .when_some(tile.submission.recovery(), |view, recovery| {
-                view.child(
-                    row()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(muted(
-                            if recovery.uncertain {
-                                "Submission outcome unknown"
+            .when_some(
+                tile.notice.clone().filter(|_| {
+                    !tile.optimistic.as_ref().is_some_and(|send| {
+                        matches!(
+                            send.phase,
+                            hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
+                        )
+                    })
+                }),
+                |view, notice| view.child(muted(notice, palette).text_color(palette.error)),
+            )
+            .when_some(
+                tile.submission
+                    .recovery()
+                    .filter(|_| tile.optimistic.is_none()),
+                |view, recovery| {
+                    view.child(
+                        row()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(muted(
+                                if recovery.uncertain {
+                                    "Submission outcome unknown"
+                                } else {
+                                    "Text recovered"
+                                },
+                                palette,
+                            ))
+                            .child(if recovery.uncertain {
+                                button("copy-recovered", "Copy submitted text", palette)
+                                    .on_click(cx.listener(|app, _, _, cx| app.copy_uncertain(cx)))
                             } else {
-                                "Text recovered"
-                            },
-                            palette,
-                        ))
-                        .child(if recovery.uncertain {
-                            button("copy-recovered", "Copy submitted text", palette)
-                                .on_click(cx.listener(|app, _, _, cx| app.copy_uncertain(cx)))
-                        } else {
-                            button("recover", "Restore draft", palette)
-                                .on_click(cx.listener(|app, _, _, cx| app.restore_text(cx)))
-                        }),
-                )
-            })
+                                button("recover", "Restore draft", palette)
+                                    .on_click(cx.listener(|app, _, _, cx| app.restore_text(cx)))
+                            }),
+                    )
+                },
+            )
             .when(
                 self.boot != Boot::Reconnecting
                     && tile.stored.is_some()
@@ -194,6 +207,24 @@ impl Workspace {
                         ))
                     })
             }))
+            // A fixed-height footer keeps activity changes from moving the transcript.
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(32.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(8.))
+                            .bottom(px(2.))
+                            .child(self.activity_bar(tile, palette, cx)),
+                    )
+                    .when(self.activity_open == Some(key), |view| {
+                        view.child(self.activity_popover(tile, palette, cx))
+                    }),
+            )
             .child(
                 column()
                     .w_full()
@@ -221,7 +252,7 @@ impl Workspace {
                     }))
                     .border_t_1()
                     .border_color(palette.line.opacity(0.55))
-                    .max_w(px(CHAT_WIDTH))
+                    .children(probe::region(&probe, "composer-input-surface", None))
                     .px(px(if !landing && self.tight_composer {
                         12.
                     } else {
@@ -260,7 +291,12 @@ impl Workspace {
                             .child(div().flex_1())
                             .child(self.model_pill(tile, model, palette, cx))
                             .when(tile.composer_width.get() >= px(540.), |footer| {
-                                footer.children(self.effort_chip(tile, palette, cx))
+                                footer.child(
+                                    div()
+                                        .w(px(180.))
+                                        .h(px(50.))
+                                        .children(self.effort_chip(tile, palette, cx)),
+                                )
                             })
                             .when(tile.running, |footer| {
                                 footer.child(
