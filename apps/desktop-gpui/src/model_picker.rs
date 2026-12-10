@@ -145,22 +145,13 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let enabled = self.boot == Boot::Ready
-            && !tile.running
-            && !tile.editing_effort
-            && !tile.refreshing
-            && tile.submission.pending().is_none()
-            && !tile
-                .optimistic
-                .as_ref()
-                .is_some_and(|send| send.in_flight());
+        let enabled = self.boot == Boot::Ready;
         let label = tile
             .draft_model
             .as_ref()
             .map(|choice| model_label(&choice.model))
             .unwrap_or_else(|| "Auto".into());
         let _ = model;
-        let tile_running = tile.running;
         let key = tile.key;
         button("model-pill", "", palette)
             .relative()
@@ -180,17 +171,7 @@ impl Workspace {
             )))
             .tooltip({
                 let label = label.clone();
-                move |_, cx| {
-                    crate::composer_ui::hint(
-                        if tile_running {
-                            format!("{label} · Model can be changed after this turn")
-                        } else {
-                            format!("Choose model · {label}")
-                        },
-                        palette,
-                        cx,
-                    )
-                }
+                move |_, cx| crate::composer_ui::hint(format!("Models · {label}"), palette, cx)
             })
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {
@@ -267,6 +248,26 @@ impl Workspace {
             .collect()
     }
 
+    fn model_change_unavailable(&self, tile: &Tile) -> Option<&'static str> {
+        if self.boot != Boot::Ready {
+            Some("Models can be changed when connected")
+        } else if tile.running {
+            Some("Models can be changed after this turn")
+        } else if tile.editing_effort {
+            Some("Saving chat settings…")
+        } else if tile.refreshing
+            || tile.submission.pending().is_some()
+            || tile
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight())
+        {
+            Some("Syncing chat…")
+        } else {
+            None
+        }
+    }
+
     fn choose_model(
         &mut self,
         model: Option<ModelChoice>,
@@ -274,7 +275,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tile = self.tile();
-        if tile.running || tile.refreshing || tile.editing_effort {
+        if self.model_change_unavailable(tile).is_some() {
             return;
         }
         if let Some(snapshot) = &tile.session {
@@ -411,6 +412,8 @@ impl Workspace {
         };
         // The current choice carries a check, so the menu shows what is picked.
         let current = self.tile().draft_model.clone();
+        let unavailable = self.model_change_unavailable(self.tile());
+        let allowed = unavailable.is_none();
         let check = move |chosen: bool| {
             div()
                 .text_size(px(12.))
@@ -434,6 +437,9 @@ impl Workspace {
                     .border_color(palette.line)
                     .child(self.models.input.clone()),
             )
+            .when_some(unavailable, |menu, reason| {
+                menu.child(muted(reason, palette).px(px(9.)).text_size(px(12.)))
+            })
             .when(
                 self.models.input.read(cx).text.trim().is_empty() && status.is_none(),
                 |menu| {
@@ -442,11 +448,12 @@ impl Workspace {
                             .justify_between()
                             .child("Auto")
                             .child(check(current.is_none()))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| {
+                            .when(!allowed, |row| row.opacity(0.6).cursor_default())
+                            .when(allowed, |row| {
+                                row.on_click(cx.listener(|app, _, window, cx| {
                                     app.choose_model(None, window, cx)
-                                }),
-                            ),
+                                }))
+                            }),
                     )
                 },
             )
@@ -488,9 +495,12 @@ impl Workspace {
                                     .child(check(chosen))
                                     .relative()
                                     .children(probe::region(&self.probe, anchor, None))
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.choose_model(Some(model.clone()), window, cx);
-                                    })),
+                                    .when(!allowed, |row| row.opacity(0.6).cursor_default())
+                                    .when(allowed, |row| {
+                                        row.on_click(cx.listener(move |app, _, window, cx| {
+                                            app.choose_model(Some(model.clone()), window, cx);
+                                        }))
+                                    }),
                             ),
                     )
                 },

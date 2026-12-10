@@ -26,6 +26,7 @@ def journey(window, out, log):
 
     def settled():
         return window.wait(lambda f: f["state"]["session"] and not f["state"]["running"]
+                           and not f["state"]["refreshing"]
                            and not (f["state"].get("optimisticSend") or {}).get("visible"), "send did not settle")
 
     def open_effort():
@@ -111,6 +112,14 @@ def journey(window, out, log):
         window.click("model-option-Second Model")
         window.state(composerModel="second-model", effortSaving=True)
         shot("model-saving")
+        window.click("model-pill")
+        window.wait(lambda f: f["state"]["effortSaving"] and "model-option-Mock Model" in f["anchors"],
+                    "cached models disappeared while a settings write was pending")
+        window.click("model-option-Mock Model")
+        window.state(overlay="model-picker", composerModel="second-model", effortSaving=True)
+        shot("model-open-while-saving")
+        window.ids.key("Escape")
+        window.ready()
         draft("Send immediately after choosing a model")
         window.ids.key("Return")
         window.wait(lambda f: "composer-send-pending" in f["anchors"] and not f["state"]["draft"], "model save blocked local send paint")

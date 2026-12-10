@@ -1627,7 +1627,11 @@ impl Workspace {
                         .filter(|tile| tile.running && tile.generation == generation)
                 {
                     tile.interrupting = false;
-                    tile.notice = Some(format!("Stop failed · {reason}"));
+                    tile.notice = Some(if reason == "request failed" {
+                        "Could not stop this turn. Try again.".into()
+                    } else {
+                        format!("Stop failed · {reason}")
+                    });
                 }
             }
             Operation::Answer(key, kind) => {
