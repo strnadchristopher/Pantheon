@@ -124,13 +124,13 @@ impl Workspace {
             switch(
                 "setting-auto-archive",
                 "Auto Archive Inactive Chats",
-                self.ui_settings.auto_archive_inactive,
+                self.auto_archive_on(),
                 palette,
             )
             .description("Move chats you haven't touched in 24 hours to Archived.")
             .probe(probe::region(&self.probe, "setting-auto-archive", None))
             .on_toggle(self.act(cx, |app, _, cx| {
-                let on = !app.ui_settings.auto_archive_inactive;
+                let on = !app.auto_archive_on();
                 app.set_auto_archive(on, cx);
             }))
             .into_any_element(),

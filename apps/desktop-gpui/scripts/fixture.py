@@ -52,6 +52,8 @@ class Fixture:
         if self.native_fixtures:
             self.seed_native_session()
         self.shell_ui_settings = None
+        # Profile config keys behind "Auto Archive Inactive Chats" (backend default: off).
+        self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3}
         self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if os.environ.get("PARITY_REALISTIC") == "1":
@@ -113,6 +115,17 @@ class Fixture:
                 return current
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             return self.shell_ui_settings
+        key = p.get("key")
+        if method == "config.get" and key in self.shell_config:
+            return {"key": key, "value": self.shell_config[key]}
+        if method == "config.set" and key in self.shell_config:
+            value = p.get("value")
+            if key == "sessions.auto_archive" and type(value) is not bool:
+                raise ValueError("invalid params")
+            if key == "sessions.auto_archive_days" and (type(value) not in (int, float) or value <= 0):
+                raise ValueError("invalid params")
+            self.shell_config[key] = value
+            return {"key": key, "value": value, "saved": True}
         if method == "session.archive":
             row = self.sessions.get(p.get("session_id"))
             if row is None:
