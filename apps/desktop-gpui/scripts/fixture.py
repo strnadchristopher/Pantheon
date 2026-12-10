@@ -21,7 +21,8 @@ def write(frame):
 
 
 class Fixture:
-    def __init__(self, first_run):
+    def __init__(self, first_run, long_mode=False):
+        self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
@@ -53,12 +54,15 @@ class Fixture:
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
+        if self.long_mode:
+            self.seed_long()
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
         self.read = False
         self.desktop = False
         self.held = None
+        self.held_long = None
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
@@ -121,6 +125,66 @@ class Fixture:
         messages.append({"role": "assistant", "content": "LAST-MESSAGE-START\n\n" + "\n\n".join(f"Closing paragraph {i}: " + "wrap this text so the final message is tall. " * 8 for i in range(6)) + "\n\nLAST-MESSAGE-END"})
         self.sessions[SEED] = {"title": "Long transcript with tall logs", "messages": messages,
                                "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    @staticmethod
+    def _long_markdown_message(index):
+        parts = [
+            f"## Section {index}: Transcript benchmark overview",
+            (
+                f"Message **{index}** checks *mixed markdown* layout, inline `code_span_{index}`, "
+                "and wrapping behavior across long histories. "
+                "The virtualized list should only shape and paint rows inside the viewport and overdraw window, "
+                "keeping frame times steady even when hundreds of messages are loaded in one session."
+            ),
+            (
+                f"1. Inspect frame latency for turn {index} under `PANTHEON_FRAME_LOG=1`.\n"
+                f"2. Verify **bold**, *italic*, ~~struck~~, and `inline` spans stay aligned.\n"
+                f"3. Confirm scroll position stays anchored while new tokens arrive at 40 deltas/s."
+            ),
+            (
+                f"> Benchmark note {index}: each message targets roughly 1,500 characters of realistic prose, "
+                "headings, nested lists, and periodic fenced code blocks so layout cost matches real sessions."
+            ),
+            (
+                "- Virtualized `ListState` caches measured heights in a `SumTree`.\n"
+                "- Parsed markdown blocks are cached once per completed message.\n"
+                "- Typewriter reveal exposes a smooth prefix at display refresh rate.\n"
+                "- Scrolling past older turns should never stall the render thread."
+            ),
+        ]
+        if index % 5 == 0:
+            code_lines = "\n".join(
+                f"    let sample_{j} = frame_budget_ms({index}, {j}); // check p95 < 4ms"
+                for j in range(6)
+            )
+            parts.append(f"```rust\nfn benchmark_turn_{index}() {{\n{code_lines}\n}}\n```")
+        else:
+            parts.append(
+                f"Additional context for turn {index}: "
+                + (
+                    "Consistent paragraph sizing lets us compare before and after p95 render times "
+                    "across the exact same 400-message transcript without variance from synthetic noise. "
+                )
+                * 4
+            )
+        return "\n\n".join(parts)
+
+    def seed_long(self):
+        """Opt-in (--long or PARITY_LONG=1): 400 messages (~1,500 chars each) of mixed markdown."""
+        messages = []
+        for index in range(1, 401):
+            role = "user" if index % 2 == 1 else "assistant"
+            messages.append({"role": role, "content": self._long_markdown_message(index)})
+        self.sessions[SEED] = {"title": "Long markdown benchmark (400 messages)", "messages": messages,
+                               "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    def _long_stream_reply(self, prompt):
+        chunks = [f"# Streaming benchmark reply\n\nPrompt: `{prompt[:80]}`"]
+        section = 1
+        while sum(len(part) for part in chunks) < 6000:
+            chunks.append(self._long_markdown_message(400 + section))
+            section += 1
+        return "\n\n".join(chunks)[:6000]
 
     def plugin_row(self, plugin, enabled):
         name = self.PACKAGE_NAMES.get(plugin, plugin)
@@ -444,11 +508,28 @@ class Fixture:
                       "execution_generation": row["generation"]}
             row["prompts"].append(prompt)
             self.event(sid, "clarify.request", prompt)
+        elif self.long_mode and text.casefold() != "fixture hold":
+            self.held_long = sid, self._long_stream_reply(text)
         elif text.casefold() != "fixture hold":
             self.complete(sid, f"Fixture reply: {text}")
         return receipt
 
     def release_stream(self):
+        if self.held_long is not None:
+            sid, text = self.held_long
+            self.held_long = None
+            chunk_size = 50
+            interval = 1.0 / 40.0
+            utf16_offset = 0
+            for start in range(0, len(text), chunk_size):
+                part = text[start:start + chunk_size]
+                self.event(sid, "message.delta", {"text": part, "offset": utf16_offset})
+                utf16_offset += len(part.encode("utf-16-le")) // 2
+                if start + chunk_size < len(text):
+                    time.sleep(interval)
+            final_row_id = self.append_message(sid, "assistant", text)
+            self.finish_reply(sid, text, "complete", final_row_id)
+            return
         if self.held is None:
             return
         sid, partial, rest = self.held
@@ -531,7 +612,8 @@ def socket_bridge(port):
 
 
 def main():
-    fixture = Fixture(sys.argv[1:] == ["--first-run"])
+    args = sys.argv[1:]
+    fixture = Fixture("--first-run" in args, long_mode="--long" in args)
     failure_gate = os.environ.get("HERMES_GPUI_STARTUP_FAILURE")
     if fixture.parity and failure_gate and Path(failure_gate).is_file():
         write({"bridge": "fixture_startup_error",

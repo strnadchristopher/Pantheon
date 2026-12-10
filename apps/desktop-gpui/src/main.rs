@@ -32,6 +32,8 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::gateway::{Launch, Mode};
 // Re-exported so UI modules can say `crate::mvp::MVP`.
 #[allow(unused_imports)]
+use hermes_desktop_gpui::frame_stats;
+#[allow(unused_imports)]
 use hermes_desktop_gpui::mvp;
 use hermes_desktop_gpui::window_chrome::MACOS_TRAFFIC_LIGHT_TOP;
 use std::{borrow::Cow, ffi::OsStr, path::PathBuf, process::ExitCode};
