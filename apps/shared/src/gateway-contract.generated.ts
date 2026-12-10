@@ -497,6 +497,10 @@ export interface CleanupSettings {
   warn_mib: number
   act_mib: number
   critical_mib: number
+  worktree_roots: string[]
+  rebuildable: string[]
+  merged_grace_hours: number
+  worktree_days: number
 }
 export interface CleanupLastRun {
   at: string

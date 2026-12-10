@@ -1,11 +1,18 @@
 """Defaults for profile-scoped cleanup and skill curation."""
 
+REBUILDABLE_BUILDS = ("node_modules", "target", "dist", ".venv", "build", "coverage", ".next")
+REBUILDABLE_CACHES = ("__pycache__", ".turbo", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox", ".nox")
+
 CLEANUP_DEFAULTS = {
     "enabled": True,
     "retain_days": 7,
     "scratch_days": 14,
+    "worktree_roots": [],
+    "rebuildable": [*REBUILDABLE_BUILDS, *REBUILDABLE_CACHES],
+    "merged_grace_hours": 24,
+    "worktree_days": 14,
     "warn_mib": 5120,
-    "act_mib": 2048,
+    "act_mib": 3072,
     "critical_mib": 512,
 }
 

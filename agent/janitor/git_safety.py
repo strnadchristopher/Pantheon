@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
+from agent.janitor.ledger import safe_stat
 from agent.janitor.policy import Entry
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_repo_git_env
 from hermes_cli.github_cli_env import github_cli_env
@@ -25,7 +27,7 @@ def _git_environment(path: Path) -> dict[str, str]:
     env = noninteractive_repo_git_env(path)
     if env is None:
         raise UnverifiedGit("repository configuration could not be verified")
-    env.update(LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    env.update(LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
     return env
 
 
@@ -52,31 +54,59 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
     return trees
 
 
-def worktree_record(entry: Entry) -> dict[str, str]:
-    if entry.repo is None:
-        raise UnverifiedGit("repository provenance is missing")
-    records = worktrees(entry.repo)
+def common_dir(repo: Path) -> Path:
+    return Path(output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+
+
+def _pointer(path: Path, prefix: str = "") -> Path:
+    info = safe_stat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        raise UnverifiedGit("Git worktree pointer is not a small regular file")
+    value = os.fsdecode(path.read_bytes()).removesuffix("\n").removesuffix("\r")
+    if not value.startswith(prefix) or len(value) == len(prefix) or "\x00" in value:
+        raise UnverifiedGit("Git worktree pointer is malformed")
+    return Path(os.path.abspath(path.parent / value.removeprefix(prefix)))
+
+
+def linked_admin(path: Path) -> Path:
+    admin = _pointer(path / ".git", "gitdir: ")
+    if (admin.parent.name != "worktrees" or not stat.S_ISDIR(safe_stat(admin).st_mode)
+            or _pointer(admin / "gitdir") != path / ".git"):
+        raise UnverifiedGit("checkout does not have reciprocal linked worktree metadata")
+    return admin
+
+
+def linked_record(records: list[dict[str, str]], path: Path) -> dict[str, str]:
     for record in records[1:]:
-        if record["worktree"] == str(entry.path):
-            if record.get("branch") != "refs/heads/" + (entry.branch or ""):
-                raise UnverifiedGit("recorded branch no longer owns the worktree")
+        if record["worktree"] == str(path):
+            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", record.get("HEAD", "")):
+                raise UnverifiedGit("linked worktree has no verified HEAD")
             return record
     raise UnverifiedGit("path is not a registered linked worktree")
 
 
+def worktree_record(entry: Entry) -> dict[str, str]:
+    if entry.repo is None:
+        raise UnverifiedGit("repository provenance is missing")
+    return linked_record(worktrees(entry.repo), entry.path)
+
+
+def branch_name(record: dict[str, str]) -> str | None:
+    ref = record.get("branch")
+    if ref and ref.startswith("refs/heads/"):
+        return ref.removeprefix("refs/heads/")
+    if "detached" in record and ref is None:
+        return None
+    raise UnverifiedGit("checkout branch could not be verified")
+
+
 def status(path: Path, *, ignored: bool = False) -> str:
-    args = ["-c", "core.fsmonitor=false", "--no-optional-locks", "status", "--porcelain=v1",
-            "-z", "--untracked-files=all", "--ignore-submodules=none"]
+    args = ["-c", "core.fsmonitor=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+            "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+            "--ignore-submodules=none", "--no-renames"]
     if ignored:
         args.append("--ignored=matching")
     return git(path, *args).stdout
-
-
-def has_stash(repo: Path) -> bool:
-    result = git(repo, "show-ref", "--verify", "--quiet", "refs/stash", optional=True)
-    if result.returncode not in (0, 1):
-        raise UnverifiedGit("stash status could not be verified")
-    return result.returncode == 0
 
 
 def _github_repository(url: str, repo: Path) -> str | None:
@@ -140,79 +170,107 @@ def open_pull_request(repo: Path, branch: str) -> bool:
     return any(_is_open_on_github(repo, project, branch) for project in sorted(projects))
 
 
-def pushed_reason(repo: Path, head: str) -> str:
-    refs = output(repo, "for-each-ref", "--format=%(objectname) %(refname) %(symref)", "refs/remotes")
+def _ancestor(repo: Path, head: str, tip: str) -> bool:
+    result = git(repo, "merge-base", "--is-ancestor", head, tip, optional=True)
+    if result.returncode not in (0, 1):
+        raise UnverifiedGit("merge ancestry could not be verified")
+    return result.returncode == 0
+
+
+def merge_reason(repo: Path, head: str, *, local: bool = True) -> str | None:
+    refs = output(repo, "for-each-ref", "--format=%(objectname) %(refname) %(symref)",
+                  "refs/heads", "refs/remotes")
+    branches, remote_refs, remote_defaults = {}, {}, {}
     remotes = set(output(repo, "remote").splitlines())
-    direct = []
-    trunks = []
     for line in refs.splitlines():
         commit, ref, *symbolic = line.split()
-        remote, _, branch = ref.removeprefix("refs/remotes/").partition("/")
-        if remote not in remotes:
+        if ref.startswith("refs/heads/"):
+            branches[ref.removeprefix("refs/heads/")] = commit
             continue
-        if not symbolic:
-            direct.append(commit)
-        if (symbolic and branch == "HEAD") or branch in ("main", "master"):
-            trunks.append(commit)
-    if head in direct:
-        return "clean worktree identical to a pushed ref"
-    for trunk in set(trunks):
-        result = git(repo, "merge-base", "--is-ancestor", head, trunk, optional=True)
-        if result.returncode == 0:
+        if symbolic:
+            if ref.endswith("/HEAD") and ref.removeprefix("refs/remotes/").removesuffix("/HEAD") in remotes:
+                remote_defaults[ref] = commit, symbolic[0].removeprefix(ref.removesuffix("/HEAD") + "/")
+        elif any(ref.startswith(f"refs/remotes/{remote}/") for remote in remotes):
+            remote_refs[ref] = commit
+
+    if head in remote_refs.values():
+        return "clean worktree identical to a pushed ref (local remote-tracking ref)"
+    for remote in sorted(remotes):
+        # Remote HEAD is authoritative when present. Without it, use the conventional default.
+        prefix = f"refs/remotes/{remote}/"
+        tip, _ = remote_defaults.get(prefix + "HEAD", (None, None))
+        tip = tip or remote_refs.get(prefix + "main") or remote_refs.get(prefix + "master")
+        if tip and _ancestor(repo, head, tip):
             return "clean worktree merged into a remote default branch"
-        if result.returncode != 1:
-            raise UnverifiedGit("merge ancestry could not be verified")
-    raise UnverifiedGit("branch has unpushed commits or no verified pushed ref")
+    if local:
+        configured = git(repo, "config", "--get", "init.defaultBranch", optional=True)
+        if configured.returncode not in (0, 1):
+            raise UnverifiedGit("local default branch could not be verified")
+        names = (configured.stdout.strip(), *(name for _, name in remote_defaults.values()), "main", "master")
+        trunk = next((branches[name] for name in names if name in branches), None)
+        if trunk and _ancestor(repo, head, trunk):
+            return "clean worktree merged into the local default branch"
+    return None
 
 
-def _protect_untracked_directories(path: Path) -> None:
-    """Git status omits empty directories, including hand-created ignored directories."""
-    tracked = git(path, "ls-files", "-z").stdout.split("\0")
-    expected = {parent for name in tracked if name for parent in Path(name).parents}
-
-    def raise_walk_error(exc: OSError) -> None:
-        raise exc
-
-    for root, dirs, _ in os.walk(path, onerror=raise_walk_error):
-        for name in dirs:
-            directory = Path(root) / name
-            if directory.relative_to(path) not in expected:
-                raise UnverifiedGit("checkout contains an untracked directory")
-
-
-def inspect_worktree(entry: Entry, *, remove_checkout: bool) -> str | None:
-    record = worktree_record(entry)
-    if "locked" in record or "prunable" in record:
-        raise UnverifiedGit("Git worktree is locked or marked prunable")
-    if status(entry.path, ignored=remove_checkout):
-        raise UnverifiedGit("checkout has uncommitted, untracked, or ignored files")
-    flags = git(entry.path, "ls-files", "-v", "-z").stdout.split("\0")
-    if any(record and (record[0] == "S" or record[0].islower()) for record in flags):
-        raise UnverifiedGit("checkout has index flags that may hide uncommitted changes")
+def protect_reachability(entry: Entry, record: dict[str, str]) -> None:
     assert entry.repo is not None
-    if has_stash(entry.repo):
-        raise UnverifiedGit("repository has a stash")
-    if not remove_checkout:
-        return None
-    _protect_untracked_directories(entry.path)
+    branch, head = branch_name(record), record["HEAD"]
+    if branch is None:
+        durable = output(entry.repo, "for-each-ref", f"--contains={head}", "--count=1",
+                         "--format=%(refname)", "refs/heads", "refs/tags", "refs/remotes")
+        if not durable:
+            raise UnverifiedGit("detached HEAD is not reachable from a branch, tag, or remote ref")
+    elif output(entry.repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}") != head:
+        raise UnverifiedGit("checkout HEAD is no longer held by its branch")
+
+    # refs/stash, its reflog and all stash objects belong to the common Git directory.
+    # Removing a linked checkout leaves them intact. They are not used to prove HEAD reachability.
     if private_worktree_refs(entry.path, _git_environment(entry.path)):
         raise UnverifiedGit("per-worktree refs contain otherwise unreferenced commits")
     protect_reflog(entry.path)
-    reason = pushed_reason(entry.repo, record["HEAD"])
-    if open_pull_request(entry.repo, entry.branch or ""):
-        raise UnverifiedGit("branch has an open pull request")
-    return reason
 
 
-def checkout_activity(path: Path) -> float:
-    locations = output(path, "rev-parse", "--path-format=absolute", "--git-path", "HEAD",
-                       "--git-path", "logs/HEAD", "--git-path", "index").splitlines()
-    if len(locations) != 3:
-        raise UnverifiedGit("checkout metadata could not be verified")
+_OPERATION_MARKERS = (
+    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG",
+    "rebase-apply", "rebase-merge", "sequencer", "index.lock",
+)
+
+
+def operation_in_progress(admin: Path) -> bool:
+    for marker in _OPERATION_MARKERS:
+        try:
+            (admin / marker).lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def verify_checkout(entry: Entry) -> tuple[dict[str, str], Path]:
+    info = safe_stat(entry.path)
+    if (info.st_dev, info.st_ino) != (entry.device, entry.inode):
+        raise UnverifiedGit("path identity changed since creation or adoption")
+    admin = linked_admin(entry.path)
+    if entry.repo is None or admin.parent.parent != common_dir(entry.repo):
+        raise UnverifiedGit("checkout Git directory does not belong to the recorded repository")
+    layout = output(entry.path, "rev-parse", "--show-toplevel", "--absolute-git-dir")
+    if layout != f"{entry.path}\n{admin}":
+        raise UnverifiedGit("Git does not use the expected checkout and administrative directory")
+    record = worktree_record(entry)
+    if "locked" in record or "prunable" in record:
+        raise UnverifiedGit("Git worktree is locked or marked prunable")
+    if operation_in_progress(admin):
+        raise UnverifiedGit("Git operation in progress")
+    return record, admin
+
+
+def checkout_activity(admin: Path) -> float:
+    locations = (admin / "HEAD", admin / "logs/HEAD", admin / "index")
     touched = []
     for location in locations:
         try:
-            info = Path(location).lstat()
+            info = location.lstat()
         except FileNotFoundError:
             continue
         touched.extend((info.st_mtime, info.st_ctime))

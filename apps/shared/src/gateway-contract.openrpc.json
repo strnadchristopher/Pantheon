@@ -12994,6 +12994,28 @@
           "critical_mib": {
             "title": "Critical Mib",
             "type": "integer"
+          },
+          "worktree_roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Worktree Roots",
+            "type": "array"
+          },
+          "rebuildable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rebuildable",
+            "type": "array"
+          },
+          "merged_grace_hours": {
+            "title": "Merged Grace Hours",
+            "type": "integer"
+          },
+          "worktree_days": {
+            "title": "Worktree Days",
+            "type": "integer"
           }
         },
         "required": [
@@ -13002,7 +13024,11 @@
           "scratch_days",
           "warn_mib",
           "act_mib",
-          "critical_mib"
+          "critical_mib",
+          "worktree_roots",
+          "rebuildable",
+          "merged_grace_hours",
+          "worktree_days"
         ],
         "title": "CleanupSettings",
         "type": "object"

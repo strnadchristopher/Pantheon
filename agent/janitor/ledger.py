@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import sys
 import time
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,13 +27,13 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS resources (
     path TEXT PRIMARY KEY, kind TEXT NOT NULL, session TEXT NOT NULL, purpose TEXT NOT NULL,
     created REAL NOT NULL, last_used REAL NOT NULL, device INTEGER NOT NULL, inode INTEGER NOT NULL,
-    repo TEXT, branch TEXT, worktree TEXT, fingerprint TEXT, owner TEXT
+    repo TEXT, branch TEXT, worktree TEXT, fingerprint TEXT, owner TEXT, adopted_root TEXT
 );
 CREATE INDEX IF NOT EXISTS resource_worktree ON resources(worktree);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL,
     session TEXT NOT NULL, reason TEXT NOT NULL, bytes_freed INTEGER NOT NULL,
-    outcome TEXT NOT NULL DEFAULT 'pending'
+    outcome TEXT NOT NULL DEFAULT 'pending', repo TEXT, branch TEXT, head TEXT
 );
 CREATE TABLE IF NOT EXISTS sandbox_logs (
     process TEXT PRIMARY KEY, path TEXT NOT NULL, session TEXT NOT NULL, backend TEXT NOT NULL,
@@ -89,7 +90,8 @@ def _mounts_within(path: Path) -> set[Path]:
     return points
 
 
-def snapshot(path: Path, *, linked_worktree: bool = False) -> Snapshot:
+def snapshot(path: Path, *, linked_worktree: bool = False,
+             visit: Callable[[Path, os.stat_result], None] | None = None) -> Snapshot:
     root = safe_stat(path)
     if _mounts_within(path):
         raise OSError("resource contains a mount")
@@ -99,10 +101,13 @@ def snapshot(path: Path, *, linked_worktree: bool = False) -> Snapshot:
     while pending:
         child = pending.pop()
         info = child.lstat()
+        if visit is not None:
+            visit(child, info)
         if info.st_dev != root.st_dev:
             raise OSError("resource crosses a filesystem boundary")
         relative = child.relative_to(path)
-        if child != path and (child.name == ".git" or child.is_mount()):
+        child_mount = not sys.platform.startswith("linux") and stat.S_ISDIR(info.st_mode) and child.is_mount()
+        if child != path and (child.name == ".git" or child_mount):
             # The root .git pointer in a linked worktree is a regular file.
             if not (linked_worktree and relative.parts == (".git",) and stat.S_ISREG(info.st_mode)):
                 raise OSError("resource contains a nested repository or mount")
@@ -150,12 +155,18 @@ class Ledger:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(audit)")}
                 if "outcome" not in columns:
                     connection.execute("ALTER TABLE audit ADD COLUMN outcome TEXT NOT NULL DEFAULT 'removed'")
+                for name in ("repo", "branch", "head"):
+                    if name not in columns:
+                        connection.execute(f"ALTER TABLE audit ADD COLUMN {name} TEXT")
+                if not any(row[1] == "adopted_root" for row in connection.execute("PRAGMA table_info(resources)")):
+                    connection.execute("ALTER TABLE resources ADD COLUMN adopted_root TEXT")
             yield connection
 
     @staticmethod
     def entry(row: sqlite3.Row) -> Entry:
         fields = dict(row)
-        for key in ("path", "repo", "worktree"):
+        for key in ("path", "repo", "worktree", "adopted_root"):
+            fields.setdefault(key, None)
             if fields[key] is not None:
                 fields[key] = Path(fields[key])
         fields["kind"] = Kind(fields["kind"])
@@ -194,20 +205,26 @@ class Ledger:
                           previous.created if previous else now, now, info.st_dev, info.st_ino,
                           repo.resolve() if repo else None, branch,
                           canonical(worktree) if worktree else None, fingerprint, owner)
-            fields = asdict(entry)
-            for key in ("path", "repo", "worktree"):
-                if fields[key] is not None:
-                    fields[key] = str(fields[key])
-            fields["owner"] = json.dumps(owner) if owner else None
             with self.connect(write=True) as db:
                 if previous is not None:
                     db.execute("DELETE FROM resources WHERE path = ? AND device = ? AND inode = ?",
                                (str(previous.path), previous.device, previous.inode))
-                db.execute(
-                    """INSERT OR REPLACE INTO resources
-                    VALUES (:path, :kind, :session, :purpose, :created, :last_used, :device, :inode,
-                            :repo, :branch, :worktree, :fingerprint, :owner)""", fields,
-                )
+                self.put(db, entry)
+
+    @staticmethod
+    def put(connection, entry: Entry) -> None:
+        fields = asdict(entry)
+        for key in ("path", "repo", "worktree", "adopted_root"):
+            if fields[key] is not None:
+                fields[key] = str(fields[key])
+        fields["owner"] = json.dumps(entry.owner) if entry.owner else None
+        connection.execute(
+            """INSERT OR REPLACE INTO resources
+            (path, kind, session, purpose, created, last_used, device, inode,
+             repo, branch, worktree, fingerprint, owner, adopted_root)
+            VALUES (:path, :kind, :session, :purpose, :created, :last_used, :device, :inode,
+                    :repo, :branch, :worktree, :fingerprint, :owner, :adopted_root)""", fields,
+        )
 
     def touch(self, path: Path) -> None:
         if not self.path.is_file():
@@ -220,10 +237,12 @@ class Ledger:
 
     @staticmethod
     def begin_removal(connection, at: float, kind: str, path: str, session: str,
-                      reason: str, estimate: int) -> int:
+                      reason: str, estimate: int, *,
+                      repo: Path | None = None, branch: str | None = None, head: str | None = None) -> int:
         cursor = connection.execute(
-            "INSERT INTO audit (at, kind, path, session, reason, bytes_freed) VALUES (?, ?, ?, ?, ?, ?)",
-            (at, kind, path, session, reason, estimate),
+            """INSERT INTO audit (at, kind, path, session, reason, bytes_freed, repo, branch, head)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (at, kind, path, session, reason, estimate, str(repo) if repo else None, branch, head),
         )
         connection.commit()
         return cursor.lastrowid
@@ -242,20 +261,22 @@ class Ledger:
 
     @staticmethod
     def settle_interrupted_removals(connection) -> None:
-        rows = connection.execute("SELECT id, path, kind FROM audit WHERE outcome = 'pending'").fetchall()
+        rows = connection.execute("SELECT id, path, kind, reason FROM audit WHERE outcome = 'pending'").fetchall()
         for row in rows:
             missing = not os.path.lexists(row["path"])
-            resource = row["path"] if missing and row["kind"] != "git metadata" else None
+            # Git might have removed the checkout before being interrupted while
+            # removing its admin directory. Let the missing-metadata pass check.
+            resource = row["path"] if missing and row["kind"] not in ("git metadata", Kind.WORKTREE) else None
             Ledger.finish_removal(connection, row["id"], "removed" if missing else "interrupted",
-                                  resource=resource, reason="removal interrupted before acknowledgement")
+                                  resource=resource, reason=f"{row['reason']}. Removal interrupted before acknowledgement")
 
     def audit(self) -> list[dict]:
         with self.connect() as db:
             if db is None:
                 return []
-            return [dict(row) for row in db.execute(
-                "SELECT at, kind, path, session, reason, bytes_freed, outcome FROM audit ORDER BY id DESC LIMIT 100"
-            )]
+            # Read-only access also supports ledgers that have yet to be migrated by a writer.
+            return [{"outcome": "removed", **{key: value for key, value in dict(row).items() if key != "id"}}
+                    for row in db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 100")]
 
     @staticmethod
     def state(connection, key: str):

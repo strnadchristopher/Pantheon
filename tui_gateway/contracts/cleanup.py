@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import StrictBool, StrictInt
+from pydantic import StrictBool, StrictInt, StrictStr
 
 from .base import Result
 from .common import ProfileParams
@@ -16,6 +16,10 @@ class CleanupSettings(Result):
     warn_mib: StrictInt
     act_mib: StrictInt
     critical_mib: StrictInt
+    worktree_roots: list[StrictStr]
+    rebuildable: list[StrictStr]
+    merged_grace_hours: StrictInt
+    worktree_days: StrictInt
 
 
 class CleanupUpdateParams(ProfileParams):

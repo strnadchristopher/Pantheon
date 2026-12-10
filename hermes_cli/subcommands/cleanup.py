@@ -16,6 +16,8 @@ def _cleanup(args):
         else:
             for row in rows:
                 print(f"{row['outcome']:12} {row['path']}  [{row['reason']}; {row['bytes_freed']} bytes]")
+                if row.get("repo"):
+                    print(f"             Repository {row['repo']} | Branch {row['branch'] or '(detached)'} | HEAD {row['head']}")
         return
     if args.status:
         print(json.dumps(status(), indent=2))

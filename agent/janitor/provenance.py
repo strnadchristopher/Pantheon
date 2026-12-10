@@ -17,12 +17,11 @@ from agent.janitor.disk import command_segments, shell_words
 from agent.janitor.ledger import Ledger, canonical, record_created, touch
 from agent.janitor.policy import Kind
 from agent.memory_provider import ctx_bound
+from hermes_cli.config_defaults_maintenance import REBUILDABLE_BUILDS, REBUILDABLE_CACHES
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
 
-_BUILD_NAMES = ("target", "node_modules", "dist", ".venv")
-_CACHE_NAMES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
 _ERRORS = (OSError, RuntimeError, sqlite3.Error, ValueError, subprocess.SubprocessError)
 
 
@@ -55,9 +54,9 @@ def _commands(command: str, cwd: Path):
 
 
 def _output_kind(name: str) -> Kind | None:
-    if name in _BUILD_NAMES:
+    if name in REBUILDABLE_BUILDS:
         return Kind.BUILD
-    if name in _CACHE_NAMES:
+    if name in REBUILDABLE_CACHES:
         return Kind.CACHE
     return None
 
@@ -68,7 +67,7 @@ def _producer_outputs(tool: str, args: list[str]) -> tuple[str, ...]:
     if tool in ("npm", "pnpm", "yarn", "bun"):
         return ("dist",) if "build" in args else ("node_modules",)
     if tool.startswith("python") or tool in ("pytest", "ruff", "mypy"):
-        return (".venv",) if "venv" in args else _CACHE_NAMES
+        return (".venv",) if "venv" in args else REBUILDABLE_CACHES
     if tool in ("make", "gmake", "ninja", "tsc", "vite", "webpack", "cmake"):
         return ("target", "dist")
     return ()
