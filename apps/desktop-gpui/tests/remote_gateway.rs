@@ -197,6 +197,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         input_id: "remote-once".into(),
         text: "Stream a long synthetic reply".into(),
         typed_style: None,
+        queued: None,
         attachments: Vec::new(),
     };
     rpc(&mut gateway, &inbox, submit());

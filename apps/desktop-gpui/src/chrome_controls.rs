@@ -78,13 +78,20 @@ fn effort_label(effort: Effort) -> &'static str {
         Effort::Medium => "Med",
         Effort::High => "High",
         Effort::Xhigh => "XHigh",
-        Effort::Max => "Ultra",
+        Effort::Max => "Max",
     }
 }
 
 impl Workspace {
     pub(super) fn load_chrome_controls(&mut self, cx: &mut Context<Self>) {
         self.read_fork_quotas(cx);
+        self.call(
+            Operation::ReadModelCatalog,
+            hermes_desktop_gpui::model_catalog::ReadModelCatalog {
+                explicit_only: true,
+            },
+            cx,
+        );
         self.call(
             Operation::ReadApproval,
             ReadApprovalMode {
@@ -285,6 +292,44 @@ impl Workspace {
             .or(self.chrome.default_effort)
     }
 
+    fn supported_efforts(&self, tile: &Tile) -> Vec<Effort> {
+        let model = tile
+            .draft_model
+            .as_ref()
+            .map(|pick| pick.model.as_str())
+            .or_else(|| {
+                tile.session
+                    .as_ref()
+                    .and_then(|session| session.info.model.as_deref())
+            })
+            .or(self.landing_model.as_deref());
+        if let Some(caps) = self
+            .models
+            .catalog
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|catalog| {
+                catalog
+                    .providers
+                    .iter()
+                    .filter(|provider| {
+                        tile.draft_model
+                            .as_ref()
+                            .is_none_or(|pick| pick.provider == provider.slug)
+                    })
+                    .find_map(|provider| provider.capabilities.get(model.unwrap_or_default()))
+            })
+        {
+            if !caps.reasoning {
+                return Vec::new();
+            }
+            if !caps.reasoning_efforts.is_empty() {
+                return caps.reasoning_efforts.clone();
+            }
+        }
+        vec![Effort::Low, Effort::Medium, Effort::High, Effort::Max]
+    }
+
     pub fn effort_chip(
         &self,
         tile: &Tile,
@@ -292,44 +337,126 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let effort = self.shown_effort(tile)?;
+        let mut levels = self.supported_efforts(tile);
+        if levels.is_empty() {
+            return None;
+        }
+        if !levels.contains(&effort) {
+            levels.push(effort);
+        }
+        let current = levels
+            .iter()
+            .position(|level| *level == effort)
+            .unwrap_or(0);
         let key = tile.key;
         let enabled = self.can_edit_effort(tile);
+        let keyboard = levels.clone();
         Some(
-            button(("effort", key), effort_label(effort), palette)
+            crate::ui::row()
+                .id(("effort-slider", key))
                 .relative()
+                .gap(px(6.))
                 .track_focus(&tile.effort_focus)
-                .h(px(24.))
-                .px(px(4.))
-                .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(palette.ink.opacity(0.64))
-                .child(crate::theme::icon(
-                    "chevron-down",
-                    "⌄",
-                    palette.ink.opacity(0.5),
-                    12.,
-                    self.portal_icons,
-                ))
-                .when(key == self.active, |chip| {
-                    chip.children(probe::region(
-                        &self.probe,
-                        "composer-effort",
-                        Some(probe::Control {
-                            role: "button",
-                            name: format!("Reasoning effort: {}", effort_label(effort)),
-                            focus: tile.effort_focus.clone(),
-                            disabled: !enabled,
-                        }),
-                    ))
-                    .children(self.chrome_menu_trigger(Overlay::Reasoning))
-                })
                 .tab_stop(enabled)
-                .when(enabled, |chip| {
-                    chip.on_click(cx.listener(move |app, event, window, cx| {
-                        app.activate_tile(key, cx);
-                        app.show_chrome_menu(Overlay::Reasoning, event, window, cx);
-                    }))
+                .tooltip(move |_, cx| {
+                    crate::composer_ui::hint(
+                        if enabled {
+                            "Reasoning effort · drag or use arrow keys"
+                        } else {
+                            "Effort can be changed after this turn"
+                        },
+                        palette,
+                        cx,
+                    )
                 })
+                .children(probe::region(
+                    &self.probe,
+                    "composer-effort",
+                    Some(probe::Control {
+                        role: "slider",
+                        name: format!("Reasoning effort: {}", effort_label(effort)),
+                        focus: tile.effort_focus.clone(),
+                        disabled: !enabled,
+                    }),
+                ))
+                .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
+                    let next = match event.keystroke.key.as_str() {
+                        "left" | "down" => current.saturating_sub(1),
+                        "right" | "up" => (current + 1).min(keyboard.len() - 1),
+                        _ => return,
+                    };
+                    app.choose_effort(key, keyboard[next], cx);
+                    cx.stop_propagation();
+                }))
+                .child(
+                    crate::ui::row()
+                        .gap(px(0.))
+                        .children(levels.into_iter().enumerate().map(|(index, level)| {
+                            div()
+                                .id(("effort-step", index))
+                                .relative()
+                                .w(px(17.))
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .opacity(if enabled { 1. } else { 0.4 })
+                                .tooltip(move |_, cx| {
+                                    crate::composer_ui::hint(effort_label(level), palette, cx)
+                                })
+                                .hover(move |step| step.bg(palette.hover).rounded(px(4.)))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .h(px(1.))
+                                        .w_full()
+                                        .bg(palette.ink.opacity(0.2)),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .size(px(if current == index { 8. } else { 4. }))
+                                        .rounded_full()
+                                        .bg(palette.ink.opacity(if index <= current {
+                                            0.9
+                                        } else {
+                                            0.3
+                                        })),
+                                )
+                                .when(enabled, |step| {
+                                    step.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |app, _, window, cx| {
+                                            app.activate_tile(key, cx);
+                                            if let Some(tile) = app.tile_mut(key) {
+                                                tile.effort_focus.focus(window);
+                                            }
+                                            app.choose_effort(key, level, cx);
+                                        }),
+                                    )
+                                    .on_mouse_move(
+                                        cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+                                            if event.dragging()
+                                                && app
+                                                    .tabs
+                                                    .iter()
+                                                    .find(|tile| tile.key == key)
+                                                    .and_then(|tile| app.shown_effort(tile))
+                                                    != Some(level)
+                                            {
+                                                app.choose_effort(key, level, cx);
+                                            }
+                                        }),
+                                    )
+                                })
+                        })),
+                )
+                .child(
+                    muted(effort_label(effort), palette)
+                        .text_size(px(12.))
+                        .w(px(30.)),
+                )
                 .into_any_element(),
         )
     }

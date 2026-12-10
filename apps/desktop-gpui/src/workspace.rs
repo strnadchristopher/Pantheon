@@ -1,7 +1,13 @@
+#[path = "workspace_attachments.rs"]
+mod attachments;
+#[path = "workspace_busy_input.rs"]
+mod busy_input;
 #[path = "chrome_controls.rs"]
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
+#[path = "workspace_dictation.rs"]
+mod dictation;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -95,6 +101,11 @@ pub struct PastedImage {
     pub ext: &'static str,
     pub bytes: Vec<u8>,
     pub staged: Option<Attachment>,
+    pub name: String,
+    pub reference: Option<String>,
+    pub error: Option<String>,
+    pub uploading: bool,
+    pub source: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -169,6 +180,10 @@ pub struct Tile {
     completing: Option<Message>,
     resume_after_reveal: bool,
     pub running: bool,
+    pub(super) busy_input: bool,
+    pub(crate) recorder: Option<hermes_desktop_gpui::dictation::Recorder>,
+    pub(crate) transcribing: bool,
+    pub(crate) composer_width: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -256,6 +271,10 @@ impl Tile {
             completing: None,
             resume_after_reveal: false,
             running: false,
+            busy_input: false,
+            recorder: None,
+            transcribing: false,
+            composer_width: Rc::new(Cell::new(px(1000.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
@@ -278,7 +297,6 @@ impl Tile {
     }
 
     fn install(&mut self, mut snapshot: Snapshot) {
-        self.draft_model = None;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
@@ -293,6 +311,7 @@ impl Tile {
             .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
         if same_session {
             retain_elapsed(&self.messages, &mut messages);
+            busy_input::retain_busy_inputs(&self.messages, &mut messages);
         }
         self.messages = messages;
         self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
@@ -569,6 +588,11 @@ enum Operation {
     PluginInstallSubmit(String),
     WriteWritingStyle,
     ReadModelCatalog,
+    WriteModel {
+        tile: u64,
+        session: String,
+        choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
+    },
     ReadForkQuotas,
     List(bool),
     Activity(String),
@@ -579,7 +603,15 @@ enum Operation {
     Create(u64),
     Resume(u64),
     Submit(u64),
-    StageImage(u64, u64, String, bool),
+    Transcribe(u64),
+    BusyInput {
+        tile: u64,
+        session: String,
+        text: String,
+        queued: bool,
+    },
+    StageImage(u64, u64, Option<(String, bool)>),
+    StageFile(u64, u64, Option<(String, bool)>),
     DeliverOutbox(u64, String),
     Interrupt(u64),
     Answer(u64, PromptKind),
@@ -991,7 +1023,21 @@ impl Workspace {
                     uncertain: true,
                 }));
             }
+            if tile.busy_input
+                && let Some(message) = tile
+                    .messages
+                    .iter()
+                    .find(|message| message.display_kind.as_deref() == Some("composer_sending"))
+            {
+                tile.transition_submission(Submission::Recovery(Recovery {
+                    text: message.text(),
+                    uncertain: true,
+                }));
+            }
             tile.creating = None;
+            tile.busy_input = false;
+            tile.recorder = None;
+            tile.transcribing = false;
             tile.session = None;
             tile.refreshing = false;
             tile.running = false;
@@ -1043,6 +1089,7 @@ impl Workspace {
             Ok(id) => {
                 let timeout_secs = match &operation {
                     Operation::DecideUpstream => 1200,
+                    Operation::Transcribe(_) => 120,
                     Operation::Native(pending) => u64::from(pending.request.timeout_secs()) + 5,
                     _ => 35,
                 };
@@ -1311,6 +1358,11 @@ impl Workspace {
                     Err(reason) => self.banner = Some(reason),
                 }
             }
+            Operation::WriteModel {
+                tile,
+                session,
+                choice,
+            } => self.model_written(tile, &session, choice, reply, cx),
             Operation::ReadModelCatalog => {
                 self.models.catalog =
                     Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>())
@@ -1391,9 +1443,19 @@ impl Workspace {
             Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
             Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
+            Operation::BusyInput {
+                tile,
+                session,
+                text,
+                queued,
+            } => self.busy_input_written(tile, &session, text, queued, reply, cx),
+            Operation::Transcribe(key) => self.transcribed(key, reply, cx),
             Operation::Submit(key) => self.submitted(key, reply, cx),
-            Operation::StageImage(key, id, text, typed) => {
-                self.image_staged(key, id, text, typed, reply, cx)
+            Operation::StageImage(key, id, continuation) => {
+                self.attachment_staged(key, id, continuation, false, reply, cx)
+            }
+            Operation::StageFile(key, id, continuation) => {
+                self.attachment_staged(key, id, continuation, true, reply, cx)
             }
             Operation::Interrupt(key) => {
                 if let Some(tile) = self.tile_mut(key) {
@@ -1512,10 +1574,36 @@ impl Workspace {
             return;
         }
         let sid = snapshot.session_id.clone();
+        if let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
+            && let Some(choice) = &tile.draft_model
+        {
+            self.models
+                .selections
+                .insert(snapshot.stored_session_id.clone(), choice.clone());
+        }
         if let Some(tile) = self.tile_mut(key) {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
+            if let Some(text) = tile
+                .messages
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == "user"
+                        && !message
+                            .display_kind
+                            .as_deref()
+                            .is_some_and(|kind| kind.starts_with("async_"))
+                })
+                .map(Message::text)
+            {
+                tile.draft.update(cx, |editor, _| {
+                    if editor.last_sent.is_empty() {
+                        editor.last_sent = text;
+                    }
+                });
+            }
             if first && tile.is_updates() {
                 tile.list.scroll_to(ListOffset {
                     item_ix: 0,
@@ -1558,31 +1646,6 @@ impl Workspace {
         if !self.tabs.iter().any(|tile| tile.refreshing) {
             self.held.clear();
         }
-    }
-
-    fn image_staged(
-        &mut self,
-        key: u64,
-        id: u64,
-        text: String,
-        typed: bool,
-        reply: Reply,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tile) = self.tile_mut(key) else {
-            return;
-        };
-        tile.staging = false;
-        match reply.decode::<StageImage>() {
-            Ok(staged) => {
-                if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
-                    image.staged = Some(staged.attachment(image.ext));
-                }
-                self.submit_text(key, text, typed, cx);
-            }
-            Err(reason) => tile.notice = Some(format!("Image upload failed: {reason}")),
-        }
-        cx.notify();
     }
 
     fn submitted(&mut self, key: u64, reply: Reply, cx: &mut Context<Self>) {
@@ -2145,6 +2208,7 @@ impl Workspace {
                 }
                 let mut tile = Tile::new(self.next_tile, cx);
                 tile.title = title;
+                tile.draft_model = self.models.selections.get(&id).cloned();
                 tile.stored = Some(id);
                 Self::watch_draft(&tile.draft, cx);
                 self.tabs.push(tile);
@@ -2292,13 +2356,15 @@ impl Workspace {
                 && !tile.refreshing
                 && !tile.editing_effort
                 && !self.chrome.saving_approval
-                && (tile.draft_model.is_none() || self.model_choice_supported())
+                && (tile.session.is_some()
+                    || tile.draft_model.is_none()
+                    || self.model_choice_supported())
                 && (tile.draft_effort.is_none()
                     || self
                         .runtime
                         .as_ref()
                         .is_some_and(|owner| owner.session_create.allows("reasoning")))
-                && !tile.running
+                && !tile.busy_input
                 && tile.outbox.is_empty()
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
@@ -2356,7 +2422,10 @@ impl Workspace {
         if draft.is_composing()
             || (draft.text.trim().is_empty() && tile.images.is_empty())
             || tile.staging
-            || tile.running
+            || tile
+                .images
+                .iter()
+                .any(|image| image.uploading || image.error.is_some())
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
             || tile.refreshing
@@ -2364,11 +2433,15 @@ impl Workspace {
             return;
         }
         let text = if draft.text.trim().is_empty() {
-            "[User attached an image]".to_owned()
+            "[User attached files]".to_owned()
         } else {
             draft.text.clone()
         };
         let typed = draft.has_typed_provenance();
+        if tile.running {
+            self.send_busy(key, false, cx);
+            return;
+        }
         if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
         } else if tile.stored.is_none() {
@@ -2385,39 +2458,33 @@ impl Workspace {
         };
         let sequence = tile.sequence;
         let session_id = session.session_id.clone();
-        if let Some(image) = tile.images.iter().find(|image| image.staged.is_none()) {
-            use base64::Engine;
-            let (id, ext) = (image.id, image.ext);
-            let content_base64 = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
-            let sent = self.call(
-                Operation::StageImage(key, id, text, typed),
-                StageImage {
-                    session_id,
-                    content_base64,
-                    ext: ext.to_owned(),
-                },
-                cx,
-            );
-            if let Some(tile) = self.tile_mut(key) {
-                tile.staging = sent;
-                if !sent {
-                    tile.notice = Some("Could not upload the image".into());
-                }
-            }
-            return sent;
+        if tile
+            .images
+            .iter()
+            .any(|image| image.staged.is_none() && image.reference.is_none())
+        {
+            return self.stage_attachment(key, Some((text, typed)), cx);
         }
+        let submitted_text = std::iter::once(text.as_str())
+            .chain(
+                tile.images
+                    .iter()
+                    .filter_map(|image| image.reference.as_deref()),
+            )
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let attachments: Vec<Attachment> = tile
             .images
             .iter()
             .filter_map(|image| image.staged.clone())
             .collect();
-        let typed = typed && attachments.is_empty();
+        let typed = typed && tile.images.is_empty();
         if self.call(
             Operation::Submit(key),
             Submit {
                 session_id,
                 input_id: Uuid::new_v4().to_string(),
-                text: text.clone(),
+                text: submitted_text.clone(),
                 typed_style: (typed
                     && self.runtime.as_ref().is_some_and(|runtime| {
                         runtime
@@ -2427,6 +2494,7 @@ impl Workspace {
                     }))
                 .then_some(true),
                 attachments,
+                queued: None,
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -2434,10 +2502,14 @@ impl Workspace {
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
+                    editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
             });
-            tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
+            tile.transition_submission(Submission::AwaitingReceipt(Sent {
+                text: submitted_text,
+                sequence,
+            }));
             tile.notice = None;
             tile.scroll_to_bottom();
             true
@@ -2487,6 +2559,9 @@ impl Workspace {
         let accepted = self.call(Operation::Interrupt(key), control, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.interrupting = accepted;
+            if accepted {
+                tile.notice = None;
+            }
         }
         cx.notify();
     }
@@ -2577,18 +2652,16 @@ impl Workspace {
     }
 
     pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.active;
         self.new_chat(window, cx);
-        if self.active == last {
-            return;
-        }
-        self.create_tile(self.active, None, cx);
     }
 
     fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
+        if text.is_none() && tile.outbox.is_empty() {
+            return;
+        }
         let request_id = tile.create_id.clone();
         let client = self
             .runtime
@@ -2746,8 +2819,8 @@ impl Workspace {
         } else if self.sidebar_sheet_open() {
             self.transition_overlay(OverlayAction::DismissSidebarSheet);
             self.focus.focus(window);
-        } else if self.tile().draft.read(cx).expanded {
-            self.toggle_expanded(window, cx);
+        } else {
+            window.blur();
         }
         cx.notify();
     }

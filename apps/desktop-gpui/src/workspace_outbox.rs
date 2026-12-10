@@ -74,7 +74,8 @@ impl Workspace {
             input_id: id.clone(),
             text: entry.text.clone(),
             typed_style: typed.then_some(true),
- attachments: Vec::new(),
+            queued: None,
+            attachments: Vec::new(),
         };
         if self.call(Operation::DeliverOutbox(key, id), submit, cx)
             && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())

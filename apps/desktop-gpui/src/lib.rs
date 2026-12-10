@@ -24,3 +24,5 @@ pub mod ui_settings;
 pub mod workspace_lifecycle;
 
 pub mod native_plugins;
+
+pub mod dictation;
