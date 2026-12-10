@@ -16,6 +16,7 @@ pub mod landing;
 pub mod markdown;
 pub mod model_catalog;
 pub mod mvp;
+pub mod reveal;
 
 pub mod transcript;
 

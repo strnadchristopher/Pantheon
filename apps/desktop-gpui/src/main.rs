@@ -37,6 +37,8 @@ use hermes_desktop_gpui::frame_stats;
 use hermes_desktop_gpui::markdown;
 #[allow(unused_imports)]
 use hermes_desktop_gpui::mvp;
+#[allow(unused_imports)]
+use hermes_desktop_gpui::reveal;
 use hermes_desktop_gpui::window_chrome::MACOS_TRAFFIC_LIGHT_TOP;
 use std::{borrow::Cow, ffi::OsStr, path::PathBuf, process::ExitCode};
 use workspace::Workspace;
