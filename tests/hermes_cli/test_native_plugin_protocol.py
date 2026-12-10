@@ -1,5 +1,4 @@
 """Native UI plugins run only in their profile, outside the gateway interpreter."""
-import asyncio
 import json
 from pathlib import Path
 import time
@@ -9,7 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from agent.runtime_scope import bind_state, scope_for_profile
-from hermes_cli.native_plugin_protocol import descriptor, execute, native_id, resolve
+from hermes_cli.native_plugin_protocol import descriptor, execute, native_id
 from hermes_cli.web_routers.native_plugins import router
 
 ROOT = Path(__file__).resolve().parents[2]

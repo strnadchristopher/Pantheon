@@ -1,17 +1,16 @@
 """Plugins lane acceptance: native controls, synthetic content, private display only."""
 import time
-from pathlib import Path
 from parity_driver import require, apply_rect
 
 
 def command(window, title, anchor):
     window.ids.key("k", "Control_L")
     window.state(overlay="palette")
-    window.wait(lambda f: f["anchors"].get("paletteInput", {}).get("ax", {}).get("focused"), "palette did not focus")
+    window.wait(lambda f: (f["anchors"].get("paletteInput", {}).get("ax") or {}).get("focused"), "palette did not focus")
     window.ids.key("a", "Control_L")
     window.ids.type_ascii(title)
     window.wait(lambda f: anchor in f["anchors"]
-                and f["anchors"].get("paletteInput", {}).get("text", {}).get("value") == title
+                and (f["anchors"].get("paletteInput", {}).get("text") or {}).get("value") == title
                 and 0 < apply_rect(f["anchors"][anchor])[1] < f["viewport"][1] - 40,
                 "plugin command missing: " + title)
     time.sleep(.1)
@@ -47,7 +46,9 @@ def plugins_journey(window, out, log):
     loaded(window, "blocks")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
-    # A three-tile layout also keeps the native block controls usable.
+    # Keep the 320px tile floor while exercising three side-by-side tiles.
+    window.runner.contract["viewports"]["plugins-three"] = [1600, 900]
+    window.resize("plugins-three")
     for _ in range(1):
         window.ids.key("Return", "Control_L", "Alt_L")
     window.click("layout-columns")
@@ -59,6 +60,12 @@ def plugins_journey(window, out, log):
     window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
     window.click("layout-grid")
     window.wait(lambda f: f["state"]["layout"] == "grid", "grid layout did not restore")
+    window.ids.key("Tab", "Control_L", "Shift_L")
+    window.state(session=None)
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.state(session="fixture-seed", tabs=1)
+    window.resize("wide")
+
 
     command(window, "Open Today", "native-nav/hermes-genui/open-today")
     loaded(window, "today")

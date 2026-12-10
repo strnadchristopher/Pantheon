@@ -420,7 +420,7 @@ class Fixture:
         sys.path.insert(0, str(root))
         if self.quota_log_path:
             stage = self.quota_log_path.with_name("python-plugins-stage")
-            if stage.is_file() and stage.read_text() == "fail":
+            if stage.is_file() and stage.read_text() == "fail" and body["operation"] == "act":
                 raise ValueError("plugin_failed")
         spec = importlib.util.spec_from_file_location("fixture_native_ui", root / "plugins" / plugin / "__init__.py")
         assert spec is not None and spec.loader is not None
