@@ -76,10 +76,20 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
         });
     };
 
-    for event in Parser::new_ext(src, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS) {
+    for event in Parser::new_ext(
+        src,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    ) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 heading = Some(match level {
                     HeadingLevel::H1 => 1,
                     HeadingLevel::H2 => 2,
@@ -88,27 +98,69 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                 });
             }
             Event::End(TagEnd::Heading(_)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 heading = None;
             }
             Event::Start(Tag::BlockQuote(_)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 quote += 1;
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 quote = quote.saturating_sub(1);
             }
             Event::Start(Tag::List(start)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 lists.push(start);
             }
             Event::End(TagEnd::List(_)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 lists.pop();
             }
             Event::Start(Tag::Item) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 item_marker = Some(match lists.last_mut() {
                     Some(Some(n)) => {
                         let m = format!("{n}.");
@@ -119,10 +171,24 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                 });
             }
             Event::End(TagEnd::Item) | Event::End(TagEnd::Paragraph) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) => {
                         l.split_whitespace().next().unwrap_or("").to_string()
@@ -148,7 +214,14 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
             Event::Start(Tag::Link { .. }) => style.link = true,
             Event::End(TagEnd::Link) => style.link = false,
             Event::Rule => {
-                flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
                 out.push(MdBlock::Rule);
             }
             Event::TaskListMarker(done) => {
@@ -176,7 +249,14 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
     if let Some((lang, text)) = code.take() {
         out.push(MdBlock::Code { lang, text });
     }
-    flush(&mut out, &mut inline, heading, quote, &lists, &mut item_marker);
+    flush(
+        &mut out,
+        &mut inline,
+        heading,
+        quote,
+        &lists,
+        &mut item_marker,
+    );
     out
 }
 

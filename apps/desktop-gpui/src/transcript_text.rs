@@ -159,7 +159,13 @@ impl TranscriptText {
                 let accent = self
                     .accent
                     .unwrap_or_else(|| Hsla::from(rgb(0x4b8bff)).opacity(style.color.a));
-                build_styled_runs(self.value.len(), &self.spans, &base_font, style.color, accent)
+                build_styled_runs(
+                    self.value.len(),
+                    &self.spans,
+                    &base_font,
+                    style.color,
+                    accent,
+                )
             }
         };
         let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);

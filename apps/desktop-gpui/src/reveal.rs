@@ -98,10 +98,7 @@ impl Reveal {
         let tail = &text[tail_start..];
         let mut r = Self::default();
         r.skip_to_end(tail);
-        let alphas = tail
-            .char_indices()
-            .map(|(i, _)| r.alpha(tail, i))
-            .collect();
+        let alphas = tail.char_indices().map(|(i, _)| r.alpha(tail, i)).collect();
         (tail.len(), alphas)
     }
 }
