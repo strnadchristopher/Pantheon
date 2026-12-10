@@ -17,6 +17,7 @@ pub mod markdown;
 pub mod model_catalog;
 pub mod mvp;
 pub mod reveal;
+pub mod right_sidebar;
 
 pub mod transcript;
 pub mod ui_settings;

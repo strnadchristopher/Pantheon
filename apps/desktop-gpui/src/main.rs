@@ -398,6 +398,14 @@ fn main() -> ExitCode {
                         Workspace::new(launch, state_dir, probe, portal_art, highlight_worker, cx)
                     });
                     workspace.read(cx).focus.focus(window);
+                    workspace.update(cx, |_, cx| {
+                        cx.observe_window_activation(window, |app, window, cx| {
+                            if window.is_window_active() {
+                                app.refresh_right_sidebar(cx);
+                            }
+                        })
+                        .detach();
+                    });
                     window.on_window_should_close(cx, |window, cx| {
                         if let Some(Some(app)) = window.root::<Workspace>() {
                             app.update(cx, |app, cx| app.flush_workspace(cx));
