@@ -98,6 +98,8 @@ impl Workspace {
             self.tiling_preferences.layouts[0]
         };
         self.flipped = state.flipped;
+        self.sidebar = state.sidebar_open;
+        self.shell.sidebar_motion = hermes_desktop_gpui::sidebar_motion::Motion::new(self.sidebar);
         self.master_ratio = state.master_ratio.clamp(0.15, 0.85);
         self.workspaces = state.workspaces;
     }
@@ -154,6 +156,7 @@ impl Workspace {
             layout: self.layout,
             flipped: self.flipped,
             sidebar_width: self.sidebar_width,
+            sidebar_open: self.sidebar,
             master_ratio: self.master_ratio,
             tiling_preferences: self.tiling_preferences.clone(),
             workspaces: self.workspaces.clone(),

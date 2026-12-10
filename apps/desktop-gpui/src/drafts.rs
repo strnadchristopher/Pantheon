@@ -106,6 +106,9 @@ pub struct State {
     pub layout: Layout,
     pub flipped: bool,
     pub sidebar_width: f32,
+    /// The left sidebar is open. Files written before it existed open it.
+    #[serde(default = "open")]
+    pub sidebar_open: bool,
     #[serde(default = "ratio")]
     pub master_ratio: f32,
     #[serde(default)]
@@ -120,6 +123,10 @@ pub struct State {
 
 fn ratio() -> f32 {
     0.55
+}
+
+fn open() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +232,25 @@ pub fn app_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_open_round_trips_and_old_files_open_it() {
+        let old = serde_json::json!({
+            "active": 1, "tiles": [], "layout": "grid", "flipped": false, "sidebar_width": 300.0,
+        });
+        let restored: State = serde_json::from_value(old).unwrap();
+        assert!(
+            restored.sidebar_open,
+            "a file from before the toggle persisted opens it"
+        );
+        let closed = State {
+            sidebar_open: false,
+            ..restored
+        };
+        let again: State = serde_json::from_str(&serde_json::to_string(&closed).unwrap()).unwrap();
+        assert!(!again.sidebar_open);
+    }
+
     #[test]
     fn offline_outbox_reloads_the_in_flight_prompt_with_its_original_input_id() {
         let prompt = OutboxPrompt {
@@ -287,6 +313,7 @@ mod tests {
             layout: Layout::Master,
             flipped: true,
             sidebar_width: 340.,
+            sidebar_open: false,
             master_ratio: 0.55,
             tiling_preferences: TilingPreferences::default(),
             workspaces: vec![],

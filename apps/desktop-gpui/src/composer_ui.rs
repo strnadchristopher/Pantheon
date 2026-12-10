@@ -21,7 +21,7 @@ impl Workspace {
                 .max_w(px(160.))
                 .child(crate::theme::icon(
                     "folder",
-                    "▱",
+                    "",
                     ink,
                     12.,
                     self.portal_icons,

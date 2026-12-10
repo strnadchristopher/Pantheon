@@ -103,7 +103,11 @@ pub fn render_background_result(
                     div()
                         .text_size(px(13.))
                         .text_color(if failed { palette.error } else { palette.muted })
-                        .child(if failed { "✗" } else { "✓" }),
+                        .child(crate::icons::icon(
+                            if failed { "cross" } else { "check" },
+                            if failed { palette.error } else { palette.muted },
+                            13.,
+                        )),
                 )
                 .child(
                     div()
@@ -147,10 +151,7 @@ pub fn render_background_result(
 pub(crate) fn disclosure(open: bool, palette: Palette) -> Div {
     let turn = if open { std::f32::consts::PI } else { 0. };
     div().w(px(16.)).flex_none().flex().justify_center().child(
-        svg()
-            .path("chevron-down.svg")
-            .size(px(12.))
-            .text_color(palette.muted)
+        crate::icons::icon("chevron-down", palette.muted, 12.)
             .with_transformation(Transformation::rotate(radians(turn))),
     )
 }
@@ -183,11 +184,11 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
     let running = call.status == "running";
     let failed = matches!(call.status.as_str(), "failed" | "interrupted");
     let status = if running {
-        "◌"
+        "pending"
     } else if failed {
-        "✗"
+        "cross"
     } else {
-        "✓"
+        "check"
     };
     let status_ink = if failed { palette.error } else { palette.muted };
     column()
@@ -205,7 +206,7 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                     div()
                         .text_size(px(13.))
                         .text_color(palette.muted)
-                        .child("⌘"),
+                        .child(crate::icons::icon("tool", palette.muted, 13.)),
                 )
                 .child(
                     div()
@@ -226,7 +227,7 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                     div()
                         .text_size(px(13.))
                         .text_color(status_ink)
-                        .child(status)
+                        .child(crate::icons::icon(status, status_ink, 13.))
                         .with_animation(
                             SharedString::from(format!("{id}-running")),
                             Animation::new(std::time::Duration::from_millis(900)).repeat(),
@@ -237,7 +238,7 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                     div()
                         .text_size(px(13.))
                         .text_color(status_ink)
-                        .child(status)
+                        .child(crate::icons::icon(status, status_ink, 13.))
                         .into_any_element()
                 })
                 .when_some(call.duration_s, |view, seconds| {
@@ -338,7 +339,11 @@ pub(crate) fn render_tool_rows(
                 .px(px(4.))
                 .cursor_pointer()
                 .hover(move |style| style.bg(palette.hover))
-                .child(muted(if failed { "✗" } else { "✓" }, palette))
+                .child(crate::icons::icon(
+                    if failed { "cross" } else { "check" },
+                    palette.muted,
+                    13.,
+                ))
                 .child(muted(format!("{} tool calls", indices.len()), palette).flex_1())
                 .child(disclosure(open, palette))
                 .on_click(

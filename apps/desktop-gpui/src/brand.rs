@@ -1,16 +1,41 @@
-use gpui::{ImageSource, Img, Resource, Result, Styled, Window, img, px};
+use gpui::{
+    Div, ImageSource, ObjectFit, ParentElement, Resource, Result, Styled, StyledImage, Window, div,
+    img, prelude::FluentBuilder, px, rgb,
+};
 
 pub const NAME: &str = "Pantheon";
 pub const APP_ID: &str = "ai.nous.hermes.gpui";
 const APP_ICON: &[u8] = include_bytes!("../assets/brand/pantheon-gpui.png");
+/// The mark's own asset: the mascot's face in ink, a 6:7 portrait crop at
+/// twice its 24x28 layout size (exact at 2x, a clean box filter at 1x).
+pub const MARK_ASSET: &str = "pantheon-mark.png";
+pub const MARK_BYTES: &[u8] = include_bytes!("../assets/brand/pantheon-mark.png");
+/// Width over height of the mark's plate.
+const MARK_ASPECT: f32 = 6. / 7.;
 
-pub fn mark(dark: bool, size: f32) -> Img {
-    let name = if dark {
-        "pantheon-light.png"
-    } else {
-        "pantheon-ink.png"
-    };
-    img(ImageSource::Resource(Resource::Embedded(name.into()))).size(px(size))
+/// The Pantheon mark: the light (ink on white) mascot on a small white
+/// plate, a little taller than wide so it stands like a cameo beside the
+/// wordmark. `height` in px; the plate's radius scales with it.
+pub fn mark(dark: bool, height: f32) -> Div {
+    let width = (height * MARK_ASPECT).round();
+    // GPUI clips children to rectangles, so the image carries the radius too.
+    let radius = px((height * 0.2).round());
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .rounded(radius)
+        .bg(rgb(0xffffff))
+        // On a light surface the white plate needs an edge; on dark it is its own.
+        .when(!dark, |plate| {
+            plate.border_1().border_color(gpui::black().opacity(0.10))
+        })
+        .child(
+            img(ImageSource::Resource(Resource::Embedded(MARK_ASSET.into())))
+                .size_full()
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover),
+        )
 }
 
 #[cfg(target_os = "linux")]

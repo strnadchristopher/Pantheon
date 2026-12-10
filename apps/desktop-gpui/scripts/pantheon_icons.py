@@ -1,0 +1,133 @@
+"""Pantheon's own 16px line icon set, as source.
+
+Writes one SVG per icon to apps/desktop-gpui/assets/icons/pantheon/ (or OUTDIR):
+16x16 viewBox, 1.5 stroke, round caps and joins, currentColor, no fills unless
+the shape needs one. The Rust side embeds the files (src/icons.rs); add a name
+there too when you add one here.
+
+    python scripts/pantheon_icons.py [OUTDIR]
+"""
+import math
+import sys
+from pathlib import Path
+
+HEAD = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" '
+        'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">')
+
+
+def f(v):
+    s = f"{v:.2f}".rstrip("0").rstrip(".")
+    return "0" if s == "-0" else s
+
+
+def gear():
+    # Eight flat teeth on a 5.0 root circle and a 2.0 hub: a cog at a glance.
+    cx = cy = 8.0
+    root, tip = 5.0, 6.75
+    teeth = 8
+    base_half, top_half = math.radians(13), math.radians(8)
+    parts = []
+    for i in range(teeth):
+        a = math.radians(i * 360 / teeth - 90)
+        pts = [(root, a - base_half), (tip, a - top_half), (tip, a + top_half), (root, a + base_half)]
+        xy = [(cx + r * math.cos(t), cy + r * math.sin(t)) for r, t in pts]
+        if i == 0:
+            parts.append(f"M{f(xy[0][0])} {f(xy[0][1])}")
+        else:
+            parts.append(f"A{f(root)} {f(root)} 0 0 1 {f(xy[0][0])} {f(xy[0][1])}")
+        parts += [f"L{f(x)} {f(y)}" for x, y in xy[1:]]
+    a0 = math.radians(-90) - base_half
+    parts.append(f"A{f(root)} {f(root)} 0 0 1 {f(cx + root * math.cos(a0))} {f(cy + root * math.sin(a0))}Z")
+    return f'<path d="{"".join(parts)}"/><circle cx="8" cy="8" r="2"/>'
+
+
+def ticks(cx, cy, r_in, r_out, n=4, start=-90):
+    out = []
+    for i in range(n):
+        a = math.radians(start + i * 360 / n)
+        out.append(f"M{f(cx + r_in * math.cos(a))} {f(cy + r_in * math.sin(a))}"
+                   f"L{f(cx + r_out * math.cos(a))} {f(cy + r_out * math.sin(a))}")
+    return "".join(out)
+
+
+FRAME = '<rect x="2" y="2.5" width="12" height="11" rx="2"/>'
+
+ICONS = {
+    # Shell
+    "message": '<path d="M4 2.75h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8.25L5 14v-2.25H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/>'
+               '<path d="M5.25 6h5.5M5.25 8.5h3"/>',
+    "settings": gear(),
+    "search": '<circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4l3.35 3.35"/><path d="M5 6.25a2.25 2.25 0 0 1 1.5-1.5"/>',
+    "plus": '<path d="M8 3v10M3 8h10"/>',
+    "minus": '<path d="M3 8h10"/>',
+    "close": '<path d="M4 4l8 8M12 4l-8 8"/>',
+    "chevron-down": '<path d="M4 6l4 4 4-4"/>',
+    "chevron-up": '<path d="M4 10l4-4 4 4"/>',
+    "chevron-left": '<path d="M10 4L6 8l4 4"/>',
+    "chevron-right": '<path d="M6 4l4 4-4 4"/>',
+    "arrow-up": '<path d="M8 13.25V3M4 7l4-4 4 4"/>',
+    "arrow-down": '<path d="M8 2.75V13M4 9l4 4 4-4"/>',
+    "enter": '<path d="M13 2.75v4.5a2 2 0 0 1-2 2H3.25"/><path d="M6.25 6.25l-3 3 3 3"/>',
+    "archive": '<rect x="2" y="2.5" width="12" height="3.5" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6"/><path d="M6.5 9h3"/>',
+    "unarchive": '<rect x="2" y="2.5" width="12" height="3.5" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6"/><path d="M8 11.5V8.5M6.5 10L8 8.5 9.5 10"/>',
+    "download": '<path d="M8 2.25v8M4.75 7L8 10.25 11.25 7"/><path d="M2.75 13.25h10.5"/>',
+    "bell": '<path d="M4 11.25V7a4 4 0 0 1 8 0v4.25l1.25 1.25H2.75z"/><path d="M6.75 14.25h2.5"/>',
+    "folder": '<path d="M2 4.25a1.25 1.25 0 0 1 1.25-1.25h3l1.5 1.75h5a1.25 1.25 0 0 1 1.25 1.25v6.25a1.25 1.25 0 0 1-1.25 1.25h-9.5A1.25 1.25 0 0 1 2 12.25z"/>',
+    "file": '<path d="M9.25 1.75H4.5A1.25 1.25 0 0 0 3.25 3v10a1.25 1.25 0 0 0 1.25 1.25h7A1.25 1.25 0 0 0 12.75 13V5.25z"/><path d="M9.25 1.75v3.5h3.5"/>',
+    "image": '<rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.75" cy="6.25" r="1.25"/><path d="M14 10.5l-3.25-3.25L4 13.5"/>',
+    # Time: the duration clock is an astrolabe face with four engraved ticks.
+    "clock": f'<circle cx="8" cy="8" r="6.25"/><path d="{ticks(8, 8, 5.1, 4.6)}"/><path d="M8 5.25V8l2 1.5"/>',
+    "timer": '<circle cx="8" cy="9" r="5.25"/><path d="M8 9V6.5M6.5 1.75h3M8 1.75v2M12 4.75l.9-.9"/>',
+    "plug": '<path d="M5.75 1.75v3M10.25 1.75v3"/><path d="M3.75 4.75h8.5V7a4.25 4.25 0 0 1-8.5 0z"/><path d="M8 11.25v3"/>',
+    "chart": '<path d="M2.75 13.25h10.5"/><path d="M4.75 10.5V8M8 10.5V3.5M11.25 10.5V6"/>',
+    # An agent is a lantern-headed automaton: a head, an antenna, one watching eye.
+    "agent": '<rect x="2.75" y="5.25" width="10.5" height="8.25" rx="2.25"/><path d="M8 5.25V2.75"/>'
+             '<circle cx="8" cy="2.25" r=".5"/><path d="M5.25 9.25a3 1.75 0 0 0 5.5 0a3 1.75 0 0 0-5.5 0z"/>'
+             '<circle cx="8" cy="9.25" r=".4" fill="currentColor"/>',
+    "capabilities": '<circle cx="6" cy="6" r="3.75"/><rect x="7.75" y="7.75" width="6" height="6" rx="1"/>',
+    "mic": '<rect x="5.75" y="1.75" width="4.5" height="7.5" rx="2.25"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.25"/>',
+    "zap": '<path d="M9.25 1.75L3.5 9h4.25l-1 5.25L12.5 7H8.25z"/>',
+    "tool": '<path d="M10.25 2.25a3.5 3.5 0 0 0-3.4 4.4l-4.1 4.1a1.6 1.6 0 0 0 2.25 2.25l4.1-4.1a3.5 3.5 0 0 0 4.4-3.4l-2 2-2.25-.5-.5-2.25z"/>',
+    "eye": '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="2"/>',
+    # Tiling
+    "layout-grid": FRAME + '<path d="M8 2.5v11M2 8h12"/>',
+    "layout-master": FRAME + '<path d="M9 2.5v11M9 8h5"/>',
+    "layout-dwindle": FRAME + '<path d="M7.5 2.5v11M7.5 8H14M10.75 8v5.5"/>',
+    "layout-columns": FRAME + '<path d="M6 2.5v11M10 2.5v11"/>',
+    "sidebar-left": FRAME + '<path d="M6 2.5v11"/>',
+    "sidebar-right": FRAME + '<path d="M10 2.5v11"/>',
+    "panel-bottom": FRAME + '<path d="M2 10h12"/>',
+    "swap": '<path d="M4.75 2.5L2.25 5l2.5 2.5M2.25 5h10.5"/><path d="M11.25 8.5l2.5 2.5-2.5 2.5M13.75 11H3.25"/>',
+    "fullscreen": '<path d="M2.25 5.75v-2.5a1 1 0 0 1 1-1h2.5M10.25 2.25h2.5a1 1 0 0 1 1 1v2.5M13.75 10.25v2.5a1 1 0 0 1-1 1h-2.5M5.75 13.75h-2.5a1 1 0 0 1-1-1v-2.5"/>',
+    "more": '<g fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></g>',
+    # Transcript and status
+    "copy": '<rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25v-1.5a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/>',
+    "check": '<path d="M3 8.5l3.25 3.25L13 4.75"/>',
+    "retry": '<path d="M13.25 8A5.25 5.25 0 1 1 11.75 4.3"/><path d="M12.25 1.5v3h-3"/>',
+    "edit": '<path d="M10.5 2.75l2.75 2.75L6 12.75l-3.5.75.75-3.5z"/><path d="M9 4.25L11.75 7"/>',
+    "fork": '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="11.5" cy="3.5" r="1.5"/><circle cx="8" cy="12.5" r="1.5"/>'
+            '<path d="M4.5 5v.75A2.25 2.25 0 0 0 6.75 8h2.5a2.25 2.25 0 0 0 2.25-2.25V5M8 8v3"/>',
+    "branch": '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/>'
+              '<path d="M4.5 5v6M11.5 6.5a3.5 3.5 0 0 1-3.5 3.5H4.5"/>',
+    "circle": '<circle cx="8" cy="8" r="5.5"/>',
+    "pending": '<circle cx="8" cy="8" r="5.5" stroke-dasharray="2.1 2.22"/>',
+    "circle-check": '<circle cx="8" cy="8" r="6"/><path d="M5.5 8.25l1.75 1.75 3.25-3.5"/>',
+    "circle-cross": '<circle cx="8" cy="8" r="6"/><path d="M6 6l4 4M10 6l-4 4"/>',
+    "cross": '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+    "stop": '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/>',
+    "checkbox": '<rect x="2.5" y="2.5" width="11" height="11" rx="2.25"/>',
+    "checkbox-checked": '<rect x="2.5" y="2.5" width="11" height="11" rx="2.25"/><path d="M5.25 8.25l1.85 1.85 3.65-4.1"/>',
+    "dot": '<circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>',
+}
+
+
+def main(out):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, body in ICONS.items():
+        (out / f"{name}.svg").write_text(HEAD + body + "</svg>\n", encoding="utf-8")
+    print(len(ICONS), "icons")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "assets/icons/pantheon")

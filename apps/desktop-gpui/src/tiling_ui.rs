@@ -327,7 +327,7 @@ impl Workspace {
         div()
             .id("sidebar-sash")
             .absolute()
-            .left(px(self.sidebar_width - 4.))
+            .left(px(self.shell.sidebar_shown - 4.))
             .top_0()
             .bottom_0()
             .w(px(8.))
