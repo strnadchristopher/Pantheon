@@ -388,6 +388,7 @@ pub struct Workspace {
     pub landing_model: Option<String>,
     pub stage_height: Pixels,
     pub status_open: bool,
+    pub status_menu: Option<Point<Pixels>>,
     pub ui_settings: UiSettings,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
@@ -520,6 +521,7 @@ impl Workspace {
             landing_model: None,
             stage_height: px(0.),
             status_open: true,
+            status_menu: None,
             ui_settings: UiSettings::default(),
             ui_settings_revision: None,
             ui_settings_save: None,
@@ -2392,6 +2394,10 @@ impl Workspace {
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.activity_open.take().is_some() {
             cx.notify();
             return;
