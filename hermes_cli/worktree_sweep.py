@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -95,11 +96,44 @@ def _proc_links(pid_dir: Path):
         return
 
 
-def _linux_live_pids(roots: list[str], exclude: frozenset) -> dict[str, list[int]]:
+def _argument_paths(argv: list[str], cwd: str):
+    for arg in argv:
+        value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else arg
+        if value and not value.startswith("-") and (os.path.isabs(value) or cwd):
+            # argv is arbitrary process data. Compare literal paths without opening them.
+            yield os.path.normpath(os.path.join(cwd, value))
+    # Shell command strings can mention a checkout even before the shell changes cwd.
+    if len(argv) >= 3 and Path(argv[0]).name in {"sh", "bash", "zsh", "dash", "ksh", "fish"}:
+        for index, arg in enumerate(argv[1:-1], 1):
+            if arg.startswith("-") and "c" in arg[1:]:
+                try:
+                    lexer = shlex.shlex(argv[index + 1], posix=True, punctuation_chars=True)
+                    lexer.whitespace_split = True
+                    words = list(lexer)
+                except ValueError:
+                    break
+                yield from _argument_paths(words, cwd)
+                break
+
+
+def _linux_command_line(pid_dir: Path):
+    try:
+        argv = os.fsdecode((pid_dir / "cmdline").read_bytes()).split("\0")
+    except OSError:
+        return
+    try:
+        cwd = os.readlink(pid_dir / "cwd")
+    except OSError:
+        cwd = ""
+    yield from _argument_paths(argv, cwd)
+
+
+def _linux_live_pids(roots: list[str], exclude: frozenset, command_line: bool) -> dict[str, list[int]]:
     hits: dict[str, list[int]] = {}
     for pid_dir in Path("/proc").iterdir():
         if not pid_dir.name.isdigit() or int(pid_dir.name) in exclude:
             continue
+        matches = set()
         for link in _proc_links(pid_dir):
             try:
                 target = os.readlink(link)
@@ -107,42 +141,59 @@ def _linux_live_pids(roots: list[str], exclude: frozenset) -> dict[str, list[int
                 continue
             root = _inside(target.removesuffix(" (deleted)"), roots)
             if root is not None:
-                hits.setdefault(root, []).append(int(pid_dir.name))
-                break
+                matches.add(root)
+                if not command_line:
+                    break
+        if command_line:
+            matches.update(root for target in _linux_command_line(pid_dir)
+                           if (root := _inside(target, roots)) is not None)
+        for root in matches:
+            hits.setdefault(root, []).append(int(pid_dir.name))
     return hits
 
 
-def _psutil_live_pids(roots: list[str], exclude: frozenset) -> dict[str, list[int]]:
+def _psutil_live_pids(roots: list[str], exclude: frozenset, command_line: bool) -> dict[str, list[int]]:
     hits: dict[str, list[int]] = {}
     try:
         import psutil
     except ImportError:
+        if command_line:
+            raise OSError("process inspection is unavailable") from None
         return hits
     for proc in psutil.process_iter(["pid"]):
         try:
             if proc.pid in exclude:
                 continue
-            root = _inside(os.path.realpath(proc.cwd()), roots)
+            cwd = proc.cwd()
         except (psutil.Error, OSError):
-            continue
-        if root is not None:
+            cwd = ""
+        targets = {cwd} if cwd else set()
+        if command_line:
+            try:
+                targets.update(_argument_paths(proc.cmdline(), cwd))
+            except (psutil.Error, OSError):
+                pass
+        for root in {root for target in targets if (root := _inside(target, roots)) is not None}:
             hits.setdefault(root, []).append(proc.pid)
     return hits
 
 
-def live_process_pids(paths, exclude=()) -> dict[str, list[int]]:
+def live_process_pids(paths, exclude=(), *, command_line: bool = False) -> dict[str, list[int]]:
     """``{path: [pid, ...]}`` for every *path* some live process works in: cwd or an open fd on
     Linux (``/proc``), cwd elsewhere (psutil, best-effort). Keys are the paths as given;
-    *exclude* pids are ignored (an exiting session's own process)."""
+    *exclude* pids are ignored (an exiting session's own process). With *command_line*,
+    also match argument paths and surface failures to enumerate the process table."""
     real = {os.path.realpath(str(p)): str(p) for p in paths}
     if not real:
         return {}
     roots = sorted(real, key=len, reverse=True)
     try:
         skip = frozenset(int(p) for p in exclude)
-        hits = (_linux_live_pids(roots, skip) if sys.platform.startswith("linux")
-                else _psutil_live_pids(roots, skip))
+        hits = (_linux_live_pids(roots, skip, command_line) if sys.platform.startswith("linux")
+                else _psutil_live_pids(roots, skip, command_line))
     except OSError:
+        if command_line:
+            raise
         hits = {}
     return {real[root]: pids for root, pids in hits.items()}
 
