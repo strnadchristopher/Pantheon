@@ -13,6 +13,7 @@ pub mod tiling;
 
 pub mod frame_stats;
 pub mod landing;
+pub mod markdown;
 pub mod model_catalog;
 pub mod mvp;
 
