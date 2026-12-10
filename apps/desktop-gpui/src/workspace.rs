@@ -1867,7 +1867,7 @@ impl Workspace {
                     }
                 }
                 tile.running = true;
-                tile.reset_list();
+                tile.sync_activity_projection();
                 tile.turn_clock.start(observation);
             }
             "message.delta" => {
@@ -1904,7 +1904,7 @@ impl Workspace {
                     && !tile.interrupting;
                 let duration = tile.turn_clock.finish(observation, completed);
                 tile.running = false;
-                tile.reset_list();
+                tile.sync_activity_projection();
                 tile.tool = None;
                 tile.prompts.clear();
                 tile.interrupting = false;
@@ -1915,6 +1915,15 @@ impl Workspace {
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                     tile.flush_activity_tools();
                 }
+                let detached_stream = tile
+                    .is_scrolled_up()
+                    .then(|| tile.list.logical_scroll_top())
+                    .filter(|position| {
+                        matches!(
+                            tile.thread_item_at(position.item_ix),
+                            Some(ThreadItem::Stream)
+                        )
+                    });
                 let text = event
                     .text("text")
                     .filter(|text| !text.is_empty())
@@ -1942,10 +1951,18 @@ impl Workspace {
                     tile.completing = final_message;
                     tile.resume_after_reveal = tile.submission.pending().is_none();
                 } else {
+                    let settled_index = final_message.as_ref().map(|_| tile.list_tail.prefix_len());
                     if let Some(message) = final_message {
                         tile.push_message(message);
                     }
                     tile.clear_stream();
+                    // The durable row replaces the stream at the same reading offset.
+                    // Inserting it first moves ListState's old stream anchor past it.
+                    if let Some((mut position, index)) = detached_stream.zip(settled_index) {
+                        tile.sync_list_tail();
+                        position.item_ix = index;
+                        tile.list.scroll_to(position);
+                    }
                 }
                 if event.text("status") == Some("error") {
                     tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());

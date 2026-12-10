@@ -344,14 +344,42 @@ impl Workspace {
     pub(crate) fn toggle_activity_row(&mut self, id: String, cx: &mut Context<Self>) {
         crate::activity_rows::toggle(&id, cx);
         for tile in &mut self.tabs {
-            let count = tile.list_tail.total();
-            tile.list.splice(0..count, count);
+            tile.reset_activity_list();
         }
         cx.notify();
     }
 }
 
 impl Tile {
+    pub(super) fn sync_activity_projection(&mut self) {
+        let next =
+            hermes_desktop_gpui::activity_state::visible_indices(&self.messages, self.running);
+        if next != self.visible_messages {
+            self.reset_activity_list();
+        }
+    }
+
+    // Activity updates can regroup rows without opting the reader back into follow.
+    pub(super) fn reset_activity_list(&mut self) {
+        let position = self
+            .is_scrolled_up()
+            .then(|| self.list.logical_scroll_top());
+        let message = position.and_then(|position| match self.thread_item_at(position.item_ix) {
+            Some(super::ThreadItem::Message(index)) => Some(index),
+            _ => None,
+        });
+        self.reset_list();
+        if let Some(mut position) = position {
+            if let Some(index) = message {
+                // A grouped tool sibling is represented by the preceding visible row.
+                if let Some(visible) = self.visible_messages.iter().rposition(|&row| row <= index) {
+                    position.item_ix = visible + usize::from(self.is_updates());
+                }
+            }
+            self.list.scroll_to(position);
+        }
+    }
+
     fn stop_feedback(&mut self, id: &str, process: bool, confirmed: bool) {
         let feedback = Some(
             if confirmed {
@@ -426,8 +454,10 @@ impl Tile {
             }
         }
         if kind == "message.complete" {
+            let mut changed = false;
             for row in &mut self.messages {
                 if row.tool_status.as_deref() == Some("running") {
+                    changed = true;
                     row.tool_status = Some("interrupted".into());
                     row.tool_duration_s = row
                         .tool_started_at
@@ -435,14 +465,16 @@ impl Tile {
                         .map(|at| at.elapsed().as_secs_f64());
                 }
             }
-            self.reset_list();
+            if changed {
+                self.reset_activity_list();
+            }
         }
     }
     pub(super) fn flush_activity_tools(&mut self) {
         for (kind, payload) in std::mem::take(&mut self.live_activity.deferred_tools) {
             self.apply_activity_tool(&kind, &payload);
         }
-        self.reset_list();
+        self.sync_activity_projection();
     }
 
     fn apply_activity_tool(&mut self, kind: &str, payload: &Value) {
@@ -502,6 +534,6 @@ impl Tile {
         } else {
             self.push_message(message);
         }
-        self.reset_list();
+        self.reset_activity_list();
     }
 }
