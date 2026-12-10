@@ -35,13 +35,14 @@ use hermes_desktop_gpui::workspace_lifecycle::{
 };
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
-    transcript::{TurnClock, retain_elapsed},
+    transcript::{OwnedBlock, TurnClock, parse_owned_blocks, retain_elapsed},
     wire::*,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -157,6 +158,7 @@ pub struct Tile {
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
+    parsed_messages: Vec<OnceCell<Arc<Vec<OwnedBlock>>>>,
     pub stream: String,
     pub stream_utf16: usize,
     pub running: bool,
@@ -239,6 +241,7 @@ impl Tile {
             session: None,
             cwd: None,
             messages: Vec::new(),
+            parsed_messages: Vec::new(),
             stream: String::new(),
             stream_utf16: 0,
             running: false,
@@ -281,6 +284,7 @@ impl Tile {
             retain_elapsed(&self.messages, &mut messages);
         }
         self.messages = messages;
+        self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
         self.turn_clock = TurnClock::default();
         if let Some(text) = snapshot.stream_text.take() {
             self.set_stream(text);
@@ -356,11 +360,20 @@ impl Tile {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden");
         self.messages.push(message);
+        self.parsed_messages.push(OnceCell::new());
         if visible {
             let insert_at = self.list_tail.prefix_len();
             self.visible_messages.push(msg_ix);
             self.list.splice(insert_at..insert_at, 1);
             self.list_tail.visible_len = self.visible_messages.len();
+        }
+    }
+
+    pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<OwnedBlock>> {
+        let parse = || Arc::new(parse_owned_blocks(&self.messages[msg_ix].text()));
+        match self.parsed_messages.get(msg_ix) {
+            Some(cell) => cell.get_or_init(parse).clone(),
+            None => parse(),
         }
     }
 
