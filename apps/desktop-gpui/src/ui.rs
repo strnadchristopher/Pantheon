@@ -1241,163 +1241,154 @@ impl Workspace {
     /// in the composer (which only dirty the editor) do not rebuild every message.
     pub(crate) fn thread_column(
         &self,
-        tile: &Tile,
-        palette: Palette,
+        key: u64,
+        list_state: ListState,
+        pane_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        // Stay pinned to the bottom when the previous frame ended there, so content
-        // that grows after layout (streaming, wrapped text, tall tool blocks) is followed.
-        if tile.scroll.max_offset().height + tile.scroll.offset().y < px(4.) {
-            tile.scroll.scroll_to_bottom();
-        }
-        let pane_focus = tile.pane_focus.clone();
-        column()
-                    .id(("thread", tile.key as usize))
-                    .track_scroll(&tile.scroll)
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .on_mouse_down(MouseButton::Left, move |_, window, _| {
-                        pane_focus.focus(window)
+        div()
+            .id(("thread", key as usize))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                pane_focus.focus(window)
+            })
+            .child(
+                gpui::list(
+                    list_state,
+                    cx.processor(move |app, ix, window, cx| {
+                        app.render_thread_item(key, ix, window, cx)
+                    }),
+                )
+                .size_full(),
+            )
+    }
+
+    fn render_thread_item(
+        &mut self,
+        key: u64,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette_for(window.appearance());
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return div().into_any_element();
+        };
+        let Some(entry) = tile.thread_item_at(ix) else {
+            return div().into_any_element();
+        };
+        let probe = (tile.key == self.active)
+            .then_some(self.probe.as_ref())
+            .flatten();
+        let inner = match entry {
+            crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
+            crate::workspace::ThreadItem::Message(msg_ix) => {
+                let item = &tile.messages[msg_ix];
+                self.native_directive(item, key, palette, cx)
+                    .unwrap_or_else(|| {
+                        render_message(
+                            item,
+                            palette,
+                            probe,
+                            self.highlighting.as_ref().map(|model| (model, &**cx)),
+                            tile.running,
+                        )
                     })
-                    .items_center()
-                    .px(px(if self.classic { 4. } else { 16. }))
+            }
+            crate::workspace::ThreadItem::PendingSubmission => {
+                let Some(sent) = tile.submission.pending() else {
+                    return div().into_any_element();
+                };
+                render_message(
+                    &Message::plain("user", sent.text.clone()),
+                    palette,
+                    None,
+                    None,
+                    tile.running,
+                )
+            }
+            crate::workspace::ThreadItem::Stream => render_message(
+                &Message::plain("assistant", tile.stream.clone()),
+                palette,
+                probe,
+                None,
+                true,
+            ),
+            crate::workspace::ThreadItem::Outbox(index) => {
+                use hermes_desktop_gpui::drafts::OutboxDelivery;
+                let Some(entry) = tile.outbox.get(index) else {
+                    return div().into_any_element();
+                };
+                let status = match entry.delivery {
+                    OutboxDelivery::Queued => "Queued",
+                    OutboxDelivery::Sending => "Sending…",
+                    OutboxDelivery::Sent => "Sent",
+                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
+                };
+                column()
+                    .items_end()
+                    .child(render_message(
+                        &Message::plain("user", entry.text.clone()),
+                        palette,
+                        None,
+                        None,
+                        false,
+                    ))
                     .child(
-                        column()
-                            .w_full()
-                            .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
-                            .px(px(if self.classic { 19. } else { CONTENT_PAD }))
-                            .gap(px(if self.classic { 12. } else { landing::TURN_GAP }))
-                            .when(tile.is_updates(), |thread| {
-                                thread.child(self.upstream_briefing(tile.key, palette, cx))
-                            })
-                            .children(
-                                tile.messages
-                                    .iter()
-                                    .filter(|item| item.display_kind.as_deref() != Some("hidden"))
-                                    .map(|item| {
-                                        self.native_directive(item, tile.key, palette, cx)
-                                            .unwrap_or_else(|| {
-                                                render_message(
-                                                    item,
-                                                    palette,
-                                                    (tile.key == self.active)
-                                                        .then_some(self.probe.as_ref())
-                                                        .flatten(),
-                                                    self.highlighting
-                                                        .as_ref()
-                                                        .map(|model| (model, &**cx)),
-                                                    tile.running,
-                                                )
-                                            })
-                                    }),
-                            )
-                            .when_some(
-                                tile.submission
-                                    .pending()
-                                    .filter(|_| !tile.submission_completed())
-                                    .map(|sent| sent.text.clone()),
-                                |thread, text| {
-                                    thread.child(render_message(
-                                        &Message::plain("user", text),
-                                        palette,
-                                        None,
-                                        None,
-                                        tile.running,
-                                    ))
-                                },
-                            )
-                            .when(!tile.stream.is_empty(), |thread| {
-                                thread.child(render_message(
-                                    &Message::plain("assistant", tile.stream.clone()),
-                                    palette,
-                                    (tile.key == self.active)
-                                        .then_some(self.probe.as_ref())
-                                        .flatten(),
-                                    None,
-                                    true,
-                                ))
-                            })
-                            .children(tile.outbox.iter().enumerate().map(|(index, entry)| {
-                                use hermes_desktop_gpui::drafts::OutboxDelivery;
-                                let key = tile.key;
-                                let status = match entry.delivery {
-                                    OutboxDelivery::Queued => "Queued",
-                                    OutboxDelivery::Sending => "Sending…",
-                                    OutboxDelivery::Sent => "Sent",
-                                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
-                                };
-                                column()
-                                    .items_end()
-                                    .child(render_message(
-                                        &Message::plain("user", entry.text.clone()),
-                                        palette,
-                                        None,
-                                        None,
-                                        false,
-                                    ))
-                                    .child(
-                                        row()
-                                            .gap(px(4.))
-                                            .child(muted(status, palette))
-                                            .when(
-                                                index == 0
-                                                    && matches!(
-                                                        entry.delivery,
-                                                        OutboxDelivery::Failed { .. }
-                                                    )
-                                                    && self.boot == Boot::Ready,
-                                                |actions| {
-                                                    actions.child(
-                                                        button(
-                                                            ("outbox-retry", index),
-                                                            "Retry",
-                                                            palette,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |app, _, _, cx| {
-                                                                app.drain_outbox(key, true, cx)
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            )
-                                            .when(
-                                                entry.delivery != OutboxDelivery::Sending,
-                                                |actions| {
-                                                    actions.child(
-                                                        button(
-                                                            ("outbox-cancel", index),
-                                                            "Cancel",
-                                                            palette,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |app, _, _, cx| {
-                                                                app.cancel_outbox(key, index, cx)
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            ),
-                                    )
-                            }))
+                        row()
+                            .gap(px(4.))
+                            .child(muted(status, palette))
                             .when(
-                                tile.running && (tile.stream.is_empty() || tile.tool.is_some()),
-                                |thread| {
-                                    thread.child(
-                                        muted(
-                                            tile.tool
-                                                .as_ref()
-                                                .map(|tool| format!("Working on {tool}…"))
-                                                .unwrap_or_else(|| "Working…".into()),
-                                            palette,
-                                        )
-                                        .text_color(palette.brand_ink),
+                                index == 0
+                                    && matches!(entry.delivery, OutboxDelivery::Failed { .. })
+                                    && self.boot == Boot::Ready,
+                                |actions| {
+                                    actions.child(
+                                        button(("outbox-retry", index), "Retry", palette)
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.drain_outbox(key, true, cx)
+                                            })),
                                     )
                                 },
-                            ),
+                            )
+                            .when(entry.delivery != OutboxDelivery::Sending, |actions| {
+                                actions.child(
+                                    button(("outbox-cancel", index), "Cancel", palette)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.cancel_outbox(key, index, cx)
+                                        })),
+                                )
+                            }),
                     )
+            }
+            crate::workspace::ThreadItem::Working => muted(
+                tile.tool
+                    .as_ref()
+                    .map(|tool| format!("Working on {tool}…"))
+                    .unwrap_or_else(|| "Working…".into()),
+                palette,
+            )
+            .text_color(palette.brand_ink),
+        };
+        column()
+            .w_full()
+            .items_center()
+            .px(px(if self.classic { 4. } else { 16. }))
+            .pb(px(if self.classic {
+                12.
+            } else {
+                landing::TURN_GAP
+            }))
+            .child(
+                column()
+                    .w_full()
+                    .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                    .px(px(if self.classic { 19. } else { CONTENT_PAD }))
+                    .child(inner),
+            )
+            .into_any_element()
     }
 
     fn thread_view(&self, tile: &Tile, cx: &mut Context<Self>) -> Entity<ThreadView> {
@@ -2419,13 +2410,18 @@ pub(crate) struct ThreadView {
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key;
-        let appearance = window.appearance();
         self.workspace.clone().update(cx, |app, cx| {
-            let palette = app.palette_for(appearance);
-            match app.tabs.iter().find(|tile| tile.key == key) {
-                Some(tile) => app.thread_column(tile, palette, cx).size_full().into_any_element(),
+            match app.tabs.iter_mut().find(|tile| tile.key == key) {
+                Some(tile) => {
+                    tile.sync_list_tail();
+                    let list_state = tile.list.clone();
+                    let pane_focus = tile.pane_focus.clone();
+                    app.thread_column(key, list_state, pane_focus, cx)
+                        .size_full()
+                        .into_any_element()
+                }
                 None => div().into_any_element(),
             }
         })

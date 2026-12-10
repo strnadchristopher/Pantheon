@@ -27,7 +27,6 @@ impl Workspace {
         });
         tile.draft
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
-        tile.follow();
         self.flush_workspace(cx);
     }
 
