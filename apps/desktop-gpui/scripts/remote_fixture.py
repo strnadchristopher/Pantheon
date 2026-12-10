@@ -152,11 +152,10 @@ def emit(value):
 def local_genui_check(home):
     """Exercise the installed pipe HTTP reader with real one-use native grants."""
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
-    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    from agent.runtime_scope import bind_state, scope_for_profile
     sys.path.insert(0, str(Path(__file__).parent))
     from gateway_bridge import read_workflow
-    token = set_hermes_home_override(str(home))
-    try:
+    with bind_state(scope_for_profile(home), secrets={}, terminal=False):
         endpoint = discover_gateway_endpoint(home).endpoint
         def call(path, verb="GET", body=None):
             return read_workflow({'id': 11, 'native_plugin': {'plugin': 'hermes-genui',
@@ -165,12 +164,14 @@ def local_genui_check(home):
         written = call('/blocks/7f3a09bc/state', 'PUT', {'state': {'local-check': [1]}})
         state = call('/blocks/7f3a09bc/state')
         today = call('/dashboard')
-        return {'errors': [v.get('error', {}).get('message') for v in [board, written, state, today]], 'local_genui': board.get('result', {}).get('blocks', [{}])[0].get('text') == 'Remote observatory'
+        python_call = {'id': 12, 'native_plugin': {'plugin': 'native-ui-example', 'scope': {'profile': str(home)},
+            'route': {'kind': 'python', 'body': {'version': 1, 'operation': 'load', 'action': None,
+                'view': {'surface': 'page', 'resource': '', 'session': None, 'data': None, 'local': {}, 'saved': {}}}}}}
+        python_reply = read_workflow(python_call, endpoint)
+        return {'local_python': python_reply.get('result', {}).get('tree', {}).get('key') == 'observatory', 'errors': [v.get('error', {}).get('message') for v in [board, written, state, today]], 'local_genui': board.get('result', {}).get('blocks', [{}])[0].get('text') == 'Remote observatory'
                 and written.get('result', {}).get('ok') is True
                 and state.get('result', {}).get('state', {}).get('local-check') == [1]
                 and isinstance(today.get('result', {}).get('blocks'), list)}
-    finally:
-        reset_hermes_home_override(token)
 
 
 def main():
@@ -202,7 +203,7 @@ def main():
     config = {'dashboard': {'public_url': base, 'oauth': {'self_hosted': {'issuer': oidc.issuer, 'client_id': 'room-fixture'}}},
               'model': {'provider': 'custom', 'default': 'remote-fixture', 'base_url': model_base},
               'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'gui': []},
-              'terminal': {'cwd': str(home)}, 'plugins': {'enabled': ['hermes-genui']}}
+              'terminal': {'cwd': str(home)}, 'plugins': {'enabled': ['hermes-genui', 'native-ui-example', 'native-session-appearance']}}
     (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
     env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                             PYTHONPATH=str(ROOT), OPENAI_API_KEY='owned-fixture-only',

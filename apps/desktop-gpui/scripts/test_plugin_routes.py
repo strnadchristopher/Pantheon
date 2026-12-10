@@ -49,6 +49,17 @@ class PluginRoutes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "capability_denied"):
             self.route(frame)
 
+    def test_python_protocol_has_one_fixed_endpoint_and_never_takes_a_client_path(self):
+        frame = request(plugin="native-ui-example")
+        frame["native_plugin"]["route"] = {"kind": "python", "body": {"version": 1, "operation": "load"},
+                                             "path": "/api/config", "verb": "DELETE"}
+        method, path, body = self.route(frame)
+        self.assertEqual((method, path), ("POST", "/api/native-plugins/native-ui-example/call?profile=work"))
+        self.assertEqual(body, b'{"version": 1, "operation": "load"}')
+        frame["native_plugin"]["route"]["body"] = 'x' * (512 * 1024)
+        with self.assertRaisesRegex(ValueError, "too_large"):
+            self.route(frame)
+
     def test_plugin_timeouts_are_bounded(self):
         for seconds in (0, 181, -1, "120", True):
             frame = request()

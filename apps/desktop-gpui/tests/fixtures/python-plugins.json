@@ -1,0 +1,85 @@
+{
+  "native-ui-example": {
+    "version": 1,
+    "id": "native-ui-example",
+    "name": "Observatory",
+    "contributions": [
+      {
+        "id": "page",
+        "title": "Observatory",
+        "area": "Page"
+      },
+      {
+        "id": "pane",
+        "title": "Observatory",
+        "area": "Pane"
+      },
+      {
+        "id": "settings",
+        "title": "Observatory settings",
+        "area": "Settings"
+      },
+      {
+        "id": "observatory",
+        "title": "Observatory block",
+        "area": "Directive"
+      },
+      {
+        "id": "status",
+        "title": "Observatory",
+        "area": "Status"
+      },
+      {
+        "id": "open",
+        "title": "Open Observatory",
+        "area": "Command",
+        "open": {
+          "surface": "page"
+        }
+      },
+      {
+        "id": "open-pane",
+        "title": "Open Observatory pane",
+        "area": "Command",
+        "open": {
+          "surface": "pane",
+          "pane": true
+        }
+      },
+      {
+        "id": "open-settings",
+        "title": "Observatory settings",
+        "area": "Command",
+        "open": {
+          "surface": "settings"
+        }
+      }
+    ],
+    "poll_interval": 10,
+    "routes": [],
+    "entry": "__init__.py"
+  },
+  "native-session-appearance": {
+    "version": 1,
+    "id": "native-session-appearance",
+    "name": "Session appearance in Python",
+    "contributions": [
+      {
+        "id": "settings",
+        "title": "Python session appearance",
+        "area": "Settings"
+      },
+      {
+        "id": "open",
+        "title": "Python session appearance",
+        "area": "Command",
+        "open": {
+          "surface": "settings"
+        }
+      }
+    ],
+    "poll_interval": null,
+    "routes": [],
+    "entry": "__init__.py"
+  }
+}

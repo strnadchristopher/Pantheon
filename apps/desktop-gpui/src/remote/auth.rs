@@ -246,17 +246,34 @@ impl Session {
     }
     /// Plugin work must not hold the refresh-rotation lock during network I/O.
     /// A plugin's 403 is consent refusal, not an account sign-out.
-    pub async fn plugin_request(shared: SharedSession, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value, Failure> {
+    pub async fn plugin_request(
+        shared: SharedSession,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failure> {
         for force in [false, true] {
             let (http, endpoint, tokens) = {
                 let session = shared.lock().await;
-                if session.backoff.blocked(Instant::now()) { return Err(Failure::SignInRequired); }
-                (session.http.clone(), session.endpoint(path), session.access(force).await?)
+                if session.backoff.blocked(Instant::now()) {
+                    return Err(Failure::SignInRequired);
+                }
+                (
+                    session.http.clone(),
+                    session.endpoint(path),
+                    session.access(force).await?,
+                )
             };
-            let mut request = http.request(method.clone(), endpoint).bearer_auth(&tokens.access_token);
-            if let Some(body) = body { request = request.json(body); }
+            let mut request = http
+                .request(method.clone(), endpoint)
+                .bearer_auth(&tokens.access_token);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
             let result = response_json(request.send().await.map_err(|_| Failure::Network)?).await;
-            if result != Err(Failure::Http(401)) || force { return result; }
+            if result != Err(Failure::Http(401)) || force {
+                return result;
+            }
         }
         Err(Failure::SignInRequired)
     }

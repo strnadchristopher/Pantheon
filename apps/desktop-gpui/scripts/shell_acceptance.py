@@ -109,6 +109,8 @@ def set_appearance(window, appearance="Dark", glass=False):
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("appearance-" + appearance.lower())
+    window.wait(lambda f: f["state"]["shell"]["appearance"] == appearance, "appearance did not update")
+    time.sleep(.15)  # A warning row can disappear and move the transparency control.
     if window.read()["state"]["shell"]["transparent"] != glass:
         window.click("setting-transparent")
     shell_look(window, appearance=appearance, transparent=glass)
@@ -641,6 +643,16 @@ def journey(window, out, log):
         window.ids.key("Escape")
     window.ready()
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
+    if os.environ.get("PARITY_PLUGIN_FOCUS") == "1":
+        from plugins_acceptance import plugins_journey
+        plugins_journey(window, out, log)
+        window.click(QUOTA_CHIPS[0])
+        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
+        window.click("plugin-control/refresh")
+        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
+        window.png(out / "shell-quota-refreshed.png")
+        return
+
     for view in ("wide", "narrow"):
         window.resize(view)
         frame = window.wait(lambda f: len(rows(f)) >= 20 and all(n in f["anchors"] for n in QUOTA_CHIPS),

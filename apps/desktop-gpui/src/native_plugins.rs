@@ -3,6 +3,8 @@
 #[cfg(any(test, feature = "plugin-parity"))]
 #[path = "native_plugins_fixture.rs"]
 mod fixture;
+#[path = "native_plugins_python.rs"]
+mod python;
 use crate::wire::Method;
 pub use hermes_native_plugin::*;
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,8 @@ pub struct InventoryRow {
     pub status: Option<String>,
     #[serde(default)]
     pub install_dir: String,
+    #[serde(default)]
+    pub native_ui: Option<Value>,
 }
 impl InventoryRow {
     fn enabled(&self) -> bool {
@@ -143,10 +147,12 @@ pub struct Surface {
     pub revision: u64,
     pub versions: BTreeMap<String, u64>,
     pub touched: bool,
+    pub effects: Vec<Effect>,
 }
 #[derive(Default)]
 pub struct Host {
     scope: Option<Scope>,
+    python: BTreeMap<String, &'static python::PythonPlugin>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
     backend_keys: BTreeMap<String, String>,
@@ -157,6 +163,7 @@ pub struct Host {
 impl Host {
     pub fn bind(&mut self, scope: Scope) {
         self.scope = Some(scope);
+        self.python.clear();
         self.enabled.clear();
         self.inventory_rows.clear();
         self.backend_keys.clear();
@@ -165,6 +172,7 @@ impl Host {
     }
     pub fn disconnect(&mut self) {
         self.scope = None;
+        self.python.clear();
         self.enabled.clear();
         self.inventory_rows.clear();
         self.backend_keys.clear();
@@ -179,6 +187,22 @@ impl Host {
         self.inventory_rows.clear();
         self.backend_keys.clear();
         self.enabled.clear();
+        self.python.clear();
+        for row in &inventory.plugins {
+            if let Some(spec) = &row.native_ui {
+                if let Some(plugin) = python::intern(spec) {
+                    if !compiled.contains(plugin.id()) && !self.python.contains_key(plugin.id()) {
+                        self.python.insert(plugin.id().into(), plugin);
+                        self.inventory_rows.insert(plugin.id().into());
+                        self.backend_keys
+                            .insert(plugin.id().into(), row.backend_key().into());
+                        if row.enabled() {
+                            self.enabled.insert(plugin.id().into());
+                        }
+                    }
+                }
+            }
+        }
         for row in &inventory.plugins {
             // Only a compiled port's id can be claimed, and the first row to
             // claim it owns it, so a second package cannot shadow its state.
@@ -235,14 +259,29 @@ impl Host {
         }
         Ok(())
     }
+    pub fn is_python(&self, id: &str) -> bool {
+        self.python.contains_key(id)
+    }
+    pub fn available(&self) -> Vec<&'static dyn Plugin> {
+        registry()
+            .into_iter()
+            .chain(self.python.values().map(|p| *p as &'static dyn Plugin))
+            .collect()
+    }
+    pub fn take_effects(&mut self, key: &ViewKey) -> Vec<Effect> {
+        self.views
+            .get_mut(key)
+            .map(|s| std::mem::take(&mut s.effects))
+            .unwrap_or_default()
+    }
     pub fn plugin(&self, id: &str) -> Option<&'static dyn Plugin> {
         self.enabled
             .contains(id)
-            .then(|| registry().into_iter().find(|p| p.id() == id))
+            .then(|| self.available().into_iter().find(|p| p.id() == id))
             .flatten()
     }
     pub fn contributions(&self, area: Area) -> Vec<(&'static str, &'static Contribution)> {
-        registry()
+        self.available()
             .into_iter()
             .filter(|p| self.enabled.contains(p.id()))
             .flat_map(|p| {
@@ -288,6 +327,16 @@ impl Host {
     }
     pub fn act(&self, key: &ViewKey, action: &Action) -> Result<Vec<Effect>, String> {
         let p = self.plugin(&key.plugin).ok_or("Plugin is disabled")?;
+        if action.name == "host-open-surface" {
+            let surface = action.value.as_str().ok_or("Missing plugin surface")?;
+            if !p.contributions().iter().any(|c| c.id == surface) {
+                return Err("Unknown plugin surface".into());
+            }
+            return Ok(vec![Effect::Open {
+                surface: surface.into(),
+                resource: key.resource.clone(),
+            }]);
+        }
         let surface = self.views.get(key).ok_or("Surface was closed")?;
         if key.plugin == "hermes-genui"
             && action.name != "refresh"
@@ -315,7 +364,11 @@ impl Host {
             node.children.insert(
                 0,
                 Node::new(
-                    "loading",
+                    if s.view.data.is_null() {
+                        "loading"
+                    } else {
+                        "refreshing"
+                    },
                     Kind::Muted,
                     if s.view.data.is_null() {
                         "Loading…"
@@ -331,6 +384,7 @@ impl Host {
                 e.as_str(),
                 "This gateway does not have this plugin installed or its native API is unavailable."
                     | "This plugin route is unavailable on this gateway."
+                    | "This board is unavailable on the gateway. It may have been removed, or GenUI is not installed there."
                     | "This plugin is disabled on the gateway. Enable it in Plugins to use this surface."
             ) {
                 node.children.push(Node::button(
@@ -386,17 +440,28 @@ impl Host {
         if self.scope.as_ref() != Some(scope) || self.plugin(&key.plugin).is_none() {
             return;
         }
+        let python = self.python.get(&key.plugin).copied();
         let Some(s) = self.views.get_mut(key) else {
             return;
         };
         s.loading.remove(slot);
         match result {
             Err(e) => {
+                if python.is_some() {
+                    if let Some(Value::Object(local)) = s.view.local.remove("python.rollback") {
+                        s.view.local = local.into_iter().collect();
+                    }
+                }
                 s.error = Some(match e.as_str() {
+                    "board_unavailable" => "This board is unavailable on the gateway. It may have been removed, or GenUI is not installed there.".into(),
+                    "http_413" => "This plugin's request or response is too large. Reduce its content and try again.".into(),
+                    "http_400" => "This plugin sent an invalid request. Update the plugin and retry.".into(),
                     "plugin_unavailable" | "http_404" => "This gateway does not have this plugin installed or its native API is unavailable.".into(),
                     "plugin_route_unavailable" | "http_405" => "This plugin route is unavailable on this gateway.".into(),
                     "plugin_disabled" | "http_403" => "This plugin is disabled on the gateway. Enable it in Plugins to use this surface.".into(),
                     "plugin_request_refused" => "The gateway refused this plugin request. Update the gateway and try again.".into(),
+                    "plugin_timeout" | "http_504" => "This plugin took too long to respond. Retry when it is ready.".into(),
+                    "plugin_failed" | "http_502" => "This plugin could not complete its request. Retry loading it.".into(),
                     "plugin_load_failed" | "gateway_read_failed" => format!("Could not load {}. Check the gateway connection and retry.", key.surface),
                     _ => e,
                 });
@@ -408,6 +473,25 @@ impl Host {
             }
             Ok(data) => match slot {
                 "data" => {
+                    if let Some(plugin) = python {
+                        match plugin.effects(
+                            &data,
+                            &ScopedRpc::bind(plugin.id(), scope.clone()).expect("bound plugin"),
+                        ) {
+                            Ok(effects) => s.effects = effects,
+                            Err(e) => {
+                                if let Some(Value::Object(local)) =
+                                    s.view.local.remove("python.rollback")
+                                {
+                                    s.view.local = local.into_iter().collect();
+                                }
+                                s.error = Some(e);
+                                return;
+                            }
+                        }
+                        s.view.local.remove("python.rollback");
+                        s.view.local.remove("python.patches");
+                    }
                     if key.plugin == "hermes-genui"
                         && !s.view.data["blocks"].is_null()
                         && (s.view.data["blocks"] != data["blocks"]

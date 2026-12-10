@@ -20,9 +20,15 @@ def loaded(window, surface):
 
 def plugins_journey(window, out, log):
     from shell_acceptance import set_appearance
+    set_appearance(window)
     stage = log.with_name("plugins-stage")
     stage.write_text("ready")
     window.resize("wide")
+    window.ids.key("h", "Control_L", "Shift_L")
+    window.state(overlay="history")
+    time.sleep(.1)
+    window.ids.type_ascii("Native plugin fixture")
+    window.click("run-search")
     window.click("stored:fixture-seed", from_edge=(18, 20))
     loaded(window, "blocks")
     # Refresh to pick up the focused board even if the directive was cached earlier.
@@ -56,3 +62,57 @@ def plugins_journey(window, out, log):
     window.ready()
     set_appearance(window)
     stage.unlink()
+    python_plugins_journey(window, out, log)
+
+
+def python_plugins_journey(window, out, log):
+    from shell_acceptance import set_appearance
+    def ready(surface, plugin="native-ui-example"):
+        return window.wait(lambda f: any(v["plugin"] == plugin and v["surface"] == surface and not v["loading"] and not v["error"]
+                                        for v in f["state"]["nativePlugins"]), "Python native surface did not load: " + surface)
+    command(window, "Open Observatory", "native-nav/native-ui-example/open")
+    ready("page")
+    window.png(out / "plugins-python-example-page.png")
+    window.click("plugin-control/record")
+    window.wait(lambda f: any(v["plugin"] == "native-ui-example" and v["surface"] == "page"
+        and any(n["key"] == "count" and n["text"] == "1 checks recorded" for n in v["nodes"]) for v in f["state"]["nativePlugins"]),
+        "Python action did not update immediately")
+    window.png(out / "plugins-python-example-action.png")
+    ready("page")
+    window.ids.key("Escape")
+    window.ready()
+    command(window, "Open Observatory pane", "native-nav/native-ui-example/open-pane")
+    ready("pane")
+    window.png(out / "plugins-python-example-pane.png")
+    stage = log.with_name("python-plugins-stage")
+    stage.write_text("fail")
+    window.click("plugin-control/record")
+    window.wait(lambda f: any(v["plugin"] == "native-ui-example" and v["surface"] == "pane" and v["error"]
+                             for v in f["state"]["nativePlugins"]), "Python failure did not surface")
+    window.png(out / "plugins-python-example-error.png")
+    stage.unlink()
+    window.click("plugin-control/retry-plugin")
+    ready("pane")
+    window.click("native-pane-close")
+    command(window, "Observatory settings", "native-nav/native-ui-example/open-settings")
+    ready("settings")
+    window.click("plugin-control/quiet")
+    ready("settings")
+    window.png(out / "plugins-python-example-settings.png")
+    window.ids.key("Escape")
+    window.ready()
+    command(window, "Python session appearance", "native-nav/native-session-appearance/open")
+    ready("settings", "native-session-appearance")
+    window.click("plugin-control/color/5")
+    ready("settings", "native-session-appearance")
+    window.png(out / "plugins-python-example-appearance-port.png")
+    window.ids.key("Escape")
+    window.ready()
+    set_appearance(window, "Walglass", True)
+    window.resize("narrow")
+    command(window, "Open Observatory pane", "native-nav/native-ui-example/open-pane")
+    ready("pane")
+    window.png(out / "plugins-python-example-pane-glass-narrow.png")
+    window.click("native-pane-close")
+    set_appearance(window)
+    window.resize("wide")

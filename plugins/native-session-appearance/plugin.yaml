@@ -1,0 +1,13 @@
+manifest_version: 2
+name: native-session-appearance
+label: Session appearance in Python
+version: "1.0.0"
+description: Python parity example for the compiled session appearance settings surface.
+author: Pantheon contributors
+license: MIT
+native_ui:
+  version: 1
+  entry: __init__.py
+  contributions:
+    - {id: settings, title: Python session appearance, area: Settings}
+    - {id: open, title: Python session appearance, area: Command, open: {surface: settings}}
