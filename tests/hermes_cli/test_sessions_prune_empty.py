@@ -76,6 +76,29 @@ def test_prune_empty_untitled_sessions_safety_invariants(tmp_path):
             )
         )
 
+        # Terminal (failed) admission still carrying user's prompt in payload_json must never be deleted
+        seed_session(db, "failed-prompt-empty", "gui", cwd=str(tmp_path))
+        raw_holder(db)._execute_write(
+            lambda conn: conn.execute(
+                "INSERT INTO session_admissions "
+                "(admission_id, request_id, principal_id, target_session_id, lineage_json, payload_json, payload_digest, intent, status, outcome) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queue', 'terminal', 'error')",
+                ("adm-term-1", "req-term-1", "local-operator", "failed-prompt-empty", '["failed-prompt-empty"]',
+                 '{"text": "keep my failed prompt"}', "dig-term"),
+            )
+        )
+
+        # Retained worker execution / result record must also never be deleted
+        seed_session(db, "worker-payload-empty", "gui", cwd=str(tmp_path))
+        raw_holder(db)._execute_write(
+            lambda conn: conn.execute(
+                "INSERT INTO worker_executions "
+                "(execution_id, session_id, kind, owner_epoch, generation, status, adoption_digest, last_sequence) "
+                "VALUES (?, ?, 'child', 1, 1, 'terminal', 'dig-w', 1)",
+                ("exec-1", "worker-payload-empty"),
+            )
+        )
+
         # Dry-run lists only the two eligible empty untitled rows and deletes nothing
         dry = prune_empty_untitled_sessions(
             db,
@@ -115,6 +138,8 @@ def test_prune_empty_untitled_sessions_safety_invariants(tmp_path):
             "delegate-parent-empty",
             "delegate-child-msg",
             "leased-empty",
+            "failed-prompt-empty",
+            "worker-payload-empty",
         ):
             assert session_row(db, kept) is not None, f"{kept} should not have been deleted"
     finally:

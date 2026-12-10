@@ -24,9 +24,6 @@ logger = logging.getLogger("hermes_state")
 #: The automatic VACUUM runs only when more than this fraction of the store's pages is free.
 AUTO_VACUUM_MIN_FREELIST_RATIO = 0.25
 
-#: Default inactivity window (24 hours) before eligible desktop/gateway chats are auto-archived.
-AUTO_ARCHIVE_INACTIVE_SECONDS = 24 * 60 * 60
-
 
 def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessions_dir=None):
     """Fire ``on_session_delete`` after a committed delete or deliberate archive.
@@ -123,7 +120,13 @@ def archive_sessions(store, store_home, older_than_days: Optional[float] = None,
     return len(rows)
 
 
-def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, exclude_pinned: bool = True) -> dict[str, Any]:
+def run_auto_archive(
+    store,
+    idle_days: float = 3,
+    min_interval_hours: int = 24,
+    exclude_pinned: bool = True,
+    exclude_ids: Sequence[str] = (),
+) -> dict[str, Any]:
     """Idempotent, non-destructive auto-archive of sessions idle for ``idle_days``; the ``last_auto_archive`` state key gates runs within ``min_interval_hours``. Never raises."""
     result: dict[str, Any] = {"skipped": False, "archived": 0}
     try:
@@ -139,11 +142,20 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
         # which the watchdog's CPU fallback misreads as a parked deadlock.
         # No-op when the watchdog is not armed; never raises.
         report_startup_progress(900.0, phase="state_db_auto_archive")
-        ids = () if idle_days is None else store.maintenance.list_idle_archive_candidates(idle_days, exclude_pinned=exclude_pinned)
+        excl = tuple(sorted({str(sid) for sid in exclude_ids if sid}))
+        cutoff = None if idle_days is None or float(idle_days) < 0 else (now - float(idle_days) * 86400.0)
+        ids = () if idle_days is None else store.maintenance.list_idle_archive_candidates(
+            idle_days, exclude_pinned=exclude_pinned, exclude_ids=excl,
+        )
+        archived = 0
         for session_id in ids:
-            # Sweep provenance: a later compression/resume of this lineage un-hides it.
-            store.maintenance.auto_archive_lineage(session_id)
-        archived = result["archived"] = len(ids)
+            # Sweep provenance: a later compression/resume of this lineage un-hides it;
+            # re-verified inside the write transaction against cutoff, pins, leases, and exclude_ids.
+            if store.maintenance.auto_archive_lineage(
+                session_id, cutoff=cutoff, exclude_pinned=exclude_pinned, exclude_ids=excl,
+            ):
+                archived += 1
+        result["archived"] = archived
         # Record even a zero-archive run so we don't re-sweep every call.
         store.state_meta.set("last_auto_archive", str(now))
         if archived > 0:
@@ -152,45 +164,6 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
             )
     except Exception as exc:  # health: allow BLE001 -- the automatic archive never raises; the error rides in the result
         logger.warning("state.db auto-archive failed: %s", exc)
-        result["error"] = str(exc)
-    return result
-
-
-def run_auto_archive_inactive(
-    store,
-    *,
-    profile_dir: Optional[Path] = None,
-    inactive_seconds: float = AUTO_ARCHIVE_INACTIVE_SECONDS,
-    now: Optional[float] = None,
-    open_session_ids: Sequence[str] = (),
-    running_session_ids: Sequence[str] = (),
-) -> dict[str, Any]:
-    """Idempotent auto-archive sweep for chats inactive for ``inactive_seconds`` (default 24h),
-    gated on ``desktop/ui-settings.json`` key ``auto_archive_inactive`` (default True when absent).
-    Never archives pinned sessions, cron/system sessions, subagent children, running turns, or
-    sessions open in a live client tab. Logged at debug level; never raises.
-    """
-    result: dict[str, Any] = {"skipped": False, "archived": 0}
-    try:
-        from tui_gateway.methods_desktop_ui import auto_archive_inactive_enabled
-
-        home = Path(profile_dir) if profile_dir is not None else Path(store.scope.profile_dir)
-        if not auto_archive_inactive_enabled(home):
-            result["skipped"] = True
-            logger.debug("auto-archive inactive sweep skipped: disabled in ui-settings for %s", home)
-            return result
-        exclude_ids = tuple(sorted({str(sid) for sid in (*open_session_ids, *running_session_ids) if sid}))
-        candidates = store.maintenance.list_inactive_chat_archive_candidates(
-            inactive_seconds, now=now, exclude_ids=exclude_ids, exclude_pinned=True,
-        )
-        archived = 0
-        for session_id in candidates:
-            if store.maintenance.auto_archive_lineage(session_id):
-                archived += 1
-        result["archived"] = archived
-        logger.debug("auto-archive inactive sweep: archived %d session(s) for %s", archived, home)
-    except Exception as exc:  # health: allow BLE001 -- sweep never raises; error rides in result
-        logger.debug("auto-archive inactive sweep failed: %s", exc, exc_info=True)
         result["error"] = str(exc)
     return result
 

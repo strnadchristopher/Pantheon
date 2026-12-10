@@ -456,7 +456,6 @@ def _start_backend_liveness() -> None:
         (server._start_backend_heartbeat_refresher, "backend heartbeat refresher start"),
         (server._schedule_startup_orphan_sweep, "startup orphan sweep scheduling"),
         (server._start_cache_expiry_compactor, "cache-expiry compactor start"),
-        (server._start_auto_archive_inactive_sweeper, "inactive-chat auto-archive sweeper start"),
     ):
         try:
             start()

@@ -577,10 +577,35 @@ def _set_daybreak(rid, params, key, value, session):
     return _kv(rid, key, on)
 
 
+def _set_sessions_auto_archive(rid, params, key, value, session):
+    on = value if isinstance(value, bool) else _BOOL_WORDS.get(_raw_word(value))
+    if on is None:
+        return _err(rid, 4002, f"{key} takes true or false")
+    _write_config_key("sessions.auto_archive", bool(on))
+    return _kv(rid, key, bool(on))
+
+
+def _set_sessions_auto_archive_days(rid, params, key, value, session):
+    import math
+    if isinstance(value, bool):
+        return _err(rid, 4002, f"{key} must be a positive number of days")
+    try:
+        days = float(value)
+    except (TypeError, ValueError):
+        return _err(rid, 4002, f"{key} must be a positive number of days")
+    if not math.isfinite(days) or days <= 0:
+        return _err(rid, 4002, f"{key} must be greater than 0")
+    normalized: int | float = int(days) if days.is_integer() else days
+    _write_config_key("sessions.auto_archive_days", normalized)
+    return _kv(rid, key, normalized)
+
+
 # ── dispatch
 
 _CONFIG_SETTERS = {
     "agent.talk_like_me": _set_writing_style,
+    "sessions.auto_archive": _set_sessions_auto_archive,
+    "sessions.auto_archive_days": _set_sessions_auto_archive_days,
     "model": _set_model, "fast": _set_fast, "busy": _set_busy, "verbose": _set_verbose, "focus": _set_focus,
     "approval_mode": _set_approval_mode, "approvals.mode": _set_word, "yolo": _set_yolo,
     "reasoning": _set_reasoning, "details_mode": _set_word, "thinking_mode": _set_word,

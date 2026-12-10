@@ -320,9 +320,7 @@ def _build_child_agent(
         # (read inside the delegated profile scope, as the child reads it) and would die at its first
         # compaction, so it inherits the provider, scoped as a fork. Cost: one initialize() per spawn.
         from agent.conversation_compression_checkpoint import checkpoint_required_from_config
-        from agent.subagents.prewarm import (
-            acquire_prewarmed_slot, bind_active_prewarm_slot, build_prewarm_spec,
-        )
+        from agent.subagents.prewarm import acquire_prewarmed_slot, build_prewarm_spec
 
         child_checkpoint_required = checkpoint_required_from_config()
         child_persistence = _open_child_persistence(child_session_db)
@@ -348,7 +346,7 @@ def _build_child_agent(
         )
         _leased_slot = acquire_prewarmed_slot(_prewarm_spec) if _prewarm_spec is not None else None
         _t_agent_0 = time.perf_counter() if timing_enabled else 0.0
-        with delegated_child_context(), bind_active_prewarm_slot(_leased_slot):
+        with delegated_child_context():
             try:
                 child = AIAgent(
                     **rt, max_iterations=max_iterations, prefill_messages=getattr(parent_agent, "prefill_messages", None),

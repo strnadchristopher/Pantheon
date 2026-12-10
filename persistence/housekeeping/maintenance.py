@@ -349,8 +349,15 @@ class SessionMaintenance(Protocol):
         """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in one write: the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
         ...
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
-        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
+    def auto_archive_lineage(
+        self,
+        session_id: SessionId,
+        *,
+        cutoff: Optional[float] = None,
+        exclude_pinned: Optional[bool] = None,
+        exclude_ids: Sequence[str] = (),
+    ) -> bool:
+        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. When ``cutoff`` is supplied, re-verifies eligibility (cutoff, pins, live leases/locks/admissions, and logical-lineage exclusions) inside the write transaction. True when rows were archived (or when already-missing check returns False)."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:
@@ -385,19 +392,14 @@ class SessionMaintenance(Protocol):
         """The prune's selection counted against every row, then, only when it selects a row, the stored size of the selected rows' messages and, with ``measure_total_bytes``, of every message row (hermes_cli/prune_advisor.py:171-191). The selection and its cutoff are built once, as ``list_prune_candidates`` builds them. A message row's size is the summed stored length of its text and binary fields; active and inactive rows both count. A negative ``older_than_days`` raises ``ValueError``."""
         ...
 
-    def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
-        """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
-        ...
-
-    def list_inactive_chat_archive_candidates(
+    def list_idle_archive_candidates(
         self,
-        inactive_seconds: float,
+        idle_days: float,
         *,
-        now: Optional[float] = None,
-        exclude_ids: Sequence[str] = (),
         exclude_pinned: bool = True,
+        exclude_ids: Sequence[str] = (),
     ) -> tuple[SessionId, ...]:
-        """Unarchived chat tips inactive for ``inactive_seconds``, excluding pinned, cron/system, subagent, open/running/guarded sessions."""
+        """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, along with live turn leases, compression locks, non-terminal admissions, ``exclude_ids`` resolved across the logical lineage, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
         ...
 
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:

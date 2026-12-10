@@ -822,6 +822,8 @@ class LiveListingRow:
     runtime_generation: int
     target_ended_at: Optional[float]
     has_user_message: bool = False
+    has_any_message: bool = False
+    has_admission: bool = False
 
 
 @dataclass(frozen=True, slots=True)

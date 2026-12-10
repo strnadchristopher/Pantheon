@@ -1333,7 +1333,7 @@ def _list_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _empty_gui_draft_exclusion_sql(holder: StoreHolder) -> str:
-    """Keep untitled ``source='gui'`` drafts with no user message or admission out of listings."""
+    """Keep untitled ``source='gui'`` drafts with zero messages of any role and zero admissions out of listings."""
     has_admissions = bool(holder._read_all(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
     ))
@@ -1343,7 +1343,9 @@ def _empty_gui_draft_exclusion_sql(holder: StoreHolder) -> str:
     )
     return (
         "(s.source != 'gui' OR COALESCE(TRIM(s.title), '') != '' "
-        f"OR {_USER_MESSAGE_EXISTS_SQL}{admission_clause})"
+        "OR COALESCE(s.message_count, 0) > 0 "
+        "OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)"
+        f"{admission_clause})"
     )
 
 

@@ -1,8 +1,18 @@
 """Subagent pre-warm pool (bounded per profile and config/toolset fingerprint).
 
-Safely prepares warm child building blocks in background threads without
-publishing phantom DB sessions, holding idle credential leases, or mutating
-the parent's global ``tools.schemas._last_resolved_tool_names``.
+Safely prepares warm child slots in background threads holding ONLY profile-,
+device-, credential-, and availability-independent work:
+- module pre-imports and environment probe warmup
+- builtin tool and plugin discovery
+- warming the existing expiry-aware ``tools.schemas`` cache (honouring
+  ``check_fn_verdict_window()``) while keeping ``_last_resolved_tool_names``
+  isolated
+- caching workspace context-file prompt reads keyed by ``(profile, cwd,
+  config/policy version, stat signature)``
+
+Never installs cached schemas or scrubbed config into a child, never binds
+device-specific schemas, never publishes phantom sessions, and never holds
+credential leases while idle.
 """
 
 from __future__ import annotations
@@ -17,15 +27,13 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.subagents import config as subagent_config
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_PREWARM_COUNT = 2
 _MAX_BUCKETS_PER_PROFILE = 4
 _MAX_CONTEXT_CACHE_ENTRIES = 32
 _SCRUBBED_SECRET_KEYS = frozenset({
@@ -33,36 +41,25 @@ _SCRUBBED_SECRET_KEYS = frozenset({
 })
 
 _POOL_LOCK = threading.Lock()
-_POOLS: dict[tuple[str, tuple], list["PrewarmedChildSlot"]] = {}
-_INFLIGHT: dict[tuple[str, tuple], int] = {}
-_DEFERRED_REFILL_TIMERS: dict[tuple[str, tuple], tuple[threading.Timer, "PrewarmSpec", int, int]] = {}
+_POOLS: dict[tuple[str, tuple], list[PrewarmedChildSlot]] = {}
+_INFLIGHT: dict[tuple[int, str, tuple], int] = {}
+_DEFERRED_REFILL_TIMERS: dict[tuple[str, tuple], tuple[threading.Timer, PrewarmSpec, int, int, contextvars.Context]] = {}
 _EXECUTOR_LOCK = threading.Lock()
 _EXECUTOR: Optional[DaemonThreadPoolExecutor] = None
-_ACTIVE_FUTURES: set[Any] = set()
+_ACTIVE_FUTURES: dict[Any, int] = {}
 _POOL_EPOCH: int = 0
 
 _CONTEXT_CACHE_LOCK = threading.Lock()
 _CONTEXT_FILES_CACHE: dict[tuple, str] = {}
 
-_ACTIVE_PREWARM_SLOT: contextvars.ContextVar[Optional["PrewarmedChildSlot"]] = contextvars.ContextVar(
-    "hermes_active_prewarm_slot", default=None,
-)
-
 _MODULES_WARMED = False
 _MODULES_WARM_LOCK = threading.Lock()
-
-
-def _clone_json_like(value: Any) -> Any:
-    """Fast structural clone for JSON-shaped dicts/lists (no shared mutable containers)."""
-    if isinstance(value, dict):
-        return {k: _clone_json_like(v) if isinstance(v, (dict, list)) else v for k, v in value.items()}
-    if isinstance(value, list):
-        return [_clone_json_like(v) if isinstance(v, (dict, list)) else v for v in value]
-    return value
+_DISCOVERED_PROFILES_LOCK = threading.Lock()
+_DISCOVERED_PROFILES: set[tuple[str, int]] = set()
 
 
 def _scrub_nonsecret_cfg(value: Any) -> Any:
-    """Deep-copy config structures while stripping any inline credential keys from idle slots."""
+    """Redact secret-like keys ONLY for computing a safe hashable config digest."""
     if isinstance(value, dict):
         return {
             k: _scrub_nonsecret_cfg(v)
@@ -78,22 +75,6 @@ def _profile_home_key(profile_home: Any) -> str:
     from hermes_constants import get_hermes_home
     target = profile_home if isinstance(profile_home, (str, Path)) else get_hermes_home()
     return str(Path(target).expanduser().resolve())
-
-
-@contextlib.contextmanager
-def _profile_prewarm_scope(profile_home_key: str) -> Iterator[None]:
-    """Bind the target profile directory without loading/hydrating secrets or credential pools."""
-    from hermes_constants import (
-        get_hermes_home, hermes_home_key, reset_hermes_home_override, set_hermes_home_override,
-    )
-    if hermes_home_key(profile_home_key) == hermes_home_key(get_hermes_home()):
-        yield
-        return
-    token = set_hermes_home_override(profile_home_key)
-    try:
-        yield
-    finally:
-        reset_hermes_home_override(token)
 
 
 def _config_file_signature(profile_home_key: str) -> Any:
@@ -167,9 +148,22 @@ def _warm_runtime_modules() -> None:
         _MODULES_WARMED = True
 
 
+@contextlib.contextmanager
+def _bound_full_profile_scope(profile_home_key: str) -> Iterator[None]:
+    """Bind the complete profile scope if it differs from the inherited ContextVar home."""
+    from agent.subagents.routes import delegated_profile_scope
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    if hermes_home_key(profile_home_key) == hermes_home_key(get_hermes_home()):
+        yield
+        return
+    with delegated_profile_scope(profile_home_key):
+        yield
+
+
 @dataclass(frozen=True)
 class PrewarmSpec:
-    """Non-secret recipe describing one target child configuration to prewarm."""
+    """Non-secret recipe describing one target child configuration to warm."""
 
     profile_home_key: str
     fingerprint: tuple
@@ -191,7 +185,7 @@ class PrewarmSpec:
 
 @dataclass
 class PrewarmedChildSlot:
-    """Safe-to-precompute child state (zero secrets, zero credential leases, zero DB rows)."""
+    """Availability-, profile-, and epoch-bound lease token for a warmed slot."""
 
     slot_id: str
     profile_home_key: str
@@ -201,44 +195,7 @@ class PrewarmedChildSlot:
     registry_generation: int
     check_fn_epoch: Any
     config_sig: Any
-    enabled_toolsets: Optional[tuple[str, ...]]
-    tools: list[dict[str, Any]]
-    valid_tool_names: frozenset[str]
-    raw_disabled_toolsets: tuple[str, ...]
-    effective_disabled_toolsets: tuple[str, ...]
-    tool_snapshot_generation: int
-    tool_snapshot_selection: Any
-    delegation_backend: Any
-    kanban_worker_guidance: str
-    agent_cfg: dict[str, Any]
-    custom_providers: Any
-    config_context_length: Optional[int]
-    resolved_model_context_length: Optional[int]
-    model_cfg: dict[str, Any]
-    httpx_verify: Any
-    keepalive_http_factory: Callable[..., Any]
-
-    def clone_tools(self) -> tuple[list[dict[str, Any]], set[str]]:
-        # Shallow list copy matches tools.schemas.get_tool_definitions() semantics (agent appends memory/LCM tools
-        # only to the outer list); nested schema dicts stay shared and read-only across leases.
-        return list(self.tools), set(self.valid_tool_names)
-
-
-@contextlib.contextmanager
-def bind_active_prewarm_slot(slot: Optional[PrewarmedChildSlot]) -> Iterator[None]:
-    """Bind a leased ``PrewarmedChildSlot`` for ``init_agent`` consumption."""
-    if slot is None:
-        yield
-        return
-    token = _ACTIVE_PREWARM_SLOT.set(slot)
-    try:
-        yield
-    finally:
-        _ACTIVE_PREWARM_SLOT.reset(token)
-
-
-def get_active_prewarm_slot() -> Optional[PrewarmedChildSlot]:
-    return _ACTIVE_PREWARM_SLOT.get()
+    verdict_deadline: float
 
 
 def build_prewarm_spec(
@@ -260,7 +217,7 @@ def build_prewarm_spec(
 ) -> PrewarmSpec:
     """Build the profile-scoped fingerprint and non-secret spec for a child configuration."""
     home_key = _profile_home_key(profile_home)
-    with _profile_prewarm_scope(home_key):
+    with _bound_full_profile_scope(home_key):
         from agent.oneshot_footprint import is_single_query_session
         from agent.subagents.config import _GATEWAY_DELEGATION_INLINE
         from terminal_backends.hosted_scope import hosted_scope
@@ -331,6 +288,8 @@ def build_prewarm_spec(
 def _is_slot_valid(slot: PrewarmedChildSlot, current_epoch: int) -> bool:
     if slot.pool_epoch != current_epoch:
         return False
+    if time.monotonic() >= slot.verdict_deadline:
+        return False
     try:
         from tools.registry import check_fn_cache_epoch, registry
         if slot.registry_generation != int(registry._generation):
@@ -391,8 +350,8 @@ def get_cached_context_files_prompt(
     allow_install_tree_fallback: bool = False,
     profile_home: Any = None,
 ) -> str:
-    """Cached ``build_context_files_prompt`` keyed by ``(profile, cwd, stat_sig)``."""
-    from agent.prompt_builder import _context_cwd_path, build_context_files_prompt
+    """Cached ``build_context_files_prompt`` keyed by ``(profile, cwd, policy/config, stat_sig)``."""
+    from agent.prompt_builder import _context_cwd_path, _get_context_file_max_chars, build_context_files_prompt
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
@@ -400,6 +359,8 @@ def get_cached_context_files_prompt(
         return ""
     cwd_path = _context_cwd_path(cwd)
     home_key = _profile_home_key(profile_home)
+    cfg_sig = _config_file_signature(home_key)
+    max_chars_cap = _get_context_file_max_chars(context_length)
     stat_sig = _context_files_stat_sig(cwd_path) if cwd_path is not None else ()
     cache_key = (
         home_key,
@@ -407,6 +368,8 @@ def get_cached_context_files_prompt(
         bool(skip_soul),
         context_length,
         bool(allow_install_tree_fallback),
+        cfg_sig,
+        max_chars_cap,
         stat_sig,
     )
     with _CONTEXT_CACHE_LOCK:
@@ -430,45 +393,33 @@ def get_cached_context_files_prompt(
     return prompt_text
 
 
-_DISCOVERED_PROFILES_LOCK = threading.Lock()
-_DISCOVERED_PROFILES: set[tuple[str, int]] = set()
-
-
 def _ensure_profile_discovery(profile_home_key: str, epoch: int) -> None:
     key = (profile_home_key, epoch)
     with _DISCOVERED_PROFILES_LOCK:
         if key in _DISCOVERED_PROFILES:
             return
-    from hermes_cli.left_core_migration import recover_at_startup
-    from hermes_cli.plugins import discover_plugins
-    with contextlib.suppress(Exception):
-        recover_at_startup()
-    with contextlib.suppress(Exception):
-        discover_plugins()
-    with _DISCOVERED_PROFILES_LOCK:
+        from hermes_cli.left_core_migration import recover_at_startup
+        from hermes_cli.plugins import discover_plugins
+        with contextlib.suppress(Exception):
+            recover_at_startup()
+        with contextlib.suppress(Exception):
+            discover_plugins()
         _DISCOVERED_PROFILES.add(key)
 
 
 def _build_slot(spec: PrewarmSpec, expected_epoch: int) -> Optional[PrewarmedChildSlot]:
-    """Construct one ``PrewarmedChildSlot`` completely inside the bound profile scope."""
+    """Warm safe profile-, device-, and credential-independent pieces inside the bound profile scope."""
     with _POOL_LOCK:
         if expected_epoch != _POOL_EPOCH:
             return None
 
     _warm_runtime_modules()
 
-    with _profile_prewarm_scope(spec.profile_home_key):
-        from agent.delegation_backends import saved_backend
-        from agent.delegation_context import delegated_child_context, owned_kanban_task
-        from agent.prompt_builder import KANBAN_GUIDANCE
-        from agent.ssl_verify import resolve_httpx_verify
-        from agent.process_bootstrap import build_keepalive_http_client
-        from hermes_cli.config import (
-            get_compatible_custom_providers, get_custom_provider_context_length, load_config_readonly,
-        )
+    with _bound_full_profile_scope(spec.profile_home_key):
+        from agent.delegation_context import delegated_child_context
         from tools import schemas as tool_schemas
-        from tools.registry import check_fn_cache_epoch, registry
-        from tools.toolsets import agent_tool_surface, session_disabled_toolsets, tool_selection_key
+        from tools.registry import check_fn_cache_epoch, check_fn_verdict_window, registry
+        from tools.toolsets import session_disabled_toolsets
 
         _ensure_profile_discovery(spec.profile_home_key, expected_epoch)
 
@@ -478,74 +429,19 @@ def _build_slot(spec: PrewarmSpec, expected_epoch: int) -> Optional[PrewarmedChi
         snapshot_gen = int(registry._generation)
         fn_epoch = check_fn_cache_epoch()
         cfg_sig = _config_file_signature(spec.profile_home_key)
-        snapshot_sel = tool_selection_key(enabled_list, effective_disabled)
-        deleg_backend = saved_backend()
 
-        stub_agent = SimpleNamespace(
-            platform="subagent",
-            side_agent=True,
-            enabled_toolsets=enabled_list,
-            disabled_toolsets=effective_disabled,
-            _delegation_inline=spec.gateway_inline_ctx,
-            _oneshot_footprint=spec.oneshot_ctx,
-        )
+        # Warm the existing expiry-aware schema cache (honouring check_fn_verdict_window),
+        # while keeping _last_resolved_tool_names isolated and never pre-binding device schemas.
+        verdict_deadline = float("inf")
         with delegated_child_context(), tool_schemas.suppress_last_resolved_tool_names_update():
-            raw_defs = tool_schemas.get_tool_definitions(
-                enabled_toolsets=enabled_list,
-                disabled_toolsets=effective_disabled,
-                quiet_mode=True,
-            ) or []
-            surface_tools = agent_tool_surface(stub_agent, raw_defs)
-
-        cloned_tools = _clone_json_like(surface_tools)
-        valid_names = frozenset(t["function"]["name"] for t in cloned_tools)
-        kanban_guidance = KANBAN_GUIDANCE if owned_kanban_task() and "kanban_show" in valid_names else ""
-
-        try:
-            loaded_cfg = load_config_readonly()
-        except Exception:
-            loaded_cfg = {}
-        safe_cfg = _scrub_nonsecret_cfg(loaded_cfg if isinstance(loaded_cfg, dict) else {})
-        custom_providers = _scrub_nonsecret_cfg(get_compatible_custom_providers(safe_cfg))
-
-        # Pre-resolve non-secret model context length & model_cfg.
-        model_cfg = safe_cfg.get("model") if isinstance(safe_cfg.get("model"), dict) else {}
-        config_ctx_len = None
-        raw_cfg_ctx = model_cfg.get("context_length")
-        if isinstance(raw_cfg_ctx, int) and not isinstance(raw_cfg_ctx, bool) and raw_cfg_ctx > 0:
-            config_ctx_len = raw_cfg_ctx
-        elif spec.model and spec.base_url and custom_providers:
-            with contextlib.suppress(Exception):
-                cp_ctx = get_custom_provider_context_length(
-                    model=spec.model, base_url=spec.base_url, custom_providers=custom_providers,
+            with check_fn_verdict_window() as verdict_expiry:
+                tool_schemas.get_tool_definitions(
+                    enabled_toolsets=enabled_list,
+                    disabled_toolsets=effective_disabled,
+                    quiet_mode=True,
                 )
-                if cp_ctx:
-                    config_ctx_len = int(cp_ctx)
-
-        resolved_model_ctx = config_ctx_len
-        if resolved_model_ctx is None and spec.model:
-            # Resolve ONLY from local disk cache / hardcoded defaults while idle (never network probes).
-            with contextlib.suppress(Exception):
-                from agent.model_metadata import (
-                    DEFAULT_CONTEXT_LENGTHS,
-                    _config_override_context_length,
-                    _longest_key_match,
-                    get_cached_context_length,
-                )
-                resolved_model_ctx = _config_override_context_length(
-                    spec.model, spec.base_url, spec.provider, custom_providers,
-                )
-                if resolved_model_ctx is None and spec.base_url:
-                    resolved_model_ctx = get_cached_context_length(spec.model, spec.base_url)
-                if resolved_model_ctx is None:
-                    hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, spec.model.lower())
-                    if hit:
-                        resolved_model_ctx = hit[1]
-
-        # Pre-resolve TLS verification policy and keepalive client factory (no live sockets held).
-        httpx_verify = True
-        with contextlib.suppress(Exception):
-            httpx_verify = resolve_httpx_verify(base_url=str(spec.base_url or ""))
+            if verdict_expiry and verdict_expiry[0] is not None:
+                verdict_deadline = float(verdict_expiry[0])
 
         if spec.cwd:
             with contextlib.suppress(Exception):
@@ -564,22 +460,7 @@ def _build_slot(spec: PrewarmSpec, expected_epoch: int) -> Optional[PrewarmedChi
         registry_generation=snapshot_gen,
         check_fn_epoch=fn_epoch,
         config_sig=cfg_sig,
-        enabled_toolsets=spec.enabled_toolsets,
-        tools=cloned_tools,
-        valid_tool_names=valid_names,
-        raw_disabled_toolsets=tuple(raw_disabled),
-        effective_disabled_toolsets=tuple(effective_disabled or ()),
-        tool_snapshot_generation=snapshot_gen,
-        tool_snapshot_selection=snapshot_sel,
-        delegation_backend=deleg_backend,
-        kanban_worker_guidance=kanban_guidance,
-        agent_cfg=safe_cfg,
-        custom_providers=custom_providers,
-        config_context_length=config_ctx_len,
-        resolved_model_context_length=resolved_model_ctx,
-        model_cfg=model_cfg,
-        httpx_verify=httpx_verify,
-        keepalive_http_factory=build_keepalive_http_client,
+        verdict_deadline=verdict_deadline,
     )
 
 
@@ -599,6 +480,7 @@ def _evict_excess_buckets_locked(profile_home_key: str, keep_key: tuple[str, tup
 
 
 def _run_fill_task(spec: PrewarmSpec, key: tuple[str, tuple], expected_epoch: int) -> None:
+    inflight_key = (expected_epoch, key[0], key[1])
     try:
         slot = _build_slot(spec, expected_epoch)
         if slot is None:
@@ -617,25 +499,32 @@ def _run_fill_task(spec: PrewarmSpec, key: tuple[str, tuple], expected_epoch: in
         logger.debug("Subagent prewarm slot build skipped", exc_info=True)
     finally:
         with _POOL_LOCK:
-            cur = _INFLIGHT.get(key, 0)
+            cur = _INFLIGHT.get(inflight_key, 0)
             if cur <= 1:
-                _INFLIGHT.pop(key, None)
+                _INFLIGHT.pop(inflight_key, None)
             else:
-                _INFLIGHT[key] = cur - 1
+                _INFLIGHT[inflight_key] = cur - 1
 
 
-def _schedule_fill(spec: PrewarmSpec, *, target_count: Optional[int] = None) -> int:
-    """Enqueue background warm builds so ready + inflight equals *target_count*."""
+def _schedule_fill(
+    spec: PrewarmSpec,
+    *,
+    target_count: Optional[int] = None,
+    submitted_ctx: Optional[contextvars.Context] = None,
+) -> int:
+    """Enqueue background warm builds inheriting *submitted_ctx* so ready + inflight equals *target_count*."""
     if not subagent_config._get_prewarm_enabled():
         return 0
     desired = subagent_config._get_prewarm_count() if target_count is None else max(0, int(target_count))
     if desired <= 0:
         return 0
 
+    ctx = submitted_ctx or contextvars.copy_context()
     key = (spec.profile_home_key, spec.fingerprint)
     to_spawn = 0
     with _POOL_LOCK:
         epoch = _POOL_EPOCH
+        inflight_key = (epoch, key[0], key[1])
         bucket = _POOLS.get(key, [])
         if bucket:
             bucket = [s for s in bucket if _is_slot_valid(s, epoch)]
@@ -643,7 +532,6 @@ def _schedule_fill(spec: PrewarmSpec, *, target_count: Optional[int] = None) -> 
                 _POOLS[key] = bucket
             else:
                 _POOLS.pop(key, None)
-        # Drop any stale buckets for this same profile whose keys are no longer live.
         for other_key in list(_POOLS):
             if other_key[0] == spec.profile_home_key and other_key != key:
                 live = [s for s in _POOLS[other_key] if _is_slot_valid(s, epoch)]
@@ -652,53 +540,54 @@ def _schedule_fill(spec: PrewarmSpec, *, target_count: Optional[int] = None) -> 
                 else:
                     _POOLS.pop(other_key, None)
         ready = len(bucket)
-        inflight = _INFLIGHT.get(key, 0)
+        inflight = _INFLIGHT.get(inflight_key, 0)
         missing = desired - (ready + inflight)
         if missing > 0:
             to_spawn = missing
-            _INFLIGHT[key] = inflight + missing
+            _INFLIGHT[inflight_key] = inflight + missing
 
     if to_spawn <= 0:
         return 0
     executor = _get_executor()
     for _ in range(to_spawn):
         try:
-            fut = executor.submit(_run_fill_task, spec, key, epoch)
+            task_ctx = ctx.copy()
+            fut = executor.submit(task_ctx.run, _run_fill_task, spec, key, epoch)
             with _POOL_LOCK:
-                _ACTIVE_FUTURES.add(fut)
+                _ACTIVE_FUTURES[fut] = epoch
             fut.add_done_callback(_on_future_done)
         except Exception:
             with _POOL_LOCK:
-                cur = _INFLIGHT.get(key, 0)
+                cur = _INFLIGHT.get(inflight_key, 0)
                 if cur <= 1:
-                    _INFLIGHT.pop(key, None)
+                    _INFLIGHT.pop(inflight_key, None)
                 else:
-                    _INFLIGHT[key] = cur - 1
+                    _INFLIGHT[inflight_key] = cur - 1
     return to_spawn
 
 
 def _on_future_done(fut: Any) -> None:
     with _POOL_LOCK:
-        _ACTIVE_FUTURES.discard(fut)
+        _ACTIVE_FUTURES.pop(fut, None)
 
 
 def ensure_prewarmed(spec: PrewarmSpec, *, count: Optional[int] = None) -> int:
     """Schedule background warm-up up to ``count`` (default ``delegation.prewarm_count``)."""
-    return _schedule_fill(spec, target_count=count)
+    return _schedule_fill(spec, target_count=count, submitted_ctx=contextvars.copy_context())
 
 
 def _cancel_deferred_refills_locked(profile_home_key: Optional[str] = None) -> None:
     for k in list(_DEFERRED_REFILL_TIMERS):
         if profile_home_key is None or k[0] == profile_home_key:
-            timer, _spec, _desired, _ep = _DEFERRED_REFILL_TIMERS.pop(k)
+            timer, _spec, _desired, _ep, _ctx = _DEFERRED_REFILL_TIMERS.pop(k)
             with contextlib.suppress(Exception):
                 timer.cancel()
 
 
 def _schedule_deferred_refill(spec: PrewarmSpec, target_count: int, delay_s: float = 0.05) -> None:
-    """Schedule background refill slightly after the active child's critical launch window
-    to avoid GIL contention during AIAgent initialization and first-request setup."""
+    """Schedule background refill carrying the caller's ``contextvars.copy_context()``."""
     key = (spec.profile_home_key, spec.fingerprint)
+    ctx = contextvars.copy_context()
     with _POOL_LOCK:
         epoch = _POOL_EPOCH
         existing = _DEFERRED_REFILL_TIMERS.pop(key, None)
@@ -713,11 +602,11 @@ def _schedule_deferred_refill(spec: PrewarmSpec, target_count: int, delay_s: flo
                     return
                 _DEFERRED_REFILL_TIMERS.pop(key, None)
             if _POOL_EPOCH == epoch:
-                _schedule_fill(spec, target_count=target_count)
+                _schedule_fill(spec, target_count=target_count, submitted_ctx=ctx)
 
-        timer = threading.Timer(delay_s, _fire)
+        timer = threading.Timer(delay_s, lambda c=ctx: c.copy().run(_fire))
         timer.daemon = True
-        _DEFERRED_REFILL_TIMERS[key] = (timer, spec, target_count, epoch)
+        _DEFERRED_REFILL_TIMERS[key] = (timer, spec, target_count, epoch, ctx)
         timer.start()
 
 
@@ -746,7 +635,7 @@ def acquire_prewarmed_slot(spec: PrewarmSpec) -> Optional[PrewarmedChildSlot]:
     if leased is not None:
         _schedule_deferred_refill(spec, target_count=target_count)
     else:
-        _schedule_fill(spec, target_count=target_count)
+        _schedule_fill(spec, target_count=target_count, submitted_ctx=contextvars.copy_context())
     return leased
 
 
@@ -761,6 +650,8 @@ def invalidate_prewarm_pool(profile_home: Any = None) -> int:
             for bucket in _POOLS.values():
                 dropped += len(bucket)
             _POOLS.clear()
+            _INFLIGHT.clear()
+            _ACTIVE_FUTURES.clear()
         with _DISCOVERED_PROFILES_LOCK:
             _DISCOVERED_PROFILES.clear()
         with _CONTEXT_CACHE_LOCK:
@@ -785,26 +676,26 @@ def invalidate_prewarm_pool(profile_home: Any = None) -> int:
 
 
 def wait_for_idle_prewarm(timeout: float = 5.0) -> bool:
-    """Wait until all queued/deferred background prewarm tasks complete (for tests & benchmarks)."""
-    # Flush any deferred refill timers immediately so tests/benchmarks never wait on timer delay.
-    flushed: list[tuple[PrewarmSpec, int, int]] = []
+    """Wait until all queued/deferred background prewarm tasks complete."""
+    flushed: list[tuple[PrewarmSpec, int, int, contextvars.Context]] = []
     with _POOL_LOCK:
         current_epoch = _POOL_EPOCH
         for key in list(_DEFERRED_REFILL_TIMERS):
-            timer, spec, desired, ep = _DEFERRED_REFILL_TIMERS.pop(key)
+            timer, spec, desired, ep, ctx = _DEFERRED_REFILL_TIMERS.pop(key)
             with contextlib.suppress(Exception):
                 timer.cancel()
             if ep == current_epoch:
-                flushed.append((spec, desired, ep))
-    for spec, desired, ep in flushed:
+                flushed.append((spec, desired, ep, ctx))
+    for spec, desired, ep, ctx in flushed:
         if _POOL_EPOCH == ep:
-            _schedule_fill(spec, target_count=desired)
+            ctx.copy().run(_schedule_fill, spec, target_count=desired, submitted_ctx=ctx)
 
     deadline = time.monotonic() + max(0.0, float(timeout))
     while True:
         with _POOL_LOCK:
-            futures = list(_ACTIVE_FUTURES)
-            inflight = sum(_INFLIGHT.values())
+            epoch = _POOL_EPOCH
+            futures = [fut for fut, ep in _ACTIVE_FUTURES.items() if ep == epoch]
+            inflight = sum(v for k, v in _INFLIGHT.items() if k[0] == epoch)
         if not futures and inflight == 0:
             return True
         remaining = deadline - time.monotonic()
@@ -823,6 +714,7 @@ def pool_stats(profile_home: Any = None) -> dict[str, Any]:
     """Snapshot counts for tests/diagnostics without returning slot objects."""
     target_home = _profile_home_key(profile_home) if profile_home is not None else None
     with _POOL_LOCK:
+        epoch = _POOL_EPOCH
         ready = 0
         buckets = 0
         for key, bucket in _POOLS.items():
@@ -831,9 +723,9 @@ def pool_stats(profile_home: Any = None) -> dict[str, Any]:
                 ready += len(bucket)
         inflight = sum(
             v for key, v in _INFLIGHT.items()
-            if target_home is None or key[0] == target_home
+            if key[0] == epoch and (target_home is None or key[1] == target_home)
         )
-        return {"ready": ready, "buckets": buckets, "inflight": inflight, "epoch": _POOL_EPOCH}
+        return {"ready": ready, "buckets": buckets, "inflight": inflight, "epoch": epoch}
 
 
 def shutdown_prewarm_pool() -> None:
@@ -861,9 +753,9 @@ def prewarm_for_parent(parent_agent: Any) -> int:
     if not subagent_config.is_parent_delegation_prewarm_eligible(parent_agent):
         return 0
     effective_role = "orchestrator" if subagent_config._get_orchestrator_enabled() and child_depth < max_spawn else "leaf"
-    from agent.subagents.toolsets import _resolve_child_toolsets
-    from agent.subagents.progress import _resolve_workspace_hint
     from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+    from agent.subagents.progress import _resolve_workspace_hint
+    from agent.subagents.toolsets import _resolve_child_toolsets
 
     deleg_cfg = subagent_config._load_config()
     override_provider = str(deleg_cfg.get("provider") or "").strip() or None

@@ -8692,6 +8692,12 @@
                 "type": "boolean"
               },
               {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -11291,6 +11297,11 @@
           },
           "running": {
             "title": "Running",
+            "type": "boolean"
+          },
+          "archived": {
+            "default": false,
+            "title": "Archived",
             "type": "boolean"
           },
           "model": {
@@ -14149,6 +14160,12 @@
                 "type": "boolean"
               },
               {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -14438,6 +14455,12 @@
               },
               {
                 "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
               },
               {
                 "type": "null"
@@ -42560,6 +42583,11 @@
             "default": "",
             "title": "Source",
             "type": "string"
+          },
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
           },
           "_lineage_root_id": {
             "anyOf": [

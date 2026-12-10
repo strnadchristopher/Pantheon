@@ -209,6 +209,7 @@ class CanonicalSessionListRow(Result):
     started_at: float | None
     message_count: int
     running: bool
+    archived: bool = False
     model: str | None = None
     resolved_id: str | None = None
     root_title: str | None = None

@@ -1,5 +1,6 @@
 """Tests for session.list archived/picker contracts and empty GUI draft visibility."""
 from contextlib import asynccontextmanager
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -106,6 +107,32 @@ async def test_session_list_stored_archived_modes_and_picker_filtering(tmp_path,
         bad = await conn.dispatch({"id": 2, "method": "session.list", "params": {"scope": "stored", "archived": "bogus"}})
         assert bad["error"]["data"]["reason"] == "invalid_params"
 
+        # Untitled GUI session with only assistant message MUST show in stored listing (not hidden as draft).
+        seed_session(db, "stored-gui-asst", "gui", cwd=str(tmp_path))
+        seed_messages(db, "stored-gui-asst", {"role": "assistant", "content": "imported"})
+        db.sessions.end("stored-gui-asst", "cli_exit")
+        assert "stored-gui-asst" in await listed()
+
+        # Untitled GUI session whose first submission failed (terminal admission, 0 messages) MUST show in stored listing.
+        seed_session(db, "stored-gui-failed", "gui", cwd=str(tmp_path))
+        db.sessions.end("stored-gui-failed", "cli_exit")
+        raw_holder(db)._write_sql(
+            "INSERT INTO session_admissions "
+            "(admission_id, request_id, principal_id, target_session_id, lineage_json, payload_json, payload_digest, intent, status, outcome) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'queue', 'terminal', 'error')",
+            ("adm-stored-fail", "req-stored-fail", "local-operator", "stored-gui-failed", '["stored-gui-failed"]',
+             '{"text": "failed prompt"}', "dig-sf"),
+        )
+        assert "stored-gui-failed" in await listed()
+
+        # Archived flag is populated on stored canonical rows.
+        stored_rows = (await conn.dispatch({
+            "id": 3, "method": "session.list", "params": {"scope": "stored", "archived": "include"},
+        }))["result"]["sessions"]
+        s_arch_map = {r["id"]: r["archived"] for r in stored_rows}
+        assert s_arch_map["arch-msg"] is True
+        assert s_arch_map["active-msg"] is False
+
 
 @pytest.mark.asyncio
 async def test_session_list_stored_cursor_bound_to_archived_and_picker(tmp_path, monkeypatch):
@@ -130,7 +157,7 @@ async def test_session_list_stored_cursor_bound_to_archived_and_picker(tmp_path,
 
 @pytest.mark.asyncio
 async def test_session_list_live_archived_and_picker_and_gui_empty_draft(tmp_path, monkeypatch):
-    async with _live_env(tmp_path, monkeypatch) as (conn, authority, store):
+    async with _live_env(tmp_path, monkeypatch) as (conn, authority, _store):
         db = authority.persistence
         cwd = str(store_location(db.scope).parent)
 
@@ -209,6 +236,34 @@ async def test_session_list_live_archived_and_picker_and_gui_empty_draft(tmp_pat
         seed_messages(db, gui_empty, {"role": "user", "content": "hello world"})
         assert gui_empty in await listed(picker=True)
 
+        # Untitled GUI session with only assistant/system messages MUST show in live listings.
+        gui_asst = (await conn.dispatch({
+            "id": 12, "method": "session.create",
+            "params": {"request_id": "gui-asst-1", "source": "gui", "cwd": cwd},
+        }))["result"]["stored_session_id"]
+        seed_messages(db, gui_asst, {"role": "assistant", "content": "imported reply"})
+        assert gui_asst in await listed()
+
+        # Untitled GUI session whose first submission failed (terminal admission, 0 messages) MUST show in live listings.
+        gui_failed = (await conn.dispatch({
+            "id": 14, "method": "session.create",
+            "params": {"request_id": "gui-failed-1", "source": "gui", "cwd": cwd},
+        }))["result"]["stored_session_id"]
+        raw_holder(db)._write_sql(
+            "INSERT INTO session_admissions "
+            "(admission_id, request_id, principal_id, target_session_id, lineage_json, payload_json, payload_digest, intent, status, outcome) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'queue', 'terminal', 'error')",
+            ("adm-fail-1", "req-fail-1", "local-operator", gui_failed, json.dumps([gui_failed]),
+             json.dumps({"text": "first question"}), "dig-1"),
+        )
+        assert gui_failed in await listed()
+
+        # Archived flag is populated on live canonical list rows.
+        live_inc = (await conn.dispatch({"id": 16, "method": "session.list", "params": {"archived": "include"}}))["result"]["sessions"]
+        arch_by_id = {r["id"]: r["archived"] for r in live_inc}
+        assert arch_by_id[arch_msg] is True
+        assert arch_by_id[cli_msg] is False
+
 
 def test_user_message_partial_index_used_by_sqlite_planner(tmp_path):
     from persistence_assembly import open_persistence, profile_scope
@@ -256,5 +311,7 @@ def test_tui_gateway_session_list_archived_and_picker(tmp_path, monkeypatch):
         assert _ids(archived="include") == {"s-active", "s-arch", "s-empty"}
         assert _ids(picker=True) == {"s-active"}
         assert _ids(picker=True, archived="include") == {"s-active", "s-arch"}
+        full = srv._methods["session.list"](1, {"archived": "include"})["result"]["sessions"]
+        assert {r["id"]: r["archived"] for r in full} == {"s-active": False, "s-arch": True, "s-empty": False}
     finally:
         db.close()

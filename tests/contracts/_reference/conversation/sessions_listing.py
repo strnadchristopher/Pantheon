@@ -215,6 +215,13 @@ class SessionListingMixin:
             return False
         return self._archive_admits(row, query)
 
+    def _has_any_message(self, scope: ProfileScope, session_id: str) -> bool:
+        table = self._table(scope)
+        if int((table.get(session_id) or {}).get("message_count") or 0) > 0:
+            return True
+        transcript = self._transcripts(scope).get(session_id)
+        return bool(transcript is not None and transcript.rows)
+
     def _has_user_message(self, scope: ProfileScope, session_id: str) -> bool:
         transcript = self._transcripts(scope).get(session_id)
         if transcript is None:
@@ -360,7 +367,7 @@ class SessionListingMixin:
                 return False
             if row["session_id"] in admitted_targets:
                 return False
-            return not any(self._has_user_message(scope, sid) for sid in self._chain_members(table, row["session_id"]))
+            return not any(self._has_any_message(scope, sid) for sid in self._chain_members(table, row["session_id"]))
 
         def admitted(filters: SessionQuery) -> list[dict[str, Any]]:
             return [
@@ -758,12 +765,15 @@ class SessionListingMixin:
             receipt = snapshot["meta"].get(_RECEIPT_PREFIX + sid)
             target_id = (receipt.get("entry") or {}).get("session_id") if isinstance(receipt, dict) else None
             target = table.get(target_id) if isinstance(target_id, str) else None
+            admitted_targets = {row.get("target_session_id") for row in snapshot["admissions"].values()}
             rows[SessionId(sid)] = LiveListingRow(
                 id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
                 ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
                 archived=record.archived, runtime_revision=record.runtime_revision, runtime_generation=record.runtime_generation,
                 target_ended_at=target["ended_at"].timestamp() if target is not None and target["ended_at"] is not None else None,
                 has_user_message=self._has_user_message(scope, sid) or (isinstance(target_id, str) and self._has_user_message(scope, target_id)),
+                has_any_message=self._has_any_message(scope, sid) or (isinstance(target_id, str) and self._has_any_message(scope, target_id)),
+                has_admission=(sid in admitted_targets) or (isinstance(target_id, str) and target_id in admitted_targets),
             )
         pending: dict[SessionId, list[PendingAdmissionRef]] = {}
         wanted = set(session_ids)

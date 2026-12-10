@@ -220,3 +220,73 @@ All focused pytest suites were run after the final code edit:
 2. **Pre-warm config mocking in external tests**: Because `delegation.prewarm` defaults to `True`, parent `AIAgent` initialization schedules background warm-up threads. In tests or hosts where `config.yaml` is rapidly torn down immediately after `AIAgent(...)` init, `_run_fill_task` suppresses background exceptions safely, though calling `agent.subagents.prewarm.shutdown_prewarm_pool()` cleanly clears idle pools between isolated suites.
 3. **Gateway `session.list(archived=...)` with legacy `include_hidden=True`**: When callers omit `archived` (`None` at the wire check before default) and pass `include_hidden=True` on live scope, existing behavior is preserved so legacy callers aren't surprised; passing `archived="exclude"` (the schema default) enforces non-archived filtering consistently.
 4. **Live open tabs exclusion for auto-archive**: Both gateway and `tui_gateway` sweepers collect active tab/live session IDs known to the running server (`tui_gateway` connections and `active_authority`), so unpersisted or client-side-only tabs on disconnected processes are naturally excluded only if tracked by a live session/authority or recent user turn.
+
+---
+
+## 7. Round 1 Corrections
+
+Addressed every finding in `.lane/REVIEW.md` and requirement in `.lane/CORRECTIONS.md` on top of commit `a4533173c87`:
+
+### 7.1 Auto-Archive Scope, Existing Config Keys & Lineage/Txn Safety (Review #1, #2, #3)
+
+- **Reverted new parallel sweep**: Restored `tui_gateway/methods_desktop_ui.py`, `tui_gateway/session_reaper.py`, and `tui_gateway/ws.py` to `origin/main`; removed `run_auto_archive_inactive`, `AUTO_ARCHIVE_INACTIVE_SECONDS`, `list_inactive_chat_archive_candidates`, `_housekeeping_auto_archive_inactive`, and `tests/gateway/test_auto_archive_inactive.py`.
+- **Unified on `sessions.auto_archive` / `sessions.auto_archive_days`**:
+  - GPUI reads and writes these settings over the existing `tui_gateway` WebSocket JSON-RPC backend (`tui_gateway/methods_config.py`, `tui_gateway/methods_config_set.py`, `tui_gateway/contracts/config_free_tier_control.py`, regenerated into `apps/shared/src/gateway-contract.*`):
+    - **`config.get`**:
+      - `params`: `{}` / `{"key": "full"}` (or `{"key": "sessions.auto_archive"}`, `{"key": "sessions.auto_archive_days"}`)
+      - `result` for `"sessions.auto_archive"`: `{"config": ..., "key": "sessions.auto_archive", "value": <bool>, "configPath": ...}` (defaults to `true` per `sessions.auto_archive` config schema)
+      - `result` for `"sessions.auto_archive_days"`: `{"config": ..., "key": "sessions.auto_archive_days", "value": <int | float>, "configPath": ...}` (default `3`, accepts `1` or fractional positive days, rejects booleans / non-finite / `<= 0`)
+    - **`config.set`**:
+      - `params`: `{"key": "sessions.auto_archive", "value": <bool>}` and `{"key": "sessions.auto_archive_days", "value": <int | float>}` (strictly validates boolean vs positive finite number, persists via `_write_config_key`)
+      - `result`: `{"saved": true, "key": ..., "value": <bool | int | float>, "configPath": ..., "restartRequired": false}`
+  - Desktop Electron continues to use `PUT /api/config` (`hermes_cli/web_routers/config_env.py`, `apps/desktop/src/app/settings/auto-archive.ts`) with `{ "config": { "sessions": { "auto_archive": <bool>, "auto_archive_days": <number> } } }`.
+- **Fixed Review #2 (Full lineage protection)**:
+  - `persistence/sqlite/housekeeping/maintenance.py` (`_protected_lineage_ids`, `_active_archive_guard_seed_ids`) and `tests/contracts/_reference/housekeeping/maintenance.py` (`_protected_archive_lineage_ids`) expand protected seed IDs (caller `exclude_ids`, active `session_turn_leases`, non-closed-parent `compression_locks`, and non-terminal `session_admissions`) across BOTH compression ancestors and descendants via `_CONTINUATION_EDGE_SQL`. Excluding closed compression parents (`s.ended_at IS NOT NULL AND end_reason = 'compression'`) from the `compression_locks` guard avoids blocking finished compressed lineages whose test/legacy lock row outlived `publish_compression_child`.
+  - `gateway/run.py` (`_collect_live_session_exclude_ids`) passes live/active/in-flight session IDs from `runner` to `session_retention.run_auto_archive(..., exclude_ids=...)`.
+- **Fixed Review #3 (Atomic transaction recheck)**:
+  - `persistence/sqlite/housekeeping/maintenance.py` (`auto_archive_lineage(..., cutoff=..., exclude_pinned=..., exclude_ids=...)`) and `tests/contracts/_reference/housekeeping/maintenance.py` re-verify tip eligibility, full `_LINEAGE_CTE_SQL` pin status, `exclude_ids`, and live leases/locks/admissions inside the write transaction (`BEGIN IMMEDIATE`), returning `False` cleanly if state changed between discovery and archive (`run_auto_archive` counts only `True` returns).
+- **Evidence**: `tests/gateway/test_auto_archive_safety.py`, `tests/contracts/housekeeping/test_maintenance_contract.py`, `tests/contracts/housekeeping/test_session_retention.py`, `tests/persistence_sqlite/conversation_store/test_auto_archived_lineage_reactivation.py`.
+
+### 7.2 Empty GUI Draft Hiding & `prune-empty` Guards (Review #8, #9)
+
+- **Empty GUI drafts (Review #8)**: Tightened hiding on both stored (`_empty_gui_draft_exclusion_sql` in `persistence/sqlite/conversation/_store/sessions.py`) and live (`LiveListingRow` / `live_listing_facts` in `persistence/conversation/sessions.py`, `persistence/sqlite/conversation/sessions.py`, `tests/contracts/_reference/conversation/sessions_listing.py`, `gateway/session_controls.py`) paths to require ALL of: `source == "gui"`, untitled, zero messages of ANY role (`message_count == 0` and no `messages` rows), AND zero rows of ANY status in `session_admissions`.
+- **`prune-empty` safety (Review #9)**: `list_empty_untitled_sessions` and `prune_empty_untitled_sessions` in `persistence/sqlite/housekeeping/maintenance.py` and `tests/contracts/_reference/housekeeping/maintenance.py` now exclude sessions referenced by ANY `session_admissions` row (including `terminal`, preserving `payload_json`) or ANY `worker_executions` row (preserving `result_json`).
+- **Evidence**: `tests/gateway/test_session_list_polish_contracts.py` (assistant-only draft & failed first submission with terminal admission now remain visible), `tests/hermes_cli/test_sessions_prune_empty.py`.
+
+### 7.3 Canonical & TUI `archived` Flag + Regenerated Schema Contracts (Review #11)
+
+- Declared `archived: bool = False` on `CanonicalSessionListRow` (`tui_gateway/contracts/canonical_sessions.py`) and `SessionListRow` (`tui_gateway/contracts/sessions.py`).
+- Populated `archived` on canonical list rows (`gateway/session_listing.py`, `gateway/session_controls.py`) and TUI list rows (`tui_gateway/methods_session.py`).
+- Regenerated `apps/shared/src/gateway-contract.generated.ts` and `apps/shared/src/gateway-contract.openrpc.json` via `scripts/gen_gateway_contracts.py`.
+- **Evidence**: `tests/tui_gateway/contracts/`, `tests/gateway/test_session_list_polish_contracts.py`.
+
+### 7.4 Subagent Prewarm Pool Simplification & Isolation (Review #4, #5, #6, #7, #10)
+
+- **Slot contents (Review #4 & #5)**: `PrewarmedChildSlot` in `agent/subagents/prewarm.py` now holds ONLY `(slot_id, profile_home_key, fingerprint, created_at, pool_epoch, registry_generation, check_fn_epoch, config_sig, verdict_deadline)`. Reverted pre-resolved schema/tool-set installation and scrubbed-config passing in `agent/agent_init.py` and `agent/subagents/spawn.py`; leased children build their own `agent_tool_surface` (including `current_build_device()`) and load full runtime config (preserving custom `Authorization` headers and credentials) while reusing warmed module imports, discovery state, expiry-aware `tools.schemas` `_tool_defs_cache`, and context-file prompt cache.
+- **`ContextVar` & profile propagation (Review #6)**: Replaced shared-context submission with per-task `ctx = contextvars.copy_context()` and `ctx.copy().run(...)` across both executor workers and `_schedule_deferred_refill` timers, scoped pool inflight/future tracking by `epoch`, synchronized `_DISCOVERED_PROFILES_LOCK` around `discover_plugins()`, and wrapped background warm/discovery inside full `delegated_profile_scope` via `_bound_full_profile_scope`.
+- **Context-file cache key & verdict expiry (Review #7 & #10)**: `get_cached_context_files_prompt` now keys by `(profile_home_key, resolved_context_root, context_files_sig, cfg_sig, max_chars_cap)` (capturing `context_file_max_chars` & `config.yaml` policy changes); `_build_slot` warms schemas inside `check_fn_verdict_window()` and records `verdict_deadline` so `_is_slot_fresh` expires stale verdict slots cleanly.
+- **Evidence**: `tests/agent/test_subagent_prewarm.py` (10 passed), `tests/tools/test_delegate_depth_prompt.py`, `tests/agent/test_subagent_lifecycle.py`, `tests/agent/test_interrupt_propagation.py`, `tests/tools/test_delegate.py`.
+
+### 7.5 Round 1 Verification & Re-Run Benchmark
+
+- **Lint & repo guards**:
+  - `ruff check` on all modified and added `.py` files: `All checks passed!`
+  - `scripts/check_config_yaml_readers.py`: `OK (3121 files)`
+  - `scripts/check_profile_scope_patterns.py`: `0 findings`
+- **Focused & regression pytest suite (`363 passed in 84.26s`, 0 failed, 0 skipped)**:
+  - Covered: `tests/gateway/test_auto_archive_safety.py`, `tests/gateway/test_session_list_polish_contracts.py`, `tests/hermes_cli/test_sessions_prune_empty.py`, `tests/tui_gateway/contracts/`, `tests/tui_gateway/test_desktop_ui_settings.py`, `tests/tui_gateway/test_config*.py`, `tests/contracts/housekeeping/test_maintenance_contract.py`, `tests/contracts/housekeeping/test_session_retention.py`, `tests/gateway/test_housekeeping_profile_scope.py`, `tests/persistence_sqlite/conversation_store/test_session_archive_pin.py`, `tests/persistence_sqlite/conversation_store/test_auto_archived_lineage_reactivation.py`, `tests/agent/test_subagent_prewarm.py`, `tests/tools/test_delegate_depth_prompt.py`, `tests/agent/test_subagent_lifecycle.py`, `tests/agent/test_interrupt_propagation.py`, `tests/tools/test_delegate.py`.
+- **Post-Round-1 Subagent Spawn Benchmark (`scripts/bench_subagent_spawn.py --runs 10`, stub provider)**:
+
+| Metric | Cold (`prewarm=False`) | Warm (`prewarm=True`, 10/10 hits) | Delta |
+|---|---:|---:|---:|
+| `first_run.time_to_first_request_ms` | `600.424 ms` | `180.288 ms` | `-420.136 ms` (`-70.0%` / `3.33x` faster) |
+| `first_run.schema_tool_resolution_ms` | `13.136 ms` | `0.478 ms` | `-12.658 ms` (`-96.4%`) |
+| `first_run.prompt_setup_ms` | `5.442 ms` | `0.38 ms` | `-5.062 ms` (`-93.0%`) |
+| `first_run.agent_construction_ms` | `23.343 ms` | `9.106 ms` | `-14.237 ms` (`-61.0%`) |
+| `median.prompt_setup_ms` | `2.447 ms` | `0.434 ms` | `-2.013 ms` (`-82.3%`) |
+| `median.agent_construction_ms` | `10.223 ms` | `9.732 ms` | `-0.491 ms` (`-4.8%`) |
+| `median.time_to_first_request_ms` | `35.431 ms` | `32.483 ms` | `-2.948 ms` (`-8.3%`) |
+| `median.delegate_wall_ms` | `53.775 ms` | `49.957 ms` | `-3.818 ms` (`-7.1%`) |
+
+*(Why steady-state medians stay around ~32 ms while cold first-run drops ~420 ms: Round 1 keeps per-child full config load, `AIAgent.__init__` wiring, and `agent_tool_surface` resolution dynamically constructed at lease time for profile/device/credential correctness, so warm runs eliminate cold module imports, plugin discovery, uncached schema builds, and workspace context-file reads while still paying ~9.7 ms for fresh `AIAgent` initialization and ~32.5 ms end-to-end thread setup to first fake-model call.)*
+
