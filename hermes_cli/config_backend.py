@@ -339,7 +339,7 @@ def config_file_write_lock(config_path: Optional[PathLike]) -> Iterator[None]:
         target = Path(config_path)
         lock_path = target.with_name(f"{target.name}.lock")
         lock_key = str(lock_path.resolve(strict=False))
-        held: dict[str, int] = getattr(_ACTIVE_FILE_LOCKS, "held", None)
+        held: dict[str, int] | None = getattr(_ACTIVE_FILE_LOCKS, "held", None)
         if held is None:
             held = {}
             _ACTIVE_FILE_LOCKS.held = held

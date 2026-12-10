@@ -276,12 +276,12 @@ def _cfg_get_writing_style(params):
 
 def _cfg_get_auto_archive(params):
     from session_retention import read_auto_archive_enabled
-    return {"value": read_auto_archive_enabled(_load_cfg())}
+    return {"value": read_auto_archive_enabled(_load_cfg())}  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _cfg_get_auto_archive_days(params):
     from session_retention import read_auto_archive_days
-    return {"value": read_auto_archive_days(_load_cfg())}
+    return {"value": read_auto_archive_days(_load_cfg())}  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 _CONFIG_GETTERS = {

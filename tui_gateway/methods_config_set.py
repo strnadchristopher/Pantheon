@@ -582,8 +582,8 @@ def _set_sessions_auto_archive(rid, params, key, value, session):
     try:
         on = normalize_auto_archive_enabled(value)
     except ValueError as exc:
-        return _err(rid, 4002, str(exc))
-    _write_config_key("sessions.auto_archive", on)
+        return _err(rid, 4002, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    _write_config_key("sessions.auto_archive", on)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _kv(rid, key, on, saved=True)
 
 
@@ -592,8 +592,8 @@ def _set_sessions_auto_archive_days(rid, params, key, value, session):
     try:
         normalized = normalize_auto_archive_days(value)
     except ValueError as exc:
-        return _err(rid, 4002, str(exc))
-    _write_config_key("sessions.auto_archive_days", normalized)
+        return _err(rid, 4002, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    _write_config_key("sessions.auto_archive_days", normalized)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _kv(rid, key, normalized, saved=True)
 
 
@@ -639,7 +639,7 @@ def _(rid, params: dict) -> dict:
     except ManagedKeyError as exc:  # administrator-pinned (`hermes config set` refuses it too): nothing saved
         return _err(rid, 4030, str(exc))
     except ConfigWriteError as exc:  # a locked key or a value the config backend refused: nothing saved
-        return _err(rid, 4002, str(exc))
+        return _err(rid, 4002, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def register(server) -> None:

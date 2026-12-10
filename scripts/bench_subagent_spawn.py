@@ -124,7 +124,7 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
                     persistence=db,
                     enabled_toolsets=["terminal", "file", "delegation"],
                 )
-                db.sessions.create(NewSession(session_id=parent.session_id, source="cli", model=parent.model))
+                db.sessions.create(NewSession(session_id=getattr(parent, "session_id", ""), source="cli", model=getattr(parent, "model", "")))
                 parent._subagent_timing_enabled = True
 
                 # Wait briefly after parent init when prewarm=True so background slots finish filling.
