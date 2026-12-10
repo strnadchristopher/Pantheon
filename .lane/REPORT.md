@@ -9,16 +9,17 @@ Branch `noah/polish-shell`. Product: `apps/desktop-gpui`. `apps/desktop` was not
 | `5c6a70d612c` | Archie Glass default, saved window look (`window-look.json`), Appearance settings, the `Switch` component, the Classic/Simplified switch removed, the fixture and the acceptance journey. |
 | `0c8358ac190` | WIP snapshot taken at the quota stop. Holds the sidebar, header, seams, tiling-button, update-button, archive and Untitled work, keyboard-focus fixes, seam tests, and icons recoloured to `currentColor`. It's a snapshot rather than per-item commits because the lane stopped mid-way and amending isn't allowed. |
 | `396c32dc530` | Design pass: switch states, the chosen segment, the overlay header and focus rings. |
+| `6f323a93dcf` | "Auto Archive Inactive Chats" now drives `sessions.auto_archive` through `config.get` / `config.set` (backend commit 940ca5b91e8). |
 
 ## Verification
 
 All of these were run through the Archie bridge on the final tree:
 - `archie lib`: 112 passed.
-- `archie bin`: 14 passed, including the three seam tests in `tiling_ui`.
+- `archie bin`: 16 passed, including the three seam tests in `tiling_ui` and the two auto-archive request-shape tests in `shell_state`.
 - `archie acc`: the release build plus the rendered journey ended with "Gamescope shell acceptance passed" and wrote `shell-quota-refreshed.png`.
 - `scripts/test_bundled_icons.py`: OK.
 
-**Artifacts:** `/home/christopher/.cache/pantheon-polish/lanes/shell/acceptance.xIq28hQs`. I read the PNGs:
+**Artifacts:** `/home/christopher/.cache/pantheon-polish/lanes/shell/acceptance.7p3H1XmA`. I read the PNGs. `shell-settings-auto-archive-on` is new:
 
 | Requirement | Screenshot |
 | --- | --- |
@@ -57,7 +58,7 @@ All of these were run through the Archie bridge on the final tree:
    - The ⋯ and fullscreen buttons are removed. Flip, Re-tile, Save workspace and the tiling settings are in Ctrl+P.
    - `tiling_menu_button` is kept as `#[allow(dead_code)]`.
 8. **Classic vs Simplified.** Done. The switch is removed from settings and welcome; the classic renderer itself is kept (hidden). "Use Electron app instead" was kept in Settings → More and renamed "Use the Electron app instead".
-9. **Switch component.** Done. One `Switch` (`shell_widgets.rs`) is used for every boolean setting: appearance, chats, status bar, tiling, disk cleanup and Talk like me. **"Auto Archive Inactive Chats" is partial; see the contract gap below.**
+9. **Switch component.** Done. One `Switch` (`shell_widgets.rs`) is used for every boolean setting: appearance, chats, status bar, tiling, disk cleanup and Talk like me. "Auto Archive Inactive Chats" drives the backend config; see "Auto archive" below.
 10. **Archived.** Done.
     - An entry sits at the bottom of the list, opening a list with Back and Load more.
     - Hover actions on each row: Archive on normal rows, Restore on archived rows. Clicking a row opens it.
@@ -72,21 +73,26 @@ All of these were run through the Archie bridge on the final tree:
     - Neutral focus rings: GPUI has no focus-visible, so the brand-blue ring lingered after every click.
     - Idle chats no longer show an activity dot.
 
-## Contract gap: auto archive (exactly what is missing)
+## Auto archive
 
-Noah's contract is that the toggle should drive `sessions.auto_archive` (bool), with `sessions.auto_archive_days = 1` when turned on. The GPUI backend connection cannot reach those keys:
+The switch drives the profile config the backend's retention sweep reads. It uses the `config.get` / `config.set` RPCs added in backend commit 940ca5b91e8. The code is in `shell_state.rs`.
 
-- `config.get` and `config.set` in `tui_gateway/methods_config.py` and `methods_config_set.py` dispatch through fixed allowlists (`_CONFIG_GETTERS`, `_CONFIG_SETTERS`). Neither has `sessions.auto_archive` or `sessions.auto_archive_days`, so both answer 4002 "unknown config key".
-- Electron writes these keys through REST `PUT /api/config` on the web server (`saveHermesConfig` in `apps/desktop/src/app/settings/auto-archive.ts`). GPUI has no client for that API.
-- No other gateway method (`desktop.ui_settings.*`, `cleanup.configure`) writes them.
+- **Read:** `config.get {"key":"sessions.auto_archive"}` runs after the first sidebar page loads (on connect) and again each time Settings opens. The switch shows the returned `value`.
+- **On:** `config.set {"key":"sessions.auto_archive","value":true}`, then, after it succeeds, `config.set {"key":"sessions.auto_archive_days","value":1}`.
+- **Off:** `config.set {"key":"sessions.auto_archive","value":false}`. The day count is left alone.
+- **While saving:** the switch flips immediately. Further clicks are ignored until the chain finishes, and a read that lands mid-save doesn't override the toggle.
+- **On failure:** if a write fails, the previous value is shown again with a banner: "Could not change Auto Archive: …".
+- **Older backend:** if the first `config.get` is refused, the switch quietly falls back to `UiSettings.auto_archive_inactive` (stored snake_case, default true) with no error, and Settings works as before. It's decided by the first read because the gateway client collapses error messages that contain spaces to "request failed", so "unknown config key" can't be matched reliably.
+- **Archived empty state:** it says "…or leave for 24 hours, land here." only when the backend config is in use and switched on. Otherwise it says "Nothing archived. Chats you archive land here."
 
-So, as instructed, the toggle stays on `UiSettings.auto_archive_inactive` (stored snake_case, default true). **Nothing acts on it yet: chats are not auto-archived from GPUI.**
+**Verified:**
+- A unit test checks the request shapes: the on/off write sequences, the get params, and the method names. Another checks reading booleans and their word forms.
+- In the journey, the fixture starts with auto archive off (days 3). The journey turns it on, closes Settings and reopens it, which triggers a fresh `config.get`, then asserts `autoArchiveConfig` and `autoArchive` are both true (`shell-settings-auto-archive-on.png`).
 
-To finish it, the backend needs:
-- a `config.get` getter for `sessions.auto_archive` returning `{value: bool, days: int}`;
-- a `config.set` setter for `sessions.auto_archive` that writes both keys, with days = 1 when turned on.
-
-Then GPUI swaps the UiSettings write in `shell_state.rs::set_auto_archive` for that call. The Archived empty-state copy no longer promises auto-archiving.
+**Not verified:**
+- Days = 1 is covered only by the unit test; the journey doesn't read the fixture's stored days.
+- The older-backend fallback has no rendered test.
+- Nothing has run against the real backend commit, only the fixture.
 
 ## Fixes found along the way
 
@@ -97,6 +103,6 @@ Then GPUI swaps the UiSettings write in `shell_state.rs::set_auto_archive` for t
 
 - **The fixture wallpaper is synthetic.** It's painted only in fixture mode with glass on, because headless gamescope shows nothing behind the window. Real compositor blur is not verified here.
 - The first launch in the fixture shows the Dark fallback because no wal-glass palette exists. The journey then writes one and shows Walglass.
-- **Formatting is not checked.** I couldn't run `cargo fmt` locally (cargo isn't on PATH on Noah, and running rustfmt through rustup needed approval). The last commit was hand-formatted, and its added lines are ≤ 100 columns. The base tree was not fmt-clean, so a crate-wide `cargo fmt` would touch other lanes' files.
+- **Formatting is not machine-checked.** `cargo` isn't on PATH on Noah. Running the rustup toolchain's `cargo fmt` or `rustfmt` directly needed approval that wasn't granted in this session, so neither ran. Instead I checked the last two commits by hand against rustfmt's defaults: 100 columns, `struct_variant_width` 35 (one variant was split because of it), and its call and chain wrapping. The base tree was not fmt-clean, so a crate-wide `cargo fmt` would touch other lanes' files; run it only on the files listed in these commits.
 - The grey control on each sidebar row comes from `native_session_control` (a native plugin), not from this lane.
 - The composer's opaque band and its dropdowns belong to the composer lane.
