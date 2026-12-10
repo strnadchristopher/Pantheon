@@ -1313,14 +1313,17 @@ impl Workspace {
                     tile.running,
                 )
             }
-            crate::workspace::ThreadItem::Stream => render_message(
-                &Message::plain("assistant", tile.stream.clone()),
-                None,
-                palette,
-                probe,
-                None,
-                true,
-            ),
+            crate::workspace::ThreadItem::Stream => {
+                let visible = tile.revealed_stream().to_owned();
+                render_message(
+                    &Message::plain("assistant", visible),
+                    None,
+                    palette,
+                    probe,
+                    self.highlighting.as_ref().map(|model| (model, &**cx)),
+                    true,
+                )
+            }
             crate::workspace::ThreadItem::Outbox(index) => {
                 use hermes_desktop_gpui::drafts::OutboxDelivery;
                 let Some(entry) = tile.outbox.get(index) else {
@@ -2594,11 +2597,15 @@ pub(crate) struct ThreadView {
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key;
-        self.workspace.clone().update(cx, |app, cx| {
-            match app.tabs.iter_mut().find(|tile| tile.key == key) {
+        let mut need_frame = false;
+        let element = self.workspace.clone().update(cx, |app, cx| {
+            let mut deferred_resume = false;
+            let element = match app.tabs.iter_mut().find(|tile| tile.key == key) {
                 Some(tile) => {
+                    need_frame = tile.advance_reveal(std::time::Instant::now());
+                    deferred_resume = tile.take_deferred_resume();
                     tile.sync_list_tail();
                     let list_state = tile.list.clone();
                     let pane_focus = tile.pane_focus.clone();
@@ -2607,7 +2614,15 @@ impl Render for ThreadView {
                         .into_any_element()
                 }
                 None => div().into_any_element(),
+            };
+            if deferred_resume {
+                app.resume(key, cx);
             }
-        })
+            element
+        });
+        if need_frame {
+            window.request_animation_frame();
+        }
+        element
     }
 }
