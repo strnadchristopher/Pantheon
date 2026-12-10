@@ -74,6 +74,7 @@ impl Workspace {
             self.models.requested = None;
             self.models.refresh_error = Some("Models unavailable · reconnect and retry".into());
         }
+        cx.notify();
     }
 
     pub(super) fn catalog_received(&mut self, reply: Reply, cx: &mut Context<Self>) {
@@ -499,6 +500,20 @@ impl Workspace {
                     )
                 },
             ))
+            .child(
+                button(
+                    "refresh-models",
+                    if self.models.requested.is_some() {
+                        "Refreshing…"
+                    } else {
+                        "Refresh models"
+                    },
+                    palette,
+                )
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
+            )
     }
 
     /// The one compact quota set: a chip per real account. Accounts whose windows are all
