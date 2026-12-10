@@ -818,9 +818,18 @@ fn quota_pane_has_single_headings_deduped_rows_and_humane_resets() {
     assert_eq!(heading("anthropic", ""), "anthropic");
     assert_eq!(heading("openai-codex", "Work"), "openai-codex · Work");
     let now = parse_iso("2026-12-09T12:00:00Z").unwrap();
-    assert_eq!(humanize_reset("2026-12-11T15:30:00Z", now), "Resets in 2d 3h");
-    assert_eq!(humanize_reset("2026-12-09T12:45:10+00:00", now), "Resets in 45m");
-    assert_eq!(humanize_reset("2026-12-09T14:05:00.5Z", now), "Resets in 2h 5m");
+    assert_eq!(
+        humanize_reset("2026-12-11T15:30:00Z", now),
+        "Resets in 2d 3h"
+    );
+    assert_eq!(
+        humanize_reset("2026-12-09T12:45:10+00:00", now),
+        "Resets in 45m"
+    );
+    assert_eq!(
+        humanize_reset("2026-12-09T14:05:00.5Z", now),
+        "Resets in 2h 5m"
+    );
     assert_eq!(humanize_reset("2026-12-09T11:00:00Z", now), "Reset due");
     assert_eq!(humanize_reset("soon", now), "Resets soon");
     let payload = json!({"providers":{
@@ -828,11 +837,17 @@ fn quota_pane_has_single_headings_deduped_rows_and_humane_resets() {
             "windows":[{"label":"Daily","used_percent":10,"reset_at":"2999-01-01T00:00:00Z"}]},
         "copilot":{"unavailable_reason":"opt-in-disabled"},
         "grok":{"unavailable_reason":"no-credentials"}}});
-    let n = hermes_native_quota::Quota.render(&View { data: payload, ..View::default() });
+    let n = hermes_native_quota::Quota.render(&View {
+        data: payload,
+        ..View::default()
+    });
     let texts: Vec<_> = n.walk().map(|n| n.text.clone()).collect();
     assert_eq!(texts.iter().filter(|t| t.as_str() == "deepseek").count(), 1);
     assert_eq!(
-        texts.iter().filter(|t| t.to_lowercase().starts_with("api calls available")).count(),
+        texts
+            .iter()
+            .filter(|t| t.to_lowercase().starts_with("api calls available"))
+            .count(),
         1
     );
     assert!(texts.iter().any(|t| t == "2 unavailable"));
@@ -844,4 +859,292 @@ fn quota_pane_has_single_headings_deduped_rows_and_humane_resets() {
         ..View::default()
     });
     assert_eq!(status.children.len(), 1);
+}
+
+#[test]
+fn genui_retry_reissues_requests_keeps_content_and_reports_missing_backend_honestly() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", None);
+    h.open(key.clone()).unwrap();
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"heading","text":"Observatory"}]})),
+    );
+    h.finish(&key, &scope(), "data", Err("plugin_load_failed".into()));
+    assert!(h.render(&key).walk().any(|n| n.key == "retry-plugin"));
+    let effects = h.act(&key, &Action::new("refresh", Value::Null)).unwrap();
+    assert_eq!(effects.len(), 2);
+    for e in effects {
+        if let Effect::Request { slot, request } = e {
+            h.start(&key, &slot, &request);
+        }
+    }
+    assert!(h.render(&key).walk().any(|n| n.text == "Refreshing…"));
+    assert!(h.render(&key).walk().any(|n| n.text == "Observatory"));
+    h.finish(&key, &scope(), "data", Err("plugin_unavailable".into()));
+    assert!(
+        !h.render(&key)
+            .walk()
+            .any(|n| n.key == "retry-plugin" || n.key == "refresh-board")
+    );
+}
+
+fn python_host() -> Host {
+    let mut h = host();
+    h.inventory(serde_json::from_value(json!({"plugins":[{"name":"native-example","status":"enabled","native_ui":{
+        "version":1,"id":"native-example","name":"Example","poll_interval":5,
+        "contributions":[{"id":"page","title":"Example","area":"Page"},{"id":"open","title":"Open example","area":"Command","open":{"surface":"page"}}]
+    }}]})).unwrap());
+    h
+}
+fn python_reply(count: u64) -> Value {
+    json!({"version":1,"data":null,"effects":[],"tree":Node::new("root", Kind::Column, "").children([
+        Node::text("count", count.to_string()),
+        Node::button("add", "Add", "add", json!({"payload":count+1,"_local":{"count":count+1},"_patches":{"count":{"text":(count+1).to_string()}}}))
+    ])})
+}
+/// Fake transport exercises the real lifecycle, scoped request, cached renderer and response commit.
+fn python_deliver(
+    h: &mut Host,
+    key: &ViewKey,
+    effects: Vec<Effect>,
+    reply: Result<Value, String>,
+) -> u64 {
+    let mut revision = 0;
+    for effect in effects {
+        match effect {
+            Effect::Local { key: field, value } => h.local(key, field, value),
+            Effect::Save { key: field, value } => h.saved(key, field, value),
+            Effect::Request { slot, request } => {
+                assert!(matches!(request.route(), Route::Python { .. }));
+                revision = h.start(key, &slot, &request).unwrap();
+                h.finish_revision(key, &scope(), &slot, revision, reply.clone());
+            }
+            _ => panic!("Unexpected fake transport effect"),
+        }
+    }
+    revision
+}
+#[test]
+fn python_plugin_discovery_cached_render_optimistic_action_and_failure_rollback() {
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", Some("s1".into()));
+    assert!(
+        h.contributions(Area::Command)
+            .iter()
+            .any(|(id, _)| *id == "native-example")
+    );
+    let effects = h.open(key.clone()).unwrap();
+    python_deliver(&mut h, &key, effects, Ok(python_reply(0)));
+    let action = h
+        .render(&key)
+        .walk()
+        .find(|n| n.key == "add")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
+    let effects = h.act(&key, &action).unwrap();
+    let mut pending = None;
+    for effect in effects {
+        match effect {
+            Effect::Local { key: field, value } => h.local(&key, field, value),
+            Effect::Request { slot, request } => {
+                let revision = h.start(&key, &slot, &request).unwrap();
+                pending = Some((slot, revision));
+            }
+            _ => panic!("Unexpected action effect"),
+        }
+    }
+    assert!(
+        h.render(&key)
+            .walk()
+            .any(|n| n.key == "count" && n.text == "1")
+    );
+    assert!(h.render(&key).walk().any(|n| n.text == "Refreshing…"));
+    let (slot, revision) = pending.unwrap();
+    h.finish_revision(
+        &key,
+        &scope(),
+        &slot,
+        revision,
+        Err("plugin_timeout".into()),
+    );
+    assert!(
+        h.render(&key)
+            .walk()
+            .any(|n| n.key == "count" && n.text == "0")
+    );
+    assert!(h.render(&key).walk().any(|n| n.key == "retry-plugin"));
+    let retry = h.act(&key, &Action::new("refresh", Value::Null)).unwrap();
+    python_deliver(&mut h, &key, retry, Ok(python_reply(2)));
+    assert!(h.views[&key].error.is_none());
+    assert!(
+        h.render(&key)
+            .walk()
+            .any(|n| n.key == "count" && n.text == "2")
+    );
+}
+#[test]
+fn python_plugin_disable_scope_fence_and_bad_effect_do_not_touch_other_plugins() {
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", None);
+    let effects = h.open(key.clone()).unwrap();
+    let mut invalid = python_reply(0);
+    invalid["effects"] = json!([{"kind":"request","verb":"GET","path":"/other","slot":"refresh"}]);
+    python_deliver(&mut h, &key, effects, Ok(invalid));
+    assert!(
+        h.views[&key]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("did not declare")
+    );
+    h.inventory(Inventory::default());
+    assert!(h.plugin("native-example").is_none());
+    h.finish(&key, &scope(), "data", Ok(python_reply(1)));
+    assert!(!h.views.contains_key(&key));
+    let mut next = scope();
+    next.profile = "/other-home".into();
+    h.bind(next);
+    assert!(h.storage.is_empty());
+}
+#[test]
+fn python_plugin_older_inventory_and_unknown_protocol_fail_closed() {
+    let mut h = host();
+    h.inventory(
+        serde_json::from_value(
+            json!({"plugins":[{"name":"old-python-plugin","status":"enabled"}]}),
+        )
+        .unwrap(),
+    );
+    assert!(h.plugin("old-python-plugin").is_none());
+    assert!(
+        python::intern(&json!({"version":99,"id":"future","name":"Future","contributions":[]}))
+            .is_none()
+    );
+}
+
+#[test]
+fn python_optimistic_increments_use_current_state_before_any_network_reply() {
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", None);
+    let effects = h.open(key.clone()).unwrap();
+    python_deliver(&mut h, &key, effects, Ok(python_reply(0)));
+    let action = Action::new(
+        "add",
+        json!({"_local":{"count":{"$add":1}},"_patches":{"count":{"text":{"$template":"{count}"}}}}),
+    );
+    for expected in [1, 2] {
+        for effect in h.act(&key, &action).unwrap() {
+            if let Effect::Local { key: field, value } = effect {
+                h.local(&key, field, value);
+            }
+        }
+        assert!(
+            h.render(&key)
+                .walk()
+                .any(|n| n.key == "count" && n.text == expected.to_string())
+        );
+    }
+    h.finish(&key, &scope(), "data", Err("plugin_failed".into()));
+    assert!(
+        h.render(&key)
+            .walk()
+            .any(|n| n.key == "count" && n.text == "0")
+    );
+}
+
+#[test]
+fn known_genui_directive_names_missing_and_disabled_backends_without_a_retry() {
+    let mut waiting = Host::default();
+    waiting.bind(scope());
+    assert!(
+        waiting
+            .unavailable_directive("blocks")
+            .unwrap()
+            .contains("Loading")
+    );
+    let mut h = host();
+    assert!(h.unavailable_directive("blocks").is_none());
+    h.inventory(Inventory::default());
+    assert!(
+        h.unavailable_directive("blocks")
+            .unwrap()
+            .contains("Install or enable")
+    );
+    h.inventory(
+        serde_json::from_value(json!({"plugins":[{"name":"hermes-genui","status":"disabled"}]}))
+            .unwrap(),
+    );
+    assert!(
+        h.unavailable_directive("blocks")
+            .unwrap()
+            .contains("disabled")
+    );
+    assert!(h.unavailable_directive("unknown-plugin").is_none());
+}
+
+#[test]
+fn empty_genui_today_explains_how_to_add_content_without_inventing_an_error() {
+    let h = host();
+    let plugin = h.plugin("hermes-genui").unwrap();
+    let tree = plugin.render(&View {
+        surface: "today".into(),
+        data: json!({"blocks":[]}),
+        ..View::default()
+    });
+    assert!(tree.walk().any(|n| n.text == "Nothing on Today yet"));
+    assert!(
+        !tree
+            .walk()
+            .any(|n| n.kind == Kind::Error || n.key == "retry-plugin")
+    );
+}
+
+#[test]
+fn native_error_messages_survive_the_real_gateway_wire_decoder() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", None);
+    h.open(key.clone()).unwrap();
+    for (code, expected, retry) in [
+        ("plugin_load_failed", "Could not load board", true),
+        ("plugin_unavailable", "does not have this plugin", false),
+    ] {
+        let frame = json!({"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":code}});
+        let Some(crate::gateway::Incoming::Reply { reply, .. }) =
+            crate::gateway::decode(frame.to_string().as_bytes(), false).unwrap()
+        else {
+            panic!("expected a wire reply")
+        };
+        h.finish(&key, &scope(), "data", reply.decode::<Call>());
+        assert!(h.views[&key].error.as_ref().unwrap().contains(expected));
+        assert_eq!(
+            h.render(&key).walk().any(|n| n.key == "retry-plugin"),
+            retry
+        );
+    }
+}
+
+#[test]
+fn python_optimistic_templates_cannot_expand_without_the_native_text_budget() {
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", None);
+    let effects = h.open(key.clone()).unwrap();
+    python_deliver(&mut h, &key, effects, Ok(python_reply(0)));
+    h.local(&key, "a".into(), json!("{b}".repeat(1000)));
+    h.local(&key, "b".into(), json!("x".repeat(1000)));
+    h.local(
+        &key,
+        "python.patches".into(),
+        json!({"count":{"text":{"$template":"{a}"}}}),
+    );
+    let tree = h.render(&key);
+    assert!(
+        tree.walk()
+            .any(|n| n.kind == Kind::Error && n.text.contains("too large"))
+    );
+    assert!(tree.walk().all(|n| n.text.len() <= 64 * 1024));
 }

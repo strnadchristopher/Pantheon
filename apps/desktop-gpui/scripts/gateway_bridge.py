@@ -183,6 +183,10 @@ def endpoint_profile(endpoint):
     # the gateway; do not hydrate either in this read-only label scope.
     with bind_state(scope_for_profile(home), secrets={}, terminal=False):
         profile = get_active_profile_name()
+    # Custom HERMES_HOME has no registry label. The native ticket binds the
+    # discovered home and resolves "current" there, never in the launch home.
+    if profile == "custom":
+        return "current"
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
     return profile
@@ -211,7 +215,12 @@ def read_workflow(frame, endpoint):
         connection.request(method, path, body=body, headers=headers)
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
-                return workflow_reply(frame["id"], error=f"http_{response.status}", code=response.status)
+                error = ({403: "plugin_disabled", 404: "plugin_unavailable", 405: "plugin_route_unavailable", 502: "plugin_failed", 504: "plugin_timeout"}.get(response.status)
+                         if "native_plugin" in frame else None)
+                if (response.status == 404 and frame.get("native_plugin", {}).get("plugin") == "hermes-genui"
+                        and frame["native_plugin"]["route"].get("path", "").startswith("/blocks/")):
+                    error = "board_unavailable"
+                return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
         if len(body) > FRAME_LIMIT:
             return workflow_reply(frame["id"], error="page_response_too_large")
@@ -248,7 +257,7 @@ async def relay(ws, endpoint, output, logger):
     tasks = {
         asyncio.create_task(receive_input(ws, reads, output, endpoint)): "ui_input_closed",
         asyncio.create_task(receive_gateway(ws, output, stats)): "gateway_closed",
-        asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed",
+        **{asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed" for _ in range(4)},
         asyncio.create_task(output.finished.wait()): "ui_output_closed",
     }
     try:

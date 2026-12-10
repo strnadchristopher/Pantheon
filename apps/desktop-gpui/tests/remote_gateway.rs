@@ -290,7 +290,10 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
 }
 
 /// A signed-in remote gateway over the owned fixture, past bootstrap.
-fn remote(fixture: &Fixture, base: String) -> (Gateway, async_channel::Receiver<Incoming>, Identity) {
+fn remote(
+    fixture: &Fixture,
+    base: String,
+) -> (Gateway, async_channel::Receiver<Incoming>, Identity) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -315,7 +318,13 @@ fn remote(fixture: &Fixture, base: String) -> (Gateway, async_channel::Receiver<
     let Incoming::Connected(identity) = next(&inbox) else {
         panic!("bootstrap")
     };
-    rpc(&mut gateway, &inbox, Capabilities { desktop_local: false });
+    rpc(
+        &mut gateway,
+        &inbox,
+        Capabilities {
+            desktop_local: false,
+        },
+    );
     (gateway, inbox, identity)
 }
 
@@ -326,7 +335,11 @@ fn remote_quota_plugin_request_is_served_through_the_pinned_quota_route() {
     let (mut gateway, inbox, identity) = remote(&fixture, base);
     let rpc_handle = ScopedRpc::bind(
         "quota",
-        Scope { connection: "remote".into(), profile: identity.profile_id, epoch: 1 },
+        Scope {
+            connection: "remote".into(),
+            profile: identity.profile_id,
+            epoch: 1,
+        },
     )
     .unwrap();
     let request = rpc_handle.quota::<Value>(false).unwrap().erase();
@@ -343,7 +356,14 @@ fn remote_stored_listing_shows_the_chats_not_just_cron_runs() {
     let page = rpc(
         &mut gateway,
         &inbox,
-        List { scope: "stored", picker: true, chats_only: true, limit: 80, cursor: None, query: None },
+        List {
+            scope: "stored",
+            picker: true,
+            chats_only: true,
+            limit: 80,
+            cursor: None,
+            query: None,
+        },
     );
     let titles: Vec<_> = page.sessions.iter().map(|row| row.title.as_str()).collect();
     for expected in [
@@ -353,6 +373,84 @@ fn remote_stored_listing_shows_the_chats_not_just_cron_runs() {
         "Seeded cli chat",
         "Seeded gui chat",
     ] {
-        assert!(titles.contains(&expected), "{expected} missing from {titles:?}");
+        assert!(
+            titles.contains(&expected),
+            "{expected} missing from {titles:?}"
+        );
     }
+}
+
+#[test]
+fn remote_genui_reads_today_board_and_persists_state_in_the_owning_profile() {
+    use hermes_desktop_gpui::native_plugins::{Call, Scope, ScopedRpc};
+    let (mut fixture, base) = Fixture::start();
+    let local = fixture.command("local-genui");
+    assert_eq!(local["local_genui"], true, "{local}");
+    assert_eq!(local["local_python"], true, "{local}");
+    let (mut gateway, inbox, identity) = remote(&fixture, base);
+    let handle = ScopedRpc::bind(
+        "hermes-genui",
+        Scope {
+            connection: "remote".into(),
+            profile: identity.profile_id,
+            epoch: 1,
+        },
+    )
+    .unwrap();
+    let board = rpc(
+        &mut gateway,
+        &inbox,
+        Call(handle.get::<Value>("/blocks/7f3a09bc").unwrap().erase()),
+    );
+    assert_eq!(board["blocks"][0]["text"], "Remote observatory");
+    let today = rpc(
+        &mut gateway,
+        &inbox,
+        Call(handle.get::<Value>("/dashboard").unwrap().erase()),
+    );
+    assert!(today["blocks"].is_array());
+    rpc(
+        &mut gateway,
+        &inbox,
+        Call(
+            handle
+                .put::<Value>("/blocks/7f3a09bc/state", json!({"state":{"check":[0]}}))
+                .unwrap()
+                .erase(),
+        ),
+    );
+    let state = rpc(
+        &mut gateway,
+        &inbox,
+        Call(
+            handle
+                .get::<Value>("/blocks/7f3a09bc/state")
+                .unwrap()
+                .erase(),
+        ),
+    );
+    assert_eq!(state["state"]["check"], json!([0]));
+    let inventory = rpc(
+        &mut gateway,
+        &inbox,
+        hermes_desktop_gpui::native_plugins::ReadInventory::default(),
+    );
+    assert!(
+        inventory
+            .plugins
+            .iter()
+            .any(|p| p.name == "native-ui-example" && p.native_ui.is_some())
+    );
+    let mut python_scope = handle
+        .get::<Value>("/dashboard")
+        .unwrap()
+        .erase()
+        .scope()
+        .clone();
+    python_scope.connection = "remote".into();
+    let python = ScopedRpc::bind("native-ui-example", python_scope).unwrap();
+    let view = json!({"surface":"page","resource":"","session":null,"data":null,"local":{"count":4},"saved":{}});
+    let reply = rpc(&mut gateway, &inbox, Call(python.python::<Value>(json!({"version":1,"operation":"act","view":view,"action":{"name":"record","value":{"payload":4}}})).unwrap().erase()));
+    assert_eq!(reply["tree"]["children"][2]["text"], "4 checks recorded");
+    assert_eq!(reply["effects"][0]["key"], "count");
 }

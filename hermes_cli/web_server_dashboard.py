@@ -1426,6 +1426,9 @@ def _register_plugin_api_fallback(app) -> None:
     router always matches first) and before the SPA catch-all."""
     if any(getattr(r, "endpoint", None) is _plugin_api_hot_mount for r in app.router.routes):
         return
+    from hermes_cli.web_routers.native_plugins import router as native_plugins_router
+    if not any(getattr(route, "path", None) == "/api/native-plugins/{plugin_id}/call" for route in app.router.routes):
+        app.include_router(native_plugins_router)
     app.router.add_route("/api/plugins/{name}/{path:path}", _plugin_api_hot_mount,
                          methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
                          include_in_schema=False)
