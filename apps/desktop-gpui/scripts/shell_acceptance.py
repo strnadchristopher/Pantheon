@@ -580,8 +580,8 @@ def ux_stop_column(frame):
 
 def ux_journey(window, out):
     """Usability pass: the Settings sheet scrolls to its end, the closed right
-    sidebar leaves no rail, and chat rows reveal their actions on hover."""
-    set_appearance(window, "Walglass", True)
+    sidebar leaves no rail, and chat rows reveal their actions on hover.
+    Kept short: the whole run must finish inside the runner's 240s timeout."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     frame = window.read()
@@ -591,10 +591,9 @@ def ux_journey(window, out):
         end = frame["anchors"].get("use-electron")
         if end and apply_rect(end)[3] <= bottom - 8:
             break
-        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 4)
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 8)
     else:
         raise RuntimeError("the Settings sheet did not scroll to its last section")
-    time.sleep(0.3)
     window.png(out / "ux-settings-scrolled.png")
     window.ids.key("Escape")
     window.ready()
@@ -605,7 +604,7 @@ def ux_journey(window, out):
     # A lone chat's header is the top 48px band; the opener sits at its right end.
     require(toggle[3] <= 52 and toggle[2] >= frame["viewport"][0] - 80,
             f"the right sidebar opener is not at the header's right end: {toggle}")
-    shell_hover(window, "rightbar-toggle")
+    shell_hover(window, "rightbar-toggle", settle=0.8)
     window.png(out / "ux-rightbar-closed.png")
     window.click("rightbar-toggle")
     window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
@@ -622,8 +621,6 @@ def ux_journey(window, out):
     spot = ((left + right) / 2, (top + bottom) / 2)
     window.click("rightbar-close")
     frame = window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
-    time.sleep(0.3)
-    frame = window.read()
     under = [name for name, rect in frame["anchors"].items()
              if name.startswith(("tile-close-", "rightbar-toggle"))
              and apply_rect(rect)[0] <= spot[0] <= apply_rect(rect)[2]
@@ -635,7 +632,6 @@ def ux_journey(window, out):
     shell_hover(window, victim, settle=0.6)
     window.png(out / "ux-sidebar-hover.png")
     window.ids.move(0, 0)
-    set_appearance(window)
 # --- end ux lane --------------------------------------------------------------
 
 
@@ -691,6 +687,8 @@ def journey(window, out, log):
 
     shell_lane(window, out)
     reset_journey_chat(window)
+    ux_journey(window, out)
+    reset_journey_chat(window)
     rightbar_journey(window, out)
     reset_journey_chat(window)
     composer_journey(window, out, log)
@@ -699,8 +697,9 @@ def journey(window, out, log):
     transcript_journey(window, out)
     reset_journey_chat(window)
     activity_journey(window, out, log)
+    # The activity journey ends on a shelf Stop: Ctrl+Alt+W must still close
+    # tiles (focus used to be stranded on the vanished button).
     reset_journey_chat(window)
-    ux_journey(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
