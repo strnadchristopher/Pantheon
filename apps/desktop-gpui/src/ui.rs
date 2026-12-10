@@ -323,6 +323,7 @@ impl Workspace {
             )
             .on_click(cx.listener(|app, _, _, cx| {
                 app.status_open = !app.status_open;
+                app.save_ui_settings(cx);
                 cx.notify();
             }))
     }
@@ -561,6 +562,7 @@ impl Workspace {
                     .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
+                        app.save_ui_settings(cx);
                         cx.notify();
                     })),
             )
