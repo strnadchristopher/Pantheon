@@ -362,7 +362,7 @@ impl Workspace {
             rows.push(note("Loading…".into()));
         } else if archived.rows.is_empty() {
             rows.push(note(
-                "Nothing archived. Chats you archive, or leave for 24 hours, land here.".into(),
+                "Nothing archived yet.".into(),
             ));
         } else if archived.cursor.is_some() && !archived.loading {
             rows.push(

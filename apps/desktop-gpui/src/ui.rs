@@ -125,7 +125,9 @@ pub(crate) fn button(
         .cursor_pointer()
         // GPUI accepts one hover refinement per element. Callers can set its base style.
         .hover(move |style| style.bg(palette.hover))
-        .focus(move |style| style.bg(palette.selected).border_color(palette.brand_ink))
+        // GPUI has no focus-visible, so a click leaves focus here too: keep the
+        // ring a neutral hairline rather than a bright brand outline.
+        .focus(move |style| style.bg(palette.selected).border_color(palette.ink.opacity(0.28)))
         .border_1()
         .border_color(gpui::transparent_black())
         .child(label.into())
@@ -1564,13 +1566,40 @@ impl Workspace {
                         Overlay::Palette | Overlay::Tray | Overlay::NativePlugin
                     ),
                     |card| {
+                        // Quiet header: semibold title, icon close, hairline below.
                         card.child(
                             row()
+                                .flex_none()
                                 .justify_between()
-                                .p(px(20.))
-                                .child(heading(label, 30.))
+                                .h(px(52.))
+                                .pl(px(20.))
+                                .pr(px(12.))
+                                .border_b_1()
+                                .border_color(palette.hairline)
                                 .child(
-                                    button("close-overlay", "×", palette)
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(label),
+                                )
+                                .child(
+                                    button("close-overlay", "", palette)
+                                        .size(px(28.))
+                                        .px(px(0.))
+                                        .rounded(px(6.))
+                                        .justify_center()
+                                        .child(crate::theme::icon(
+                                            "close",
+                                            "×",
+                                            palette.ink.opacity(0.6),
+                                            16.,
+                                            true,
+                                        ))
+                                        .tooltip(crate::shell_widgets::tooltip_with(
+                                            "Close",
+                                            Some("Esc"),
+                                            palette,
+                                        ))
                                         .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
                                 ),
                         )
@@ -1599,6 +1628,7 @@ impl Workspace {
                     card.child(
                         row()
                             .mx(px(20.))
+                            .mt(px(12.))
                             .mb(px(10.))
                             .gap(px(8.))
                             .p(px(6.))
@@ -1616,13 +1646,13 @@ impl Workspace {
                         .min_h_0()
                         .when(mode == Overlay::NativePlugin, |list| list.flex_1())
                         .when(mode != Overlay::NativePlugin, |list| {
-                            list.overflow_y_scroll().px(px(20.)).pb(px(20.))
+                            list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
                         })
                         .when(mode == Overlay::Tray, |list| {
                             list.px(px(12.)).pt(px(12.)).pb(px(12.))
                         })
                         .when(mode == Overlay::Palette, |list| {
-                            list.max_h(px(320.)).px(px(5.)).pb(px(0.))
+                            list.max_h(px(320.)).px(px(5.)).pt(px(5.)).pb(px(0.))
                         })
                         .gap(px(4.))
                         .children(match mode {
