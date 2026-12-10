@@ -224,6 +224,9 @@ pub struct Tile {
     pub(super) effort_drag: Option<f32>,
     pub(super) effort_pressed: Option<f32>,
     pub(super) effort_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The effort popover is open above the composer's effort pill.
+    pub(super) effort_open: bool,
+    pub(super) effort_pill_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
     create_id: String,
     creating: Option<(String, bool)>,
@@ -346,6 +349,8 @@ impl Tile {
             effort_drag: None,
             effort_pressed: None,
             effort_bounds: Rc::new(Cell::new(Bounds::default())),
+            effort_open: false,
+            effort_pill_bounds: Rc::new(Cell::new(Bounds::default())),
             model_rollback: None,
             create_id: Uuid::new_v4().to_string(),
             creating: None,
@@ -404,6 +409,9 @@ impl Tile {
             self.clear_stream();
         }
         self.tool = None;
+        if !same_session || !snapshot.running || self.generation != snapshot.execution_generation {
+            self.interrupting = false;
+        }
         self.running = snapshot.running;
         self.generation = snapshot.execution_generation;
         self.sequence = snapshot.last_sequence;
@@ -731,7 +739,10 @@ enum Operation {
     MessageAction(message_actions::Pending),
     MessageRewound(u64, String, bool),
     DeliverOutbox(u64, String),
-    Interrupt(u64),
+    Interrupt {
+        tile: u64,
+        generation: u64,
+    },
     Answer(u64, PromptKind),
     Detach,
     Shell(shell_state::ShellOp),
@@ -1607,13 +1618,16 @@ impl Workspace {
             Operation::StageFile(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, true, reply, cx)
             }
-            Operation::Interrupt(key) => {
-                if let Some(tile) = self.tile_mut(key) {
+            Operation::Interrupt { tile, generation } => {
+                // The receipt can arrive before the turn's terminal event. Keep the
+                // pending control visible until the turn settles, or allow retry on refusal.
+                if let Err(reason) = reply.decode::<Interrupt>()
+                    && let Some(tile) = self
+                        .tile_mut(tile)
+                        .filter(|tile| tile.running && tile.generation == generation)
+                {
                     tile.interrupting = false;
-                    match reply.decode::<Interrupt>() {
-                        Ok(_) => {}
-                        Err(reason) => tile.notice = Some(reason),
-                    }
+                    tile.notice = Some(format!("Stop failed · {reason}"));
                 }
             }
             Operation::Answer(key, kind) => {
@@ -1982,6 +1996,7 @@ impl Workspace {
             if generation > tile.generation {
                 tile.finish_reasoning();
                 tile.generation = generation;
+                tile.interrupting = false;
                 tile.turn_clock = TurnClock::default();
                 tile.flush_completing();
                 tile.clear_stream();
@@ -2170,6 +2185,9 @@ impl Workspace {
             "session.info" => {
                 if let Some(running) = event.payload["running"].as_bool() {
                     tile.running = running;
+                    if !running {
+                        tile.interrupting = false;
+                    }
                 }
                 if let Ok(pending) = serde_json::from_value(event.payload["pending"].clone()) {
                     tile.pending = pending;
@@ -2910,7 +2928,14 @@ impl Workspace {
             session_id: session.session_id.clone(),
             execution_generation: tile.generation,
         };
-        let accepted = self.call(Operation::Interrupt(key), control, cx);
+        let accepted = self.call(
+            Operation::Interrupt {
+                tile: key,
+                generation: control.execution_generation,
+            },
+            control,
+            cx,
+        );
         if let Some(tile) = self.tile_mut(key) {
             tile.interrupting = accepted;
             if accepted {

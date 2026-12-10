@@ -1557,14 +1557,31 @@ impl Workspace {
                             }),
                     )
             }
-            crate::workspace::ThreadItem::Working => muted(
-                tile.tool
-                    .as_ref()
-                    .map(|tool| format!("Working on {tool}…"))
-                    .unwrap_or_else(|| "Working…".into()),
-                palette,
-            )
-            .text_color(palette.brand_ink),
+            crate::workspace::ThreadItem::Working => {
+                let label = muted(
+                    tile.tool
+                        .as_ref()
+                        .map(|tool| format!("Working on {tool}…"))
+                        .unwrap_or_else(|| "Working…".into()),
+                    palette,
+                )
+                .text_color(palette.brand_ink);
+                // A slow breath so a long wait still reads as alive; static
+                // under reduced motion.
+                if crate::shell_widgets::reduced_motion() {
+                    div().child(label)
+                } else {
+                    div().child(label.with_animation(
+                        ("working-breath", key as usize),
+                        Animation::new(std::time::Duration::from_millis(1800)).repeat(),
+                        |label, t| {
+                            label.opacity(
+                                0.55 + 0.45 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()),
+                            )
+                        },
+                    ))
+                }
+            }
         };
         column()
             .w_full()
@@ -1737,7 +1754,8 @@ impl Workspace {
             "portalIcons": self.portal_icons, "landingModel": self.landing_model,
             "sessionModel": tile.session.as_ref().and_then(|session| session.info.model.as_deref()),
             "approvalMode": self.chrome.approval, "effort": self.shown_effort(tile),
-            "running": tile.running, "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
+            "running": tile.running, "interrupting": tile.interrupting,
+            "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
@@ -3085,6 +3103,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
+                if a.close_open_effort(w, cx) {
+                    return;
+                }
                 if a.boot_recovery.visible {
                     a.boot_recovery.dismiss(w, &a.focus, cx);
                 } else {
@@ -3100,6 +3121,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
             .on_action(cx.listener(|a, _: &Queue, w, cx| a.queue_draft(w, cx)))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
+                if a.tabs
+                    .iter()
+                    .any(|tile| tile.effort_open && tile.effort_focus.is_focused(w))
+                    && a.close_open_effort(w, cx)
+                {
+                    return;
+                }
                 if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_first_model(w, cx);
                 } else if a.current_overlay() == Some(Overlay::Palette) {

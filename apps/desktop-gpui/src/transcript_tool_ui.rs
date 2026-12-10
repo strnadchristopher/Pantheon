@@ -484,6 +484,7 @@ pub(super) fn thinking(
                         None,
                     )
                 }))
+                .child(crate::icons::icon("sparkle", palette.muted, 13.))
                 .child(muted(label, palette).text_size(px(12.)).flex_1())
                 .child(disclosure(open, palette))
                 .on_click(

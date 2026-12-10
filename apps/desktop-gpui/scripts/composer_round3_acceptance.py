@@ -28,6 +28,17 @@ def journey(window, out, log):
         return window.wait(lambda f: f["state"]["session"] and not f["state"]["running"]
                            and not (f["state"].get("optimisticSend") or {}).get("visible"), "send did not settle")
 
+    def open_effort():
+        if "composer-effort" not in window.read()["anchors"]:
+            window.click("composer-effort-pill")
+        window.wait(lambda f: "composer-effort" in f["anchors"] and "composer-effort-popover" in f["anchors"],
+                    "effort popover did not open from its pill")
+
+    def close_effort():
+        if "composer-effort" in window.read()["anchors"]:
+            window.click("composer-effort-pill")
+        window.wait(lambda f: "composer-effort" not in f["anchors"], "effort popover did not close")
+
     def gate(kind):
         path = directory / ("composer-" + kind + "-hold")
         path.touch()
@@ -113,7 +124,11 @@ def journey(window, out, log):
     window.state(composerModel="mock-model", effortSaving=False)
 
     # Keyboard stops and optimistic effort paint while the owner is held.
-    window.click("composer-effort")
+    # The pill opens the popover with the slider focused, ChatGPT-style.
+    open_effort()
+    pill = apply_rect(window.read()["anchors"]["composer-effort-pill"])
+    popover = apply_rect(window.read()["anchors"]["composer-effort-popover"])
+    require(popover[3] <= pill[1] + 2, "effort popover did not open above its pill")
     window.ids.key("Home")
     window.state(effort="low", effortSaving=False)
     shot("effort-low")
@@ -154,14 +169,20 @@ def journey(window, out, log):
     window.state(draft="")
 
     # Pointer preview is continuous and can stop between supported levels.
-    left, _top, right, bottom = apply_rect(window.read()["anchors"]["composer-effort"])
-    window.ids.move_in_client(window.window, round(left + 14), round(bottom - 16))
+    open_effort()
+    left, top, right, bottom = apply_rect(window.read()["anchors"]["composer-effort-track"])
+    middle = round((top + bottom) / 2)
+    window.ids.move_in_client(window.window, round(left + 14), middle)
     window.ids.button(True)
-    window.ids.move_in_client(window.window, round(left + 14 + (right-left-28) * .42), round(bottom - 16))
+    window.ids.move_in_client(window.window, round(left + 14 + (right-left-28) * .42), middle)
     time.sleep(0.1)
     shot("effort-mid-animation", park_pointer=False)
     window.ids.button(False)
     window.state(effortSaving=False)
+    # The popover stays open after a pointer choice; Escape closes it and returns to the draft.
+    require("composer-effort-popover" in window.read()["anchors"], "a pointer choice closed the effort popover")
+    window.ids.key("Escape")
+    window.wait(lambda f: "composer-effort-popover" not in f["anchors"], "Escape did not close the effort popover")
 
     window.wait(lambda f: "composer-activity-pill" in f["anchors"], "activity pill was not painted")
     shot("activity-pill")
@@ -183,7 +204,9 @@ def journey(window, out, log):
     for glass in (False, True):
         set_appearance(window, "Walglass" if glass else "Dark", glass)
         fullwidth(1, "-glass" if glass else "")
+        open_effort()
         shot("effort-glass" if glass else "effort-dark")
+        close_effort()
         if glass:
             shot("activity-pill-glass")
             window.click("composer-activity-pill")
@@ -203,9 +226,10 @@ def journey(window, out, log):
         set_appearance(window, "Walglass", True)
         fullwidth(count, "-glass")
         set_appearance(window)
-    window.click("model-pill")
-    window.wait(lambda f: "composer-effort" in f["anchors"], "narrow effort control disappeared")
+    # Narrow tiles keep the same pill and popover; nothing is hidden by width.
+    open_effort()
     shot("effort-narrow")
     window.ids.key("Escape")
+    window.wait(lambda f: "composer-effort" not in f["anchors"], "Escape did not close the narrow effort popover")
     window.resize("wide")
     reset_journey_chat(window)

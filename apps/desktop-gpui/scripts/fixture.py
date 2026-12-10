@@ -27,7 +27,8 @@ def composer_before_request(fixture, method, params):
     if not fixture.quota_log_path:
         return None
     directory = fixture.quota_log_path.parent
-    kind = {"session.create": "create", "prompt.submit": "send"}.get(method)
+    kind = {"session.create": "create", "prompt.submit": "send",
+            "session.steer": "steer", "session.interrupt": "stop"}.get(method)
     if method == "session.mutate":
         kind = {"reasoning": "effort", "model": "model"}.get(params.get("operation"))
     if kind:
@@ -102,6 +103,7 @@ class Fixture:
         self.desktop = False
         self.held = None
         self.held_long = None
+        self.held_stop = None
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
@@ -855,6 +857,14 @@ class Fixture:
         return receipt
 
     def release_stream(self):
+        if self.held_stop is not None:
+            sid, gate = self.held_stop
+            self.held_stop = None
+            gate.with_suffix(".received").touch()
+            deadline = time.monotonic() + 20
+            while gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.complete(sid, "", "interrupted")
         if release_transcript_thinking(self):
             return
         if self.held_long is not None:
@@ -984,6 +994,11 @@ class Fixture:
             raise ValueError("stale_generation")
         if method == "session.interrupt":
             row["prompts"].clear()
+            if self.quota_log_path:
+                gate = self.quota_log_path.with_name("composer-stop-terminal.hold")
+                if gate.exists():
+                    self.held_stop = sid, gate
+                    return {"execution_state": "running"}
             self.complete(sid, "", "interrupted")
             return {"execution_state": "idle"}
         prompt = next((item for item in row["prompts"] if item["prompt_id"] == p["prompt_id"]), None)

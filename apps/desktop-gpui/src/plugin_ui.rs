@@ -1066,16 +1066,40 @@ impl Workspace {
                 ))
                 .children(probe::region(&self.probe, "pluginContent", None))
                 .child(
-                    button("native-pane-close", "Close pane", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "native-pane-close", None))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            if let Some(key) = app.native.pane.take() {
-                                app.native.closed_docks.insert(key.plugin);
-                            }
-                            app.tile().draft.read(cx).focus.focus(window);
-                            cx.notify();
-                        })),
+                    row()
+                        .flex_none()
+                        .h(px(44.))
+                        .pl(px(16.))
+                        .pr(px(8.))
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(palette.line.opacity(0.55))
+                        .child(
+                            div().min_w_0().truncate().text_size(px(13.)).child(
+                                self.native
+                                    .host
+                                    .plugin(&key.plugin)
+                                    .map(|p| p.name().to_owned())
+                                    .unwrap_or_else(|| "Plugin".to_owned()),
+                            ),
+                        )
+                        .child(
+                            button("native-pane-close", "", palette)
+                                .size(px(28.))
+                                .px_0()
+                                .justify_center()
+                                .child(crate::icons::icon("close", palette.muted, 14.))
+                                .tooltip(crate::shell_widgets::tooltip("Close pane", palette))
+                                .relative()
+                                .children(probe::region(&self.probe, "native-pane-close", None))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    if let Some(key) = app.native.pane.take() {
+                                        app.native.closed_docks.insert(key.plugin);
+                                    }
+                                    app.tile().draft.read(cx).focus.focus(window);
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .child(
                     column()

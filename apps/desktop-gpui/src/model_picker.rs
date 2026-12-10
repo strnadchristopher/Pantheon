@@ -146,7 +146,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready
-            && tile.key == self.active
             && !tile.running
             && !tile.editing_effort
             && !tile.refreshing
@@ -167,28 +166,31 @@ impl Workspace {
             .relative()
             .h(px(28.))
             .max_w(px(200.))
-            .min_w_0()
+            .min_w(px(46.))
             .px(px(8.))
             .gap(px(4.))
             .text_size(px(12.))
             .child(div().min_w_0().truncate().child(label.clone()))
-            .child(theme::icon(
+            .child(div().flex_none().child(theme::icon(
                 "chevron-down",
                 "⌄",
                 palette.muted,
                 12.,
                 self.portal_icons,
-            ))
-            .tooltip(move |_, cx| {
-                crate::composer_ui::hint(
-                    if tile_running {
-                        "Model can be changed after this turn"
-                    } else {
-                        "Choose model and reasoning effort"
-                    },
-                    palette,
-                    cx,
-                )
+            )))
+            .tooltip({
+                let label = label.clone();
+                move |_, cx| {
+                    crate::composer_ui::hint(
+                        if tile_running {
+                            format!("{label} · Model can be changed after this turn")
+                        } else {
+                            format!("Choose model · {label}")
+                        },
+                        palette,
+                        cx,
+                    )
+                }
             })
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {
@@ -424,13 +426,6 @@ impl Workspace {
                         button("retry-models", "Retry", palette)
                             .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
                     )
-            })
-            .when(self.tile().composer_width.get() < px(540.), |menu| {
-                menu.child(div().w(px(180.)).h(px(50.)).children(self.effort_chip(
-                    self.tile(),
-                    palette,
-                    cx,
-                )))
             })
             .child(
                 div()

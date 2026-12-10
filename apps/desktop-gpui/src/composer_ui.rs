@@ -7,6 +7,8 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::PromptKind;
 
+const COMPACT_TOOLBAR_WIDTH: f32 = 440.;
+
 impl Workspace {
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
         let cwd = tile.cwd.as_deref()?;
@@ -63,6 +65,7 @@ impl Workspace {
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let width = tile.composer_width.clone();
+        let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let model = tile
             .draft_model
@@ -232,9 +235,9 @@ impl Workspace {
                     .child(
                         canvas(
                             move |bounds, window, _| {
-                                let before = width.get() >= px(540.);
+                                let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                 width.set(bounds.size.width);
-                                if before != (bounds.size.width >= px(540.)) {
+                                if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
                                     let workspace = workspace.clone();
                                     window.on_next_frame(move |_, cx| {
                                         let _ = workspace.update(cx, |_, cx| cx.notify());
@@ -252,6 +255,9 @@ impl Workspace {
                     }))
                     .border_t_1()
                     .border_color(palette.line.opacity(0.55))
+                    .when(palette.glass, |card| {
+                        card.bg(palette.elevated.opacity(0.28))
+                    })
                     .children(probe::region(&probe, "composer-input-surface", None))
                     .px(px(if !landing && self.tight_composer {
                         12.
@@ -266,11 +272,12 @@ impl Workspace {
                     .child(tile.draft.clone())
                     .child(
                         row()
-                            .gap(px(6.))
-                            .flex_wrap()
+                            .min_w_0()
+                            .gap(px(if compact { 4. } else { 6. }))
                             .child(
                                 button("attach-files", "", palette)
                                     .size(px(28.))
+                                    .flex_none()
                                     .px(px(0.))
                                     .justify_center()
                                     .child(crate::theme::icon(
@@ -287,50 +294,51 @@ impl Workspace {
                                         app.pick_attachments(key, cx)
                                     })),
                             )
-                            .child(self.dictation_button(tile, palette, cx))
-                            .child(div().flex_1())
+                            .child(self.dictation_button(tile, palette, cx).flex_none())
+                            .child(div().flex_auto().min_w_0())
                             .child(self.model_pill(tile, model, palette, cx))
-                            .when(tile.composer_width.get() >= px(540.), |footer| {
-                                footer.child(
-                                    div()
-                                        .w(px(180.))
-                                        .h(px(50.))
-                                        .children(self.effort_chip(tile, palette, cx)),
-                                )
-                            })
+                            .children(self.effort_pill(tile, palette, cx))
                             .when(tile.running, |footer| {
+                                let label = if tile.interrupting {
+                                    "Stopping…"
+                                } else {
+                                    "Stop"
+                                };
                                 footer.child(
-                                    button(
-                                        "interrupt",
-                                        if tile.interrupting {
-                                            "Stopping…"
-                                        } else {
-                                            "Stop"
-                                        },
-                                        palette,
-                                    )
-                                    // One height and type size with Send/Steer.
-                                    .h(px(28.))
-                                    .px(px(8.))
-                                    .text_size(px(12.))
-                                    .relative()
-                                    .track_focus(&tile.stop_focus)
-                                    .children(probe::region(
-                                        &probe,
-                                        "stop",
-                                        Some(Control {
-                                            role: "button",
-                                            name: "Stop".into(),
-                                            focus: tile.stop_focus.clone(),
-                                            disabled: tile.interrupting,
-                                        }),
-                                    ))
-                                    .on_click(cx.listener(
-                                        move |app, _, _, cx| {
+                                    button("interrupt", if compact { "" } else { label }, palette)
+                                        .h(px(28.))
+                                        .w(px(if compact { 28. } else { 90. }))
+                                        .flex_none()
+                                        .px_0()
+                                        .justify_center()
+                                        .gap(px(6.))
+                                        .text_size(px(12.))
+                                        .child(crate::icons::icon(
+                                            if compact && tile.interrupting {
+                                                "clock"
+                                            } else {
+                                                "stop"
+                                            },
+                                            palette.ink,
+                                            12.,
+                                        ))
+                                        .tooltip(move |_, cx| hint(label, palette, cx))
+                                        .relative()
+                                        .track_focus(&tile.stop_focus)
+                                        .children(probe::region(
+                                            &probe,
+                                            "stop",
+                                            Some(Control {
+                                                role: "button",
+                                                name: label.into(),
+                                                focus: tile.stop_focus.clone(),
+                                                disabled: tile.interrupting,
+                                            }),
+                                        ))
+                                        .on_click(cx.listener(move |app, _, _, cx| {
                                             app.activate_tile(key, cx);
                                             app.interrupt(cx);
-                                        },
-                                    )),
+                                        })),
                                 )
                             })
                             .child(
@@ -340,9 +348,16 @@ impl Workspace {
                                     palette,
                                 )
                                 .h(px(28.))
+                                .flex_none()
                                 .px(px(8.))
+                                .gap(px(6.))
                                 .text_size(px(12.))
                                 .text_color(palette.ink.opacity(if disabled { 0.45 } else { 1. }))
+                                .child(crate::icons::icon(
+                                    "enter",
+                                    palette.ink.opacity(if disabled { 0.45 } else { 0.8 }),
+                                    13.,
+                                ))
                                 .tooltip(move |_, cx| {
                                     hint("Enter to send or steer · Alt+Enter to queue", palette, cx)
                                 })
@@ -358,15 +373,28 @@ impl Workspace {
                                         disabled,
                                     }),
                                 ))
+                                .when(disabled, |button| button.cursor_default())
                                 .when(!disabled, |button| {
-                                    button.on_click(cx.listener(move |app, _, _, cx| {
-                                        app.activate_tile(key, cx);
-                                        app.click_send(cx);
-                                    }))
+                                    button.bg(palette.selected).on_click(cx.listener(
+                                        move |app, _, _, cx| {
+                                            app.activate_tile(key, cx);
+                                            app.click_send(cx);
+                                        },
+                                    ))
                                 }),
                             ),
                     ),
             )
+            .children(self.effort_popover(
+                tile,
+                palette,
+                if !landing && self.tight_composer {
+                    12.
+                } else {
+                    CONTENT_PAD
+                },
+                cx,
+            ))
     }
 }
 
