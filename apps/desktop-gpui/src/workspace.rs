@@ -217,6 +217,16 @@ pub struct Tile {
     creating: Option<(String, bool)>,
 }
 
+// Re-measure the live row without changing a detached reader's anchor.
+fn invalidate_stream_row(list: &ListState, index: usize) {
+    let position = list.logical_scroll_top();
+    let detached = position.item_ix < list.item_count();
+    list.splice(index..index + 1, 1);
+    if detached {
+        list.scroll_to(position);
+    }
+}
+
 impl Tile {
     fn transition_submission(&mut self, target: Submission) -> Submission {
         self.submission
@@ -465,7 +475,7 @@ impl Tile {
     pub(crate) fn mark_stream_changed(&mut self) {
         if self.list_tail.has_stream && self.has_stream_item() {
             let stream_ix = self.list_tail.stream_index();
-            self.list.splice(stream_ix..stream_ix + 1, 1);
+            invalidate_stream_row(&self.list, stream_ix);
             self.list_stream_dirty = false;
         } else {
             self.list_stream_dirty = true;
@@ -490,7 +500,7 @@ impl Tile {
         } else if self.list_stream_dirty {
             if self.list_tail.has_stream {
                 let stream_ix = self.list_tail.stream_index();
-                self.list.splice(stream_ix..stream_ix + 1, 1);
+                invalidate_stream_row(&self.list, stream_ix);
             }
             self.list_stream_dirty = false;
         }
@@ -557,6 +567,9 @@ impl Tile {
     }
 
     pub(crate) fn skip_reveal(&mut self) {
+        if self.reveal.done(&self.stream) && self.completing.is_none() {
+            return;
+        }
         if !self.stream.is_empty() {
             self.reveal.skip_to_end(&self.stream);
             if self.completing.is_some() {
@@ -3069,7 +3082,25 @@ fn push_stream_delta(
 
 #[cfg(test)]
 mod tests {
-    use super::push_stream_delta;
+    use super::{invalidate_stream_row, push_stream_delta};
+    use gpui::{ListAlignment, ListOffset, ListState, px};
+
+    #[test]
+    fn stream_invalidation_preserves_detached_offsets_and_tail_follow() {
+        for (item_ix, offset) in [(2, 180.), (1, 15.), (3, 0.)] {
+            let list = ListState::new(3, ListAlignment::Bottom, px(0.));
+            list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(offset),
+            });
+            for _ in 0..3 {
+                invalidate_stream_row(&list, 2);
+                let position = list.logical_scroll_top();
+                assert_eq!(position.item_ix, item_ix);
+                assert_eq!(position.offset_in_item, px(offset));
+            }
+        }
+    }
 
     #[test]
     fn stream_delta_tracks_utf16_length() {

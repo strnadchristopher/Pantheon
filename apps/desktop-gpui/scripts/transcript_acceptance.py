@@ -172,6 +172,10 @@ def transcript_journey(window, out):
     window.wait(lambda f: f['state']['tabs'] == 2, 'fork tile did not close')
     window.click('stored:transcript-polish')
     window.wait(lambda f: f['state']['session'] == 'transcript-polish' and not f['state']['refreshing'], 'parent did not become active')
+    # Pause the synthetic transport at a known live prefix while the pointer
+    # detaches. New deltas then continue before the real settlement assertion.
+    hold = window.private.parent / 'transcript-settlement.hold'
+    hold.touch()
     content = {'prompt': 'fixture transcript stream'}
     window.runner.content = content
     window.submit()
@@ -201,18 +205,28 @@ def transcript_journey(window, out):
     time.sleep(.3)
     require(window.read()['state']['transcriptSelection'] == selection, 'stream append reset selection')
     window.png(out / 'transcript-stream-selection.png')
-    # Start from the live tail once it is tall enough that a short wheel stays inside it.
-    window.click('transcript-bottom')
-    window.wait(lambda f: 'transcript-bottom' not in f['anchors'], 'follow did not resume before stream-anchor check')
-    window.wait(lambda f: len(f['state']['stream']) >= 10000 and f['state']['running'], 'live reply did not grow for stream-anchor check')
+    # Once the transport pauses, measured rows and the follow control stop
+    # changing underneath the pointer. Selection checks above still run live.
+    window.wait(lambda f: len(f['state']['stream']) >= 12000 and f['state']['running'] and hold.with_suffix('.paused').exists(), 'live reply did not pause for stream-anchor check')
+    if 'transcript-bottom' in window.read()['anchors']:
+        window.click('transcript-bottom')
+        window.wait(lambda f: 'transcript-bottom' not in f['anchors'], 'follow did not resume before stream-anchor check')
+    time.sleep(.3)
     left, top, right, bottom = apply_rect(window.read()['anchors']['chat'])
     window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    wheel(window, 2)
-    window.wait(lambda f: 'transcript-bottom' in f['anchors'] and f['state']['running']
-                and f['state']['transcriptScrollItem'] == 'stream', 'reader did not detach inside the streaming reply')
-    time.sleep(.15)
-    window.png(out / 'transcript-stream-bottom.png')
-    window.wait(lambda f: not f['state']['running'] and not f['state']['refreshing'] and not f['state']['stream'] and 'transcript-bottom' in f['anchors'] and f['state']['transcriptScrollItem'] == 'message', 'settlement reset the scroll position')
+    wheel(window, 4)
+    try:
+        window.wait(lambda f: 'transcript-bottom' in f['anchors'] and f['state']['running']
+                    and f['state']['transcriptScrollItem'] == 'stream', 'reader did not detach inside the streaming reply')
+        time.sleep(.15)
+        detached_offset = window.read()['state']['transcriptScrollOffset']
+        require(detached_offset > 0, 'stream invalidation reset the detached offset')
+        window.png(out / 'transcript-stream-bottom.png')
+    finally:
+        (out / 'transcript-detach-debug.json').write_text(json.dumps(window.read()))
+        hold.unlink(missing_ok=True)
+    settled = window.wait(lambda f: not f['state']['running'] and not f['state']['refreshing'] and not f['state']['stream'] and 'transcript-bottom' in f['anchors'] and f['state']['transcriptScrollItem'] == 'message', 'settlement reset the scroll position')
+    require(abs(settled['state']['transcriptScrollOffset'] - detached_offset) <= 1, 'settlement changed the detached offset')
     window.png(out / 'transcript-after-stream-scrolled.png')
     window.click('transcript-bottom')
     window.wait(lambda f: 'transcript-bottom' not in f['anchors'], 'smooth bottom scroll did not finish')

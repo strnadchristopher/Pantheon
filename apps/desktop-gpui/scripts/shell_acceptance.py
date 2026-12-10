@@ -337,6 +337,8 @@ def rightbar_journey(window, out):
     window.png(out / "rightbar-other-tile.png")
     window.ids.key("Tab", "Control_L", "Shift_L")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096" and "rightbar-file-0" in f["anchors"], "panel did not restore the focused tile’s changes")
+    window.click("activity-made-changes")
+    window.wait(lambda f: f["state"]["activityStack"].get("reviewFiles") == 3, "activity review did not open before commit")
     messages_before_commit = window.read()["state"]["messages"]
     window.click("rightbar-commit-open")
     window.click("rightbar-commit-editor")
@@ -344,6 +346,7 @@ def rightbar_journey(window, out):
     window.ids.key("Return")
     window.wait(lambda f: "rightbar-file-0" not in f["anchors"] and "rightbar-commit-editor" not in f["anchors"], "commit did not finish")
     require(window.read()["state"]["messages"] == messages_before_commit, "commit message leaked into the chat")
+    window.wait(lambda f: f["state"]["activityStack"].get("changedFiles") == 0 and f["state"]["activityStack"].get("reviewFiles") == 0, "activity summary or expanded review stayed stale after committing in Changes")
     window.png(out / "rightbar-committed.png")
     window.click("rightbar-artifacts")
     window.wait(lambda f: "rightbar-item-0" in f["anchors"], "panel did not follow active tile")
@@ -357,7 +360,8 @@ def rightbar_journey(window, out):
     window.ids.button(False)
     window.wait(lambda f: apply_rect(f["anchors"]["rightbar-panel"])[2] - apply_rect(f["anchors"]["rightbar-panel"])[0] > width_before + 30, "rightbar sash did not resize")
     prefs = list((window.private / "state").glob("right-sidebar-*.json"))
-    require(len(prefs) == 1 and json.loads(prefs[0].read_text())["width"] > width_before + 30, "rightbar width was not saved")
+    window.wait(lambda _f: len(prefs) == 1 and json.loads(prefs[0].read_text())["width"] > width_before + 30,
+                "rightbar width was not saved")
     window.click("rightbar-close")
     window.wait(lambda f: "rightbar-toggle" in f["anchors"], "panel did not collapse")
     time.sleep(0.3)

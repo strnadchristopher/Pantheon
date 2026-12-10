@@ -381,6 +381,7 @@ impl Workspace {
                 match reply.decode::<Stage>() {
                     Ok(v) if v.get("ok") != Some(&Value::Bool(false)) => {
                         panel.commit = None;
+                        self.refresh_status_stack(pending.key, cx);
                         if pending.key == self.active {
                             self.refresh_right_sidebar(cx);
                         }
