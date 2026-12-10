@@ -118,6 +118,9 @@ impl Workspace {
     }
 
     pub fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.sidebar_width_dirty) {
+            self.save_ui_settings(cx);
+        }
         if self.state_store.is_none() {
             return;
         }

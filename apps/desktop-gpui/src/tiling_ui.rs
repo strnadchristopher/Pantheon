@@ -161,6 +161,7 @@ impl Workspace {
             self.sidebar_width = drag.sidebar_width + delta;
             self.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
         }
+        self.sidebar_width_dirty = true;
         cx.notify();
     }
 
