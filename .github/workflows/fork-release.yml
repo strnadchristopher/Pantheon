@@ -206,7 +206,7 @@ jobs:
         run: |
           cp apps/desktop-gpui/target/release/hermes-desktop-gpui apps/desktop-gpui/target/package/
           cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop apps/desktop-gpui/target/package/
-          cp apps/desktop/assets/icon.png apps/desktop-gpui/target/package/ai.nous.hermes.gpui.png
+          cp apps/desktop-gpui/assets/brand/pantheon-gpui.png apps/desktop-gpui/target/package/ai.nous.hermes.gpui.png
           tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C apps/desktop-gpui/target/package .
           cp apps/desktop-gpui/packaging/install-gpui.sh artifacts/
       - name: Verify Linux GPUI archive ABI, install and update

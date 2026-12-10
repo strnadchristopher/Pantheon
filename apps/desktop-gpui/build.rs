@@ -1,11 +1,11 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=HERMES_FORK_BUILD_ID");
     println!("cargo:rerun-if-changed=packaging/pantheon.rc");
-    println!("cargo:rerun-if-changed=../desktop/assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/brand/pantheon-gpui.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
         let icon = root
-            .join("../desktop/assets/icon.ico")
+            .join("assets/brand/pantheon-gpui.ico")
             .canonicalize()
             .unwrap();
         let icon = icon.to_string_lossy();

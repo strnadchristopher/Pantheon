@@ -192,11 +192,11 @@ impl Workspace {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(if cfg!(target_os = "macos") {
-                8.
-            } else {
-                landing::CAPTION_RESERVE
-            })))
+            .child(
+                div()
+                    .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
+                    .flex_none(),
+            )
     }
 
     pub fn classic_composer(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {

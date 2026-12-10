@@ -67,6 +67,7 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-k"), PaletteOpen, Some("Workspace")),
+        KeyBinding::new(&format!("{primary}-p"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(
             &format!("{primary}-shift-h"),
             HistoryOpen,
@@ -292,7 +293,7 @@ impl Workspace {
                                     .top_0()
                                     .bottom_0()
                                     .occlude()
-                                    .when(width < px(COMPACT), |sheet| {
+                                    .when(width < px(COMPACT) && !crate::mvp::MVP, |sheet| {
                                         sheet.child(self.rail(palette, RAIL, cx).h_full())
                                     })
                                     .child(self.sidebar(palette, sheet_panel, cx).h_full()),
@@ -884,7 +885,8 @@ impl Workspace {
                             format!("tileHeader{index}"),
                             None,
                         ))
-                        .px(px(8.))
+                        .pl(px(8.))
+                        .pr(px(4.))
                         .when(
                             !self.classic && self.tight_composer && index == 1,
                             |strip| strip.pl(px(46.)),
@@ -911,11 +913,11 @@ impl Workspace {
                                 ),
                         )
                         .when(caption_edge, |strip| {
-                            strip.child(div().w(px(if cfg!(target_os = "macos") {
-                                8.
-                            } else {
-                                landing::CAPTION_RESERVE + 12.
-                            })))
+                            strip.child(
+                                div()
+                                    .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
+                                    .flex_none(),
+                            )
                         }),
                 )
             })
@@ -932,7 +934,8 @@ impl Workspace {
             return row()
                 .h(px(landing::CHAT_BAR_HEIGHT))
                 .flex_none()
-                .px(px(8.))
+                .pl(px(8.))
+                .pr(px(4.))
                 .border_b_1()
                 .border_color(palette.line)
                 .child(
@@ -957,11 +960,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .w(px(if cfg!(target_os = "macos") {
-                            8.
-                        } else {
-                            landing::CAPTION_RESERVE + 12.
-                        }))
+                        .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
                         .flex_none(),
                 );
         }
@@ -1152,14 +1151,19 @@ impl Workspace {
     ) -> Div {
         let first = self.newcomer && self.rows.is_empty();
         let tiled = tile_index.is_some();
-        let docked = tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
-        let floor = if tiled {
+        let docked =
+            crate::mvp::MVP || tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
+        let floor = if crate::mvp::MVP {
+            0.
+        } else if tiled {
             landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer)
                 .1
         } else {
             COMPOSER_FLOOR
         };
-        let (gutter, width) = if tiled {
+        let (gutter, width) = if crate::mvp::MVP {
+            (0., f32::MAX)
+        } else if tiled {
             (
                 landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN,
                 landing::conversation_dock_width(f32::MAX),
@@ -1181,7 +1185,7 @@ impl Workspace {
                 column()
                     .relative()
                     .w_full()
-                    .max_w(px(width))
+                    .when(!crate::mvp::MVP, |dock| dock.max_w(px(width)))
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
@@ -1240,7 +1244,11 @@ impl Workspace {
                     })
                     .child(
                         div()
-                            .px(px(landing::DOCK_GRAB_MARGIN))
+                            .px(px(if crate::mvp::MVP {
+                                0.
+                            } else {
+                                landing::DOCK_GRAB_MARGIN
+                            }))
                             .child(self.composer(tile, palette, true, cx)),
                     ),
             )
@@ -1449,7 +1457,9 @@ impl Workspace {
                 column()
                     .w_full()
                     .items_center()
-                    .px(px(if self.classic {
+                    .px(px(if crate::mvp::MVP {
+                        0.
+                    } else if self.classic {
                         6.
                     } else {
                         landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN
@@ -1458,10 +1468,14 @@ impl Workspace {
                         column()
                             .relative()
                             .w_full()
-                            .when(!self.classic, |dock| {
+                            .when(!self.classic && !crate::mvp::MVP, |dock| {
                                 dock.max_w(px(landing::conversation_dock_width(f32::MAX)))
                             })
-                            .px(px(landing::DOCK_GRAB_MARGIN))
+                            .px(px(if crate::mvp::MVP {
+                                0.
+                            } else {
+                                landing::DOCK_GRAB_MARGIN
+                            }))
                             .pt(px(fade))
                             .pb(px(floor))
                             .when(tile.key == self.active, |dock| {
@@ -1577,13 +1591,7 @@ impl Workspace {
                         .child(self.management_page(page, palette, cx)),
                 )
             })
-            .child(close.absolute().top(px(14.)).right(px(
-                if self.classic || cfg!(target_os = "macos") {
-                    14.
-                } else {
-                    landing::CAPTION_RESERVE + 6.
-                },
-            )))
+            .child(close.absolute().top(px(14.)).right(px(14.)))
     }
 
     pub(crate) fn workflow_body(
@@ -1857,11 +1865,13 @@ impl Workspace {
         }
         options.extend(self.archie_theme_rows(palette, cx));
         options.push(self.classic_setting(palette, cx));
-        options.extend(self.native_nav(
-            hermes_desktop_gpui::native_plugins::Area::Settings,
-            palette,
-            cx,
-        ));
+        if !crate::mvp::MVP {
+            options.extend(self.native_nav(
+                hermes_desktop_gpui::native_plugins::Area::Settings,
+                palette,
+                cx,
+            ));
+        }
         options.push(self.writing_style_rows(palette, cx));
         options.push(
             div()
@@ -2158,18 +2168,17 @@ impl Render for Workspace {
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let hint = if self.boot == Boot::Reconnecting {
-                "Reconnecting to Hermes…"
-            } else if self.classic {
-                "Start with a goal"
-            } else if self.newcomer && tile.stored.is_none() {
-                if self.rows.is_empty() {
-                    landing::FIRST_PLACEHOLDER
-                } else {
-                    landing::RETURNING_PLACEHOLDER
-                }
+            let hint: SharedString = if self.boot == Boot::Reconnecting {
+                "Reconnecting…".into()
             } else {
-                "Ask Hermes"
+                format!(
+                    "Ask {}",
+                    self.agent_name
+                        .as_ref()
+                        .map(SharedString::as_ref)
+                        .unwrap_or("Hermes")
+                )
+                .into()
             };
             let compact = self.composer_compact(tile, cx);
             if tile.draft.read(cx).placeholder != hint
@@ -2243,7 +2252,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|a, _: &AppearanceOpen, w, cx| a.show(Overlay::Appearance, w, cx)),
             )
-            .on_action(cx.listener(|a, _: &Notifications, w, cx| a.show(Overlay::Tray, w, cx)))
+            .on_action(cx.listener(|a, _: &Notifications, w, cx| {
+                // The notifications tray lives behind the hidden rail in the MVP shell.
+                if !crate::mvp::MVP {
+                    a.show(Overlay::Tray, w, cx)
+                }
+            }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 if a.boot_recovery.visible {
                     a.boot_recovery.dismiss(w, &a.focus, cx);
