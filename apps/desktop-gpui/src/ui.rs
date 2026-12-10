@@ -898,14 +898,10 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
-            .child(self.activity_bar(tile, palette, cx))
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {
                 self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
-            })
-            .when(self.activity_open == Some(key), |body| {
-                body.child(self.activity_popover(tile, palette, cx))
             });
         column()
             .id(("chat-surface", key))
