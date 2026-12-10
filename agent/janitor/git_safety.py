@@ -127,12 +127,14 @@ def branch_name(record: dict[str, str]) -> str | None:
     raise UnverifiedGit("checkout branch could not be verified")
 
 
-def status(path: Path, *, ignored: bool = False) -> str:
-    args = ["-c", "core.fsmonitor=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+def status(path: Path, *paths: Path, ignored: bool = False) -> str:
+    args = ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
             "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
             "--ignore-submodules=none", "--no-renames"]
     if ignored:
         args.append("--ignored=matching")
+    if paths:
+        args.extend(("--", *(item.as_posix() for item in paths)))
     return git(path, *args, timeout=120).stdout
 
 
