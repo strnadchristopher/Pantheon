@@ -640,6 +640,17 @@ def journey(window, out, log):
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get('PARITY_EDITOR_BASELINE'):
+        from editor_acceptance import editor_baseline
+        reset_journey_chat(window)
+        editor_baseline(window, out)
+        return
+    if os.environ.get('PARITY_EDITOR_ONLY'):
+        from editor_acceptance import editor_journey
+        reset_journey_chat(window)
+        editor_journey(window, out)
+        window.png(out / 'shell-quota-refreshed.png')
+        return
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
     for view in ("wide", "narrow"):
         window.resize(view)
@@ -700,6 +711,9 @@ def journey(window, out, log):
     # The activity journey ends on a shelf Stop: Ctrl+Alt+W must still close
     # tiles (focus used to be stranded on the vanished button).
     reset_journey_chat(window)
+
+    from editor_acceptance import editor_journey
+    editor_journey(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")

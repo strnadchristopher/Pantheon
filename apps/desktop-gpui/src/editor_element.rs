@@ -1,0 +1,361 @@
+//! Paint and platform input dispatch for one editor viewport.
+use super::*;
+
+pub(super) struct EditorElement(pub(super) Entity<Editor>);
+
+impl IntoElement for EditorElement {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Layout;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let editor = self.0.clone();
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        (
+            window.request_measured_layout(style, move |known, available, _window, cx| {
+                let width = known.width.unwrap_or(match available.width {
+                    AvailableSpace::Definite(width) => width,
+                    _ => px(320.),
+                });
+                let editor = editor.read(cx);
+                // Taffy can measure one element at several speculative widths in a
+                // frame. Measurement must be pure: only prepaint's resolved width
+                // is allowed to retarget the animation.
+                let height = if editor.single_line {
+                    editor.line_height()
+                } else {
+                    editor.height.get().measured
+                };
+                size(width, height.max(editor.min_height))
+            }),
+            (),
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Layout {
+        let editor = self.0.read(cx);
+        let mut layout = Layout::shape(editor, bounds.size.width, window);
+        let viewport = window.viewport_size();
+        let limit = if viewport.width < px(640.) || viewport.height <= px(480.) {
+            px(150.).min(viewport.height * 0.25)
+        } else {
+            px(288.).min(viewport.height * 0.40)
+        };
+        let target = if editor.single_line || editor.text.is_empty() {
+            editor.line_height()
+        } else {
+            layout.height.min(limit.max(editor.line_height()))
+        };
+        let now = Instant::now();
+        let mut tween = editor.height.get();
+        let sampled = tween.retarget(target, now);
+        let reduced = reduced_motion();
+        let sampled = if reduced {
+            target
+        } else if editor
+            .observation
+            .as_ref()
+            .is_some_and(|(probe, _, _)| probe.hold_composer_height())
+        {
+            tween.value(tween.started + std::time::Duration::from_millis(80))
+        } else {
+            sampled
+        };
+        let changed = sampled != tween.measured;
+        tween.measured = sampled;
+        editor.height.set(tween);
+        if changed || (!reduced && tween.value(now) != tween.to) {
+            let entity = self.0.clone();
+            window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            window.request_animation_frame();
+        }
+        let drag_delta =
+            editor
+                .drag_pointer
+                .filter(|_| editor.dragging)
+                .map_or(px(0.), |pointer| {
+                    if pointer.y < bounds.top() {
+                        -layout.line_height * 0.5
+                    } else if pointer.y > bounds.bottom() {
+                        layout.line_height * 0.5
+                    } else {
+                        px(0.)
+                    }
+                });
+        let scroll = viewport_scroll(
+            editor.scroll + drag_delta,
+            layout.height,
+            bounds.size.height,
+            editor.reveal_caret.then(|| layout.position(editor.caret).y),
+            layout.line_height,
+        );
+        layout.origin = bounds.origin - point(px(0.), scroll);
+        layout.viewport = bounds;
+        if drag_delta != px(0.) {
+            let entity = self.0.clone();
+            window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            window.request_animation_frame();
+        }
+        layout
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        layout: &mut Layout,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let editor = self.0.read(cx);
+        let focus = editor.focus.clone();
+        let caret = editor.caret;
+        let accent = editor.accent;
+        let muted = editor.muted;
+        let observing = editor.observation.is_some();
+        if let Some((probe, key, name)) = &editor.observation {
+            let text = if editor.text.is_empty() {
+                None
+            } else {
+                crate::probe::shaped_text(
+                    &editor.text,
+                    layout.lines.iter().map(|line| {
+                        (
+                            layout.origin + point(line.inset, line.top),
+                            line.shaped.clone(),
+                        )
+                    }),
+                    layout.line_height,
+                    editor.font_size(),
+                    cx,
+                )
+            };
+            let ax = crate::probe::Control {
+                role: "textbox",
+                name: (*name).into(),
+                focus: focus.clone(),
+                disabled: false,
+            };
+            probe.record(key.clone(), bounds, Some(ax.report(window)), text);
+            probe.record(format!("editor-state/{key}"), bounds, None, Some(serde_json::json!({
+                "scroll": crate::probe::units(bounds.origin.y - layout.origin.y),
+                "contentHeight": crate::probe::units(layout.height), "caret": caret,
+                "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
+                "lineSizes": layout.lines.iter().map(|line| crate::probe::units(line.font_size)).collect::<Vec<_>>()
+            })));
+        }
+        let entity = self.0.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            entity.update(cx, |this, cx| {
+                if !this.dragging {
+                    return;
+                }
+                this.drag_pointer = Some(event.position);
+                if let Some(start) = this.focus_pointer.take() {
+                    if start == event.position {
+                        this.focus_pointer = Some(start);
+                        return;
+                    }
+                    this.move_to(this.hit(start), false, cx);
+                }
+                this.move_to(this.hit(event.position), true, cx);
+                this.reveal_caret = false;
+            });
+        });
+        window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for line in &layout.lines {
+                let origin = layout.origin + point(line.inset, line.top);
+                let height = line
+                    .shaped
+                    .size(line.line_height)
+                    .height
+                    .max(line.line_height);
+                if origin.y + height >= bounds.top() && origin.y < bounds.bottom() {
+                    let surface = Bounds::new(
+                        point(bounds.left(), origin.y),
+                        size(bounds.size.width, height),
+                    );
+                    if matches!(
+                        line.block,
+                        markdown::Block::Code(_) | markdown::Block::Fence
+                    ) {
+                        window.paint_quad(fill(surface, muted.opacity(0.055)));
+                    }
+                    if matches!(line.block, markdown::Block::Quote) {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.left() + px(2.), origin.y + px(3.)),
+                                size(px(2.), height - px(6.)),
+                            ),
+                            accent.opacity(0.5),
+                        ));
+                    }
+                    let hidden_prefix = line.inset == px(22.);
+                    if hidden_prefix && matches!(line.block, markdown::Block::List) {
+                        let bullet = Bounds::new(
+                            point(
+                                bounds.left() + px(5.),
+                                origin.y + line.line_height / 2. - px(2.),
+                            ),
+                            size(px(4.), px(4.)),
+                        );
+                        window.paint_quad(quad(
+                            bullet,
+                            px(2.),
+                            muted,
+                            px(0.),
+                            transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                    if hidden_prefix && let markdown::Block::Task { checked, .. } = line.block {
+                        let box_bounds = Bounds::new(
+                            point(
+                                bounds.left() + px(2.),
+                                origin.y + (line.line_height - px(14.)) / 2.,
+                            ),
+                            size(px(14.), px(14.)),
+                        );
+                        window.paint_quad(quad(
+                            box_bounds,
+                            px(3.),
+                            if checked {
+                                accent.opacity(0.2)
+                            } else {
+                                transparent_black()
+                            },
+                            px(1.),
+                            muted.opacity(0.65),
+                            BorderStyle::Solid,
+                        ));
+                        if checked {
+                            let mut path = PathBuilder::stroke(px(1.5));
+                            path.move_to(box_bounds.origin + point(px(3.), px(7.)));
+                            path.line_to(box_bounds.origin + point(px(6.), px(10.)));
+                            path.line_to(box_bounds.origin + point(px(11.), px(4.)));
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, accent);
+                            }
+                        }
+                    }
+                    if matches!(line.block, markdown::Block::Rule)
+                        && line.projection.text.is_empty()
+                    {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.left(), origin.y + line.line_height / 2.),
+                                size(bounds.size.width, px(1.)),
+                            ),
+                            muted.opacity(0.25),
+                        ));
+                    }
+                    let _ = line.shaped.paint_background(
+                        origin,
+                        line.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    let _ = line.shaped.paint(
+                        origin,
+                        line.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            if layout.height > bounds.size.height {
+                let thumb_height = (bounds.size.height
+                    * (f32::from(bounds.size.height) / f32::from(layout.height)))
+                .max(px(18.));
+                let max_scroll = layout.height - bounds.size.height;
+                let fraction = f32::from(bounds.origin.y - layout.origin.y) / f32::from(max_scroll);
+                let thumb_top = bounds.top() + (bounds.size.height - thumb_height) * fraction;
+                window.paint_quad(quad(
+                    Bounds::new(
+                        point(bounds.right() - px(3.), thumb_top),
+                        size(px(2.), thumb_height),
+                    ),
+                    px(1.),
+                    muted.opacity(0.35),
+                    px(0.),
+                    transparent_black(),
+                    BorderStyle::Solid,
+                ));
+            }
+        });
+        if !observing && focus.is_focused(window) && window.is_window_active() {
+            let position = layout.origin + layout.position(caret);
+            window.paint_quad(fill(
+                Bounds::new(position, size(px(1.5), layout.line_height)),
+                accent,
+            ));
+        }
+        self.0.update(cx, |editor, _| {
+            editor.scroll = bounds.origin.y - layout.origin.y;
+            editor.reveal_caret = false;
+            if editor.dragging
+                && editor.focus_pointer.is_none()
+                && let Some(pointer) = editor.drag_pointer
+            {
+                let index = layout.index(pointer - layout.origin).min(editor.text.len());
+                editor.caret = editor
+                    .text
+                    .grapheme_indices(true)
+                    .map(|(i, _)| i)
+                    .chain([editor.text.len()])
+                    .min_by_key(|i| i.abs_diff(index))
+                    .unwrap_or(0);
+            }
+            editor.layout = Some(std::mem::replace(
+                layout,
+                Layout {
+                    origin: bounds.origin,
+                    lines: Vec::new(),
+                    height: px(0.),
+                    line_height: LINE,
+                    empty: true,
+                    viewport: bounds,
+                    shaped_count: 0,
+                    shape_micros: 0,
+                },
+            ));
+        });
+    }
+}
