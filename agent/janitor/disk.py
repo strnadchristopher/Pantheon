@@ -9,11 +9,12 @@ import shutil
 import sqlite3
 import time
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from enum import IntEnum
 from pathlib import Path
 
-from agent.janitor.ledger import Ledger
-from agent.janitor.service import OBSERVATION_ERRORS, Settings, run, settings
+from agent.janitor.ledger import Ledger, canonical
+from agent.janitor.service import OBSERVATION_ERRORS, Settings, run, settings, summarize
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home
 
@@ -74,22 +75,31 @@ def probe(config: Settings, paths: list[Path]) -> DiskState | None:
     return worst[1] if worst else None
 
 
-def observe(*paths: Path, config: Settings | None = None) -> DiskState | None:
+def _configured_roots(config: Settings) -> list[Path]:
+    return [canonical(Path(root)) for root in config.worktree_roots]
+
+
+def observe(*paths: Path, config: Settings | None = None, on_summary=None) -> DiskState | None:
     config = config or settings()
     ledger = Ledger()
     with ledger.connect() as db:
-        targets = [get_hermes_home(), *paths] if paths else watched_paths(ledger, db)
+        targets = ([get_hermes_home(), *paths, *_configured_roots(config)]
+                   if paths else watched_paths(ledger, db, config))
     state = probe(config, targets)
-    if state is None or state.level is Level.WARN or not config.enabled or not ledger.path.exists():
+    if state is None or state.level is Level.WARN or not config.enabled:
         return state
     try:
         with ledger.locked(), ledger.connect(write=True) as db:
             last = ledger.state(db, "pressure_check") or 0
-            if time.time() - last < 300:
+            now = time.time()
+            if now - last < 300:
                 return state
-            ledger.set_state(db, "pressure_check", time.time())
+            ledger.set_state(db, "pressure_check", now)
             db.commit()
-            run(apply=True, automatic=True, source="disk pressure", ledger=ledger, config=config)
+            result = run(apply=True, automatic=True, pressure=True, source="disk pressure",
+                         ledger=ledger, config=config, protected=paths, now=now)
+            ledger.set_state(db, "idle", {"last_run_at": datetime.fromtimestamp(now, UTC).isoformat()})
+        summarize(result, on_summary)
     except (*OBSERVATION_ERRORS, sqlite3.Error):
         logger.warning("Cleanup under disk pressure could not complete", exc_info=True)
     return probe(config, targets)
@@ -184,9 +194,9 @@ def heavy_command(command: str, *, depth: int = 4) -> bool:
         return False
 
 
-def watched_paths(ledger: Ledger, db) -> list[Path]:
+def watched_paths(ledger: Ledger, db, config: Settings) -> list[Path]:
     watched = ledger.state(db, "workspaces") or {}
-    return [get_hermes_home(), Path.cwd(), *(Path(path) for path in watched),
+    return [get_hermes_home(), Path.cwd(), *_configured_roots(config), *(Path(path) for path in watched),
             *(entry.path for entry in ledger.entries(db))]
 
 

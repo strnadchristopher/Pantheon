@@ -25,16 +25,16 @@ def _candidate(repo: Path, admin: Path, entry, config, now: float, purge: bool):
         raise git_safety.UnverifiedGit("Git has not marked the worktree prunable")
     index = git_safety.git(repo, f"--git-dir={admin}", f"--work-tree={repo}",
                            "diff", "--no-ext-diff", "--cached", "--quiet", "HEAD", "--", optional=True)
-    if index.returncode != 0 or any((admin / marker).exists() for marker in (
-        "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "index.lock",
-    )):
+    if index.returncode != 0 or git_safety.operation_in_progress(admin):
         raise git_safety.UnverifiedGit("missing worktree has staged changes or an operation in progress")
-    if git_safety.has_stash(repo) or git_safety.open_pull_request(repo, entry.branch or ""):
-        raise git_safety.UnverifiedGit("missing worktree has a protected stash or pull request")
+    branch = git_safety.branch_name(record)
+    if git_safety.open_pull_request(repo, branch or ""):
+        raise git_safety.UnverifiedGit("missing worktree has a protected pull request")
     git_safety.protect_reflog(repo, admin=admin)
     if any((admin / "refs" / name).exists() for name in ("worktree", "bisect", "rewritten")):
         raise git_safety.UnverifiedGit("missing worktree still has per-worktree refs")
-    git_safety.pushed_reason(repo, record["HEAD"])
+    if not git_safety.merge_reason(repo, record["HEAD"], local=False):
+        raise git_safety.UnverifiedGit("missing worktree has no verified pushed ref or remote merge")
     return metadata
 
 
@@ -75,13 +75,14 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
                 if entry is None or target.name != ".git" or os.path.lexists(entry.path):
                     raise git_safety.UnverifiedGit("Git prune also includes an unowned worktree")
                 verified.append((admin, entry, _candidate(repo, admin, entry, config, now, purge)))
+            reasons = {admin: entry.with_provenance("prune owned missing worktree") for admin, entry, _ in verified}
             if apply:
                 for admin, entry, state in verified:
                     if os.path.lexists(entry.path) or snapshot(admin) != state:
                         raise git_safety.UnverifiedGit("Git prune candidates changed")
                     pending[admin] = ledger.begin_removal(
                         db, now, "git metadata", str(admin), entry.session,
-                        "pruned owned missing worktree", state.bytes,
+                        reasons[admin], state.bytes,
                     )
                 if preview_prune() != preview:
                     raise git_safety.UnverifiedGit("Git prune candidates changed")
@@ -90,7 +91,7 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
                     if os.path.lexists(admin):
                         raise git_safety.UnverifiedGit("Git left worktree metadata in place")
                     ledger.finish_removal(db, pending.pop(admin), "removed", resource=str(entry.path))
-            rows.extend(Result(str(admin), "git metadata", "prune owned missing worktree",
+            rows.extend(Result(str(admin), "git metadata", reasons[admin],
                                "remove" if apply else "would remove", state.bytes)
                         for admin, _, state in verified)
         except OBSERVATION_ERRORS as exc:

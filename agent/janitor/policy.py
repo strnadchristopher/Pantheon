@@ -32,6 +32,12 @@ class Entry:
     worktree: Path | None = None
     fingerprint: str | None = None
     owner: dict | None = None
+    adopted_root: Path | None = None
+
+    def with_provenance(self, reason: str) -> str:
+        if self.adopted_root is not None:
+            return f"{reason} (located beneath agent worktree root {self.adopted_root})"
+        return reason
 
 
 @dataclass(frozen=True)
@@ -63,7 +69,7 @@ def decide(
         return Decision(False, evidence.git_protection)
     if entry.kind is Kind.LOG:
         return Decision(False, "current background log")
-    if automatic and entry.kind in (Kind.WORKTREE, Kind.LOCK):
+    if automatic and entry.kind is Kind.LOCK:
         return Decision(False, "requires a manual cleanup pass")
     if entry.kind is Kind.WORKTREE and not evidence.safe_reason:
         return Decision(False, "worktree safety could not be verified")
@@ -75,7 +81,7 @@ def decide(
     if not purge and now - max(entry.created, entry.last_used, evidence.modified_at) < days * DAY:
         return Decision(False, f"used or modified within the last {days} days")
     return Decision(True, evidence.safe_reason or {
-        Kind.BUILD: "unchanged agent build output in an inactive worktree",
+        Kind.BUILD: "unchanged recorded agent build output",
         Kind.CACHE: "unchanged agent cache",
         Kind.SCRATCH: "agent scratch past its retention period",
         Kind.ROTATED_LOG: "rotated agent log past its retention period",
