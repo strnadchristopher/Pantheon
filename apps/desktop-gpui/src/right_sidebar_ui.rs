@@ -24,7 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLOSED: f32 = 34.;
+/// Closed means gone: the opener lives in the top-right chat header.
+const CLOSED: f32 = 0.;
 #[derive(Default)]
 pub struct State {
     pub prefs: Preferences,
@@ -603,6 +604,9 @@ impl Workspace {
         let state = &self.right_sidebar;
         let width = state.width(available);
         let open = state.prefs.open;
+        if !open && state.animation.is_none() {
+            return div().into_any_element();
+        }
         let mut panel = column()
             .id("right-sidebar")
             .relative()
@@ -625,22 +629,6 @@ impl Workspace {
                     app.focus.focus(window);
                 }
             }));
-        if !open && state.animation.is_none() {
-            return panel
-                .child(
-                    right_icon(
-                        "rightbar-toggle",
-                        "folder",
-                        "Open artifacts and changes · Ctrl+Alt+B",
-                        palette,
-                        cx,
-                    )
-                    .children(probe::region(&self.probe, "rightbar-toggle", None))
-                    .mt(px(8.))
-                    .on_click(cx.listener(|app, _, _, cx| app.toggle_right_sidebar(cx))),
-                )
-                .into_any_element();
-        }
         let tab = state.prefs.tab;
         panel = panel.child(
             row()

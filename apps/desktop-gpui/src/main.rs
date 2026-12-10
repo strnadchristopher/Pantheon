@@ -108,6 +108,7 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = bundled_icons![
     "pixelarticons" / "chevron-down",
     "codicons" / "layout",
     "codicons" / "layout-sidebar-left",
+    "codicons" / "layout-sidebar-right",
     "codicons" / "split-horizontal",
     "codicons" / "three-bars",
     "codicons" / "arrow-swap",

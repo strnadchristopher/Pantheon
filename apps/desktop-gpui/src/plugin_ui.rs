@@ -779,32 +779,48 @@ impl Workspace {
     pub(crate) fn native_observation(&self) -> Value {
         json!(self.native.host.views.iter().map(|(k,s)|json!({"plugin":k.plugin,"surface":k.surface,"resource":k.resource,"session":k.session,"loading":s.loading,"error":s.error,"saved":s.view.saved,"local":s.view.local,"nodes":self.native.host.render(k).walk().map(|n|json!({"key":n.key,"text":n.text,"kind":n.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>())
     }
-    pub(crate) fn native_session_control(
-        &self,
-        sid: &str,
-        idle: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The chat's appearance glyph and its saved color, if the plugin is on.
+    fn native_session_glyph(&self, sid: &str) -> Option<(SharedString, Option<Hsla>)> {
         let appearance = self.native.host.plugin("better-session-appearance")?;
         let saved = self.native.host.storage.get("better-session-appearance");
         let color = saved
             .and_then(|s| s.get("colors"))
             .and_then(|m| m[sid].as_str())
             .and_then(|s| s.strip_prefix('#'))
-            .and_then(|s| u32::from_str_radix(s, 16).ok());
-        let sid = sid.to_owned();
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .map(|c| rgb(c).into());
         let row_view = View {
             surface: "session-row".into(),
-            session: Some(sid.clone()),
+            session: Some(sid.to_owned()),
             saved: saved.cloned().unwrap_or_default(),
             ..View::default()
         };
-        let text = if idle {
-            appearance.render(&row_view).text
-        } else {
-            "◌".into()
-        };
+        Some((appearance.render(&row_view).text.into(), color))
+    }
+
+    /// A chat's chosen color tag. Uncolored chats show nothing: a grey glyph
+    /// on every row is noise.
+    pub(crate) fn native_session_tag(&self, sid: &str) -> Option<AnyElement> {
+        let (text, color) = self.native_session_glyph(sid)?;
+        Some(
+            div()
+                .flex_none()
+                .text_size(px(13.))
+                .text_color(color?)
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    /// The hover control that opens the chat's appearance settings.
+    pub(crate) fn native_session_control(
+        &self,
+        sid: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (text, color) = self.native_session_glyph(sid)?;
+        let sid = sid.to_owned();
         Some(
             button(
                 SharedString::from(format!("session-appearance/{sid}")),
@@ -812,14 +828,14 @@ impl Workspace {
                 palette,
             )
             .relative()
-            .size(px(26.))
+            .size(px(24.))
             .flex_none()
-            .px(px(4.))
-            .text_color(if idle {
-                color.map(|c| rgb(c).into()).unwrap_or(palette.muted)
-            } else {
-                palette.online
-            })
+            .px(px(0.))
+            .rounded(px(6.))
+            .justify_center()
+            .text_size(px(13.))
+            .text_color(color.unwrap_or(palette.ink.opacity(0.8)))
+            .tooltip(crate::shell_widgets::tooltip("Chat appearance", palette))
             .children(probe::region(
                 &self.probe,
                 format!("session-appearance/{sid}"),

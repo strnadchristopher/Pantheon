@@ -265,6 +265,10 @@ impl Workspace {
                                         },
                                         palette,
                                     )
+                                    // One height and type size with Send/Steer.
+                                    .h(px(28.))
+                                    .px(px(8.))
+                                    .text_size(px(12.))
                                     .relative()
                                     .track_focus(&tile.stop_focus)
                                     .children(probe::region(

@@ -331,7 +331,7 @@ impl Workspace {
         for session in &archived.rows {
             let sid = shell_state::session_id(session);
             let title = session.display_title();
-            rows.push(self.session_row(sid, title, None, RowAction::Restore, palette, cx));
+            rows.push(self.session_row(sid, title, None, None, RowAction::Restore, palette, cx));
         }
         let note = |text: SharedString| {
             muted(text, palette)
@@ -377,13 +377,16 @@ impl Workspace {
         rows
     }
 
-    /// One 40px chat row: title, optional trailing status, and a hover action
-    /// (archive or restore) that replaces the status while the row is hovered.
+    /// One 40px chat row: title, optional trailing status, and hover actions
+    /// (an optional `control`, then archive or restore) that replace the
+    /// status while the row is hovered.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn session_row(
         &self,
         sid: String,
         title: String,
         status: Option<AnyElement>,
+        control: Option<AnyElement>,
         action: RowAction,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -421,31 +424,38 @@ impl Workspace {
                 )
             })
             .child(
-                button(action_id.clone(), "", palette)
+                row()
                     .absolute()
                     .right(px(6.))
-                    .top(px(7.))
-                    .size(px(24.))
-                    .px(px(0.))
-                    .rounded(px(6.))
-                    .justify_center()
+                    .top_0()
+                    .bottom_0()
+                    .gap(px(2.))
                     .invisible()
                     .group_hover(ROW_GROUP, |style| style.visible())
-                    .children(probe::region(&self.probe, action_id.to_string(), None))
-                    .child(crate::theme::icon(
-                        icon,
-                        "▭",
-                        palette.ink.opacity(0.8),
-                        ICON,
-                        true,
-                    ))
-                    .tooltip(tooltip(label, palette))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.archive_session(sid.clone(), archive, cx);
-                        // The row (and this button) leaves the list.
-                        app.focus_draft(window, cx);
-                    })),
+                    .children(control)
+                    .child(
+                        button(action_id.clone(), "", palette)
+                            .relative()
+                            .size(px(24.))
+                            .px(px(0.))
+                            .rounded(px(6.))
+                            .justify_center()
+                            .children(probe::region(&self.probe, action_id.to_string(), None))
+                            .child(crate::theme::icon(
+                                icon,
+                                "▭",
+                                palette.ink.opacity(0.8),
+                                ICON,
+                                true,
+                            ))
+                            .tooltip(tooltip(label, palette))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.archive_session(sid.clone(), archive, cx);
+                                // The row (and this button) leaves the list.
+                                app.focus_draft(window, cx);
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.open_stored(open_sid.clone(), open_title.clone(), window, cx)
