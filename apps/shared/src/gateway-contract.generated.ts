@@ -1476,6 +1476,15 @@ export interface ConnectorPolicySetResult {
   revision: string
   effective: ConnectorPolicyEffectiveUnrestricted | ConnectorPolicyEffectiveDenyAll | ConnectorPolicyEffectiveAllow | ConnectorPolicyEffectiveDeny
 }
+export interface DesktopUiSettings {
+  settings: Record<string, unknown>
+  revision: number
+}
+export interface DesktopUiSettingsSetParams {
+  profile?: string | null
+  settings: Record<string, unknown>
+  base_revision?: number | null
+}
 /** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
 export interface DisplayStatus {
   profile: string
@@ -6963,6 +6972,10 @@ export interface RpcMethods {
   'delegation.pause': { params: DelegationPauseParams; result: DelegationPauseResult }
   /** Running subagent tree plus the spawn pause flag and limits. */
   'delegation.status': { params: ProfileParams; result: DelegationStatusResult }
+  /** Read the desktop UI settings stored on this profile. */
+  'desktop.ui_settings.get': { params: ProfileParams; result: DesktopUiSettings }
+  /** Replace the desktop UI settings stored on this profile. */
+  'desktop.ui_settings.set': { params: DesktopUiSettingsSetParams; result: DesktopUiSettings }
   /** Upload a force-redacted debug bundle to Nous-internal diagnostics storage. */
   'diagnostics.share_nous': { params: DiagnosticsShareNousParams; result: DiagnosticsShareNousResult }
   /** Run the distro package install on the gateway host; progress streams as display.install.log/.done. */
@@ -7463,6 +7476,8 @@ export const RPC_METHODS = [
   'cron.manage',
   'delegation.pause',
   'delegation.status',
+  'desktop.ui_settings.get',
+  'desktop.ui_settings.set',
   'diagnostics.share_nous',
   'display.install',
   'display.lease.acquire',
