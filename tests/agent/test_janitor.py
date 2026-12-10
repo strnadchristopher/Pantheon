@@ -5,13 +5,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agent.janitor import disk, git_safety, service
+from agent.janitor import disk, service
 from agent.janitor.ledger import Ledger
 from agent.janitor.policy import DAY, Entry, Evidence, Kind, decide
 from agent.janitor.service import Settings, run
@@ -29,7 +30,7 @@ def checkout(tmp_path):
     git(repo, "config", "user.name", "Fixture")
     git(repo, "config", "user.email", "fixture@example.invalid")
     (repo / "README").write_text("seed\n")
-    (repo / ".gitignore").write_text("/target/\n/node_modules/\n/dist/\n/.venv/\n__pycache__/\n.pytest_cache/\n")
+    (repo / ".gitignore").write_text("/target/\n/node_modules/\n/dist/\n/.venv/\n__pycache__/\n.pytest_cache/\n/.env\n")
     git(repo, "add", ".")
     git(repo, "commit", "-m", "base")
     git(repo, "branch", "published")
@@ -65,7 +66,7 @@ def later():
     (Kind.LOCK, Evidence(identity=True, unchanged=True, lock_abandoned=True), True, True, False, "manual"),
     (Kind.LOCK, Evidence(identity=True, unchanged=True, lock_abandoned=True), False, True, True, "exited"),
     (Kind.WORKTREE, Evidence(identity=True), False, True, False, "safety could not be verified"),
-    (Kind.WORKTREE, Evidence(identity=True, safe_reason="merged"), True, True, False, "manual"),
+    (Kind.WORKTREE, Evidence(identity=True, safe_reason="merged"), True, True, True, "merged"),
     (Kind.WORKTREE, Evidence(identity=True, safe_reason="merged", git_protection="stash"), False, True, False, "stash"),
     (Kind.WORKTREE, Evidence(identity=True, safe_reason="merged"), False, True, True, "merged"),
 ])
@@ -102,57 +103,28 @@ def test_dry_run_and_apply_only_remove_owned_clean_worktree(checkout, tmp_path):
     ("untracked", "untracked"),
     ("empty manual directory", "untracked directory"),
     ("ignored manual", "ignored"),
-    ("unpushed", "unpushed"),
-    ("stash", "stash"),
     ("lock", "locked"),
-    ("open PR", "open pull request"),
-    ("open upstream PR", "open pull request"),
-    ("unknown PR", "could not be verified"),
-    ("recent", "last 7 days"),
+    ("recent", "requires 24 hours"),
 ])
-def test_worktree_protections_hold_on_apply(checkout, monkeypatch, change, reason):
+def test_worktree_protections_hold_on_apply(checkout, change, reason):
     repo, tree, ledger = checkout
-    if change in {"dirty", "staged", "unpushed", "stash"}:
+    if change in {"dirty", "staged"}:
         (tree / "README").write_text("changed")
-    if change in {"staged", "unpushed"}:
+    if change == "staged":
         git(tree, "add", "README")
-    if change == "unpushed":
-        git(tree, "commit", "-m", "local only")
-    if change == "stash":
-        git(tree, "stash", "push")
     if change == "untracked":
         (tree / "manual.txt").touch()
     if change == "empty manual directory":
         (tree / "manual-empty").mkdir()
     if change == "ignored manual":
-        (tree / "target").mkdir()
-        (tree / "target" / "manual.txt").touch()
+        (tree / ".env").write_text("fixture only")
     if change == "lock":
         git(repo, "worktree", "lock", "--reason", "manual", str(tree))
-    if change in {"open PR", "open upstream PR", "unknown PR"}:
-        git(repo, "remote", "set-url", "origin", "https://github.com/fixture/example.git")
-        def gh(args, **kwargs):
-            if args[1] == "api":
-                assert args[2] == "repos/fixture/example"
-                stdout = ('{"fork": true, "parent": {"full_name": "fixture/upstream"}}'
-                          if change == "open upstream PR" else '{"fork": false}')
-                return SimpleNamespace(returncode=0, stdout=stdout)
-            assert args[:4] == ["gh", "pr", "list", "--repo"]
-            linked = change == "open PR" or args[4] == "github.com/fixture/upstream"
-            return SimpleNamespace(returncode=int(change == "unknown PR"),
-                                   stdout='[{"number": 1}]' if linked else "[]")
-        # Preserve real filesystem Git probes on the shared subprocess module.
-        shell = subprocess.run
-        def runtime(args, **kwargs):
-            return gh(args, **kwargs) if args[0] == "gh" else shell(args, **kwargs)
-        monkeypatch.setattr(git_safety.subprocess, "run", runtime)
     report = run(ledger=ledger, now=None if change == "recent" else later(), apply=True,
                  purge=change != "recent")
     kept = decision(report, tree)
     assert kept["action"] == "keep" and reason in kept["reason"]
     assert tree.is_dir()
-    if change == "stash":
-        assert git(repo, "stash", "list")
 
 
 def test_ancestor_of_remote_default_is_eligible(checkout):
@@ -170,6 +142,7 @@ def test_ancestor_of_remote_default_is_eligible(checkout):
 @pytest.mark.parametrize("name", ["target", "node_modules", "dist", ".venv", "__pycache__", ".pytest_cache"])
 def test_recorded_ignored_outputs_clean_automatically(checkout, name):
     _, tree, ledger = checkout
+    (tree / "README").write_text("keep working changes")
     output = tree / name
     output.mkdir()
     (output / "generated").write_bytes(b"x" * 4096)
@@ -180,9 +153,13 @@ def test_recorded_ignored_outputs_clean_automatically(checkout, name):
     assert tree.exists() and not output.exists()
 
 
-@pytest.mark.parametrize("mutation", ["manual file", "tracked output", "replacement", "recent parent", "dirty worktree"])
-def test_provenance_and_worktree_activity_protect_outputs(checkout, mutation):
+@pytest.mark.parametrize(("mutation", "removed"), [
+    ("manual file", True), ("tracked output", False), ("replacement", True),
+    ("recent parent", False), ("dirty worktree", True),
+])
+def test_rebuildable_directory_uses_live_git_and_activity(checkout, mutation, removed):
     _, tree, ledger = checkout
+    (tree / "README").write_text("keep working changes")
     output = tree / "target"
     output.mkdir()
     (output / "generated").touch()
@@ -198,11 +175,9 @@ def test_provenance_and_worktree_activity_protect_outputs(checkout, mutation):
         ledger.touch(tree)
         with ledger.locked(), ledger.connect(write=True) as db:
             db.execute("UPDATE resources SET created = 0, last_used = 0 WHERE path = ?", (str(output),))
-    if mutation == "dirty worktree":
-        (tree / "README").write_text("working")
     result = run(ledger=ledger, now=None if mutation == "recent parent" else later(), apply=True, automatic=True)
-    assert decision(result, output)["action"] == "keep"
-    assert output.is_dir()
+    assert decision(result, output)["action"] == ("remove" if removed else "keep")
+    assert output.is_dir() is not removed
 
 
 def test_prune_only_when_every_missing_worktree_is_owned(checkout, tmp_path):
@@ -211,7 +186,7 @@ def test_prune_only_when_every_missing_worktree_is_owned(checkout, tmp_path):
     git(repo, "worktree", "add", "-b", "external", str(old))
     shutil.rmtree(old)
     shutil.rmtree(tree)
-    plan = run(ledger=ledger, now=later(), apply=True, purge=True)
+    plan = run(ledger=ledger, now=later(), purge=True)
     assert any("unowned" in row["reason"] for row in plan["items"]), plan
     assert (repo / ".git/worktrees" / tree.name).exists()
     # Restore the unregistered directory from the Git fixture so it is no longer stale.
@@ -334,7 +309,6 @@ def test_interrupted_removal_has_a_durable_audit_entry(tmp_path):
 
 def test_cli_defaults_to_preview_and_audit_names_creator(tmp_path):
     import json
-    import sys
 
     ledger = Ledger()
     scratch = tmp_path / "scratch"
@@ -400,7 +374,7 @@ def test_terminal_provenance_captures_worktree_and_real_background_output(checko
     assert worktree.session == output.session == "creator-fixture"
 
 
-def test_idle_loop_seeds_then_removes_only_safe_kinds(checkout, tmp_path, monkeypatch):
+def test_idle_loop_seeds_then_removes_qualifying_worktree_and_scratch(checkout, tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
     _, tree, ledger = checkout
@@ -424,8 +398,8 @@ def test_idle_loop_seeds_then_removes_only_safe_kinds(checkout, tmp_path, monkey
     service.maybe_run_idle(1799, events.append)
     assert scratch.is_dir()
     service.maybe_run_idle(1800, events.append)
-    assert not scratch.exists() and tree.is_dir()
-    assert "removed 1" in events[-1]
+    assert not scratch.exists() and not tree.exists()
+    assert "removed 2" in events[-1] and "1 worktree" in events[-1]
 
 
 def test_rotating_worker_logs_preserves_provenance_and_keeps_hand_created_logs(tmp_path, monkeypatch):
@@ -462,3 +436,311 @@ def test_bind_mount_in_owned_directory_is_kept(tmp_path, monkeypatch):
     result = run(ledger=ledger, now=later(), apply=True, purge=True)
     assert "contains a mount" in decision(result, scratch)["reason"]
     assert scratch.is_dir()
+
+
+@pytest.fixture
+def local_worktrees(tmp_path):
+    repo, root = tmp_path / "local", tmp_path / "agent-lanes"
+    repo.mkdir()
+    root.mkdir()
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.invalid")
+    (repo / "README").write_text("seed\n")
+    (repo / ".gitignore").write_text("node_modules/\n.evidence/\n.env\ncustom-output/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "base")
+    return repo, root, Ledger(tmp_path / "empty-profile")
+
+
+def add_tree(repo, path, branch="lane"):
+    git(repo, "worktree", "add", "-b", branch, str(path))
+    return path
+
+
+def test_adopts_registered_linked_worktrees_only_inside_root(local_worktrees, tmp_path):
+    repo, root, ledger = local_worktrees
+    group = root / "group"
+    group.mkdir()
+    tree = add_tree(repo, group / "inside")
+    outside = add_tree(repo, tmp_path / "outside", "outside")
+    (root / "alias").symlink_to(outside, target_is_directory=True)
+    main = root / "other-repo"
+    main.mkdir()
+    git(main, "init")
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    now = time.time()
+    preview = run(config=config, ledger=ledger, now=now)
+    assert [row["path"] for row in preview["items"]] == [str(tree)]
+    assert str(root) in decision(preview, tree)["reason"]
+    assert not ledger.path.exists()
+    run(config=config, ledger=ledger, now=now, apply=True)
+    with ledger.connect() as db:
+        [entry] = ledger.entries(db)
+        assert entry.adopted_root == root and entry.created == now
+    assert outside.is_dir() and main.is_dir()
+
+
+def test_merged_local_worktree_grace_and_recreation_audit(local_worktrees):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "merged")
+    git(tree, "commit", "--allow-empty", "-m", "lane work")
+    git(repo, "merge", "--no-ff", "lane")
+    (tree / "node_modules").mkdir()
+    (tree / "node_modules" / "artifact").write_bytes(b"x" * 4096)
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    now = time.time()
+    kept = decision(run(config=config, ledger=ledger, now=now + DAY / 2,
+                        automatic=True, apply=True), tree)
+    assert kept["action"] == "keep" and "24 hours" in kept["reason"]
+    plan = run(config=config, ledger=ledger, now=now + DAY * 2)
+    assert decision(plan, tree)["action"] == "would remove"
+    head = git(repo, "rev-parse", "lane")
+    result = run(config=config, ledger=ledger, now=now + DAY * 2, automatic=True, apply=True)
+    assert decision(result, tree)["action"] == "remove"
+    assert not tree.exists() and result["bytes_freed"] >= 4096
+    [audit] = ledger.audit()
+    assert (audit["repo"], audit["branch"], audit["head"]) == (str(repo), "lane", head)
+    assert str(root) in audit["reason"]
+    git(repo, "worktree", "add", str(tree), "lane")
+    assert git(tree, "rev-parse", "HEAD") == head
+
+
+def test_unmerged_worktree_waits_for_idle_age_and_keeps_branch(local_worktrees):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "unmerged")
+    git(tree, "commit", "--allow-empty", "-m", "local only")
+    head = git(tree, "rev-parse", "HEAD")
+    config = Settings.validate({"worktree_roots": [str(root)], "worktree_days": 3})
+    now = time.time()
+    kept = decision(run(config=config, ledger=ledger, now=now + 2 * DAY, automatic=True), tree)
+    assert kept["action"] == "keep" and "3 days" in kept["reason"]
+    assert decision(run(config=config, ledger=ledger, now=now + 4 * DAY, automatic=True, apply=True),
+                    tree)["action"] == "remove"
+    assert not tree.exists() and git(repo, "rev-parse", "lane") == head
+
+
+@pytest.mark.parametrize("content", ["dirty", "untracked", "unknown ignored", "not due"])
+def test_strips_unrecorded_ignored_outputs_but_keeps_checkout(local_worktrees, content):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "lane")
+    output = tree / "node_modules"
+    output.mkdir()
+    (output / "fixture").write_text("rebuildable")
+    if content == "dirty":
+        (tree / "README").write_text("uncommitted")
+    elif content == "untracked":
+        (tree / "notes.txt").touch()
+    elif content == "unknown ignored":
+        (tree / ".env").write_text("fixture only")
+    else:
+        git(tree, "commit", "--allow-empty", "-m", "unmerged")
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    now = time.time() + 8 * DAY
+    result = run(config=config, ledger=ledger, now=now, apply=True, automatic=True)
+    assert decision(result, tree)["action"] == "keep"
+    assert decision(result, output)["action"] == "remove"
+    assert tree.is_dir() and not output.exists()
+    if content == "unknown ignored":
+        assert "ignored" in decision(result, tree)["reason"]
+        assert (tree / ".env").is_file()
+
+
+def test_detached_head_must_be_reachable_from_a_durable_ref(local_worktrees):
+    repo, root, ledger = local_worktrees
+    tree = root / "detached"
+    git(repo, "worktree", "add", "--detach", str(tree))
+    git(tree, "commit", "--allow-empty", "-m", "detached only")
+    head = git(tree, "rev-parse", "HEAD")
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    kept = decision(run(config=config, ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert kept["action"] == "keep" and "detached HEAD" in kept["reason"]
+    git(repo, "tag", "keep-detached", head)
+    removed = decision(run(config=config, ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert removed["action"] == "remove"
+    assert git(repo, "rev-parse", "keep-detached") == head
+
+
+def test_settles_gone_records_without_repeating_them(local_worktrees, tmp_path):
+    _, _, ledger = local_worktrees
+    scratch = tmp_path / "already-deleted"
+    scratch.mkdir()
+    ledger.record(scratch, Kind.SCRATCH, "agent", "fixture")
+    scratch.rmdir()
+    assert decision(run(ledger=ledger), scratch)["action"] == "would drop"
+    result = run(ledger=ledger, apply=True, automatic=True)
+    assert decision(result, scratch)["action"] == "drop" and result["removed"] == 0
+    assert not run(ledger=ledger)["items"]
+
+
+def test_default_roots_follow_pantheon_checkout_convention(local_worktrees, monkeypatch):
+    repo, root, ledger = local_worktrees
+    managed = repo / ".worktrees"
+    managed.mkdir()
+    lane = add_tree(repo, managed / "managed")
+    outside = add_tree(repo, root / "unconfigured", "outside")
+    monkeypatch.chdir(repo)
+    report = run(ledger=ledger, now=later(), automatic=True, apply=True)
+    assert decision(report, lane)["action"] == "remove"
+    assert not lane.exists() and outside.exists()
+
+
+@pytest.mark.parametrize("signal", ["cwd", "argument"])
+def test_live_process_keeps_worktree_and_outputs(local_worktrees, signal):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "active")
+    (tree / "node_modules").mkdir()
+    cwd = tree if signal == "cwd" else root
+    args = [str(tree / "node_modules" / "fixture")] if signal == "argument" else []
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", *args], cwd=cwd) as process:
+        try:
+            config = Settings.validate({"worktree_roots": [str(root)]})
+            row = decision(run(config=config, ledger=ledger, now=later(), automatic=True, apply=True), tree)
+            assert row["action"] == "keep" and "live process" in row["reason"]
+            assert (tree / "node_modules").is_dir()
+        finally:
+            process.terminate()
+
+
+def test_live_recorded_owner_keeps_checkout(checkout):
+    from agent.idle_schedule import _owner_record
+
+    repo, tree, ledger = checkout
+    ledger.record(tree, Kind.WORKTREE, "test-session", "live owner", repo=repo, branch="agent", owner=_owner_record())
+    row = decision(run(ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "keep" and "recorded owner" in row["reason"]
+
+
+@pytest.mark.parametrize("operation", ["merge", "bisect"])
+def test_git_operation_blocks_checkout_removal_and_build_stripping(local_worktrees, operation):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "in-progress")
+    (tree / "node_modules").mkdir()
+    if operation == "merge":
+        git(repo, "checkout", "-b", "diverged")
+        git(repo, "commit", "--allow-empty", "-m", "right")
+        git(tree, "commit", "--allow-empty", "-m", "left")
+        git(tree, "merge", "--no-commit", "diverged")
+    else:
+        git(tree, "commit", "--allow-empty", "-m", "second")
+        git(tree, "bisect", "start")
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    row = decision(run(config=config, ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "keep" and "operation in progress" in row["reason"]
+    assert (tree / "node_modules").is_dir()
+
+
+def test_repository_stashes_survive_removal_from_both_checkouts(checkout):
+    repo, tree, ledger = checkout
+    for worktree in (repo, tree):
+        (worktree / "README").write_text(f"stashed in {worktree.name}")
+        (worktree / "untracked-fixture").write_text("also stashed")
+        git(worktree, "stash", "push", "--include-untracked")
+    stash = git(repo, "stash", "list", "--format=%H")
+    row = decision(run(ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "remove" and not tree.exists()
+    assert git(repo, "stash", "list", "--format=%H") == stash
+    assert "stashed in agent-tree" in git(repo, "stash", "show", "-p", "stash@{0}")
+    assert "stashed in project" in git(repo, "stash", "show", "-p", "stash@{1}")
+    assert "untracked-fixture" in git(repo, "stash", "show", "--include-untracked", "--name-only", "stash@{0}")
+
+
+def test_live_cleanup_uses_cached_git_refs_even_if_pr_cannot_be_queried(checkout):
+    repo, tree, ledger = checkout
+    git(repo, "remote", "set-url", "origin", "https://fixture.invalid/project")
+    row = decision(run(ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "remove"
+    assert git(repo, "rev-parse", "agent") == git(repo, "rev-parse", "origin/published")
+
+
+@pytest.mark.parametrize("fresh_ledger", [False, True])
+def test_pressure_bypasses_schedule_and_shortens_only_merged_and_build_age(local_worktrees, monkeypatch, fresh_ledger):
+    from datetime import UTC, datetime
+
+    repo, root, ledger = local_worktrees
+    merged = add_tree(repo, root / "merged")
+    unmerged = add_tree(repo, root / "unmerged", "unmerged")
+    git(unmerged, "commit", "--allow-empty", "-m", "local work")
+    output = unmerged / "node_modules"
+    output.mkdir()
+    (output / "artifact").write_bytes(b"x" * 4096)
+    now = time.time() + 2 * 3600
+    if not fresh_ledger:
+        with ledger.locked(), ledger.connect(write=True) as db:
+            ledger.set_state(db, "idle", {"last_run_at": datetime.fromtimestamp(now, UTC).isoformat()})
+    config = Settings.validate({"worktree_roots": [str(root)], "warn_mib": 300, "act_mib": 200, "critical_mib": 100})
+    monkeypatch.setattr(disk, "Ledger", lambda: ledger)
+    monkeypatch.setattr(disk, "_free", lambda path: 150 * disk.MIB if path == root else 400 * disk.MIB)
+    monkeypatch.setattr(disk, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(service, "settings", lambda: config)
+
+    events = []
+    service.maybe_run_idle(0, events.append)
+
+    assert not merged.exists() and unmerged.exists() and not output.exists()
+    assert "1 build" in events[0] and "1 worktree" in events[0] and "bytes" in events[0]
+    with ledger.connect() as db:
+        assert ledger.state(db, "last_run")["source"] == "disk pressure"
+
+
+def test_pressure_keeps_fresh_worktree_and_outputs(local_worktrees):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "fresh")
+    (tree / "node_modules").mkdir()
+    config = Settings.validate({"worktree_roots": [str(root)]})
+    result = run(config=config, ledger=ledger, now=time.time() + 1800, apply=True, automatic=True, pressure=True)
+    assert decision(result, tree)["action"] == "keep"
+    assert decision(result, tree / "node_modules")["action"] == "keep"
+
+
+def test_configured_names_skip_symlink_and_require_git_to_ignore_directory(local_worktrees):
+    repo, root, ledger = local_worktrees
+    tree = add_tree(repo, root / "lane")
+    (tree / "custom-output").mkdir()
+    (tree / "node_modules").symlink_to(tree / "custom-output", target_is_directory=True)
+    (tree / ".gitignore").write_text("custom-output/\nnode_modules\n!coverage/\ncoverage/*\n")
+    (tree / "coverage").mkdir()
+    (tree / "coverage" / "file").touch()
+    config = Settings.validate({"worktree_roots": [str(root)],
+                                "rebuildable": ["custom-output", "node_modules", "coverage"]})
+    result = run(config=config, ledger=ledger, now=later(), apply=True, automatic=True)
+    assert decision(result, tree)["action"] == "keep"
+    assert decision(result, tree / "custom-output")["action"] == "remove"
+    assert (tree / "node_modules").is_symlink() and (tree / "coverage" / "file").is_file()
+
+
+def test_per_worktree_ref_preserves_otherwise_unreachable_commit(checkout):
+    _, tree, ledger = checkout
+    head = git(tree, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "private work")
+    git(tree, "update-ref", "refs/worktree/fixture", head)
+    row = decision(run(ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "keep" and "per-worktree refs" in row["reason"]
+    assert git(tree, "rev-parse", "refs/worktree/fixture") == head
+
+
+def test_apply_rechecks_checkout_after_pending_audit(checkout, monkeypatch):
+    _, tree, ledger = checkout
+    begin = ledger.begin_removal
+
+    def begin_with_change(*args, **kwargs):
+        audit_id = begin(*args, **kwargs)
+        (tree / ".env").write_text("newly arrived fixture")
+        return audit_id
+
+    monkeypatch.setattr(ledger, "begin_removal", begin_with_change)
+    row = decision(run(ledger=ledger, now=later(), apply=True, automatic=True), tree)
+    assert row["action"] == "error" and "ignored content" in row["reason"]
+    assert (tree / ".env").is_file()
+    [audit] = ledger.audit()
+    assert audit["outcome"] == "error" and audit["bytes_freed"] == 0
+
+
+def test_cleanup_settings_load_registered_defaults_and_yaml_lists(tmp_path):
+    from hermes_cli.config import get_config_path
+
+    path = get_config_path()
+    path.write_text(f"cleanup:\n  worktree_roots: [{tmp_path}]\n  rebuildable: [artifacts]\n"
+                    "  merged_grace_hours: 48\n", encoding="utf-8")
+    config = service.settings()
+    assert config.worktree_roots == [str(tmp_path)] and config.rebuildable == ["artifacts"]
+    assert (config.merged_grace_hours, config.worktree_days, config.act_mib) == (48, 14, 3072)
