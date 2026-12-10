@@ -292,10 +292,8 @@ impl Workspace {
                 Layout::Dwindle => "Dwindle",
                 Layout::Columns => "Columns",
             };
-            button(("tiling-mode", layout as usize), name, palette)
-                .justify_between()
-                .child(muted(if on { "On" } else { "Off" }, palette))
-                .on_click(cx.listener(move |app, _, _, cx| {
+            crate::shell_widgets::switch(("tiling-mode", layout as usize), name, on, palette)
+                .on_toggle(self.act(cx, move |app, _, cx| {
                     let enabled = &app.tiling_preferences.layouts;
                     let choices: Vec<_> = Layout::ALL
                         .into_iter()
@@ -319,21 +317,14 @@ impl Workspace {
                 .into_any_element()
         }));
         rows.push(
-            button(
+            crate::shell_widgets::switch(
                 "tiling-follow-orientation",
                 "Follow window orientation",
+                self.tiling_preferences.follow_orientation,
                 palette,
             )
-            .justify_between()
-            .child(muted(
-                if self.tiling_preferences.follow_orientation {
-                    "On"
-                } else {
-                    "Off"
-                },
-                palette,
-            ))
-            .on_click(cx.listener(|app, _, _, cx| {
+            .description("Stack tiles vertically when the window is taller than wide.")
+            .on_toggle(self.act(cx, |app, _, cx| {
                 app.tiling_preferences.follow_orientation =
                     !app.tiling_preferences.follow_orientation;
                 app.schedule_save(cx);
