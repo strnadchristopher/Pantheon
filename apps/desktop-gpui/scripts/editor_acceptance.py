@@ -240,6 +240,12 @@ def editor_journey(window, out):
         window.resize('narrow')
         window.wait(lambda f: apply_rect(f['anchors']['draft'])[2] - apply_rect(f['anchors']['draft'])[0] < 340,
                     'three side-by-side columns did not become narrow')
+        anchors = window.read()['anchors']
+        controls = [apply_rect(anchors[name]) for name in ('composer-attach', 'model-pill', 'composer-effort-pill', 'send')]
+        require(max(box[1] for box in controls) - min(box[1] for box in controls) <= 1,
+                'the narrow composer toolbar wrapped')
+        require(all(a[2] <= b[0] for a, b in zip(controls, controls[1:])),
+                'the narrow composer toolbar controls overlap')
         for count in (1, 12, 40, 400):
             draft(window, '\n'.join(f'Narrow line {n + 1}: preserve the wrapping boundary.' for n in range(count)))
             window.ids.type_ascii(' end')

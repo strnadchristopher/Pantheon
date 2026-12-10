@@ -34,22 +34,32 @@ impl Workspace {
                 .py(px(4.))
                 .child(muted(label, palette).text_color(color));
         }
-        let Some((activity, observed)) = tile
+        let sample = tile
             .session
             .as_ref()
-            .and_then(|session| self.activity.get(&session.session_id))
-        else {
+            .and_then(|session| self.activity.get(&session.session_id));
+        if sample.is_none() && !tile.running {
             return div();
-        };
-        let key = tile.key;
-        let state = &activity.summary;
-        let mut label = state.label();
-        if let Some(age) = activity.seconds_since_activity {
-            label.push_str(&format!(
-                " · last activity {}s ago",
-                (age + observed.elapsed().as_secs_f64()) as u64
-            ));
         }
+        let key = tile.key;
+        // A turn this client is visibly running is never "Idle"; the activity
+        // feed catches up on its next sample.
+        let (state, label) = match sample {
+            _ if tile.interrupting => (ActivityState::Working, "Stopping…".into()),
+            Some((activity, observed))
+                if !tile.running || activity.summary.state != ActivityState::Idle =>
+            {
+                let mut label = activity.summary.label();
+                if let Some(age) = activity.seconds_since_activity {
+                    label.push_str(&format!(
+                        " · last activity {}s ago",
+                        (age + observed.elapsed().as_secs_f64()) as u64
+                    ));
+                }
+                (activity.summary.state, label)
+            }
+            _ => (ActivityState::Working, "Working".into()),
+        };
         row()
             .relative()
             .children(probe::region(&self.probe, "composer-activity-pill", None))
@@ -64,7 +74,7 @@ impl Workspace {
                         div()
                             .size(px(6.))
                             .rounded_full()
-                            .bg(activity_color(state.state, palette)),
+                            .bg(activity_color(state, palette)),
                     )
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -80,46 +90,51 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some((activity, _)) = tile
+        let sample = tile
             .session
             .as_ref()
-            .and_then(|session| self.activity.get(&session.session_id))
-        else {
+            .and_then(|session| self.activity.get(&session.session_id));
+        if sample.is_none() && !tile.running {
             return div();
-        };
+        }
         let key = tile.key;
         let mut evidence = Vec::new();
-        if !activity.summary.reason.is_empty() {
-            evidence.push(activity.summary.reason.clone());
-        }
-        for (kind, event) in [
-            ("Model", &activity.last_model_call),
-            ("Tool", &activity.last_tool_call),
-        ] {
-            if let Some(event) = event {
-                evidence.push(format!(
-                    "{kind} · {} · {}",
-                    event.name,
-                    local_time(event.at)
-                ));
+        if let Some((activity, _)) = sample {
+            if !activity.summary.reason.is_empty() {
+                evidence.push(activity.summary.reason.clone());
+            }
+            for (kind, event) in [
+                ("Model", &activity.last_model_call),
+                ("Tool", &activity.last_tool_call),
+            ] {
+                if let Some(event) = event {
+                    evidence.push(format!(
+                        "{kind} · {} · {}",
+                        event.name,
+                        local_time(event.at)
+                    ));
+                }
+            }
+            for event in &activity.background {
+                evidence.extend(event_lines(event));
+            }
+            for event in activity
+                .events
+                .iter()
+                .rev()
+                .filter(|event| {
+                    matches!(
+                        event.kind.as_str(),
+                        "call_stalled" | "false_continuation" | "workspace"
+                    )
+                })
+                .take(8)
+            {
+                evidence.extend(event_lines(event));
             }
         }
-        for event in &activity.background {
-            evidence.extend(event_lines(event));
-        }
-        for event in activity
-            .events
-            .iter()
-            .rev()
-            .filter(|event| {
-                matches!(
-                    event.kind.as_str(),
-                    "call_stalled" | "false_continuation" | "workspace"
-                )
-            })
-            .take(8)
-        {
-            evidence.extend(event_lines(event));
+        if evidence.is_empty() {
+            evidence.push("No activity details yet".into());
         }
 
         div()

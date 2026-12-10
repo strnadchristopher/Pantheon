@@ -26,6 +26,7 @@ pub fn mark(dark: bool, height: f32) -> Div {
         .h(px(height))
         .rounded(radius)
         .bg(rgb(0xffffff))
+        .p(px(2.))
         // On a light surface the white plate needs an edge; on dark it is its own.
         .when(!dark, |plate| {
             plate.border_1().border_color(gpui::black().opacity(0.10))
@@ -33,7 +34,7 @@ pub fn mark(dark: bool, height: f32) -> Div {
         .child(
             img(ImageSource::Resource(Resource::Embedded(MARK_ASSET.into())))
                 .size_full()
-                .rounded(radius)
+                .rounded(px(2.))
                 .object_fit(ObjectFit::Cover),
         )
 }
