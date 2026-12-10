@@ -1,4 +1,4 @@
-use super::{Layout, button, column, heading, muted, probe, row};
+use super::{Layout, button, column, muted, probe, row};
 use crate::{
     portal_background::sidebar_surface,
     theme::Palette,
@@ -15,9 +15,6 @@ impl Workspace {
     ) -> Stateful<Div> {
         let online = self.boot != Boot::Offline && self.identity.is_some();
         let no_chats = !self.listing && self.rows.is_empty() && self.parked_drafts.is_empty();
-        let header_left = px(30.);
-        let header_right = px(28.);
-        let search_size = px(30.);
         (if self.archie.is_some() {
             div().relative().overflow_hidden().bg(palette.panel)
         } else {
@@ -40,57 +37,57 @@ impl Workspace {
                 .bg(palette.line),
         )
         .child(
-            column()
-                .pt(px(30.))
-                .pb(px(14.))
-                .pl(header_left)
-                .pr(header_right)
-                .gap(px(10.))
+            row()
+                .h(px(52.))
+                .flex_none()
+                .px(px(16.))
+                .gap(px(8.))
+                .child(crate::brand::mark(palette.dark, 22.))
                 .child(
                     div()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .child(
-                            column()
-                                .w((width - header_left - header_right - search_size).max(px(0.)))
-                                .gap(px(10.))
-                                .child(heading(crate::brand::NAME, 30.).line_height(px(36.)))
-                                .child(
-                                    muted("// A Fork of Nous Research's Hermes", palette)
-                                        .w_full()
-                                        .overflow_hidden()
-                                        // Allow GPUI to remeasure the text at the resolved width.
-                                        .text_ellipsis()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.)),
-                                ),
-                        )
-                        .child(
-                            button("sidebar-search", "", palette)
-                                .size(search_size)
-                                .flex_none()
-                                .justify_center()
-                                .px(px(0.))
-                                .bg(palette.ink.opacity(0.02))
-                                .child(crate::theme::icon(
-                                    "search",
-                                    "⌕",
-                                    palette.ink.opacity(0.70),
-                                    16.,
-                                    self.portal_icons,
-                                ))
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.show(Overlay::History, window, cx)
-                                })),
-                        ),
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink)
+                        .child(crate::brand::NAME),
                 )
-                .child(self.sidebar_tiling(palette, cx)),
+                .child(div().flex_1())
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .flex_none()
+                        .when(self.update_count() > 0, |actions| {
+                            actions.child(
+                                self.sidebar_icon_button(
+                                    "sidebar-update",
+                                    "download",
+                                    "↓",
+                                    palette.brand,
+                                    palette,
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.show(Overlay::Updates, window, cx)
+                                })),
+                            )
+                        })
+                        .child(
+                            self.sidebar_icon_button(
+                                "sidebar-settings",
+                                "settings-cog",
+                                "⚙",
+                                palette.ink.opacity(0.7),
+                                palette,
+                            )
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.show(Overlay::Appearance, window, cx)
+                            })),
+                        ),
+                ),
         )
+        .child(div().px(px(16.)).child(self.sidebar_tiling(palette, cx)))
         .child(
             column()
-                .mx(px(20.))
-                .mt(px(16.))
+                .mx(px(16.))
+                .mt(px(8.))
                 .gap(px(16.))
                 .child(
                     button("new-chat", "", palette)
@@ -138,7 +135,7 @@ impl Workspace {
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
-                .px(px(20.))
+                .px(px(8.))
                 .pt(px(8.))
                 .pb(px(16.))
                 .children(self.session_rows(false, palette, cx)),
@@ -151,6 +148,24 @@ impl Workspace {
                     .text_size(px(12.)),
             )
         })
+    }
+
+    fn sidebar_icon_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        fallback: &'static str,
+        color: Hsla,
+        palette: Palette,
+    ) -> Stateful<Div> {
+        button(id, "", palette)
+            .relative()
+            .size(px(28.))
+            .flex_none()
+            .px(px(0.))
+            .justify_center()
+            .children(probe::region(&self.probe, id, None))
+            .child(crate::theme::icon(icon, fallback, color, 16., true))
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
