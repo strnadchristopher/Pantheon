@@ -6,6 +6,8 @@ publish = false
 
 [features]
 default = ["desktop", "native-plugins"]
+# Restores every surface the MVP shell hides (rail, plugin pages, places, extra chips).
+full-shell = []
 plugin-parity = []
 native-plugins = ["plugin-genui", "plugin-quota", "plugin-memory", "plugin-session-appearance"]
 plugin-genui = ["dep:hermes-native-genui"]
