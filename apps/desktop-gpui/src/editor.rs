@@ -549,7 +549,16 @@ impl Element for EditorElement {
                 let height = if editor.single_line {
                     target
                 } else {
-                    tween.retarget(target, now)
+                    let height = tween.retarget(target, now);
+                    if editor
+                        .observation
+                        .as_ref()
+                        .is_some_and(|(probe, _, _)| probe.hold_composer_height())
+                    {
+                        tween.value(tween.started + std::time::Duration::from_millis(80))
+                    } else {
+                        height
+                    }
                 };
                 editor.height.set(tween);
                 size(width, height.max(editor.min_height))

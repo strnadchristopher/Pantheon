@@ -16,7 +16,11 @@ use std::time::Duration;
 impl Workspace {
     pub(crate) fn toggle_dictation(&mut self, key: u64, cx: &mut Context<Self>) {
         let fixture = matches!(self.launch.mode, Mode::Fixture { .. })
-            && self.state_dir.as_ref().and_then(|state| state.parent()).is_some_and(|private| private.join("composer-mic.fixture").exists());
+            && self
+                .state_dir
+                .as_ref()
+                .and_then(|state| state.parent())
+                .is_some_and(|private| private.join("composer-mic.fixture").exists());
         let connection = self.connection;
         let Some(tile) = self.tile_mut(key) else {
             return;

@@ -177,9 +177,22 @@ impl Workspace {
 // Keep their local acknowledgement through live refreshes, until a real history row replaces it.
 pub(super) fn retain_busy_inputs(previous: &[Message], next: &mut Vec<Message>) {
     for (index, message) in previous.iter().enumerate() {
-        if !matches!(message.display_kind.as_deref(), Some("composer_sending" | "composer_steered" | "composer_queued")) { continue; }
-        if next.iter().any(|row| row.role == "user" && row.text() == message.text()) { continue; }
-        let after = previous[..index].iter().rev().find_map(|prior| next.iter().rposition(|row| row.role == prior.role && row.text() == prior.text()));
+        if !matches!(
+            message.display_kind.as_deref(),
+            Some("composer_sending" | "composer_steered" | "composer_queued")
+        ) {
+            continue;
+        }
+        if next
+            .iter()
+            .any(|row| row.role == "user" && row.text() == message.text())
+        {
+            continue;
+        }
+        let after = previous[..index].iter().rev().find_map(|prior| {
+            next.iter()
+                .rposition(|row| row.role == prior.role && row.text() == prior.text())
+        });
         next.insert(after.map_or(next.len(), |index| index + 1), message.clone());
     }
 }
@@ -191,12 +204,21 @@ mod tests {
     #[test]
     fn refresh_keeps_steers_in_order_and_deduplicates_admitted_queue_messages() {
         let user = Message::plain("user", "start".into());
-        let mut steer = Message::plain("user", "correction".into()); steer.display_kind = Some("composer_steered".into());
-        let mut queued = Message::plain("user", "next".into()); queued.display_kind = Some("composer_queued".into());
+        let mut steer = Message::plain("user", "correction".into());
+        steer.display_kind = Some("composer_steered".into());
+        let mut queued = Message::plain("user", "next".into());
+        queued.display_kind = Some("composer_queued".into());
         let previous = vec![user.clone(), steer, queued];
-        let mut next = vec![user, Message::plain("assistant", "done".into()), Message::plain("user", "next".into())];
+        let mut next = vec![
+            user,
+            Message::plain("assistant", "done".into()),
+            Message::plain("user", "next".into()),
+        ];
         retain_busy_inputs(&previous, &mut next);
-        assert_eq!(next.iter().map(Message::text).collect::<Vec<_>>(), ["start", "correction", "done", "next"]);
+        assert_eq!(
+            next.iter().map(Message::text).collect::<Vec<_>>(),
+            ["start", "correction", "done", "next"]
+        );
         assert_eq!(next[1].display_kind.as_deref(), Some("composer_steered"));
         retain_busy_inputs(&previous, &mut next);
         assert_eq!(next.len(), 4);

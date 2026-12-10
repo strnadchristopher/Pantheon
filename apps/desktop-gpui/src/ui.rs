@@ -870,7 +870,10 @@ impl Workspace {
             });
         column()
             .id(("chat-surface", key))
-            .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| app.attach_paths(key, paths.paths().to_vec(), cx)))
+            .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
+                app.attach_paths(key, paths.paths().to_vec(), cx);
+                cx.stop_propagation();
+            }))
             .track_focus(&tile.pane_focus)
             .relative()
             .flex_1()
@@ -2297,10 +2300,17 @@ fn render_message(
                         .rounded(px(6.))
                         .text_size(px(landing::CHAT_TEXT))
                         .line_height(px(landing::CHAT_LINE))
-                        .when_some(message.display_kind.as_deref().and_then(|kind| match kind {
-                            "composer_steered" => Some("Steered"), "composer_queued" => Some("Queued"),
-                            "composer_sending" => Some("Sending…"), _ => None,
-                        }), |bubble, status| bubble.child(muted(status, palette).text_size(px(12.))))
+                        .when_some(
+                            message.display_kind.as_deref().and_then(|kind| match kind {
+                                "composer_steered" => Some("Steered"),
+                                "composer_queued" => Some("Queued"),
+                                "composer_sending" => Some("Sending…"),
+                                _ => None,
+                            }),
+                            |bubble, status| {
+                                bubble.child(muted(status, palette).text_size(px(12.)))
+                            },
+                        )
                         .children(blocks.iter().map(|block| {
                             render_md_block(block, palette, None, highlighting, false)
                         })),

@@ -74,10 +74,12 @@ impl Workspace {
         button("model-pill", "", palette)
             .relative()
             .h(px(24.))
+            .max_w(px(200.))
+            .min_w_0()
             .px(px(4.))
             .gap(px(3.))
             .text_size(px(12.))
-            .child(label.clone())
+            .child(div().min_w_0().truncate().child(label.clone()))
             .child(theme::icon(
                 "chevron-down",
                 "⌄",
@@ -90,7 +92,7 @@ impl Workspace {
                     if tile_running {
                         "Model can be changed after this turn"
                     } else {
-                        "Choose model for the next turn"
+                        "Choose model and reasoning effort"
                     },
                     palette,
                     cx,
@@ -259,8 +261,11 @@ impl Workspace {
                 }
                 tile.notice = None;
                 if let Some(stored) = stored {
-                    if let Some(choice) = choice { self.models.selections.insert(stored, choice); }
-                    else { self.models.selections.remove(&stored); }
+                    if let Some(choice) = choice {
+                        self.models.selections.insert(stored, choice);
+                    } else {
+                        self.models.selections.remove(&stored);
+                    }
                 }
                 self.schedule_save(cx);
             }
@@ -290,6 +295,9 @@ impl Workspace {
         };
         column()
             .gap(px(10.))
+            .when(self.tile().composer_width.get() < px(540.), |menu| {
+                menu.children(self.effort_chip(self.tile(), palette, cx))
+            })
             .child(
                 div()
                     .px(px(4.))

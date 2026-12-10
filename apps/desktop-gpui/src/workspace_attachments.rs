@@ -8,7 +8,7 @@ use crate::{
 use base64::Engine;
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{gateway::Reply, wire::*};
-use std::path::PathBuf;
+use std::{io::Read, path::PathBuf};
 
 const MAX_ATTACHMENT: u64 = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 8;
@@ -82,6 +82,7 @@ impl Workspace {
                     reference: None,
                     error: None,
                     uploading: true,
+                    source: Some(path.clone()),
                 });
                 (id, path)
             })
@@ -95,7 +96,16 @@ impl Workspace {
                             if !meta.is_file() || meta.len() > MAX_ATTACHMENT {
                                 return Err("Choose a file smaller than 5 MB".into());
                             }
-                            std::fs::read(path).map_err(|_| "Could not read this file".into())
+                            let mut bytes = Vec::new();
+                            std::fs::File::open(path)
+                                .and_then(|file| {
+                                    file.take(MAX_ATTACHMENT + 1).read_to_end(&mut bytes)
+                                })
+                                .map_err(|_| "Could not read this file".to_owned())?;
+                            if bytes.is_empty() || bytes.len() as u64 > MAX_ATTACHMENT {
+                                return Err("Choose a nonempty file smaller than 5 MB".into());
+                            }
+                            Ok(bytes)
                         });
                     (id, bytes)
                 })
@@ -210,7 +220,13 @@ impl Workspace {
         };
         match result {
             Ok(()) => {
-                if tile.notice.as_deref().is_some_and(|notice| notice.starts_with("Attachment upload failed")) { tile.notice = None; }
+                if tile
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.starts_with("Attachment upload failed"))
+                {
+                    tile.notice = None;
+                }
                 if let Some((text, typed)) = continuation {
                     self.submit_text(key, text, typed, cx);
                 } else {
@@ -279,10 +295,25 @@ impl Workspace {
                             )
                         })
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(image) = app.tile_mut(key).and_then(|tile| {
-                                tile.images.iter_mut().find(|image| image.id == id)
-                            }) {
-                                image.error = None;
+                            let source = app
+                                .tile_mut(key)
+                                .and_then(|tile| {
+                                    tile.images.iter_mut().find(|image| image.id == id)
+                                })
+                                .and_then(|image| {
+                                    image.error = None;
+                                    image
+                                        .bytes
+                                        .is_empty()
+                                        .then(|| image.source.clone())
+                                        .flatten()
+                                });
+                            if let Some(path) = source {
+                                if let Some(tile) = app.tile_mut(key) {
+                                    tile.images.retain(|image| image.id != id);
+                                }
+                                app.attach_paths(key, vec![path], cx);
+                                return;
                             }
                             app.stage_attachment(key, None, cx);
                             cx.notify();

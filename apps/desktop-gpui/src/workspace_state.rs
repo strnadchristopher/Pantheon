@@ -10,7 +10,10 @@ impl Workspace {
         let mut has_content = draft.read(cx).has_content;
         cx.observe(draft, move |app, draft, cx| {
             let current = draft.read(cx).has_content;
-            if current != has_content { has_content = current; cx.notify(); }
+            if current != has_content {
+                has_content = current;
+                cx.notify();
+            }
             app.adopt_pasted_images(&draft, cx);
             // Only the editor repaints per keystroke: notifying the workspace would
             // re-lay out the whole transcript on every character typed.
@@ -345,6 +348,7 @@ impl Workspace {
                 reference: None,
                 error: None,
                 uploading: false,
+                source: None,
             });
         }
         cx.notify();
