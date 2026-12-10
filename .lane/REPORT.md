@@ -290,3 +290,46 @@ Addressed every finding in `.lane/REVIEW.md` and requirement in `.lane/CORRECTIO
 
 *(Why steady-state medians stay around ~32 ms while cold first-run drops ~420 ms: Round 1 keeps per-child full config load, `AIAgent.__init__` wiring, and `agent_tool_surface` resolution dynamically constructed at lease time for profile/device/credential correctness, so warm runs eliminate cold module imports, plugin discovery, uncached schema builds, and workspace context-file reads while still paying ~9.7 ms for fresh `AIAgent` initialization and ~32.5 ms end-to-end thread setup to first fake-model call.)*
 
+---
+
+## 8. Round 2 Corrections
+
+Addressed every remaining item from `.lane/REVIEW2.md` and `.lane/CORRECTIONS2.md` on top of commit `940ca5b91e8`:
+
+1. **Canonical GPUI config access (`gateway/session_config.py`, `gateway/session_tui_config.py`, contracts)**:
+   - Added `sessions.auto_archive` and `sessions.auto_archive_days` readers (`read_auto_archive_enabled`, `read_auto_archive_days` in `session_retention.py`) to `gateway/session_config.py::config_get` (returning `{"value": bool}` and `{"value": float}`) and shared the same readers with `tui_gateway/methods_config.py`.
+   - Added `sessions.auto_archive` and `sessions.auto_archive_days` handlers (`_set_sessions_auto_archive_leaf`) to `gateway/session_tui_config.py::config_set`, validating with `normalize_auto_archive_enabled` / `normalize_auto_archive_days` (`AuthorityRefusal('invalid_params')` on invalid values) and returning `{"key": key, "value": normalized, "saved": True}`.
+   - Updated `tui_gateway/methods_config_set.py` to return `{"key": key, "value": normalized, "saved": True}` via `_kv(..., saved=True)` and added `saved: bool | None = None` to `ConfigSetResult` in `tui_gateway/contracts/config_free_tier_control.py`, regenerating `apps/shared/src/gateway-contract.generated.ts` and `apps/shared/src/gateway-contract.openrpc.json` via `scripts/gen_gateway_contracts.py`.
+   - **Proving tests**: `tests/gateway/test_session_tui_config.py::test_canonical_gpui_auto_archive_config_roundtrip_and_overflow_rejection` and `test_every_config_get_reply_satisfies_the_contract_under_strict_checks` (live canonical WebSocket + strict contract checks).
+
+2. **Concurrent config writes (`hermes_cli/config_backend.py`, `tui_gateway/server.py`, `gateway/session_tui_config.py`)**:
+   - Added `config_file_write_lock(config_path)` in `hermes_cli/config_backend.py`, acquiring `CONFIG_MUTATION_LOCK` (process lock) plus `fcntl.flock(..., fcntl.LOCK_EX)` on the sidecar `<config_path>.lock` file (reentrant per thread so nested same-thread calls never self-deadlock).
+   - Wrapped `tui_gateway/server.py::_write_config_keys` (also calling `_drop_cfg_cache()` before `_load_cfg_raw()` inside the lock) and `gateway/session_tui_config.py::_write_profile_config` in `config_file_write_lock(...)`.
+   - **Proving test**: `tests/gateway/test_session_tui_config.py::test_concurrent_config_writes_preserve_both_settings_with_file_lock` (barrier-synchronized concurrent writes via `_write_config_key` and `_write_profile_config`, confirming both settings persist and `<config>.yaml.lock` is created/used).
+
+3. **`OverflowError` validation (`session_retention.py`, `tui_gateway/methods_config_set.py`, `gateway/session_tui_config.py`)**:
+   - Caught `OverflowError` alongside `(TypeError, ValueError)` in `session_retention.normalize_auto_archive_days`, raising `ValueError` so `tui_gateway/methods_config_set.py` answers error code `4002` and `gateway/session_tui_config.py` answers `AuthorityRefusal('invalid_params')`.
+   - **Proving tests**: `tests/gateway/test_auto_archive_safety.py::test_config_rpc_reads_and_writes_sessions_auto_archive_and_fractional_days` (`10**400`) and `tests/gateway/test_session_tui_config.py::test_canonical_gpui_auto_archive_config_roundtrip_and_overflow_rejection` (`10**400` + `'1e400'` + `'nan'`).
+
+4. **Canonical reset lineage protection (`persistence/sqlite/housekeeping/maintenance.py`, reference contract)**:
+   - Updated `_protected_lineage_ids` to iterate until convergence across BOTH `local_conversation_ids(conn, sid)` (canonical reset owners + segments in `state_meta`) AND compression `_CONTINUATION_EDGE_SQL` ancestors/descendants.
+   - Updated `auto_archive_lineage` in-transaction checks to resolve full `lineage_ids = _protected_lineage_ids(conn, (str(session_id),))` and mirrored canonical reset/compression expansion in `tests/contracts/_reference/housekeeping/maintenance.py`.
+   - **Proving test**: `tests/gateway/test_auto_archive_safety.py::test_auto_archive_protects_canonical_reset_lineage_and_running_workers` (logical `reset-root` holding active lease protects 5-day-old `reset-tip` from both `list_idle_archive_candidates` and checked `auto_archive_lineage`).
+
+5. **Running workers & live open-tab race re-collection (`persistence/sqlite/housekeeping/maintenance.py`, `persistence/housekeeping/maintenance.py`, `session_retention.py`, `gateway/run.py`, reference contract)**:
+   - Added non-terminal `worker_executions` (`status IN ('registered', 'running', 'unknown')`) to `_active_archive_guard_seed_ids` in `persistence/sqlite/housekeeping/maintenance.py` and `_active_archive_guard_seeds` in `tests/contracts/_reference/housekeeping/maintenance.py`.
+   - Added `exclude_ids_fn` support to `SessionMaintenance.auto_archive_lineage`, `SQLiteSessionMaintenance.auto_archive_lineage`, `InMemorySessionMaintenance.auto_archive_lineage`, `session_retention.run_auto_archive`, and `gateway/run.py::_housekeeping_state_db_maintenance`, so live open tabs are re-queried right inside each guarded candidate write rather than snapshotted once before the sweep.
+   - **Proving tests**: `tests/gateway/test_auto_archive_safety.py::test_auto_archive_rechecks_eligibility_atomically_inside_write_txn` (mutates pin, message activity, turn lease, running worker, and `exclude_ids_fn` open tab *between* listing and `auto_archive_lineage` inside `run_auto_archive`) and `test_auto_archive_protects_canonical_reset_lineage_and_running_workers` (running vs terminal `worker_executions`).
+
+6. **Closed canonical local session `archived` flag (`gateway/session_listing.py`)**:
+   - Added `'archived': bool(row.archived or tip.archived)` to `_closed_local_session` return dict in `gateway/session_listing.py`.
+   - **Proving test**: `tests/gateway/test_session_list_polish_contracts.py::test_closed_canonical_local_session_list_includes_archived_flag` (exercises both live-present unviewed detached rows and cold `_stored_closed` rows).
+
+### Round 2 Verification
+
+- `ruff check` on all changed/added Python files: `All checks passed!`
+- `scripts/check_config_yaml_readers.py`: `OK (3121 files)`
+- `scripts/check_profile_scope_patterns.py`: `0 findings`
+- `pytest` verification run (400 passed, 0 failed, 0 skipped in `168.74s`):
+  - `tests/gateway/test_auto_archive_safety.py`, `tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_session_tui_config.py`, `tests/gateway/test_session_tui_config_managed.py`, `tests/gateway/test_native_config_owner_scope.py`, `tests/gateway/test_session_config_projection.py`, `tests/gateway/test_session_config_loaders.py`, `tests/gateway/test_slash_config_writes_routed_profile.py`, `tests/gateway/test_session_info_archived.py`, `tests/gateway/test_session_list_allowed_sources.py`, `tests/gateway/test_session_list_cursor.py`, `tests/gateway/test_session_list_live_hidden.py`, `tests/gateway/test_local_closed_retirement.py`, `tests/gateway/test_housekeeping_profile_scope.py`, `tests/tui_gateway/test_config*.py`, `tests/tui_gateway/contracts/`, `tests/tui_gateway/test_desktop_ui_settings.py`, `tests/hermes_cli/test_sessions_prune_empty.py`, `tests/contracts/housekeeping/test_maintenance.py`, `tests/contracts/housekeeping/test_maintenance_contract.py`, `tests/contracts/housekeeping/test_session_retention.py`, `tests/contracts/housekeeping/test_reference_remaining_parity.py`, `tests/persistence_sqlite/conversation_store/test_session_archive_pin.py`, `tests/persistence_sqlite/conversation_store/test_auto_archived_lineage_reactivation.py`, `tests/agent/test_subagent_prewarm.py`.
+

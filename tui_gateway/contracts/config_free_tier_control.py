@@ -83,10 +83,12 @@ class ConfigSetResult(Result):
     """``{key, value}`` plus the setter's extras: model switches add ``warning`` /
     ``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds
     ``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` /
-    ``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles."""
+    ``info``; ``yolo`` reports its ``scope``; ``sessions.auto_archive*`` include ``saved``.
+    ``value`` is a bool only for the display toggles."""
 
     key: str
     value: str | bool | int | float | None = None
+    saved: bool | None = None
     warning: str | None = None
     confirm_required: bool | None = None
     confirm_message: str | None = None

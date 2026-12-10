@@ -558,10 +558,11 @@ export interface ConfigSetParams {
   scope?: string | null
   confirm_expensive_model?: boolean
 }
-/** ``{key, value}`` plus the setter's extras: model switches add ``warning`` / ``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds ``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` / ``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles. */
+/** ``{key, value}`` plus the setter's extras: model switches add ``warning`` / ``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds ``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` / ``info``; ``yolo`` reports its ``scope``; ``sessions.auto_archive*`` include ``saved``. ``value`` is a bool only for the display toggles. */
 export interface ConfigSetResult {
   key: string
   value?: string | boolean | number | null
+  saved?: boolean | null
   warning?: string | null
   confirm_required?: boolean | null
   confirm_message?: string | null

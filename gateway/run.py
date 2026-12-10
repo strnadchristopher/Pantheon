@@ -4177,14 +4177,13 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     from persistence_assembly import open_persistence, open_store_admin, profile_scope
     from session_retention import run_auto_archive, run_auto_prune_and_vacuum
     scope = profile_scope()
-    exclude_ids = _collect_live_session_exclude_ids(runner) if _sess_cfg.get("auto_archive", False) else ()
     store = open_persistence(scope, eager=True)
     try:
         if _sess_cfg.get("auto_archive", False):
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
-                exclude_ids=exclude_ids)
+                exclude_ids_fn=lambda: _collect_live_session_exclude_ids(runner))
         if _sess_cfg.get("auto_prune", False):
             run_auto_prune_and_vacuum(
                 store, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,

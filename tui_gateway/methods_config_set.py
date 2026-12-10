@@ -578,26 +578,23 @@ def _set_daybreak(rid, params, key, value, session):
 
 
 def _set_sessions_auto_archive(rid, params, key, value, session):
-    on = value if isinstance(value, bool) else _BOOL_WORDS.get(_raw_word(value))
-    if on is None:
-        return _err(rid, 4002, f"{key} takes true or false")
-    _write_config_key("sessions.auto_archive", bool(on))
-    return _kv(rid, key, bool(on))
+    from session_retention import normalize_auto_archive_enabled
+    try:
+        on = normalize_auto_archive_enabled(value)
+    except ValueError as exc:
+        return _err(rid, 4002, str(exc))
+    _write_config_key("sessions.auto_archive", on)
+    return _kv(rid, key, on, saved=True)
 
 
 def _set_sessions_auto_archive_days(rid, params, key, value, session):
-    import math
-    if isinstance(value, bool):
-        return _err(rid, 4002, f"{key} must be a positive number of days")
+    from session_retention import normalize_auto_archive_days
     try:
-        days = float(value)
-    except (TypeError, ValueError):
-        return _err(rid, 4002, f"{key} must be a positive number of days")
-    if not math.isfinite(days) or days <= 0:
-        return _err(rid, 4002, f"{key} must be greater than 0")
-    normalized: int | float = int(days) if days.is_integer() else days
+        normalized = normalize_auto_archive_days(value)
+    except ValueError as exc:
+        return _err(rid, 4002, str(exc))
     _write_config_key("sessions.auto_archive_days", normalized)
-    return _kv(rid, key, normalized)
+    return _kv(rid, key, normalized, saved=True)
 
 
 # ── dispatch

@@ -1224,21 +1224,25 @@ def _write_config_key(key_path: str, value):
 
 def _write_config_keys(updates: dict) -> None:
     """Set related dotted keys in ONE write (remote: one backend write; file: one raw save): a refused key changes none."""
+    from hermes_cli.config_backend import config_file_write_lock
     from .methods_config_set import _refuse_managed_keys
     _refuse_managed_keys(*updates)  # an administrator-pinned key: refused whole, nothing written
     if not supports_file_tooling():
-        _write_config_changes(updates)
+        with config_file_write_lock(None):
+            _write_config_changes(updates)
         return
-    cfg = _load_cfg_raw()  # write-back round-trip: raw, never the overlaid/expanded view
-    for key_path, value in updates.items():
-        current = cfg
-        *parents, leaf = key_path.split(".")
-        for key in parents:
-            if not isinstance(current.get(key), dict):
-                current[key] = {}
-            current = current[key]
-        current[leaf] = value
-    _save_cfg(cfg)
+    with config_file_write_lock(_active_config_path()):
+        _drop_cfg_cache()
+        cfg = _load_cfg_raw()  # write-back round-trip: raw, never the overlaid/expanded view
+        for key_path, value in updates.items():
+            current = cfg
+            *parents, leaf = key_path.split(".")
+            for key in parents:
+                if not isinstance(current.get(key), dict):
+                    current[key] = {}
+                current = current[key]
+            current[leaf] = value
+        _save_cfg(cfg)
 
 
 _STATUSBAR_MODES = frozenset({"off", "top", "bottom"})

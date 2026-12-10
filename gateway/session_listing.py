@@ -216,7 +216,8 @@ def _closed_local_session(authority, actor, row, tip):
             return None
     return {'id': owner, 'session_id': owner, 'resolved_id': owner, 'title': tip.title or row.title or '',
             'source': tip.source, 'started_at': row.started_at,
-            'message_count': row.message_count, 'model': tip.model, 'running': False}
+            'message_count': row.message_count, 'model': tip.model,
+            'archived': bool(row.archived or tip.archived), 'running': False}
 
 
 def _stored_closed(authority, actor, owner):
