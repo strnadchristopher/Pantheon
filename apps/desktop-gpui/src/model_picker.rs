@@ -16,6 +16,7 @@ use hermes_desktop_gpui::{
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
     pub quotas: Vec<QuotaAccount>,
+    pub selections: std::collections::BTreeMap<String, ModelChoice>,
     input: Entity<Editor>,
     pub(super) trigger: FocusHandle,
 }
@@ -27,6 +28,7 @@ impl Picker {
         Self {
             catalog: None,
             quotas: Vec::new(),
+            selections: Default::default(),
             input,
             trigger: cx.focus_handle(),
         }
@@ -249,12 +251,17 @@ impl Workspace {
                 if receipt.session_id == session
                     && receipt.execution_generation == tile.generation =>
             {
-                tile.draft_model = choice;
+                tile.draft_model = choice.clone();
+                let stored = tile.stored.clone();
                 if let Some(snapshot) = &mut tile.session {
                     snapshot.info.model = Some(receipt.model);
                     snapshot.revision = Some(receipt.revision);
                 }
                 tile.notice = None;
+                if let Some(stored) = stored {
+                    if let Some(choice) = choice { self.models.selections.insert(stored, choice); }
+                    else { self.models.selections.remove(&stored); }
+                }
                 self.schedule_save(cx);
             }
             Ok(_) => {

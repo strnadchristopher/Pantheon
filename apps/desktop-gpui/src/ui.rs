@@ -44,6 +44,7 @@ actions!(
         Compose,
         Expand,
         Send,
+        Queue,
         Back,
         Forward,
         NextTab,
@@ -56,6 +57,7 @@ actions!(
 
 pub fn bind(cx: &mut App, primary: &str) {
     cx.bind_keys([
+        KeyBinding::new("alt-enter", Queue, Some("Workspace")),
         KeyBinding::new("ctrl-alt-enter", NewTile, Some("Workspace")),
         KeyBinding::new("ctrl-alt-w", CloseChat, Some("Workspace")),
         KeyBinding::new("ctrl-alt-space", CycleLayout, Some("Workspace")),
@@ -868,6 +870,7 @@ impl Workspace {
             });
         column()
             .id(("chat-surface", key))
+            .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| app.attach_paths(key, paths.paths().to_vec(), cx)))
             .track_focus(&tile.pane_focus)
             .relative()
             .flex_1()
@@ -1519,6 +1522,10 @@ impl Workspace {
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning",
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
+            "composerRecording": tile.recorder.is_some() && !tile.transcribing,
+            "composerTranscribing": tile.transcribing,
+            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
@@ -2290,6 +2297,10 @@ fn render_message(
                         .rounded(px(6.))
                         .text_size(px(landing::CHAT_TEXT))
                         .line_height(px(landing::CHAT_LINE))
+                        .when_some(message.display_kind.as_deref().and_then(|kind| match kind {
+                            "composer_steered" => Some("Steered"), "composer_queued" => Some("Queued"),
+                            "composer_sending" => Some("Sending…"), _ => None,
+                        }), |bubble, status| bubble.child(muted(status, palette).text_size(px(12.))))
                         .children(blocks.iter().map(|block| {
                             render_md_block(block, palette, None, highlighting, false)
                         })),
@@ -2529,6 +2540,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
+            .on_action(cx.listener(|a, _: &Queue, w, cx| a.queue_draft(w, cx)))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
                 if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_first_model(w, cx);

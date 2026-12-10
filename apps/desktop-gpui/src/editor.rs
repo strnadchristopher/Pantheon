@@ -21,8 +21,7 @@ actions!(
         Copy,
         Cut,
         Paste,
-        Newline,
-        Blur
+        Newline
     ]
 );
 
@@ -38,7 +37,6 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("shift-right", SelectRight, Some("Editor")),
         KeyBinding::new("home", Home, Some("Editor")),
         KeyBinding::new("end", End, Some("Editor")),
-        KeyBinding::new("escape", Blur, Some("Editor")),
         KeyBinding::new("shift-enter", Newline, Some("Editor")),
         KeyBinding::new(&format!("{primary}-a"), SelectAll, Some("Editor")),
         KeyBinding::new(&format!("{primary}-c"), Copy, Some("Editor")),
@@ -51,6 +49,7 @@ pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
     pub last_sent: String,
+    pub(crate) has_content: bool,
     height: Cell<HeightTween>,
     typed_only: bool,
     pub placeholder: SharedString,
@@ -135,6 +134,7 @@ impl Editor {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             last_sent: String::new(),
+            has_content: false,
             height: Cell::new(HeightTween::new(COMPACT_LINE)),
             typed_only: true,
             placeholder: placeholder.into(),
@@ -159,6 +159,7 @@ impl Editor {
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.typed_only = text.is_empty();
+        self.has_content = !text.trim().is_empty();
         self.text = text;
         self.caret = self.text.len();
         self.anchor = self.caret;
@@ -257,6 +258,7 @@ impl Editor {
         }
         let start = range.start;
         self.text.replace_range(range, &text);
+        self.has_content = !self.text.trim().is_empty();
         if self.text.is_empty() {
             self.typed_only = true;
         }
@@ -528,7 +530,6 @@ impl Element for EditorElement {
                     AvailableSpace::Definite(width) => width,
                     _ => px(320.),
                 });
-                let editor_entity = editor.clone();
                 let editor = editor.read(cx);
                 let viewport = window.viewport_size();
                 let limit = if viewport.width < px(640.) || viewport.height <= px(480.) {
@@ -551,11 +552,6 @@ impl Element for EditorElement {
                     tween.retarget(target, now)
                 };
                 editor.height.set(tween);
-                if (height - target).abs() > px(0.1) {
-                    let entity = editor_entity.clone();
-                    window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
-                    window.request_animation_frame();
-                }
                 size(width, height.max(editor.min_height))
             }),
             (),
@@ -572,6 +568,10 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Layout {
         let editor = self.0.read(cx);
+        let height = editor.height.get();
+        if (height.value(Instant::now()) - height.to).abs() > px(0.1) {
+            window.request_animation_frame();
+        }
         let mut layout = Layout::shape(editor, bounds.size.width, window);
         let target = layout.position(editor.caret).y;
         let scroll = editor
@@ -756,7 +756,6 @@ impl Render for Editor {
                     this.vertical(false, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Blur, window, _| window.blur()))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(true, cx)))
             .on_action(
                 cx.listener(|this, _: &SelectLeft, _, cx| this.move_to(this.before(), true, cx)),
@@ -878,7 +877,9 @@ mod tests {
 
 #[cfg(test)]
 mod height_tests {
-    use super::*;
+    use super::HeightTween;
+    use gpui::px;
+    use std::time::Instant;
     #[test]
     fn growth_shrink_and_rapid_retarget_are_continuous() {
         let mut height = HeightTween::new(px(24.));

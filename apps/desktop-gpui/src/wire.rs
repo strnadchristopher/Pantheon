@@ -242,6 +242,8 @@ method!(Submit, "prompt.submit", SubmitReply, {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typed_style: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
     /// Images staged with `image.attach_bytes`; generated input, so never with `typed_style`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
@@ -250,6 +252,34 @@ method!(Submit, "prompt.submit", SubmitReply, {
 pub struct Attachment {
     pub path: String,
     pub mime: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Transcribe { pub data_url: String, pub mime_type: &'static str }
+impl Method for Transcribe {
+    const NAME: &'static str = "/api/audio/transcribe";
+    const HTTP_POST: bool = true;
+    type Reply = Transcription;
+}
+#[derive(Debug, Deserialize)]
+pub struct Transcription { pub ok: bool, pub transcript: String }
+method!(StageFile, "file.attach", StagedFile, {
+    pub session_id: String,
+    pub data_url: String,
+    pub name: String,
+});
+#[derive(Debug, Deserialize)]
+pub struct StagedFile { pub ref_text: String }
+method!(DetachImage, "image.detach", Value, { pub session_id: String, pub path: String });
+method!(Steer, "session.steer", SteerReply, {
+    pub session_id: String,
+    pub execution_generation: u64,
+    pub text: String,
+});
+#[derive(Debug, Deserialize)]
+pub struct SteerReply {
+    pub status: String,
+    pub execution_generation: u64,
+    pub authority_epoch: u64,
 }
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
@@ -457,6 +487,7 @@ mod attachment_tests {
             input_id: "i".into(),
             text: "t".into(),
             typed_style: None,
+            queued: None,
             attachments: Vec::new(),
         };
         assert!(serde_json::to_value(&submit).unwrap().get("attachments").is_none());

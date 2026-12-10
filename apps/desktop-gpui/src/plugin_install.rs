@@ -150,6 +150,7 @@ impl Workspace {
                         input_id: Uuid::new_v4().to_string(),
                         text: prompt(&plugin),
                         typed_style: None,
+                        queued: None,
  attachments: Vec::new(),
                     },
                     cx,

@@ -99,6 +99,8 @@ impl Default for TilingPreferences {
 pub struct State {
     pub active: u64,
     pub tiles: Vec<TileDraft>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_choices: std::collections::BTreeMap<String, crate::model_catalog::ModelChoice>,
     #[serde(default)]
     pub parked: Vec<TileDraft>,
     pub layout: Layout,
@@ -269,6 +271,9 @@ mod tests {
                 reasoning: Some(crate::wire::Effort::High),
                 ..TileDraft::default()
             }],
+            model_choices: std::collections::BTreeMap::from([("closed-session".into(), crate::model_catalog::ModelChoice {
+                model: "second-model".into(), provider: "mock".into(),
+            })]),
             tiles: vec![TileDraft {
                 key: 2,
                 stored: Some("session-test".into()),
