@@ -2622,7 +2622,7 @@ impl Workspace {
             || self.boot == Boot::Ready
                 && self.current_overlay().is_none()
                 && !tile.refreshing
-                && !tile.editing_effort
+                && (tile.editing_message.is_none() || !tile.editing_effort)
                 && !self.chrome.saving_approval
                 && (tile.session.is_some()
                     || tile.draft_model.is_none()
@@ -2719,6 +2719,10 @@ impl Workspace {
             .iter()
             .find(|tile| tile.key == key)
             .expect("sending tile");
+        // Publish the local row now; a fenced settings receipt releases its admission.
+        if tile.editing_effort {
+            return;
+        }
         if let Some(row) = tile.editing_message {
             self.rewind_message(key, row, text, typed, cx);
         } else if tile.session.is_some() {
