@@ -1390,15 +1390,18 @@ impl Workspace {
                         },
                         None,
                     ))
-                    .child(render_message(
-                        &Message::plain("user", text),
-                        None,
-                        palette,
-                        None,
-                        None,
-                        tile.running,
-                        None,
-                    ))
+                    .child(
+                        render_message(
+                            &Message::plain("user", text),
+                            None,
+                            palette,
+                            None,
+                            None,
+                            tile.running,
+                            None,
+                        )
+                        .w_full(),
+                    )
                     .child(
                         row()
                             .gap(px(6.))
@@ -1452,6 +1455,14 @@ impl Workspace {
                                     )
                             }),
                     )
+                    .when(failed, |bubble| {
+                        bubble.children(tile.notice.clone().map(|notice| {
+                            muted(notice, palette)
+                                .text_size(px(11.))
+                                .max_w(px(420.))
+                                .px(px(12.))
+                        }))
+                    })
             }
 
             crate::workspace::ThreadItem::Stream => {

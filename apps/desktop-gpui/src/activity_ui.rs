@@ -148,14 +148,18 @@ impl Workspace {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.line)
-                    .child(row().justify_between().child("Activity evidence").child(
-                        button(("close-activity", key), "×", palette).on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.activity_open = None;
-                                cx.notify();
-                            },
-                        )),
-                    ))
+                    .child(
+                        row().justify_between().child("Activity evidence").child(
+                            button(("close-activity", key), "×", palette)
+                                .tooltip(move |_, cx| {
+                                    crate::composer_ui::hint("Close activity evidence", palette, cx)
+                                })
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.activity_open = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
                     .children(evidence.into_iter().map(|line| muted(line, palette))),
             )
     }

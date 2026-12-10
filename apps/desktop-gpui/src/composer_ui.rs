@@ -82,9 +82,17 @@ impl Workspace {
             .px(px(0.))
             .gap(px(8.))
             .child(self.status_stack(tile, palette, cx))
-            .when_some(tile.notice.clone(), |view, notice| {
-                view.child(muted(notice, palette).text_color(palette.error))
-            })
+            .when_some(
+                tile.notice.clone().filter(|_| {
+                    !tile.optimistic.as_ref().is_some_and(|send| {
+                        matches!(
+                            send.phase,
+                            hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
+                        )
+                    })
+                }),
+                |view, notice| view.child(muted(notice, palette).text_color(palette.error)),
+            )
             .when_some(
                 tile.submission
                     .recovery()

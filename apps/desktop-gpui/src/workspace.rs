@@ -219,6 +219,7 @@ pub struct Tile {
     pub editing_effort: bool,
     pub(super) effort_requested: Option<Effort>,
     pub(super) effort_drag: Option<f32>,
+    pub(super) effort_pressed: Option<f32>,
     pub(super) effort_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
     create_id: String,
@@ -340,6 +341,7 @@ impl Tile {
             editing_effort: false,
             effort_requested: None,
             effort_drag: None,
+            effort_pressed: None,
             effort_bounds: Rc::new(Cell::new(Bounds::default())),
             model_rollback: None,
             create_id: Uuid::new_v4().to_string(),
@@ -1174,6 +1176,7 @@ impl Workspace {
                 tile.draft_effort = None;
             }
             tile.effort_drag = None;
+            tile.effort_pressed = None;
             if let Some(previous) = tile.model_rollback.take() {
                 tile.draft_model = previous;
             }
@@ -1675,6 +1678,16 @@ impl Workspace {
                     );
                     return;
                 }
+                let catalog_owner = format!(
+                    "{}\n{}",
+                    self.launch
+                        .remote
+                        .as_ref()
+                        .map(|remote| remote.base.as_str())
+                        .unwrap_or("local"),
+                    runtime.profile_id
+                );
+                self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
                 self.refresh_upstream(cx);
@@ -1860,11 +1873,16 @@ impl Workspace {
             Ok(SubmitReply::VoiceStopped {
                 voice_stopped: true,
             }) => {
+                if let Some(send) = &mut tile.optimistic {
+                    send.acknowledge();
+                }
                 tile.notice = Some("The voice turn stopped".into());
             }
             other => {
                 tile.notice = Some(if refused {
                     other.err().unwrap_or_else(|| "Request refused".into())
+                } else if tile.optimistic.is_some() {
+                    "Delivery could not be confirmed. You can retry safely.".into()
                 } else {
                     "Submission outcome is unknown. Check the conversation before sending again."
                         .into()
