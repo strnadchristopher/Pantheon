@@ -853,9 +853,14 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     agent._apply_user_default_headers()
     try:
         from agent.custom_entry_pool import custom_runtime_name
+        from agent.subagents.prewarm import get_active_prewarm_slot
         from hermes_cli.config import (apply_custom_provider_extra_headers_to_client_kwargs,
-            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config)
-        _cp_entries = get_compatible_custom_providers(load_config())
+            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config_readonly)
+        _pw_slot = get_active_prewarm_slot()
+        if _pw_slot is not None and _pw_slot.custom_providers is not None:
+            _cp_entries = _pw_slot.custom_providers
+        else:
+            _cp_entries = get_compatible_custom_providers(load_config_readonly())
         _cp_base_url = str(client_kwargs.get("base_url") or agent.base_url or "")
         apply_custom_provider_tls_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries)
         # Per-provider extra_headers applied last so the most specific config level wins; a named route sends
@@ -973,6 +978,30 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
+    from agent.subagents.prewarm import get_active_prewarm_slot
+    from tools.registry import registry as _snapshot_registry
+
+    _pw_slot = get_active_prewarm_slot()
+    _enabled_key = tuple(enabled_toolsets) if enabled_toolsets is not None else None
+    _disabled_key = tuple(disabled_toolsets or ())
+    if (
+        _pw_slot is not None
+        and agent.quiet_mode
+        and _pw_slot.enabled_toolsets == _enabled_key
+        and _pw_slot.raw_disabled_toolsets == _disabled_key
+        and _pw_slot.tool_snapshot_generation == int(_snapshot_registry._generation)
+    ):
+        _t_tools_pc = time.perf_counter()
+        agent._tool_snapshot_generation = _pw_slot.tool_snapshot_generation
+        agent._delegation_backend = _pw_slot.delegation_backend
+        agent._configured_disabled_toolsets = disabled_toolsets
+        agent.disabled_toolsets = list(_pw_slot.effective_disabled_toolsets)
+        agent._tool_snapshot_selection = _pw_slot.tool_snapshot_selection
+        agent.tools, agent.valid_tool_names = _pw_slot.clone_tools()
+        agent._kanban_worker_guidance = _pw_slot.kanban_worker_guidance
+        agent._init_schema_tool_ms = (time.perf_counter() - _t_tools_pc) * 1000.0
+        return
+
     # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
     # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
     from hermes_cli.left_core_migration import recover_at_startup
@@ -988,7 +1017,6 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     # Capture the registry generation FIRST so a concurrent refresh can detect staleness, and the delegation
     # backend this delegate_task is built from: the session routes on it (agent/delegation_backends.py).
     from agent.delegation_backends import saved_backend
-    from tools.registry import registry as _snapshot_registry
     agent._tool_snapshot_generation, agent._delegation_backend = _snapshot_registry._generation, saved_backend()
     from tools import schemas as tool_schemas
     from agent.oneshot_footprint import agent_is_oneshot
@@ -997,9 +1025,11 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         disabled_toolsets, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))  # pin restore reads both
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
+    _t_tools_pc = time.perf_counter()
     agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
+    agent._init_schema_tool_ms = (time.perf_counter() - _t_tools_pc) * 1000.0
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
     # expose kanban_show interactively, and children/cron runs inherit the env var, without
     # owning a task.
@@ -2142,20 +2172,25 @@ def init_agent(
         persistence=persistence)
 
     # Load config once for memory, skills, and compression sections
-    try:
-        from hermes_cli.config import load_config_readonly as _load_agent_config
-        _agent_cfg = _load_agent_config()
-    except Exception as exc:  # health: allow BLE001 -- init must survive any config failure; the class is logged
-        # Config exceptions may contain secrets; omit their message and traceback
-        # even when a caller installs a non-redacting log handler.
-        logger.warning(
-            "Agent configuration could not be loaded (%s); using defaults for "
-            "memory, skills, compression and related settings. Check the active "
-            "Hermes Python environment and dependencies; run 'hermes config check' "
-            "after configuration imports work again.",
-            type(exc).__name__,
-        )
-        _agent_cfg = {}
+    from agent.subagents.prewarm import get_active_prewarm_slot
+    _pw_slot = get_active_prewarm_slot()
+    if _pw_slot is not None and isinstance(_pw_slot.agent_cfg, dict):
+        _agent_cfg = _pw_slot.agent_cfg
+    else:
+        try:
+            from hermes_cli.config import load_config_readonly as _load_agent_config
+            _agent_cfg = _load_agent_config()
+        except Exception as exc:  # health: allow BLE001 -- init must survive any config failure; the class is logged
+            # Config exceptions may contain secrets; omit their message and traceback
+            # even when a caller installs a non-redacting log handler.
+            logger.warning(
+                "Agent configuration could not be loaded (%s); using defaults for "
+                "memory, skills, compression and related settings. Check the active "
+                "Hermes Python environment and dependencies; run 'hermes config check' "
+                "after configuration imports work again.",
+                type(exc).__name__,
+            )
+            _agent_cfg = {}
 
     _apply_display_config(agent, _agent_cfg, platform)
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
@@ -2164,7 +2199,15 @@ def init_agent(
     _config_context_length, _custom_providers, _effective_context_length, _model_cfg = _resolve_context_length(
         agent, _agent_cfg, base_url
     )
-    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
+    _compressor_context_length = _effective_context_length
+    if (
+        _compressor_context_length is None
+        and _pw_slot is not None
+        and _pw_slot.resolved_model_context_length
+        and _pw_slot.config_context_length == _config_context_length
+    ):
+        _compressor_context_length = _pw_slot.resolved_model_context_length
+    _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _compressor_context_length, session_db,
                           persistence=persistence)
     _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length)
     _enforce_minimum_context(agent)
@@ -2174,6 +2217,10 @@ def init_agent(
     _clamp_compressor_to_ollama_num_ctx(agent)
     _emit_compression_summary(agent, cs)
     _snapshot_primary_runtime(agent)
+    if not side_agent and "delegate_task" in (getattr(agent, "valid_tool_names", None) or ()):
+        with suppress(Exception):
+            from agent.subagents.prewarm import prewarm_for_parent
+            prewarm_for_parent(agent)
 
 
 __all__ = ["init_agent"]

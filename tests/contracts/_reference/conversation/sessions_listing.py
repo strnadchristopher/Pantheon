@@ -210,7 +210,21 @@ class SessionListingMixin:
         if query.min_message_count > 0 and not any(  # the floor counts the compression lineage, not one segment
                 self._counter(scope, sid) >= query.min_message_count for sid in self._chain_members(table, row["session_id"])):
             return False
+        if getattr(query, "require_user_message", False) and not any(
+                self._has_user_message(scope, sid) for sid in self._chain_members(table, row["session_id"])):
+            return False
         return self._archive_admits(row, query)
+
+    def _has_user_message(self, scope: ProfileScope, session_id: str) -> bool:
+        transcript = self._transcripts(scope).get(session_id)
+        if transcript is None:
+            return False
+        return any(
+            row.message.role == "user"
+            and row.message.display_kind != "hidden"
+            and row.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTED)
+            for row in transcript.rows
+        )
 
     def _local_lineage_index(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], dict[str, list[str]]]:
         """``(superseded, heads)`` of the local reset lineages: earlier segments a listing leaves out, and the latest segment's whole lineage."""
@@ -338,11 +352,22 @@ class SessionListingMixin:
         # The archived-only view is the recovery surface, so it admits hidden rows.
         hidden_ok = query.include_hidden or query.archived_only
 
+        snapshot = authority_state(self._backend, scope).snapshot
+        admitted_targets = {row.get("target_session_id") for row in snapshot["admissions"].values()}
+
+        def empty_gui_draft(row: Mapping[str, Any]) -> bool:
+            if query.include_hidden or row["source"] != "gui" or (row["title"] or "").strip():
+                return False
+            if row["session_id"] in admitted_targets:
+                return False
+            return not any(self._has_user_message(scope, sid) for sid in self._chain_members(table, row["session_id"]))
+
         def admitted(filters: SessionQuery) -> list[dict[str, Any]]:
             return [
                 row
                 for sid, row in table.items()
-                if sid not in superseded and (hidden_ok or not row["hidden"]) and self._matches_filters(scope, table, row, filters, exclude_children)
+                if sid not in superseded and (hidden_ok or not row["hidden"]) and not empty_gui_draft(row)
+                and self._matches_filters(scope, table, row, filters, exclude_children)
             ]
 
         rows = admitted(query)
@@ -738,6 +763,7 @@ class SessionListingMixin:
                 ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
                 archived=record.archived, runtime_revision=record.runtime_revision, runtime_generation=record.runtime_generation,
                 target_ended_at=target["ended_at"].timestamp() if target is not None and target["ended_at"] is not None else None,
+                has_user_message=self._has_user_message(scope, sid) or (isinstance(target_id, str) and self._has_user_message(scope, target_id)),
             )
         pending: dict[SessionId, list[PendingAdmissionRef]] = {}
         wanted = set(session_ids)

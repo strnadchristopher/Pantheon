@@ -520,6 +520,123 @@ class SQLiteSessionMaintenance(SessionPortability):
                     logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
+    @staticmethod
+    def _empty_untitled_where_sql() -> str:
+        return (
+            "COALESCE(s.message_count, 0) = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id) "
+            "AND COALESCE(TRIM(s.title), '') = '' "
+            "AND COALESCE(LOWER(s.source), '') <> 'cron' "
+            "AND COALESCE(LOWER(s.created_source), '') <> 'cron' "
+            "AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM sessions c WHERE COALESCE(json_extract("
+            "    CASE WHEN json_valid(c.model_config) THEN c.model_config ELSE json_object() END, '$._delegate_from'), '') = s.id) "
+            f"AND {_not_pinned_sql('s')}"
+        )
+
+    def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
+        now = time.time()
+        where = self._empty_untitled_where_sql()
+        with translated():
+            holder = self._store.holder()
+            has_admissions = bool(holder._read_all(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
+            ))
+            guard_sql = (
+                "AND NOT EXISTS (SELECT 1 FROM session_turn_leases l WHERE l.conversation_id = s.id AND l.expires_at > ?) "
+                "AND NOT EXISTS (SELECT 1 FROM compression_locks cl WHERE cl.session_id = s.id AND cl.expires_at > ?) "
+                + (
+                    "AND NOT EXISTS (SELECT 1 FROM session_admissions a "
+                    "WHERE a.target_session_id = s.id AND a.status IN ('queued', 'started', 'unknown'))"
+                    if has_admissions else ""
+                )
+            )
+            rows = holder._read_all(
+                f"""
+                SELECT s.id, s.source, s.model, s.started_at, s.ended_at, s.message_count, s.title, s.archived,
+                       {_LAST_ACTIVE_SQL} AS last_active
+                FROM sessions s
+                WHERE {where}
+                  {guard_sql}
+                ORDER BY s.started_at ASC
+                """,
+                (now, now),
+            )
+        return tuple(
+            PruneCandidate(
+                session_id=SessionId(row["id"]),
+                source=row["source"] or "",
+                model=row["model"],
+                started_at=float(row["started_at"] or 0.0),
+                ended_at=row["ended_at"],
+                message_count=int(row["message_count"] or 0),
+                title=row["title"],
+                archived=int(row["archived"] or 0),
+                last_active=float(row["last_active"]) if row["last_active"] is not None else float(row["started_at"] or 0.0),
+            )
+            for row in rows
+        )
+
+    def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
+        where = self._empty_untitled_where_sql()
+        removed_ids: list[str] = []
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as rconn:
+                candidate_ids = [
+                    r[0]
+                    for r in rconn.execute(
+                        f"SELECT s.id FROM sessions s WHERE {where} ORDER BY s.started_at ASC"
+                    ).fetchall()
+                ]
+                parents = _continuation_parents(rconn, candidate_ids)
+                conversations = _local_conversations(rconn)[0] if candidate_ids else {}
+            try:
+                for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
+                    def _do_batch(conn, _batch=batch):
+                        still_matching = _select_matching_ids(
+                            conn,
+                            _batch,
+                            f"SELECT s.id FROM sessions s WHERE s.id IN ({{ph}}) AND {where}",
+                            (),
+                        )
+                        if not still_matching:
+                            return []
+                        ids = [sid for sid in still_matching if not _write_guards_reject(holder, conn, sid)]
+                        retired = retire_prunable(
+                            conn,
+                            ids,
+                            media_root=media_root,
+                            filter_quiet=_drop_parents_with_surviving_continuations,
+                        )
+                        if not retired:
+                            return []
+                        for chunk in _id_chunks(retired):
+                            cph = _placeholders(chunk)
+                            conn.execute(
+                                f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})",
+                                chunk,
+                            )
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
+                        return retired
+
+                    removed_ids.extend(holder._execute_write(_do_batch))
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
+                    raise
+                logger.warning("prune_empty_untitled_sessions stopped early after %d committed deletes", len(removed_ids))
+            if removed_ids:
+                try:
+                    holder._execute_write(_delete_unreferenced_system_prompts)
+                except sqlite3.OperationalError as exc:
+                    if not is_sqlite_lock_error(exc):
+                        raise
+                    logger.warning(
+                        "prune_empty_untitled_sessions deferred prompt cleanup after %d deletes",
+                        len(removed_ids),
+                    )
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+
     def sweep_orphaned_sessions(
         self, *, max_idle_seconds: float, sources: tuple[str, ...] = ("tui", "desktop", "subagent"),
         exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False,
@@ -654,6 +771,54 @@ class SQLiteSessionMaintenance(SessionPortability):
                 ORDER BY s.started_at ASC
                 """, (CANONICAL_BOT_CHAT_TITLE, cutoff))
         return tuple(SessionId(row[0]) for row in rows)
+
+    def list_inactive_chat_archive_candidates(
+        self,
+        inactive_seconds: float,
+        *,
+        now: Optional[float] = None,
+        exclude_ids: tuple[str, ...] = (),
+        exclude_pinned: bool = True,
+    ) -> tuple[SessionId, ...]:
+        if inactive_seconds is None or inactive_seconds < 0:
+            return ()
+        current_time = time.time() if now is None else float(now)
+        cutoff = current_time - float(inactive_seconds)
+        pin_clause = f"AND {_not_pinned_sql()}" if exclude_pinned else ""
+        excluded_sources = ("cron", "kanban", "tool", "oneshot", "subagent")
+        source_ph = _placeholders(excluded_sources)
+        excluded_set = {str(sid) for sid in exclude_ids if sid}
+        with translated():
+            holder = self._store.holder()
+            has_admissions = bool(holder._read_all(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
+            ))
+            admission_clause = (
+                "AND NOT EXISTS (SELECT 1 FROM session_admissions a "
+                "WHERE a.target_session_id = s.id AND a.status IN ('queued', 'started', 'unknown'))"
+                if has_admissions else ""
+            )
+            rows = holder._read_all(
+                f"""
+                SELECT s.id FROM sessions s
+                WHERE s.archived = 0
+                  AND COALESCE(s.end_reason, '') <> 'compression'
+                  {pin_clause}
+                  AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
+                  AND COALESCE(LOWER(s.source), '') NOT IN ({source_ph})
+                  AND COALESCE(LOWER(s.created_source), '') NOT IN ({source_ph})
+                  AND COALESCE(json_extract(
+                          CASE WHEN json_valid(s.model_config) THEN s.model_config ELSE '{{}}' END,
+                          '$._delegate_from'), '') = ''
+                  AND NOT EXISTS (SELECT 1 FROM session_turn_leases l WHERE l.conversation_id = s.id AND l.expires_at > ?)
+                  AND NOT EXISTS (SELECT 1 FROM compression_locks cl WHERE cl.session_id = s.id AND cl.expires_at > ?)
+                  {admission_clause}
+                  AND {_LAST_ACTIVE_SQL} < ?
+                ORDER BY s.started_at ASC
+                """,
+                (CANONICAL_BOT_CHAT_TITLE, *excluded_sources, *excluded_sources, current_time, current_time, cutoff),
+            )
+        return tuple(SessionId(str(row[0])) for row in rows if str(row[0]) not in excluded_set)
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         # A row already archived keeps its provenance, so a deliberately archived ancestor is never relabelled

@@ -923,6 +923,74 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
               "but fully recoverable (nothing was deleted).")
 
 
+def _cmd_prune_empty(args, *, persistence=None):
+    """List (and with ``--yes``, delete) sessions with zero messages and no title."""
+    from hermes_cli.session_filters import format_epoch
+    from session_retention import prune_empty_untitled_sessions
+
+    dry_run = bool(getattr(args, "dry_run", False)) or not bool(getattr(args, "yes", False))
+    as_json = bool(getattr(args, "json", False))
+    candidates = persistence.maintenance.list_empty_untitled_sessions()
+    if not candidates:
+        if as_json:
+            print(json.dumps({"dry_run": dry_run, "matched": 0, "deleted": 0, "sessions": []}))
+        else:
+            print("No empty untitled sessions found.")
+        return 0
+    if dry_run:
+        if as_json:
+            print(json.dumps({
+                "dry_run": True,
+                "matched": len(candidates),
+                "deleted": 0,
+                "sessions": [
+                    {
+                        "id": str(c.session_id),
+                        "source": c.source,
+                        "model": c.model,
+                        "started_at": c.started_at,
+                        "last_active": c.last_active,
+                    }
+                    for c in candidates
+                ],
+            }))
+            return 0
+        print(f"{len(candidates)} empty untitled session(s) found (0 messages, no title):")
+        for c in candidates:
+            model = (c.model or "-").split("/")[-1][:24]
+            print(f"  {c.session_id}  {format_epoch(c.last_active):<17} {c.source:<10} {model:<24}")
+        print("Dry run — nothing deleted. Pass --yes to delete.")
+        return 0
+
+    owner = getattr(args, "owner_endpoint", None)
+    if owner is not None:
+        from hermes_cli.gateway_client import GatewayClientError
+        from hermes_cli.sessions_owner import owner_prune, report_owner_failure
+        try:
+            deleted = int(owner_prune(owner, empty_untitled=True)["deleted"])
+        except (GatewayClientError, OSError, TimeoutError) as exc:
+            return report_owner_failure(exc)
+    else:
+        res = prune_empty_untitled_sessions(
+            persistence,
+            store_home=persistence.scope.profile_dir,
+            media_root=_media_root(),
+            sessions_dir=_sessions_dir(),
+            dry_run=False,
+        )
+        deleted = int(res["deleted"])
+    if as_json:
+        print(json.dumps({
+            "dry_run": False,
+            "matched": len(candidates),
+            "deleted": deleted,
+            "sessions": [str(c.session_id) for c in candidates],
+        }))
+    else:
+        print(f"Deleted {deleted} empty untitled session(s).")
+    return 0
+
+
 # -- titles / pins -----------------------------------------------------------
 
 def _cmd_rename(args, *, persistence=None):
@@ -1464,7 +1532,8 @@ _PRE_DB_HANDLERS = {
 _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
-    "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
+    "prune": partial(_cmd_prune_or_archive, action="prune"), "prune-empty": _cmd_prune_empty,
+    "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,
     "clean-markers": _cmd_clean_markers, "optimize-storage": _cmd_optimize_storage,
@@ -1485,7 +1554,7 @@ def _print_empty_store(action: str, args) -> None:
 
 # VACUUM, the FTS-layout rebuild and bulk deletes rewrite the store; underneath a live gateway/Desktop/cron
 # writer that is the second-writer class behind the retired-WAL refusal (#110054). `--force` is the override.
-_HELD_STORE_ACTIONS = frozenset({"optimize", "optimize-storage", "prune"})
+_HELD_STORE_ACTIONS = frozenset({"optimize", "optimize-storage", "prune", "prune-empty"})
 
 
 def cmd_sessions(args, sessions_parser=None):
@@ -1503,12 +1572,15 @@ def cmd_sessions(args, sessions_parser=None):
         and getattr(args, "format", None) in ("md", "qmd")
     )
     observational = action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
-    if action == "prune":
+    if action in ("prune", "prune-empty"):
         # The always-on gateway owns the store: this process only reads the preview, the owner
         # deletes. No gateway: the local prune below, behind the holder scan, as before.
         from hermes_cli.sessions_owner import live_owner
         args.owner_endpoint = live_owner()
-        observational = args.owner_endpoint is not None
+        prune_empty_dry = action == "prune-empty" and (
+            bool(getattr(args, "dry_run", False)) or not bool(getattr(args, "yes", False))
+        )
+        observational = prune_empty_dry or args.owner_endpoint is not None
     # A served-profile process has no single default home: pass the store path explicitly.
     path = get_hermes_home() / "state.db"
     from contextlib import ExitStack
@@ -1535,7 +1607,9 @@ def cmd_sessions(args, sessions_parser=None):
         if handler is None:
             sessions_parser.print_help()
             return
-        if (action in _HELD_STORE_ACTIONS and not getattr(args, "dry_run", False) and not getattr(args, "force", False)
+        if (action in _HELD_STORE_ACTIONS
+                and not (action == "prune-empty" and (getattr(args, "dry_run", False) or not getattr(args, "yes", False)))
+                and not getattr(args, "dry_run", False) and not getattr(args, "force", False)
                 and getattr(args, "owner_endpoint", None) is None):
             from persistence.core.admin import AdminUnsupported
             from persistence_assembly import open_store_admin

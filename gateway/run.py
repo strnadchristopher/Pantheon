@@ -4165,6 +4165,51 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
         store.close()
 
 
+def _housekeeping_auto_archive_inactive(runner=None) -> None:
+    """Periodic 24h inactive-chat auto-archive for the active profile scope."""
+    import sys
+    from gateway.session_authorities import active_authority
+    from persistence_assembly import open_persistence, profile_scope, store_location
+    from session_retention import run_auto_archive_inactive
+    from tui_gateway.methods_desktop_ui import auto_archive_inactive_enabled
+
+    scope = profile_scope()
+    if not auto_archive_inactive_enabled(scope.profile_dir):
+        return
+    db_path = store_location(scope)
+    if db_path is None or not db_path.exists():
+        return
+    open_ids: list[str] = []
+    running_ids: list[str] = []
+    authority = active_authority(runner) if runner is not None else None
+    if authority is not None:
+        for sid, live in list(getattr(authority, "sessions", {}).items()):
+            if getattr(live, "subscribers", None):
+                open_ids.append(sid)
+            task = getattr(live, "task", None)
+            if sid in getattr(authority, "executing", {}) or (task is not None and not task.done()):
+                running_ids.append(sid)
+    srv = sys.modules.get("tui_gateway.server")
+    if srv is not None and hasattr(srv, "_sessions") and hasattr(srv, "_sessions_lock"):
+        with srv._sessions_lock:
+            for sid, sess in list(srv._sessions.items()):
+                if not isinstance(sess, dict):
+                    continue
+                if sess.get("running"):
+                    running_ids.extend(k for k in (sid, sess.get("session_key")) if k)
+                transport = sess.get("transport")
+                if transport is not None and hasattr(srv, "_transport_is_dead") and not srv._transport_is_dead(transport):
+                    open_ids.extend(k for k in (sid, sess.get("session_key")) if k)
+    store = open_persistence(scope, eager=True)
+    try:
+        run_auto_archive_inactive(
+            store, profile_dir=scope.profile_dir,
+            open_session_ids=open_ids, running_session_ids=running_ids,
+        )
+    finally:
+        store.close()
+
+
 def _housekeeping_deferred_fts_retry() -> None:
     """A store opened while another process held the rebuild lock fails closed onto the LIKE fallback
     and the gateway stays up for days. Non-blocking, rate-limited inside the store; no-op when not stale."""
@@ -4261,6 +4306,8 @@ def _start_gateway_housekeeping(
             # Default-bound now, i.e. OUTSIDE any profile scope: this is the launch home's override.
             lambda _launch=_launch_sessions_dir(getattr(runner, "config", None)):
                 _housekeeping_state_db_maintenance(_launch))),
+        (5, "Inactive chat auto-archive", profile_scoped_chore(
+            runner, lambda: _housekeeping_auto_archive_inactive(runner))),
         # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
         # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).

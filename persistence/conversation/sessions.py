@@ -525,6 +525,7 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    require_user_message: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -820,6 +821,7 @@ class LiveListingRow:
     runtime_revision: int
     runtime_generation: int
     target_ended_at: Optional[float]
+    has_user_message: bool = False
 
 
 @dataclass(frozen=True, slots=True)

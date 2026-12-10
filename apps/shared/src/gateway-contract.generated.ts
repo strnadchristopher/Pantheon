@@ -3605,6 +3605,8 @@ export interface SessionListParams {
   title?: string | null
   limit?: number | null
   include_hidden?: boolean
+  archived?: 'exclude' | 'only' | 'include'
+  picker?: boolean
 }
 export interface SessionListResult {
   sessions: SessionListRow[]
@@ -5161,6 +5163,7 @@ export interface SessionPruneParams {
   never_active_days?: number | null
   ids?: string[] | null
   empty?: boolean | null
+  empty_untitled?: boolean | null
 }
 export interface SessionPruneResult {
   deleted: number
@@ -5714,6 +5717,7 @@ export interface CanonicalListParams {
   chats_only?: boolean
   query?: string | null
   cursor?: string | null
+  archived?: 'exclude' | 'only' | 'include'
 }
 export interface CanonicalListResult {
   sessions: CanonicalSessionListRow[]
