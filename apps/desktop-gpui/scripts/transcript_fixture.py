@@ -1,0 +1,56 @@
+"""Round-three transcript specimens, all assistant-authored synthetic content."""
+import json
+
+
+def seed_transcript_details(fixture):
+    specimens = {
+        "terminal": ("terminal", {"command": "cargo check --locked"}, {"exit_code": 0, "output": "\n".join(f"Checking synthetic-crate-{i:02d} v0.1.0 … ready" for i in range(70))}),
+        "file": ("read_file", {"path": "src/release.rs", "offset": 1, "limit": 80}, {"path": "src/release.rs", "content": "pub fn release_ready(checks: &[bool]) -> bool {\n    checks.iter().all(|ready| *ready)\n}", "diff": "--- a/src/release.rs\n+++ b/src/release.rs\n@@ -1 +1 @@\n-fn ready() -> bool { false }\n+fn ready() -> bool { true }"}),
+        "search": ("search", {"query": "release_ready", "path": "src/"}, {"matches": [{"path": "src/release.rs", "line": 1, "text": "pub fn release_ready(checks: &[bool]) -> bool"}, {"path": "src/main.rs", "line": 42, "text": "assert!(release_ready(&checks));"}], "total": 2}),
+        "generic": ("inspect_record", {"record": "release-2026-12", "include_history": True}, {"name": "Release review", "ready": True, "count": 3, "optional": None, "metadata": {"owner": "Synthetic reviewer", "labels": ["desktop", "quality"]}, "notes": "First pass complete.\nThe nested data is inspectable without JSON escapes."}),
+        "failed": ("terminal", {"command": "cargo check --locked"}, {"exit_code": 101, "error": "Compilation failed: expected a semicolon in src/release.rs:8", "stderr": "error: expected `;`, found `}`\n  --> src/release.rs:8:5"}),
+        "running": ("terminal", {"command": "cargo watch -x check"}, {"output": "Checking synthetic desktop…\nWaiting for changes…"}),
+    }
+    for kind, (tool, args, result) in specimens.items():
+        fixture.sessions[f"transcript-{kind}"] = {
+            "title": f"Transcript · {kind}", "messages": [
+                {"role": "user", "content": f"Review the synthetic {kind} result.", "row_id": 210000},
+                {"role": "tool", "name": tool, "tool_call_id": kind, "args": args,
+                 "content": json.dumps(result), "tool_status": "running" if kind == "running" else "failed" if kind == "failed" else "done", "duration_s": 1.4},
+                {"role": "assistant", "row_id": 210002, "content": "The result stays close to the work. Expand a field to inspect its structure."},
+            ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
+        }
+    fixture.sessions["transcript-thinking"] = {
+        "title": "Transcript · thinking", "messages": [
+            {"role": "user", "content": "Explain how you checked the release.", "row_id": 220000},
+            {"role": "assistant", "row_id": 220001, "content": "The release is ready.\n\n- [x] Build reviewed\n- [x] Tests complete\n  - Keep the scope small\n  - Preserve the reading position\n\nA line break stays a line break.\nThis is the next line.",
+             "reasoning": "I will check **the build** first, then verify the tests.\n\n1. Confirm the compiled artifacts.\n2. Read the synthetic results.\n3. Explain any remaining uncertainty.", "thinking_duration_s": 12},
+        ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
+    }
+
+
+def stream_transcript_thinking(fixture, sid):
+    """Release is gated by a private file after the fixture admission is returned."""
+    fixture.event(sid, "reasoning.delta", {"text": "I will inspect **the build** before making a change.\n\n"})
+    fixture.transcript_thinking = sid
+
+
+def release_transcript_thinking(fixture):
+    sid = getattr(fixture, "transcript_thinking", None)
+    if not sid:
+        return False
+    fixture.transcript_thinking = None
+    if fixture.quota_log_path:
+        hold = fixture.quota_log_path.with_name("transcript-thinking.hold")
+        import time
+        deadline = time.monotonic() + 30
+        while hold.exists() and time.monotonic() < deadline:
+            time.sleep(.03)
+    fixture.event(sid, "reasoning.delta", {"text": "The checks agree. The result is ready to explain."})
+    text = "The synthetic checks passed. The build and the tests agree."
+    row_id = fixture.append_message(sid, "assistant", text)
+    fixture.sessions[sid]["messages"][-1]["reasoning"] = "I will inspect **the build** before making a change.\n\nThe checks agree. The result is ready to explain."
+    fixture.sessions[sid]["messages"][-1]["thinking_duration_s"] = 12
+    fixture.event(sid, "message.delta", {"text": text, "offset": 0})
+    fixture.finish_reply(sid, text, "complete", row_id)
+    return True

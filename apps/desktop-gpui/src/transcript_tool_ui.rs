@@ -1,0 +1,480 @@
+//! Bounded, inspectable JSON, with uncapped copy and a raw representation.
+use super::{Presentation, disclosure, expanded};
+use crate::{
+    theme::Palette,
+    ui::{column, muted, row},
+    workspace::Workspace,
+};
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::{markdown::MdBlock, transcript::tool, wire::Message};
+use serde_json::Value;
+
+struct CopyFeedback {
+    id: String,
+    at: std::time::Instant,
+}
+impl Global for CopyFeedback {}
+
+fn copy_control(
+    id: String,
+    source: String,
+    name: &str,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let copied = cx
+        .try_global::<CopyFeedback>()
+        .is_some_and(|state| state.id == id && state.at.elapsed().as_millis() < 1500);
+    div()
+        .id(SharedString::from(id.clone()))
+        .relative()
+        .px(px(8.))
+        .py(px(4.))
+        .text_size(px(11.))
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .hover(move |v| v.bg(palette.hover))
+        .children(
+            presentation
+                .probe
+                .as_ref()
+                .map(|p| p.region(format!("transcript-tool-copy/{name}"), None)),
+        )
+        .child(if copied { "Copied" } else { "Copy" })
+        .tooltip(crate::shell_widgets::tooltip(
+            "Copy complete arguments and result",
+            palette,
+        ))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
+            cx.set_global(CopyFeedback {
+                id: id.clone(),
+                at: std::time::Instant::now(),
+            });
+            cx.stop_propagation();
+            cx.notify();
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(1500));
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }))
+}
+
+fn control(
+    id: String,
+    label: &'static str,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let click = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(4.))
+        .text_size(px(11.))
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover).text_color(palette.ink))
+        .child(label)
+        .on_click(cx.listener(move |app, _, _, cx| {
+            app.toggle_transcript_row(click.clone(), cx);
+            cx.stop_propagation();
+        }))
+}
+
+fn node(
+    value: &Value,
+    key: &str,
+    id: String,
+    depth: usize,
+    path: Option<&str>,
+    all: bool,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+    budget: &mut usize,
+) -> AnyElement {
+    if *budget == 0 {
+        return muted("More fields available in Raw or Copy", palette).into_any_element();
+    }
+    *budget -= 1;
+    let compound = value.is_object() || value.is_array();
+    if compound {
+        let open = depth == 0 || expanded(&id, cx);
+        let count = value
+            .as_object()
+            .map(|v| v.len())
+            .or_else(|| value.as_array().map(|v| v.len()))
+            .unwrap_or(0);
+        let click_id = id.clone();
+        let probe = presentation.probe.clone();
+        let header = row()
+            .id(SharedString::from(id.clone()))
+            .relative()
+            .children(
+                probe
+                    .as_ref()
+                    .map(|p| p.region(format!("transcript-field/{key}"), None)),
+            )
+            .w_full()
+            .gap(px(6.))
+            .py(px(5.))
+            .cursor_pointer()
+            .child(disclosure(open, palette))
+            .child(muted(key.to_owned(), palette))
+            .child(
+                muted(
+                    format!(
+                        "{count} {}",
+                        if value.is_array() { "items" } else { "fields" }
+                    ),
+                    palette,
+                )
+                .text_size(px(11.)),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.toggle_transcript_row(click_id.clone(), cx);
+                cx.stop_propagation();
+            }));
+        let mut children = column()
+            .w_full()
+            .min_w_0()
+            .pl(px(if depth > 0 { 14. } else { 0. }));
+        if depth > 0 {
+            children = children.child(header);
+        }
+        if open && depth < 16 {
+            let fields: Vec<(String, &Value)> = match value {
+                Value::Object(v) => v.iter().map(|(k, v)| (k.clone(), v)).collect(),
+                Value::Array(v) => v
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (i.to_string(), v))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let path = value["path"]
+                .as_str()
+                .or_else(|| value["file_path"].as_str())
+                .or(path);
+            for (key, value) in fields.iter().take(if all { 2048 } else { 128 }) {
+                let child_id = format!("{id}/{}", key.replace('~', "~0").replace('/', "~1"));
+                children = children.child(node(
+                    value,
+                    key,
+                    child_id,
+                    depth + 1,
+                    path,
+                    all,
+                    palette,
+                    presentation,
+                    cx,
+                    budget,
+                ));
+                if *budget == 0 {
+                    break;
+                }
+            }
+        }
+        return children.into_any_element();
+    }
+    let text = value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string());
+    let (text, clipped) = tool::bounded(&text, all);
+    let color = if key == "exit_code" && value.as_i64().is_some_and(|n| n != 0) {
+        palette.error
+    } else if value.is_boolean() || value.is_number() {
+        palette.brand_ink
+    } else if value.is_null() {
+        palette.muted
+    } else {
+        palette.ink
+    };
+    let content = if let Some(language) = tool::language(key, path).filter(|_| value.is_string()) {
+        let model = presentation.highlighting.clone();
+        crate::ui::render_md_block(
+            &MdBlock::Code {
+                lang: language.into(),
+                text,
+            },
+            palette,
+            None,
+            model.as_ref().map(|m| (m, &**cx)),
+            false,
+            None,
+        )
+        .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .min_w_0()
+            .text_size(px(12.))
+            .line_height(px(19.))
+            .text_color(color)
+            .when(matches!(key, "path" | "file_path"), |v| {
+                v.font_family("JetBrains Mono")
+            })
+            .child(text)
+            .into_any_element()
+    };
+    row()
+        .id(SharedString::from(id))
+        .w_full()
+        .items_start()
+        .gap(px(10.))
+        .py(px(5.))
+        .child(
+            div()
+                .w(px(88.))
+                .flex_none()
+                .text_size(px(11.))
+                .line_height(px(19.))
+                .text_color(palette.muted)
+                .child(key.to_owned()),
+        )
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .child(content)
+                .when(clipped, |v| {
+                    v.child(
+                        muted("Preview shortened · Show all or Copy for more", palette)
+                            .text_size(px(11.)),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+pub(super) fn details(
+    id: &str,
+    args: &str,
+    result: &str,
+    running: bool,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let raw_id = format!("{id}-raw");
+    let all_id = format!("{id}-all");
+    let raw = expanded(&raw_id, cx);
+    let all = expanded(&all_id, cx);
+    let copy = tool::raw(args, result);
+    let probe = presentation.probe.clone();
+    let name = id.rsplit('-').next().unwrap_or("tool");
+    let mut body = column()
+        .id(SharedString::from(format!("{id}-body")))
+        .relative()
+        .w_full()
+        .min_w_0()
+        .max_h(px(if all { 520. } else { 280. }))
+        .overflow_y_scroll()
+        .p(px(12.))
+        .gap(px(8.))
+        .children(
+            probe
+                .as_ref()
+                .map(|p| p.region(format!("transcript-tool-body/{name}"), None)),
+        )
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+    if raw {
+        let (text, _) = tool::bounded(&copy, all);
+        body = body.child(crate::ui::render_md_block(
+            &MdBlock::Code {
+                lang: "json".into(),
+                text,
+            },
+            palette,
+            None,
+            None,
+            false,
+            None,
+        ));
+    } else {
+        let mut budget = if all { 2048 } else { 256 };
+        for (label, source) in [("Arguments", args), ("Result", result)] {
+            if source.is_empty() {
+                continue;
+            }
+            body = body
+                .child(muted(label, palette).text_size(px(11.)))
+                .child(node(
+                    &tool::parse(source),
+                    label,
+                    format!("{id}/{label}"),
+                    0,
+                    None,
+                    all,
+                    palette,
+                    presentation,
+                    cx,
+                    &mut budget,
+                ));
+        }
+        if result.is_empty() && running {
+            body = body.child(muted("Waiting for output…", palette));
+        }
+    }
+    column()
+        .w_full()
+        .min_w_0()
+        .border_1()
+        .border_color(palette.line)
+        .rounded(px(6.))
+        .bg(if palette.glass {
+            palette.elevated.opacity(0.88)
+        } else {
+            palette.ink.opacity(0.025)
+        })
+        .child(
+            row()
+                .relative()
+                .w_full()
+                .px(px(6.))
+                .py(px(4.))
+                .border_b_1()
+                .border_color(palette.line)
+                .child(
+                    muted(
+                        if running {
+                            "Live output"
+                        } else {
+                            "Tool details"
+                        },
+                        palette,
+                    )
+                    .text_size(px(11.))
+                    .flex_1(),
+                )
+                .child(
+                    control(raw_id, if raw { "Structured" } else { "Raw" }, palette, cx).children(
+                        probe
+                            .as_ref()
+                            .map(|p| p.region(format!("transcript-tool-raw/{name}"), None)),
+                    ),
+                )
+                .child(copy_control(
+                    format!("{id}-copy"),
+                    copy,
+                    name,
+                    palette,
+                    presentation,
+                    cx,
+                )),
+        )
+        .child(body)
+        .child(
+            row()
+                .w_full()
+                .px(px(6.))
+                .py(px(3.))
+                .border_t_1()
+                .border_color(palette.line)
+                .child(control(
+                    all_id,
+                    if all { "Compact view" } else { "Show all" },
+                    palette,
+                    cx,
+                )),
+        )
+        .into_any_element()
+}
+
+pub(super) fn thinking(
+    message: &Message,
+    id: &str,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let text = message.reasoning_text();
+    let live = message.thinking_started_at.is_some();
+    let seconds = message
+        .thinking_started_at
+        .map(|at| at.elapsed().as_secs())
+        .or(message.thinking_duration_s);
+    let label = match (live, seconds) {
+        (true, Some(s)) => format!(
+            "Thinking · {}",
+            hermes_desktop_gpui::transcript::elapsed_label(s)
+        ),
+        (false, Some(s)) => format!(
+            "Thought for {}",
+            hermes_desktop_gpui::transcript::elapsed_label(s)
+        ),
+        _ => "Thought process".into(),
+    };
+    let open = expanded(id, cx);
+    let click = id.to_owned();
+    let probe = presentation.probe.clone();
+    column()
+        .w_full()
+        .min_w_0()
+        .mb(px(8.))
+        .child(
+            row()
+                .id(SharedString::from(id.to_owned()))
+                .relative()
+                .w_full()
+                .min_h(px(32.))
+                .gap(px(8.))
+                .cursor_pointer()
+                .children(probe.as_ref().map(|p| {
+                    p.region(
+                        if live {
+                            "transcript-thinking-live"
+                        } else {
+                            "transcript-thinking"
+                        },
+                        None,
+                    )
+                }))
+                .child(muted(label, palette).text_size(px(12.)).flex_1())
+                .child(disclosure(open, palette))
+                .on_click(
+                    cx.listener(move |app, _, _, cx| app.toggle_transcript_row(click.clone(), cx)),
+                ),
+        )
+        .when(open, |v| {
+            v.child(
+                column()
+                    .id(SharedString::from(format!("{id}-text")))
+                    .w_full()
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .pl(px(12.))
+                    .border_l_1()
+                    .border_color(palette.line)
+                    .gap(px(8.))
+                    .children(
+                        hermes_desktop_gpui::markdown::parse(&text)
+                            .iter()
+                            .map(|block| {
+                                crate::ui::render_md_block(
+                                    block,
+                                    Palette {
+                                        ink: palette.muted,
+                                        ..palette
+                                    },
+                                    None,
+                                    None,
+                                    false,
+                                    None,
+                                )
+                            }),
+                    ),
+            )
+        })
+        .into_any_element()
+}

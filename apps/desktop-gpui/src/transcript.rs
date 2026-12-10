@@ -153,6 +153,26 @@ impl CodePaint {
 /// Token spans always partition the original UTF-8 bytes; unknown grammars stay plain.
 pub fn fallback_paint(request: &HighlightRequest) -> CodePaint {
     let language = request.language.to_ascii_lowercase();
+    if language == "diff" {
+        return CodePaint::Tokens(
+            request
+                .code
+                .split_inclusive('\n')
+                .map(|line| {
+                    let color = if line.starts_with('+') && !line.starts_with("+++") {
+                        Some(if request.dark { 0x8fd1a3 } else { 0x176b36 })
+                    } else if line.starts_with('-') && !line.starts_with("---") {
+                        Some(if request.dark { 0xf0949e } else { 0xb3293d })
+                    } else if line.starts_with("@@") {
+                        Some(0x6cb6ff)
+                    } else {
+                        None
+                    };
+                    (line.len(), color)
+                })
+                .collect(),
+        );
+    }
     if !matches!(
         language.as_str(),
         "python"
@@ -348,13 +368,22 @@ pub fn elapsed_label(seconds: u64) -> String {
 pub fn retain_elapsed(previous: &[Message], current: &mut [Message]) {
     let durations: BTreeMap<_, _> = previous
         .iter()
-        .filter_map(|message| Some((message.row_id?, message.duration_s?)))
+        .filter_map(|message| {
+            Some((
+                message.row_id?,
+                (message.duration_s, message.thinking_duration_s),
+            ))
+        })
         .collect();
     for message in current
         .iter_mut()
         .filter(|message| message.role == "assistant")
     {
-        message.duration_s = message.row_id.and_then(|id| durations.get(&id).copied());
+        let measured = message.row_id.and_then(|id| durations.get(&id).copied());
+        message.duration_s = measured.and_then(|value| value.0);
+        message.thinking_duration_s = message
+            .thinking_duration_s
+            .or(measured.and_then(|value| value.1));
     }
 }
 
@@ -407,6 +436,33 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn measured_thinking_survives_final_row_hydration_without_inventing_history_times() {
+        let mut live = Message::plain("assistant", "Ready".into());
+        live.row_id = Some(43);
+        live.thinking_duration_s = Some(12);
+        let mut rows: Vec<Message> = serde_json::from_str(r#"[{"role":"assistant","row_id":42,"reasoning":"Earlier"},{"role":"assistant","row_id":43,"reasoning":"Checked"}]"#).unwrap();
+        retain_elapsed(&[live], &mut rows);
+        assert_eq!(rows[0].thinking_duration_s, None);
+        assert_eq!(rows[1].thinking_duration_s, Some(12));
+    }
+
+    #[test]
+    fn diff_highlighting_distinguishes_added_removed_and_context_lines() {
+        let request = HighlightRequest::bounded(
+            "--- a.rs\n+++ b.rs\n@@ -1 +1 @@\n-old\n+new\n context\n",
+            "diff",
+            true,
+        )
+        .unwrap();
+        let CodePaint::Tokens(runs) = fallback_paint(&request) else {
+            panic!()
+        };
+        assert_eq!(runs.iter().map(|r| r.0).sum::<usize>(), request.code.len());
+        assert_ne!(runs[3].1, runs[4].1);
+        assert!(runs[5].1.is_none());
+    }
 
     #[test]
     fn offline_highlighting_preserves_unicode_bytes_in_both_themes() {
@@ -540,3 +596,26 @@ mod tests {
         );
     }
 }
+
+/// Linear alpha falloff for content, never a painted colour overlay.
+pub fn edge_alpha(distance: f32) -> f32 {
+    (distance / 40.).clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod edge_tests {
+    #[test]
+    fn only_content_inside_the_top_forty_pixels_fades() {
+        assert_eq!(super::edge_alpha(-10.), 0.);
+        assert_eq!(super::edge_alpha(0.), 0.);
+        assert_eq!(super::edge_alpha(20.), 0.5);
+        assert_eq!(super::edge_alpha(40.), 1.);
+        assert_eq!(super::edge_alpha(400.), 1.);
+    }
+}
+
+#[path = "transcript_tool.rs"]
+pub mod tool;
+
+#[path = "transcript_thinking.rs"]
+pub mod thinking;
