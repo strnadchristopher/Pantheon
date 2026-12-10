@@ -29,6 +29,19 @@ pub struct ModelProvider {
     #[serde(default)]
     pub models: Vec<String>,
     pub unavailable_models: Option<Vec<String>>,
+    #[serde(default)]
+    pub capabilities: std::collections::BTreeMap<String, ModelCapabilities>,
+}
+
+#[derive(Deserialize)]
+pub struct ModelCapabilities {
+    #[serde(default = "reasoning_enabled")]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub reasoning_efforts: Vec<crate::wire::Effort>,
+}
+fn reasoning_enabled() -> bool {
+    true
 }
 
 #[derive(Serialize)]

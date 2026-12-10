@@ -1,7 +1,7 @@
 //! GPUI text input, using the gpui 0.2.2 input example's ElementInputHandler
 //! contract with wrapped layout and per-tile editor entities.
 use gpui::{prelude::*, *};
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -48,6 +48,9 @@ pub fn bind(cx: &mut App, primary: &str) {
 pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
+    pub last_sent: String,
+    pub(crate) has_content: bool,
+    height: Cell<HeightTween>,
     typed_only: bool,
     pub placeholder: SharedString,
     pub expanded: bool,
@@ -73,6 +76,36 @@ const LINE: Pixels = px(22.);
 const TEXT: Pixels = px(15.4);
 const COMPACT_LINE: Pixels = px(15.4 * 1.6);
 const MAX_BYTES: usize = 64 * 1024;
+
+/// Retarget from the currently painted height, so typing during an animation stays continuous.
+#[derive(Clone, Copy)]
+struct HeightTween {
+    from: Pixels,
+    to: Pixels,
+    started: Instant,
+}
+impl HeightTween {
+    fn new(height: Pixels) -> Self {
+        Self {
+            from: height,
+            to: height,
+            started: Instant::now(),
+        }
+    }
+    fn value(&self, now: Instant) -> Pixels {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32() / 0.160).min(1.);
+        self.from + (self.to - self.from) * (1. - (1. - t).powi(3))
+    }
+    fn retarget(&mut self, target: Pixels, now: Instant) -> Pixels {
+        let current = self.value(now);
+        if target != self.to {
+            self.from = current;
+            self.to = target;
+            self.started = now;
+        }
+        self.value(now)
+    }
+}
 
 impl Editor {
     fn font_size(&self) -> Pixels {
@@ -100,6 +133,9 @@ impl Editor {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
+            last_sent: String::new(),
+            has_content: false,
+            height: Cell::new(HeightTween::new(COMPACT_LINE)),
             typed_only: true,
             placeholder: placeholder.into(),
             expanded: false,
@@ -123,12 +159,19 @@ impl Editor {
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.typed_only = text.is_empty();
+        self.has_content = !text.trim().is_empty();
         self.text = text;
         self.caret = self.text.len();
         self.anchor = self.caret;
         self.marked = None;
         self.scroll = px(0.);
         cx.notify();
+    }
+
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.replace(self.selection(), text, cx).is_ok() {
+            self.typed_only = false;
+        }
     }
 
     pub fn finish_focus(&mut self, cx: &mut Context<Self>) {
@@ -215,6 +258,7 @@ impl Editor {
         }
         let start = range.start;
         self.text.replace_range(range, &text);
+        self.has_content = !self.text.trim().is_empty();
         if self.text.is_empty() {
             self.typed_only = true;
         }
@@ -487,25 +531,36 @@ impl Element for EditorElement {
                     _ => px(320.),
                 });
                 let editor = editor.read(cx);
-                let height = if editor.single_line || (editor.text.is_empty() && !editor.expanded) {
+                let viewport = window.viewport_size();
+                let limit = if viewport.width < px(640.) || viewport.height <= px(480.) {
+                    px(150.).min(viewport.height * 0.25)
+                } else {
+                    px(288.).min(viewport.height * 0.40)
+                };
+                let target = if editor.single_line || editor.text.is_empty() {
                     editor.line_height()
                 } else {
-                    let viewport = window.viewport_size();
-                    let limit = if viewport.width < px(640.) || viewport.height <= px(480.) {
-                        px(150.).min(viewport.height * 0.25)
-                    } else {
-                        px(288.).min(viewport.height * 0.40)
-                    };
-                    let minimum = if editor.expanded {
-                        px(220.)
-                    } else {
-                        editor.line_height() * 2.
-                    };
                     Layout::shape(editor, width, window)
                         .height
-                        .max(minimum)
-                        .min(limit.max(editor.line_height() * 2.))
+                        .min(limit.max(editor.line_height()))
                 };
+                let now = Instant::now();
+                let mut tween = editor.height.get();
+                let height = if editor.single_line {
+                    target
+                } else {
+                    let height = tween.retarget(target, now);
+                    if editor
+                        .observation
+                        .as_ref()
+                        .is_some_and(|(probe, _, _)| probe.hold_composer_height())
+                    {
+                        tween.value(tween.started + std::time::Duration::from_millis(80))
+                    } else {
+                        height
+                    }
+                };
+                editor.height.set(tween);
                 size(width, height.max(editor.min_height))
             }),
             (),
@@ -522,6 +577,10 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Layout {
         let editor = self.0.read(cx);
+        let height = editor.height.get();
+        if (height.value(Instant::now()) - height.to).abs() > px(0.1) {
+            window.request_animation_frame();
+        }
         let mut layout = Layout::shape(editor, bounds.size.width, window);
         let target = layout.position(editor.caret).y;
         let scroll = editor
@@ -699,7 +758,13 @@ impl Render for Editor {
                     cx,
                 );
             }))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(false, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| {
+                if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
+                    this.set_text(this.last_sent.clone(), cx);
+                } else {
+                    this.vertical(false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(true, cx)))
             .on_action(
                 cx.listener(|this, _: &SelectLeft, _, cx| this.move_to(this.before(), true, cx)),
@@ -816,5 +881,26 @@ mod tests {
             })
             .detach();
         });
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::HeightTween;
+    use gpui::px;
+    use std::time::Instant;
+    #[test]
+    fn growth_shrink_and_rapid_retarget_are_continuous() {
+        let mut height = HeightTween::new(px(24.));
+        let start = Instant::now();
+        assert_eq!(height.retarget(px(96.), start), px(24.));
+        let middle = start + std::time::Duration::from_millis(80);
+        let painted = height.value(middle);
+        assert!(painted > px(24.) && painted < px(96.));
+        assert_eq!(height.retarget(px(48.), middle), painted);
+        assert_eq!(
+            height.value(middle + std::time::Duration::from_millis(160)),
+            px(48.)
+        );
     }
 }

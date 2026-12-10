@@ -19,7 +19,7 @@ def workflow_request(frame, profile):
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
     route = frame.get("http_post")
-    if route not in ("/api/cron/jobs", "/api/hermes/update"):
+    if route not in ("/api/cron/jobs", "/api/hermes/update", "/api/audio/transcribe"):
         raise ValueError("unsupported_request")
     return "POST", route + "?" + urlencode({"profile": profile}), json.dumps(frame["params"]).encode()
 
