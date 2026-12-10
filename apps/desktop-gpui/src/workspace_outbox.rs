@@ -277,6 +277,11 @@ impl Workspace {
         let text = send.text.clone();
         let typed = send.typed;
         let has_session = tile.session.is_some();
+        for image in &mut tile.images {
+            if !image.uploading {
+                image.error = None;
+            }
+        }
         tile.take_recovery();
         tile.notice = None;
         tile.sync_list_tail();

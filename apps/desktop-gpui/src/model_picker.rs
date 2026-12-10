@@ -18,6 +18,7 @@ pub struct Picker {
     pub quotas: Vec<QuotaAccount>,
     pub(super) requested: Option<std::time::Instant>,
     opened: std::cell::Cell<Option<std::time::Instant>>,
+    scope: Option<String>,
     pub(super) refresh_error: Option<String>,
     pub selections: std::collections::BTreeMap<String, ModelChoice>,
     input: Entity<Editor>,
@@ -33,6 +34,7 @@ impl Picker {
             quotas: Vec::new(),
             requested: None,
             opened: std::cell::Cell::new(None),
+            scope: None,
             refresh_error: None,
             selections: Default::default(),
             input,
@@ -40,8 +42,16 @@ impl Picker {
         }
     }
 
+    pub(super) fn bind_scope(&mut self, scope: String) {
+        if self.scope.as_ref() != Some(&scope) {
+            self.catalog = None;
+            self.selections.clear();
+            self.scope = Some(scope);
+        }
+    }
+
     pub fn reset(&mut self) {
-        // The launch connection/profile owns this picker and its persisted catalog.
+        // bind_scope clears catalogs when the machine/profile changes; a reconnect keeps rows.
         self.requested = None;
         self.refresh_error = None;
         self.quotas.clear();
@@ -407,7 +417,11 @@ impl Workspace {
                     )
             })
             .when(self.tile().composer_width.get() < px(540.), |menu| {
-                menu.children(self.effort_chip(self.tile(), palette, cx))
+                menu.child(div().w(px(180.)).h(px(50.)).children(self.effort_chip(
+                    self.tile(),
+                    palette,
+                    cx,
+                )))
             })
             .child(
                 div()

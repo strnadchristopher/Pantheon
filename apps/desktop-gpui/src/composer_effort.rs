@@ -293,7 +293,7 @@ impl Workspace {
                                         app.activate_tile(key, cx);
                                         if let Some(tile) = app.tile_mut(key) {
                                             tile.effort_focus.focus(window);
-                                            tile.effort_drag = Some(pointer_position(
+                                            tile.effort_pressed = Some(pointer_position(
                                                 event.position.x,
                                                 pointer_bounds.get(),
                                             ));
@@ -305,7 +305,7 @@ impl Workspace {
                                 .on_mouse_move(cx.listener(
                                     move |app, event: &MouseMoveEvent, _, cx| {
                                         if let Some(tile) = app.tile_mut(key)
-                                            && tile.effort_drag.is_some()
+                                            && tile.effort_pressed.is_some()
                                         {
                                             tile.effort_drag = Some(pointer_position(
                                                 event.position.x,
@@ -335,15 +335,21 @@ impl Workspace {
 
     pub(crate) fn drag_effort(&mut self, x: Pixels, cx: &mut Context<Self>) {
         for tile in &mut self.tabs {
-            if tile.effort_drag.is_some() {
-                tile.effort_drag = Some(pointer_position(x, tile.effort_bounds.get()));
-                cx.notify();
+            if let Some(pressed) = tile.effort_pressed {
+                let pointer = pointer_position(x, tile.effort_bounds.get());
+                if tile.effort_drag.is_some() || (pointer - pressed).abs() > 0.01 {
+                    tile.effort_drag = Some(pointer);
+                    cx.notify();
+                }
             }
         }
     }
 
     pub(super) fn release_effort(&mut self, key: u64, levels: &[Effort], cx: &mut Context<Self>) {
-        if let Some(position) = self.tile_mut(key).and_then(|tile| tile.effort_drag.take()) {
+        if let Some(position) = self.tile_mut(key).and_then(|tile| {
+            let pressed = tile.effort_pressed.take();
+            tile.effort_drag.take().or(pressed)
+        }) {
             self.choose_effort(key, levels[stop(position, levels.len())], cx);
         }
     }
