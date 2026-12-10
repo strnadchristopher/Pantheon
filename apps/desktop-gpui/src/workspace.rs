@@ -36,6 +36,7 @@ use hermes_desktop_gpui::workspace_lifecycle::{
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
     markdown::{self, MdBlock},
+    reveal::Reveal,
     transcript::{TurnClock, retain_elapsed},
     wire::*,
 };
@@ -162,6 +163,9 @@ pub struct Tile {
     parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
     pub stream: String,
     pub stream_utf16: usize,
+    pub reveal: Reveal,
+    completing: Option<Message>,
+    resume_after_reveal: bool,
     pub running: bool,
     turn_clock: TurnClock,
     pub refreshing: bool,
@@ -245,6 +249,9 @@ impl Tile {
             parsed_messages: Vec::new(),
             stream: String::new(),
             stream_utf16: 0,
+            reveal: Reveal::default(),
+            completing: None,
+            resume_after_reveal: false,
             running: false,
             turn_clock: TurnClock::default(),
             refreshing: false,
@@ -287,6 +294,8 @@ impl Tile {
         self.messages = messages;
         self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
         self.turn_clock = TurnClock::default();
+        self.completing = None;
+        self.resume_after_reveal = false;
         if let Some(text) = snapshot.stream_text.take() {
             self.set_stream(text);
         } else if !same_session
@@ -452,15 +461,77 @@ impl Tile {
         });
     }
 
+    pub(crate) fn is_scrolled_up(&self) -> bool {
+        let count = self.list.item_count();
+        count > 0 && self.list.logical_scroll_top().item_ix < count
+    }
+
+    pub(crate) fn revealed_stream(&self) -> &str {
+        let mut end = self.reveal.shown().min(self.stream.len());
+        while end > 0 && !self.stream.is_char_boundary(end) {
+            end -= 1;
+        }
+        &self.stream[..end]
+    }
+
+    pub(crate) fn flush_completing(&mut self) {
+        if let Some(message) = self.completing.take() {
+            self.push_message(message);
+            self.clear_stream();
+        }
+    }
+
+    pub(crate) fn skip_reveal(&mut self) {
+        if !self.stream.is_empty() {
+            self.reveal.skip_to_end(&self.stream);
+            if self.completing.is_some() {
+                self.flush_completing();
+            } else {
+                self.mark_stream_changed();
+            }
+        }
+    }
+
+    pub(crate) fn take_deferred_resume(&mut self) -> bool {
+        if self.completing.is_none() {
+            std::mem::take(&mut self.resume_after_reveal)
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn advance_reveal(&mut self, now: Instant) -> bool {
+        if self.stream.is_empty() {
+            return false;
+        }
+        if self.is_scrolled_up() {
+            self.skip_reveal();
+            return false;
+        }
+        let prev = self.reveal.shown();
+        let more = self.reveal.tick(&self.stream, now);
+        if self.reveal.shown() != prev {
+            self.mark_stream_changed();
+        }
+        if !more && self.completing.is_some() {
+            self.flush_completing();
+            return false;
+        }
+        more || self.running
+    }
+
     fn clear_stream(&mut self) {
         self.stream.clear();
         self.stream_utf16 = 0;
+        self.reveal.reset();
+        self.completing = None;
         self.list_stream_dirty = true;
     }
 
     fn set_stream(&mut self, text: String) {
         self.stream_utf16 = text.encode_utf16().count();
         self.stream = text;
+        self.reveal.skip_to_end(&self.stream);
         self.list_stream_dirty = true;
     }
 }
@@ -1568,6 +1639,7 @@ impl Workspace {
             }
             return;
         };
+        let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -1605,6 +1677,7 @@ impl Workspace {
             if generation > tile.generation {
                 tile.generation = generation;
                 tile.turn_clock = TurnClock::default();
+                tile.flush_completing();
                 tile.clear_stream();
                 tile.prompts.clear();
                 tile.tool = None;
@@ -1614,6 +1687,8 @@ impl Workspace {
         let observation = event_generation.zip(observed_at);
         match event.kind.as_str() {
             "message.start" => {
+                tile.flush_completing();
+                tile.reveal.reset();
                 tile.running = true;
                 tile.turn_clock.start(observation);
             }
@@ -1625,6 +1700,9 @@ impl Workspace {
                         event.payload["offset"].as_u64(),
                         text,
                     ) {
+                        if tile_hidden || tile.is_scrolled_up() {
+                            tile.reveal.skip_to_end(&tile.stream);
+                        }
                         tile.mark_stream_changed();
                     }
                 } else if event
@@ -1636,6 +1714,7 @@ impl Workspace {
                 }
             }
             "message.interim" => {
+                tile.flush_completing();
                 if let Some(text) = event.text("text") {
                     tile.push_message(Message::plain("assistant", text.to_owned()));
                 }
@@ -1659,22 +1738,41 @@ impl Workspace {
                 let text = event
                     .text("text")
                     .filter(|text| !text.is_empty())
-                    .unwrap_or(&tile.stream);
-                if !text.is_empty() {
-                    let mut message = Message::plain("assistant", text.to_owned());
+                    .unwrap_or(&tile.stream)
+                    .to_owned();
+                let final_message = (!text.is_empty()).then(|| {
+                    let mut message = Message::plain("assistant", text.clone());
                     message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
                         .as_u64()
                         .filter(|&id| id > 0);
                     message.duration_s = duration;
-                    tile.push_message(message);
+                    message
+                });
+                let should_drain = !tile_hidden
+                    && !tile.is_scrolled_up()
+                    && !tile.stream.is_empty()
+                    && !tile.reveal.done(&tile.stream)
+                    && final_message.is_some();
+                if should_drain {
+                    if tile.stream != text {
+                        tile.stream_utf16 = text.encode_utf16().count();
+                        tile.stream = text;
+                        tile.mark_stream_changed();
+                    }
+                    tile.completing = final_message;
+                    tile.resume_after_reveal = tile.submission.pending().is_none();
+                } else {
+                    if let Some(message) = final_message {
+                        tile.push_message(message);
+                    }
+                    tile.clear_stream();
                 }
-                tile.clear_stream();
                 if event.text("status") == Some("error") {
                     tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
-                if tile.submission.pending().is_none() {
+                if !should_drain && tile.submission.pending().is_none() {
                     self.resume(key, cx);
                 }
                 self.refresh_list(false, cx);
@@ -1937,6 +2035,18 @@ impl Workspace {
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            let mut to_resume = Vec::new();
+            for tile in &mut self.tabs {
+                if tile.key != key && self.fullscreen.is_some() {
+                    tile.skip_reveal();
+                    if tile.take_deferred_resume() {
+                        to_resume.push(tile.key);
+                    }
+                }
+            }
+            for tile_key in to_resume {
+                self.resume(tile_key, cx);
+            }
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
@@ -2087,7 +2197,7 @@ impl Workspace {
         }
     }
 
-    fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
+    pub(crate) fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
