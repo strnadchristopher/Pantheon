@@ -288,6 +288,20 @@ def _protected_lineage_ids(conn, seed_ids: Iterable[str]) -> set[str]:
     return seen
 
 
+def _lineage_has_activity_since(conn, lineage_ids: Iterable[str], cutoff: float) -> bool:
+    """True when any session in *lineage_ids* has messages or ``last_active`` at or newer than *cutoff*."""
+    batch = [str(sid) for sid in lineage_ids if sid]
+    if not batch:
+        return False
+    for chunk in _id_chunks(batch):
+        if conn.execute(
+            f"SELECT 1 FROM sessions s WHERE s.id IN ({_placeholders(chunk)}) AND {_LAST_ACTIVE_SQL} >= ? LIMIT 1",
+            (*chunk, float(cutoff)),
+        ).fetchone() is not None:
+            return True
+    return False
+
+
 def _active_archive_guard_seed_ids(conn, current_time: float, extra_ids: Sequence[str] = ()) -> set[str]:
     """Collect IDs with active turn leases, compression locks, non-terminal admissions, or running workers, plus *extra_ids*."""
     seeds = {str(sid) for sid in extra_ids if sid}
@@ -887,7 +901,16 @@ class SQLiteSessionMaintenance(SessionPortability):
                 ).fetchall()
                 seeds = _active_archive_guard_seed_ids(conn, current_time, exclude_ids)
                 protected = _protected_lineage_ids(conn, seeds) if seeds else set()
-        return tuple(SessionId(row[0]) for row in rows if str(row[0]) not in protected)
+                eligible: list[SessionId] = []
+                for row in rows:
+                    sid = str(row[0])
+                    if sid in protected:
+                        continue
+                    lineage_ids = _protected_lineage_ids(conn, (sid,))
+                    if _lineage_has_activity_since(conn, lineage_ids, cutoff):
+                        continue
+                    eligible.append(SessionId(sid))
+        return tuple(eligible)
 
     def auto_archive_lineage(
         self,
@@ -937,6 +960,8 @@ class SQLiteSessionMaintenance(SessionPortability):
 
                 lineage_ids = _protected_lineage_ids(conn, (str(session_id),))
                 if not lineage_ids:
+                    return False
+                if cutoff is not None and _lineage_has_activity_since(conn, lineage_ids, float(cutoff)):
                     return False
                 live_excluded = (
                     {str(sid) for sid in exclude_ids_fn() if sid}

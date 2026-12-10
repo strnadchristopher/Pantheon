@@ -363,11 +363,14 @@ class SessionListingMixin:
         admitted_targets = {row.get("target_session_id") for row in snapshot["admissions"].values()}
 
         def empty_gui_draft(row: Mapping[str, Any]) -> bool:
-            if query.include_hidden or row["source"] != "gui" or (row["title"] or "").strip():
+            if query.include_hidden or row["source"] != "gui":
                 return False
-            if row["session_id"] in admitted_targets:
+            members = self._chain_members(table, row["session_id"])
+            if any(((table.get(sid) or {}).get("title") or "").strip() for sid in members):
                 return False
-            return not any(self._has_any_message(scope, sid) for sid in self._chain_members(table, row["session_id"]))
+            if any(sid in admitted_targets for sid in members):
+                return False
+            return not any(self._has_any_message(scope, sid) for sid in members)
 
         def admitted(filters: SessionQuery) -> list[dict[str, Any]]:
             return [

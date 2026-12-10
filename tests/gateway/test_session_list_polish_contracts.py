@@ -379,3 +379,38 @@ def test_tui_gateway_session_list_archived_and_picker(tmp_path, monkeypatch):
         assert {r["id"]: r["archived"] for r in full} == {"s-active": False, "s-arch": True, "s-empty": False}
     finally:
         db.close()
+
+
+def test_populated_gui_compression_lineage_visible_under_last_active_and_started_at(tmp_path):
+    from persistence.conversation.sessions import END_REASON_COMPRESSION, SessionOrder, SessionQuery, SessionWindow
+    from persistence.sqlite.conversation._store.sessions import list_sessions_rich
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        # Populated lineage whose compression root has 0 messages & no title: must show as tip under both orderings.
+        seed_session(db, "gui-comp-root", "gui", cwd=str(tmp_path))
+        db.sessions.end("gui-comp-root", END_REASON_COMPRESSION)
+        seed_session(db, "gui-comp-tip", "gui", parent_session_id="gui-comp-root", cwd=str(tmp_path))
+        seed_messages(db, "gui-comp-tip", {"role": "user", "content": "actual user turn in tip"})
+
+        # Truly empty GUI compression lineage (0 messages & no title in any segment): still hidden.
+        seed_session(db, "gui-empty-comp-root", "gui", cwd=str(tmp_path))
+        db.sessions.end("gui-empty-comp-root", END_REASON_COMPRESSION)
+        seed_session(db, "gui-empty-comp-tip", "gui", parent_session_id="gui-empty-comp-root", cwd=str(tmp_path))
+
+        holder = raw_holder(db)
+        for order_last_active in (True, False):
+            rich_rows = list_sessions_rich(
+                holder, limit=1, offset=0, order_by_last_active=order_last_active, include_archived=False,
+            )
+            assert [r["id"] for r in rich_rows] == ["gui-comp-tip"]
+            assert rich_rows[0]["message_count"] == 1
+
+        for order in (SessionOrder.LAST_ACTIVE, SessionOrder.STARTED_AT):
+            listed = db.sessions.list_sessions(
+                SessionQuery(order=order, include_archived=False), SessionWindow(limit=1, offset=0), compact_rows=True,
+            )
+            assert [entry.session.session_id for entry in listed] == ["gui-comp-tip"]
+    finally:
+        db.close()
