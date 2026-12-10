@@ -197,7 +197,13 @@ def inspect(entry: Entry, names: list[str]) -> Checkout:
     return Checkout(record, repo, modified, state, {entry.path / path for path in approved}, blocker)
 
 
-def build_snapshot(parent: Entry, path: Path, names: list[str]) -> Snapshot:
+@dataclass(frozen=True)
+class BuildSnapshot:
+    state: Snapshot
+    ancestors: dict[Path, tuple[int, int]]
+
+
+def build_snapshot(parent: Entry, path: Path, names: list[str]) -> BuildSnapshot:
     relative = path.relative_to(parent.path)
     if path == parent.path or path.name not in names:
         raise OSError("path is outside the worktree or its name is not configured as rebuildable")
@@ -207,7 +213,22 @@ def build_snapshot(parent: Entry, path: Path, names: list[str]) -> Snapshot:
     if (any(os.path.lexists(item / ".git") or item.is_mount() for item in ancestors)
             or any(path.is_relative_to(mount) for mount in _mounts_within(parent.path))):
         raise OSError("build output is inside a nested repository or mount")
-    tracked = git_safety.git(parent.path, "--literal-pathspecs", "ls-files", "-z", "--", str(relative))
-    if tracked.stdout or not _is_ignored(parent.path, relative):
+    identities = {}
+    for ancestor in [*ancestors, parent.path]:
+        info = safe_stat(ancestor)
+        identities[ancestor] = (info.st_dev, info.st_ino)
+    if identities[parent.path] != (parent.device, parent.inode):
+        raise OSError("containing worktree identity changed after inspection")
+
+    rules = [ancestor.relative_to(parent.path) / ".gitignore" for ancestor in identities]
+    tracked = git_safety.git(parent.path, "--literal-pathspecs", "ls-files", "-v", "-z", "--",
+                             relative.as_posix(), *(rule.as_posix() for rule in rules))
+    indexed = {Path(item[2:]): item[0] for item in tracked.stdout.split("\0") if item}
+    if any(item.is_relative_to(relative) for item in indexed) or not _is_ignored(parent.path, relative):
         raise OSError("build output overlaps tracked or non-ignored files")
-    return snapshot(path)
+    # Git can use a .gitignore that is itself ignored or hidden from status by an index flag.
+    if any(os.path.lexists(parent.path / rule) and indexed.get(rule) != "H" for rule in rules):
+        raise OSError("build output depends on an untracked or hidden .gitignore")
+    if git_safety.status(parent.path, relative, *rules):
+        raise OSError("build output or its .gitignore has uncommitted changes")
+    return BuildSnapshot(snapshot(path), identities)

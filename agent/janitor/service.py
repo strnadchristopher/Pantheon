@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import sqlite3
 import stat
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -97,13 +98,45 @@ def _gone(path: Path) -> bool:
     return False
 
 
-def _delete_path(path: Path) -> None:
-    if stat.S_ISDIR(safe_stat(path).st_mode):
-        if not shutil.rmtree.avoids_symlink_attacks:
+def _require_identity(info: os.stat_result, expected: tuple[int, int]) -> None:
+    if (info.st_dev, info.st_ino) != expected:
+        raise OSError("path identity changed after inspection")
+
+
+def _delete_path(path: Path, state: Snapshot, ancestors: dict[Path, tuple[int, int]] | None = None) -> None:
+    expected = state.device, state.inode
+    if not shutil.rmtree.avoids_symlink_attacks:
+        info = safe_stat(path)
+        _require_identity(info, expected)
+        if not stat.S_ISREG(info.st_mode):
             raise OSError("safe recursive removal is unavailable on this platform")
-        shutil.rmtree(path)
-    else:
         path.unlink()
+        return
+
+    # Pin the parent directory so recursive removal cannot follow a replacement ancestor.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW  # windows-footgun: ok — fd-safe rmtree only
+    directory = Path(path.anchor)
+    with ExitStack() as opened:
+        fd = os.open(directory, flags)
+        opened.callback(os.close, fd)
+        for part in path.parts[1:-1]:
+            directory /= part
+            fd = os.open(part, flags, dir_fd=fd)
+            opened.callback(os.close, fd)
+            if ancestors is not None and directory in ancestors:
+                _require_identity(os.fstat(fd), ancestors[directory])
+
+        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        _require_identity(info, expected)
+        if stat.S_ISDIR(info.st_mode):
+            target = os.open(path.name, flags, dir_fd=fd)
+            opened.callback(os.close, target)
+            _require_identity(os.fstat(target), expected)
+            shutil.rmtree(path.name, dir_fd=fd)
+        elif stat.S_ISREG(info.st_mode):
+            os.unlink(path.name, dir_fd=fd)
+        else:
+            raise OSError("resource is no longer a regular file or directory")
 
 
 def _assert_inactive(entry: Entry, path: Path | None = None) -> None:
@@ -234,26 +267,26 @@ class CleanupPass:
         if protection:
             return self.action(entry, protection)
         try:
-            state = worktrees.build_snapshot(parent, entry.path, self.config.rebuildable)
+            build = worktrees.build_snapshot(parent, entry.path, self.config.rebuildable)
         except OBSERVATION_ERRORS as exc:
             return self.action(entry, str(exc))
         age = PRESSURE_MIN_AGE if self.pressure else self.config.retain_days * DAY
         label = "one hour under disk pressure" if self.pressure else f"{self.config.retain_days} days"
-        if not self.purge and self.now - max(checkout.modified, state.modified, entry.last_used) < age:
+        if not self.purge and self.now - max(checkout.modified, build.state.modified, entry.last_used) < age:
             return self.action(entry, f"worktree or build output was used or modified within the last {label}")
         reason = parent.with_provenance("Git-ignored rebuildable folder in an inactive worktree")
-        return self.action(entry, reason, state, lambda: self.remove_build(parent, entry, checkout, state))
+        return self.action(entry, reason, build.state, lambda: self.remove_build(parent, entry, checkout, build))
 
-    def remove_build(self, parent: Entry, entry: Entry, checkout: worktrees.Checkout, state: Snapshot) -> None:
-        record, admin, repo = git_safety.verify_checkout(parent)
-        if repo != checkout.repo or record != checkout.record or git_safety.checkout_activity(admin) > checkout.modified:
-            raise OSError("containing worktree changed after inspection")
-        if worktrees.build_snapshot(parent, entry.path, self.config.rebuildable) != state:
-            raise OSError("build output changed after inspection")
+    def remove_build(self, parent: Entry, entry: Entry, checkout: worktrees.Checkout, build: worktrees.BuildSnapshot) -> None:
         _assert_inactive(parent)
         if reason := _owner_protection(entry):
             raise OSError(reason)
-        _delete_path(entry.path)
+        record, admin, repo = git_safety.verify_checkout(parent)
+        if repo != checkout.repo or record != checkout.record or git_safety.checkout_activity(admin) > checkout.modified:
+            raise OSError("containing worktree changed after inspection")
+        if worktrees.build_snapshot(parent, entry.path, self.config.rebuildable) != build:
+            raise OSError("build output changed after inspection")
+        _delete_path(entry.path, build.state, build.ancestors)
 
     def other(self, entry: Entry) -> Result:
         if entry.kind is Kind.LOG:
@@ -279,10 +312,10 @@ class CleanupPass:
             return self.action(entry, decision.reason)
 
         def remove():
+            _assert_inactive(entry)
             if snapshot(entry.path) != state:
                 raise OSError("resource changed after inspection")
-            _assert_inactive(entry)
-            _delete_path(entry.path)
+            _delete_path(entry.path, state)
 
         return self.action(entry, decision.reason, state, remove)
 

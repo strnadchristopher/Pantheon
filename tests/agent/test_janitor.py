@@ -180,6 +180,59 @@ def test_rebuildable_directory_uses_live_git_and_activity(checkout, mutation, re
     assert output.is_dir() is not removed
 
 
+def test_rebuildable_directory_keeps_staged_deletion(checkout):
+    _, tree, ledger = checkout
+    output = tree / "node_modules"
+    output.mkdir()
+    source = output / "source"
+    source.write_text("committed source")
+    git(tree, "add", "-f", str(source))
+    git(tree, "commit", "-m", "track source under output")
+    git(tree, "rm", "--cached", str(source))
+    source.write_text("uncommitted work")
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, output)["action"] == "keep"
+    assert source.read_text() == "uncommitted work"
+
+
+@pytest.mark.parametrize("change", ["unstaged root", "staged nested", "ignored nested", "hidden nested"])
+def test_rebuildable_directory_requires_committed_ignore_rules(checkout, change):
+    repo, tree, ledger = checkout
+    nested = tree / "packages" / "frontend"
+    nested.mkdir(parents=True)
+    ignore = tree / ".gitignore" if change == "unstaged root" else nested / ".gitignore"
+    if change == "ignored nested":
+        (repo / ".git/info/exclude").write_text("packages/frontend/.gitignore\n")
+    elif ignore != tree / ".gitignore":
+        ignore.write_text("# package rules\n")
+        git(tree, "add", str(ignore))
+        git(tree, "commit", "-m", "track package ignore rules")
+        if change == "hidden nested":
+            git(tree, "update-index", "--assume-unchanged", str(ignore))
+    with ignore.open("a") as file:
+        file.write("node_modules/\n")
+    if change == "staged nested":
+        git(tree, "add", str(ignore))
+    output = nested / "node_modules"
+    output.mkdir()
+    (output / "source").write_text("uncommitted work")
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, output)["action"] == "keep"
+    assert (output / "source").read_text() == "uncommitted work"
+
+
+def test_rebuildable_directory_accepts_repository_exclude_rules(checkout):
+    repo, tree, ledger = checkout
+    (repo / ".git/info/exclude").write_text("custom-output/\n")
+    (tree / ".env").touch()
+    output = tree / "custom-output"
+    output.mkdir()
+    (output / "generated").touch()
+    config = Settings.validate({"rebuildable": ["custom-output"]})
+    report = run(ledger=ledger, config=config, now=later(), apply=True, purge=True)
+    assert decision(report, output)["action"] == "remove" and not output.exists()
+
+
 def test_prune_only_when_every_missing_worktree_is_owned(checkout, tmp_path):
     repo, tree, ledger = checkout
     old = tmp_path / "external"
@@ -782,6 +835,7 @@ def test_configured_names_skip_symlink_and_require_git_to_ignore_directory(local
     (tree / "custom-output").mkdir()
     (tree / "node_modules").symlink_to(tree / "custom-output", target_is_directory=True)
     (tree / ".gitignore").write_text("custom-output/\nnode_modules\n!coverage/\ncoverage/*\n")
+    git(tree, "commit", "-am", "configure ignore rules")
     (tree / "coverage").mkdir()
     (tree / "coverage" / "file").touch()
     config = Settings.validate({"worktree_roots": [str(root)],
@@ -852,6 +906,55 @@ def test_checkout_checks_for_new_files_after_liveness_scan(checkout, monkeypatch
     report = run(ledger=ledger, now=later(), apply=True)
     assert decision(report, tree)["action"] == "error"
     assert (tree / ".env").read_text() == "new ignored data"
+
+
+def test_build_removal_keeps_output_when_ancestor_is_replaced(checkout, monkeypatch):
+    _, tree, ledger = checkout
+    (tree / ".env").touch()
+    parent = tree / "package"
+    output = parent / "node_modules"
+    output.mkdir(parents=True)
+    survivor = output / "fixture"
+    survivor.touch()
+    (tree / ".gitignore").write_text("node_modules/\n.env\n")
+    git(tree, "commit", "-am", "ignore nested output")
+    snapshot = worktrees.build_snapshot
+    inspections = 0
+
+    def inspect_then_move(*args):
+        nonlocal inspections
+        state = snapshot(*args)
+        inspections += 1
+        if inspections == 2:
+            moved = parent.rename(tree / "old-package")
+            parent.mkdir()
+            (moved / output.name).rename(output)
+        return state
+
+    monkeypatch.setattr(worktrees, "build_snapshot", inspect_then_move)
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, output)["action"] == "error"
+    assert survivor.is_file()
+
+
+@pytest.mark.parametrize("kind", [Kind.SCRATCH, Kind.ROTATED_LOG])
+def test_recorded_removal_keeps_replacement_seen_during_liveness_scan(checkout, tmp_path, monkeypatch, kind):
+    _, _, ledger = checkout
+    path = tmp_path / "retained-resource"
+    make = path.mkdir if kind is Kind.SCRATCH else path.touch
+    make()
+    ledger.record(path, kind, "fixture", "temporary resource")
+    inactive = service._assert_inactive
+
+    def check_then_replace(entry):
+        inactive(entry)
+        if entry.path == path:
+            path.rename(path.with_suffix(".old"))
+            make()
+
+    monkeypatch.setattr(service, "_assert_inactive", check_then_replace)
+    report = run(ledger=ledger, now=later(), apply=True, purge=True)
+    assert decision(report, path)["action"] == "error" and path.exists()
 
 
 def test_checkout_removal_and_status_have_minutes_to_finish(checkout, monkeypatch):
