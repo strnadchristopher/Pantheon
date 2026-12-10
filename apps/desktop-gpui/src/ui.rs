@@ -2367,7 +2367,10 @@ impl Render for Workspace {
             })
             .when(status_available && !self.boot_recovery.visible, |root| {
                 use hermes_desktop_gpui::ui_settings::StatusItem;
-                root.child(self.status_bar_toggle(palette, cx))
+                // MVP: a closed status bar leaves nothing behind; Ctrl+P → "Toggle status bar" reopens it.
+                root.when(self.status_open || !crate::mvp::MVP, |root| {
+                    root.child(self.status_bar_toggle(palette, cx))
+                })
                     .when(self.status_open, |view| {
                         view.child(
                             row()
