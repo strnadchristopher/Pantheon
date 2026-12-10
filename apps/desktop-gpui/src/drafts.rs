@@ -24,6 +24,8 @@ pub struct TileDraft {
     #[serde(default)]
     pub model: Option<crate::model_catalog::ModelChoice>,
     pub unsettled: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimistic: Option<crate::optimistic_send::OptimisticSend>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outbox: Vec<OutboxPrompt>,
 }
@@ -33,6 +35,8 @@ pub struct OutboxPrompt {
     pub id: String,
     pub text: String,
     pub typed: bool,
+    #[serde(default)]
+    pub attachments: Vec<crate::wire::Attachment>,
     // A recovered entry retries its original input ID, even if the prior
     // process exited after admission was committed.
     #[serde(skip)]
@@ -101,6 +105,8 @@ pub struct State {
     pub tiles: Vec<TileDraft>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub model_choices: std::collections::BTreeMap<String, crate::model_catalog::ModelChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_catalog: Option<crate::model_catalog::ModelCatalog>,
     #[serde(default)]
     pub parked: Vec<TileDraft>,
     pub layout: Layout,
@@ -231,6 +237,7 @@ mod tests {
             id: "reliable-input".into(),
             text: "queued while disconnected".into(),
             typed: true,
+            attachments: Vec::new(),
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),
@@ -265,6 +272,9 @@ mod tests {
         let mut store = Store::new(&dir, "profile-test-a");
         let state = State {
             active: 2,
+            model_catalog: Some(serde_json::from_value(serde_json::json!({
+                "providers": [{"slug": "fixture", "name": "Fixture", "models": ["cached-model"]}]
+            })).unwrap()),
             parked: vec![TileDraft {
                 key: 3,
                 text: "closed draft".into(),

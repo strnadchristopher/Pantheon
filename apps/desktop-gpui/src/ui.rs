@@ -901,14 +901,10 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
-            .child(self.activity_bar(tile, palette, cx))
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {
                 self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
-            })
-            .when(self.activity_open == Some(key), |body| {
-                body.child(self.activity_popover(tile, palette, cx))
             });
         column()
             .id(("chat-surface", key))
@@ -1376,19 +1372,108 @@ impl Workspace {
                 }
             }
             crate::workspace::ThreadItem::PendingSubmission => {
-                let Some(sent) = tile.submission.pending() else {
+                let text = tile
+                    .optimistic
+                    .as_ref()
+                    .map(|send| send.text.clone())
+                    .or_else(|| tile.submission.pending().map(|sent| sent.text.clone()));
+                let Some(text) = text else {
                     return div().into_any_element();
                 };
-                render_message(
-                    &Message::plain("user", sent.text.clone()),
-                    None,
-                    palette,
-                    None,
-                    None,
-                    tile.running,
-                    None,
-                )
+                let failed = tile.optimistic.as_ref().is_some_and(|send| {
+                    matches!(
+                        send.phase,
+                        hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
+                    )
+                });
+                column()
+                    .w_full()
+                    .items_end()
+                    .relative()
+                    .children(probe::region(
+                        &self.probe,
+                        if failed {
+                            "composer-send-failed"
+                        } else {
+                            "composer-send-pending"
+                        },
+                        None,
+                    ))
+                    .child(
+                        render_message(
+                            &Message::plain("user", text),
+                            None,
+                            palette,
+                            None,
+                            None,
+                            tile.running,
+                            None,
+                        )
+                        .w_full(),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .px(px(12.))
+                            .text_size(px(11.))
+                            .when(!failed, |cue| {
+                                cue.absolute().right(px(12.)).bottom(px(-14.))
+                            })
+                            .child(
+                                muted(if failed { "Send failed" } else { "Sending…" }, palette)
+                                    .text_size(px(11.)),
+                            )
+                            .when_some(
+                                tile.optimistic
+                                    .as_ref()
+                                    .filter(|send| !send.attachment_names.is_empty()),
+                                |cue, send| {
+                                    cue.child(
+                                        muted(send.attachment_names.join(" · "), palette)
+                                            .text_size(px(11.))
+                                            .max_w(px(180.))
+                                            .truncate(),
+                                    )
+                                },
+                            )
+                            .when(failed, |actions| {
+                                actions
+                                    .child(
+                                        button("retry-send", "Retry", palette)
+                                            .relative()
+                                            .children(probe::region(
+                                                &self.probe,
+                                                "composer-send-retry",
+                                                None,
+                                            ))
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.retry_optimistic_send(key, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        button("edit-send", "Edit", palette)
+                                            .relative()
+                                            .children(probe::region(
+                                                &self.probe,
+                                                "composer-send-edit",
+                                                None,
+                                            ))
+                                            .on_click(cx.listener(move |app, _, window, cx| {
+                                                app.edit_optimistic_send(key, window, cx)
+                                            })),
+                                    )
+                            }),
+                    )
+                    .when(failed, |bubble| {
+                        bubble.children(tile.notice.clone().map(|notice| {
+                            muted(notice, palette)
+                                .text_size(px(11.))
+                                .max_w(px(420.))
+                                .px(px(12.))
+                        }))
+                    })
             }
+
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
                 let fade = tile.running || !tile.reveal.done(&tile.stream);
@@ -1407,7 +1492,7 @@ impl Workspace {
                     return div().into_any_element();
                 };
                 let status = match entry.delivery {
-                    OutboxDelivery::Queued => "Queued",
+                    OutboxDelivery::Queued => "Waiting for connection",
                     OutboxDelivery::Sending => "Sending…",
                     OutboxDelivery::Sent => "Sent",
                     OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
@@ -1442,13 +1527,20 @@ impl Workspace {
                                 },
                             )
                             .when(entry.delivery != OutboxDelivery::Sending, |actions| {
-                                actions.child(
-                                    button(("outbox-cancel", index), "Cancel", palette).on_click(
-                                        cx.listener(move |app, _, _, cx| {
-                                            app.cancel_outbox(key, index, cx)
-                                        }),
-                                    ),
-                                )
+                                actions
+                                    .child(
+                                        button(("outbox-edit", index), "Edit", palette).on_click(
+                                            cx.listener(move |app, _, window, cx| {
+                                                app.edit_outbox(key, index, window, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(("outbox-cancel", index), "Cancel", palette)
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.cancel_outbox(key, index, cx)
+                                            })),
+                                    )
                             }),
                     )
             }
@@ -1642,6 +1734,10 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
+        state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
+        state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
+        state["effortSaving"] = tile.editing_effort.into();
         state["shell"] = self.shell_observation();
         state["activityStack"] = json!({
             "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
@@ -3067,6 +3163,7 @@ impl Render for Workspace {
                 app.cycle_layout(cx);
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
                 app.drag_right_sidebar(event.position.x, cx);
                 if let Some((axis, start, ratio, dimension)) = app.master_drag {
