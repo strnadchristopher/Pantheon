@@ -1595,6 +1595,10 @@ impl Workspace {
             highlighting: None,
             paint: None,
             observe: self.probe.clone().map(|probe| (probe, key)),
+            spans: Vec::new(),
+            size: None,
+            accent: None,
+            fade_tail: 0,
         };
         match self.page_data.0.get(&page) {
             None => column().child(text("page-status".into(), "Loading…".into())),
@@ -1984,6 +1988,10 @@ pub(crate) fn render_transcript_block(
             highlighting: request.map(|(model, _, key)| (model.clone(), key)),
             paint,
             observe: probe.cloned().zip(target.map(str::to_owned)),
+            spans: Vec::new(),
+            size: None,
+            accent: None,
+            fade_tail: 0,
         })
 }
 
