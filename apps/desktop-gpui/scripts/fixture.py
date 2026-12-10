@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -41,7 +42,7 @@ class Fixture:
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
         self.metrics = {"decided": False, "enabled": False, "send": False}
-        self.sessions = {} if first_run or self.parity else {SEED: {
+        self.sessions: dict[str, dict[str, Any]] = {} if first_run or self.parity else {SEED: {
             "title": "Release checklist",
             "messages": [
                 {"role": "user", "content": "What is left for the release?"},
@@ -66,6 +67,10 @@ class Fixture:
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
+        # Activity lane fixture: its stage file lives beside the synthetic quota log.
+        self.activity: dict[str, Any] | None = None
+        self.activity_phase = ""
+        self.activity_stage = Path(quota_log).with_name("activity-stage") if quota_log else None
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
 
@@ -261,7 +266,7 @@ class Fixture:
                 "authority_epoch": 1, "replay_epoch": sid, "last_sequence": row["seq"],
                 "subscription_id": sid + "-subscription", "execution_generation": row["generation"],
                 "revision": row.get("revision", 0),
-                "pending": [], "prompts": row["prompts"],
+                "pending": [], "prompts": row["prompts"], "todo_state": row.get("todo_state"),
                 "info": {"profile_id": PROFILE, "profile_name": "default",
                          "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
                          "reasoning_effort": row.get("effort", "medium")}}
@@ -411,6 +416,15 @@ class Fixture:
         raise ValueError("unsupported_request")
 
     def http_get(self, route, params):
+        if route in {"/api/git/status", "/api/git/review/list"}:
+            if not self.activity:
+                return None if route.endswith("status") else {"files": []}
+            if route.endswith("status"):
+                return {"branch": "polish/activity", "changed": 3, "added": 84, "removed": 16, "detached": False}
+            return {"files": [
+                {"path": "src/status_stack_ui.rs", "added": 58, "removed": 4, "status": "M"},
+                {"path": "src/activity_rows.rs", "added": 21, "removed": 12, "status": "M"},
+                {"path": "tests/activity.rs", "added": 5, "removed": 0, "status": "A"}], "base": None}
         if route == "/api/profiles/sessions":
             sessions = [{"id": sid, "title": row["title"]}
                         for sid, row in reversed(self.sessions.items()) if row["messages"]]
@@ -489,7 +503,9 @@ class Fixture:
                    "ref": {"profile_id": PROFILE, "session_id": sid}}
         self.inputs[key] = receipt
         self.event(sid, "message.start", {"text": text})
-        if self.parity and text == self.parity["prompt"]:
+        if text.casefold() == "fixture activity":
+            self.start_activity(sid)
+        elif self.parity and text == self.parity["prompt"]:
             partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
             self.event(sid, "message.delta", {"text": partial, "offset": 0})
             suffix = f"\n\n{tail}\n\n```sh\n{code}\n```"
@@ -546,6 +562,85 @@ class Fixture:
         final_row_id = self.append_message(sid, "assistant", text)
         self.finish_reply(sid, text, "complete", final_row_id)
 
+    # --- Activity lane: synthetic live stack and durable report/tool history ---
+    def start_activity(self, sid):
+        self.activity = {"session": sid, "children": {}, "processes": []}
+        self.activity_phase = "two"
+        for ident, goal in (("reader", "Review the activity lifecycle"), ("tester", "Verify session recovery")):
+            child = {"subagent_id": ident, "goal": goal, "model": "Mock", "status": "running", "started_at": time.time() - 12}
+            self.activity["children"][ident] = child
+            self.event(sid, "subagent.start", child)
+            self.event(sid, "subagent.tool", {"subagent_id": ident, "tool_name": "read_file", "text": "Checking the session boundary"})
+        todo_state = {"revision": 1, "todos": [
+            {"content": "Read the existing activity contracts", "status": "completed"},
+            {"content": "Build the compact activity shelf", "status": "completed"},
+            {"content": "Check snapshot recovery", "status": "completed"},
+            {"content": "Verify the rendered states", "status": "in_progress"},
+            {"content": "Review control feedback", "status": "pending"},
+            {"content": "Run the final tests", "status": "pending"},
+            {"content": "Document the result", "status": "pending"}]}
+        self.sessions[sid]["todo_state"] = todo_state
+        self.event(sid, "todo.updated", todo_state)
+        self.activity["processes"] = [{"session_id": "watch", "command": "cargo watch -x check", "status": "running",
+            "uptime_seconds": 18, "output_tail": "Checking hermes-desktop-gpui\nFinished dev profile in 1.8s"}]
+        self.event(sid, "agent.terminal.output", {"process_id": "watch", "chunk": "Waiting for file changes…\n"})
+        self.event(sid, "tool.generating", {"name": "terminal"})
+        self.event(sid, "tool.start", {"tool_id": "check", "name": "terminal", "args": {"command": "cargo check --locked"}})
+        self.event(sid, "message.delta", {"text": "Reviewing the activity surfaces and session recovery.", "offset": 0})
+
+    def activity_tick(self):
+        if not self.activity or not self.activity_stage or not self.activity_stage.exists():
+            return
+        phase = self.activity_stage.read_text().strip()
+        if phase == self.activity_phase:
+            return
+        self.activity_phase = phase
+        sid = self.activity["session"]
+        if phase == "three":
+            child = {"subagent_id": "reviewer", "goal": "Inspect the final UI", "model": "Mock", "status": "running", "started_at": time.time()}
+            self.activity["children"]["reviewer"] = child
+            self.event(sid, "subagent.start", child)
+        elif phase == "tools-done":
+            for ident, name, args in (("check", "terminal", {"command": "cargo check --locked"}),
+                                      ("source", "read_file", {"path": "src/status_stack_ui.rs"})):
+                self.event(sid, "tool.complete", {"tool_id": ident, "name": name, "args": args, "result": {"success": True, "output": "All checks passed"}, "duration_s": 1.8})
+                self.sessions[sid]["messages"].append({"role": "tool", "name": name, "tool_call_id": ident,
+                    "args": args, "content": "All checks passed", "duration_s": 1.8})
+        elif phase == "finished":
+            for child in self.activity["children"].values():
+                child["status"] = "completed"
+                self.event(sid, "subagent.complete", {**child, "summary": "Session recovery verified", "duration_seconds": 42})
+            self.sessions[sid]["messages"].append({"role": "user", "row_id": 9001,
+                "display_kind": "async_delegation_complete", "display_metadata": {"title": "Session recovery", "duration_seconds": 42},
+                "content": "## Session recovery verified\n\nThe activity snapshot survives reopening the chat.\n\n- Tool status is preserved.\n- Stop controls remain scoped to the owning session.\n\n```text\nSnapshot: healthy\nReplay: complete\n```"})
+            self.event(sid, "message.delta", {"text": None})
+            self.complete(sid, "The activity surfaces are ready for review.")
+
+    def activity_request(self, method, p):
+        if not self.activity or p.get("session_id") != self.activity["session"]:
+            return {"subagents": []} if method == "subagent.list" else {"processes": []}
+        if method == "subagent.list":
+            return {"subagents": [child for child in self.activity["children"].values() if child["status"] == "running"]}
+        if method == "subagent.tail":
+            return {"available": True, "text": "read_file src/workspace.rs\nChecked event ordering and session ownership.\nSnapshot and live events agree.", "truncated": False}
+        if method == "subagent.interrupt":
+            child = self.activity["children"].get(p["subagent_id"])
+            if child:
+                child["status"] = "interrupted"
+                self.event(p["session_id"], "subagent.complete", child)
+            return {"found": child is not None}
+        if method == "process.list":
+            return {"processes": self.activity["processes"]}
+        if method == "process.kill":
+            for process in self.activity["processes"]:
+                if process["session_id"] == p["process_id"]:
+                    process["status"] = "exited"
+                    process["exit_code"] = 0
+                    return {"status": "killed"}
+            return {"status": "not_found"}
+        raise ValueError("unsupported_request")
+    # --- End activity lane fixture ---
+
     def control(self, method, sid, p):
         if sid not in self.subscriptions:
             raise ValueError("permission_denied")
@@ -576,6 +671,7 @@ def dispatch(fixture, request):
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
+    fixture.activity_tick()
     try:
         if "native_plugin" in request:
             reply["result"] = fixture.native_plugin(request["native_plugin"])
@@ -583,6 +679,8 @@ def dispatch(fixture, request):
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
         elif "http_post" in request:
             reply["result"] = fixture.http_post(request["http_post"], request["params"])
+        elif request.get("method") in {"subagent.list", "subagent.tail", "subagent.interrupt", "process.list", "process.kill"}:
+            reply["result"] = fixture.activity_request(request["method"], request["params"])
         else:
             reply["result"] = fixture.request(request["method"], request["params"])
     except ValueError as error:
