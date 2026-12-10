@@ -1118,8 +1118,11 @@ impl Workspace {
         let faded = list_state.max_offset_for_scrollbar().height > px(0.)
             && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
         let palette = self.palette_for(window.appearance());
+        // Over glass the header shows the wallpaper through one veil; a second
+        // full-strength veil here drew a hard band under it. A lighter wash
+        // still fades text out without the step.
         let fade_color = if palette.glass {
-            palette.backdrop
+            palette.backdrop.opacity(0.7)
         } else {
             palette.stage
         };

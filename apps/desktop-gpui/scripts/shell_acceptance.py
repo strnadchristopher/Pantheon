@@ -613,6 +613,23 @@ def ux_journey(window, out):
     # The opener vanished under the pointer: the keyboard must still work.
     window.ids.key("b", "Control_L", "Alt_L")
     window.wait(lambda f: "rightbar-toggle" in f["anchors"], "focus was stranded after opening the right sidebar")
+    # A second click where the panel's close button was must not close the chat.
+    window.ids.key("b", "Control_L", "Alt_L")
+    window.wait(lambda f: "rightbar-close" in f["anchors"], "the right sidebar did not reopen")
+    time.sleep(0.4)  # let the 180ms open animation settle
+    frame = window.read()
+    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-close"])
+    spot = ((left + right) / 2, (top + bottom) / 2)
+    window.click("rightbar-close")
+    frame = window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
+    time.sleep(0.3)
+    frame = window.read()
+    under = [name for name, rect in frame["anchors"].items()
+             if name.startswith(("tile-close-", "rightbar-toggle"))
+             and apply_rect(rect)[0] <= spot[0] <= apply_rect(rect)[2]
+             and apply_rect(rect)[1] <= spot[1] <= apply_rect(rect)[3]]
+    require(not any(name.startswith("tile-close-") for name in under),
+            f"closing the right sidebar leaves the pointer on Close chat: {under}")
 
     victim = shell_visible_rows(window.read())[0]
     shell_hover(window, victim, settle=0.6)

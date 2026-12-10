@@ -282,7 +282,23 @@ impl Workspace {
                     .text_color(if active { palette.ink } else { palette.muted })
                     .child(tile.title.clone()),
             )
-            // The right sidebar has no closed rail; the top-right header opens it.
+            .child(
+                icon_button(("tile-header-close", key as usize).into(), "close")
+                    .children(probe::region(
+                        &self.probe,
+                        format!("tile-close-{key}"),
+                        None,
+                    ))
+                    .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.close_tile(key, w, cx);
+                        // The clicked button is gone; hand focus to the draft.
+                        app.focus_draft(w, cx);
+                    })),
+            )
+            // The right sidebar has no closed rail; the top-right header opens
+            // it. Rightmost, where the panel's own close button was, so a
+            // second click after closing reopens it instead of closing the chat.
             .when(
                 caption_edge && !self.classic && !self.right_sidebar.prefs.open,
                 |header| {
@@ -301,20 +317,6 @@ impl Workspace {
                             })),
                     )
                 },
-            )
-            .child(
-                icon_button(("tile-header-close", key as usize).into(), "close")
-                    .children(probe::region(
-                        &self.probe,
-                        format!("tile-close-{key}"),
-                        None,
-                    ))
-                    .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.close_tile(key, w, cx);
-                        // The clicked button is gone; hand focus to the draft.
-                        app.focus_draft(w, cx);
-                    })),
             )
             .when(caption_edge && cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(8.)).flex_none())
