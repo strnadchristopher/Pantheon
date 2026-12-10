@@ -6,6 +6,8 @@ mod busy_input;
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
+#[path = "composer_effort.rs"]
+mod composer_effort;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "machines_ui.rs"]
@@ -121,6 +123,7 @@ struct ThreadTail {
     has_updates: bool,
     visible_len: usize,
     has_pending: bool,
+    pending_failed: bool,
     has_stream: bool,
     outbox: Vec<u8>,
     has_working: bool,
@@ -201,6 +204,7 @@ pub struct Tile {
     pub pending: Vec<PendingAdmission>,
     pub prompts: Vec<PendingPrompt>,
     pub submission: Submission,
+    pub(crate) optimistic: Option<hermes_desktop_gpui::optimistic_send::OptimisticSend>,
     pub outbox: Vec<OutboxPrompt>,
     pub notice: Option<String>,
     pub stored: Option<String>,
@@ -213,6 +217,10 @@ pub struct Tile {
     pub draft_effort: Option<Effort>,
     pub draft_model: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     pub editing_effort: bool,
+    pub(super) effort_requested: Option<Effort>,
+    pub(super) effort_drag: Option<f32>,
+    pub(super) effort_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
     create_id: String,
     creating: Option<(String, bool)>,
 }
@@ -246,7 +254,7 @@ impl Tile {
         self.is_updates()
             || !self.messages.is_empty()
             || self.running
-            || self.submission.pending().is_some()
+            || self.has_pending_submission()
             || !self.outbox.is_empty()
     }
 
@@ -317,6 +325,7 @@ impl Tile {
             pending: Vec::new(),
             prompts: Vec::new(),
             submission: Submission::Idle,
+            optimistic: None,
             outbox: Vec::new(),
             notice: None,
             stored: None,
@@ -329,6 +338,10 @@ impl Tile {
             draft_effort: None,
             draft_model: None,
             editing_effort: false,
+            effort_requested: None,
+            effort_drag: None,
+            effort_bounds: Rc::new(Cell::new(Bounds::default())),
+            model_rollback: None,
             create_id: Uuid::new_v4().to_string(),
             creating: None,
         }
@@ -358,6 +371,19 @@ impl Tile {
             retain_elapsed(&self.messages, &mut messages);
             busy_input::retain_busy_inputs(&self.messages, &mut messages);
         }
+        if let Some(send) = &mut self.optimistic {
+            if send.reconcile(
+                messages
+                    .iter()
+                    .enumerate()
+                    .map(|(index, message)| (index, message.role.as_str(), message.text())),
+            ) {
+                if self.submission.recovery().is_some() {
+                    self.take_recovery();
+                }
+                self.images.clear();
+            }
+        }
         self.messages = messages;
         self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
         self.animated_from = self.messages.len();
@@ -384,7 +410,9 @@ impl Tile {
         }
         self.cwd = snapshot.info.cwd.take();
         self.session = Some(snapshot);
-        self.draft_effort = None;
+        if !self.editing_effort {
+            self.draft_effort = None;
+        }
         self.refreshing = false;
         self.reset_list();
         // Settling a streamed turn hydrates durable row IDs. Keep the reader's
@@ -399,7 +427,10 @@ impl Tile {
     }
 
     fn has_pending_submission(&self) -> bool {
-        self.submission.pending().is_some() && !self.submission_completed()
+        self.optimistic.as_ref().map_or(
+            self.submission.pending().is_some() && !self.submission_completed(),
+            |send| send.visible(),
+        )
     }
 
     fn has_stream_item(&self) -> bool {
@@ -415,6 +446,12 @@ impl Tile {
             has_updates: self.is_updates(),
             visible_len: self.visible_messages.len(),
             has_pending: self.has_pending_submission(),
+            pending_failed: self.optimistic.as_ref().is_some_and(|send| {
+                matches!(
+                    send.phase,
+                    hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
+                )
+            }),
             has_stream: self.has_stream_item(),
             outbox: self
                 .outbox
@@ -1095,6 +1132,9 @@ impl Workspace {
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
+            if let Some(send) = &mut tile.optimistic {
+                send.fail(true);
+            }
             if let Some(entry) = tile.outbox.first_mut()
                 && let Some(failed) = entry.delivery.transition(OutboxDelivery::Failed {
                     retry_on_attach: true,
@@ -1130,6 +1170,13 @@ impl Workspace {
             tile.interrupting = false;
             tile.answering = None;
             tile.editing_effort = false;
+            if tile.effort_requested.take().is_some() {
+                tile.draft_effort = None;
+            }
+            tile.effort_drag = None;
+            if let Some(previous) = tile.model_rollback.take() {
+                tile.draft_model = previous;
+            }
             tile.prompts.clear();
         }
     }
@@ -1454,10 +1501,7 @@ impl Workspace {
                 session,
                 choice,
             } => self.model_written(tile, &session, choice, reply, cx),
-            Operation::ReadModelCatalog => {
-                self.models.catalog =
-                    Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>())
-            }
+            Operation::ReadModelCatalog => self.catalog_received(reply, cx),
             Operation::ReadForkQuotas => {
                 self.models.quotas = reply
                     .decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
@@ -1655,6 +1699,9 @@ impl Workspace {
                 if let Some(tile) = self.tile_mut(key) {
                     tile.refreshing = false;
                     tile.creating = None;
+                    if let Some(send) = &mut tile.optimistic {
+                        send.fail(false);
+                    }
                     tile.notice = Some(reason);
                 }
                 if !self.tabs.iter().any(|tile| tile.refreshing) {
@@ -1789,8 +1836,15 @@ impl Workspace {
                 }) =>
             {
                 // The terminal event can beat its admission receipt.
-                if !completed {
+                let already_reconciled =
+                    tile.optimistic.as_ref().is_some_and(|send| !send.visible());
+                if let Some(send) = &mut tile.optimistic {
+                    send.acknowledge();
+                }
+                tile.images.clear();
+                if !completed && !already_reconciled {
                     tile.push_message(Message::plain("user", sent.text));
+                    tile.animated_from = tile.messages.len();
                     tile.flush_activity_tools();
                 }
                 if tile.sequence <= sent.sequence {
@@ -1819,6 +1873,9 @@ impl Workspace {
                     text: sent.text,
                     uncertain: !refused,
                 }));
+                if let Some(send) = &mut tile.optimistic {
+                    send.fail(!refused);
+                }
             }
         }
     }
@@ -1979,6 +2036,11 @@ impl Workspace {
                     let sent = sent.clone();
                     tile.push_message(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
+                    if let Some(send) = &mut tile.optimistic {
+                        send.acknowledge();
+                    }
+                    tile.images.clear();
+                    tile.animated_from = tile.messages.len();
                     tile.flush_activity_tools();
                 }
                 let detached_stream = tile
@@ -2433,6 +2495,7 @@ impl Workspace {
         }
         let tile = self.tabs.remove(index);
         if tile.submission.recovery().is_some()
+            || tile.optimistic.as_ref().is_some_and(|send| send.visible())
             || !tile.draft.read(cx).text.is_empty()
             || !tile.outbox.is_empty()
         {
@@ -2555,6 +2618,7 @@ impl Workspace {
                 && tile.outbox.is_empty()
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
+                && !tile.optimistic.as_ref().is_some_and(|send| send.visible())
                 && (tile.session.is_some() || tile.stored.is_none())
     }
 
@@ -2629,6 +2693,14 @@ impl Workspace {
             self.send_busy(key, false, cx);
             return;
         }
+        if tile.editing_message.is_none() {
+            self.begin_optimistic_send(key, text.clone(), typed, cx);
+        }
+        let tile = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .expect("sending tile");
         if let Some(row) = tile.editing_message {
             self.rewind_message(key, row, text, typed, cx);
         } else if tile.session.is_some() {
@@ -2662,17 +2734,35 @@ impl Workspace {
             )
             .collect::<Vec<_>>()
             .join("\n\n");
-        let attachments: Vec<Attachment> = tile
+        let mut attachments: Vec<Attachment> = tile
             .images
             .iter()
             .filter_map(|image| image.staged.clone())
             .collect();
-        let typed = typed && tile.images.is_empty();
+        if attachments.is_empty() {
+            attachments = tile
+                .optimistic
+                .as_ref()
+                .map(|send| send.attachments.clone())
+                .unwrap_or_default();
+        }
+        let typed = typed && tile.images.is_empty() && attachments.is_empty();
+        let input_id = tile
+            .optimistic
+            .as_ref()
+            .filter(|send| send.visible())
+            .map(|send| send.id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if let Some(send) = self.tile_mut(key).and_then(|tile| tile.optimistic.as_mut()) {
+            send.phase = hermes_desktop_gpui::optimistic_send::Phase::Sending;
+            send.text = submitted_text.clone();
+            send.attachments = attachments.clone();
+        }
         if self.call(
             Operation::Submit(key),
             Submit {
                 session_id,
-                input_id: Uuid::new_v4().to_string(),
+                input_id,
                 text: submitted_text.clone(),
                 typed_style: (typed
                     && self.runtime.as_ref().is_some_and(|runtime| {
@@ -2703,6 +2793,7 @@ impl Workspace {
             tile.scroll_to_bottom();
             true
         } else {
+            self.fail_optimistic_send(key, true, cx);
             false
         }
     }
@@ -2710,6 +2801,7 @@ impl Workspace {
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {
         let key = self.active;
         let tile = self.tile_mut(key).expect("active tile");
+        tile.optimistic = None;
         if let Some(recovery) = tile.take_recovery() {
             tile.draft.update(cx, |editor, cx| {
                 let mut text = recovery.text;

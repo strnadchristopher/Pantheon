@@ -36,6 +36,10 @@ impl Workspace {
         };
         let directory = directory.clone();
         self.restore_right_sidebar_prefs(&directory, &scope);
+        // A different machine/profile starts with only its own persisted catalog.
+        // Reconnects keep the existing store and return above.
+        self.models.catalog = None;
+        self.models.selections.clear();
         let mut store = Store::new(&directory, &scope);
         let state = match store.load() {
             Ok(state) => state,
@@ -49,6 +53,7 @@ impl Workspace {
             return;
         };
         self.models.selections = state.model_choices;
+        self.models.catalog = state.model_catalog.map(Ok);
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
         let mut ids = BTreeSet::new();
@@ -109,6 +114,10 @@ impl Workspace {
         tile.draft_effort = saved.reasoning;
         tile.draft_model = saved.model;
         tile.outbox = saved.outbox;
+        tile.optimistic = saved.optimistic.map(|mut send| {
+            send.fail(true);
+            send
+        });
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
         }
@@ -151,6 +160,12 @@ impl Workspace {
         let state = State {
             active: self.active,
             model_choices: self.models.selections.clone(),
+            model_catalog: self
+                .models
+                .catalog
+                .as_ref()
+                .and_then(|v| v.as_ref().ok())
+                .cloned(),
             layout: self.layout,
             flipped: self.flipped,
             sidebar_width: self.sidebar_width,
@@ -184,6 +199,12 @@ impl Workspace {
                 tile.submission
                     .recovery()
                     .map(|recovery| recovery.text.clone())
+            })
+            .or_else(|| {
+                tile.optimistic
+                    .as_ref()
+                    .filter(|send| send.visible())
+                    .map(|send| send.text.clone())
             });
         TileDraft {
             key: tile.key,
@@ -195,6 +216,11 @@ impl Workspace {
             reasoning: tile.draft_effort,
             model: tile.draft_model.clone(),
             unsettled,
+            optimistic: tile
+                .optimistic
+                .as_ref()
+                .filter(|send| send.visible())
+                .cloned(),
             outbox: tile.outbox.clone(),
         }
     }

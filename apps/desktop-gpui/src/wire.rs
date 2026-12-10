@@ -248,7 +248,7 @@ method!(Submit, "prompt.submit", SubmitReply, {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
 });
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
     pub path: String,
     pub mime: String,
@@ -315,7 +315,10 @@ impl StagedImage {
         } else {
             self.mime.clone()
         };
-        Attachment { path: self.path.clone(), mime }
+        Attachment {
+            path: self.path.clone(),
+            mime,
+        }
     }
 }
 method!(Interrupt, "session.interrupt", InterruptReply, {
@@ -498,7 +501,12 @@ mod attachment_tests {
             queued: None,
             attachments: Vec::new(),
         };
-        assert!(serde_json::to_value(&submit).unwrap().get("attachments").is_none());
+        assert!(
+            serde_json::to_value(&submit)
+                .unwrap()
+                .get("attachments")
+                .is_none()
+        );
         let staged: StagedImage = serde_json::from_str(r#"{"path":"/p/a.jpg"}"#).unwrap();
         submit.attachments.push(staged.attachment("jpg"));
         assert_eq!(
@@ -519,12 +527,21 @@ mod session_row_tests {
     #[test]
     fn titles_fall_back_to_preview_then_untitled() {
         let base = r#""session_id":"a","running":false,"resolved_id":null"#;
-        assert_eq!(row(&format!("{{{base},\"title\":\"Hi\"}}")).display_title(), "Hi");
         assert_eq!(
-            row(&format!("{{{base},\"title\":\"\",\"preview\":\"\\n first line\\nx\"}}")).display_title(),
+            row(&format!("{{{base},\"title\":\"Hi\"}}")).display_title(),
+            "Hi"
+        );
+        assert_eq!(
+            row(&format!(
+                "{{{base},\"title\":\"\",\"preview\":\"\\n first line\\nx\"}}"
+            ))
+            .display_title(),
             "first line"
         );
-        assert_eq!(row(&format!("{{{base},\"title\":null}}")).display_title(), "Untitled");
+        assert_eq!(
+            row(&format!("{{{base},\"title\":null}}")).display_title(),
+            "Untitled"
+        );
         assert_eq!(row(&format!("{{{base}}}")).display_title(), "Untitled");
     }
 }
