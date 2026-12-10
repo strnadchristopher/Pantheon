@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, profile_scope
@@ -222,3 +224,71 @@ def test_gateway_housekeeping_state_db_excludes_live_authority_sessions(tmp_path
         assert db.sessions.get("closed-old").archived is True
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_canonical_reset_conversation_not_archived_when_current_segment_active(tmp_path, monkeypatch):
+    from gateway import run as gateway_run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import close_stores_under, store_location
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {"model": {"default": "fixture"}, "platform_toolsets": {"cli": []}})
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "fixture")
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner = gateway_run.GatewayRunner.__new__(gateway_run.GatewayRunner)
+    runner.adapters, runner.session_store, runner._session_db, runner._draining = {}, store, store.persistence, False
+    profile = str(store_location(store.persistence.scope).parent)
+    authority = await initialize_session_authority(runner, profile_id=profile, instance_id="test")
+    authority._schedule = lambda ref: None
+    conn = AuthorityConnection(
+        authority, SimpleNamespace(write=lambda frame: None),
+        {"provider": "local", "user_id": "owner", "profile_id": profile, "instance_id": "test"},
+    )
+    try:
+        created = (await conn.dispatch({
+            "id": 1, "method": "session.create", "params": {"request_id": "create-reset-root", "source": "gui", "cwd": profile},
+        }))["result"]
+        logical_root = created["session_id"]
+        reset_res = (await conn.dispatch({
+            "id": 2, "method": "session.mutate",
+            "params": {
+                "session_id": logical_root, "request_id": "reset-1",
+                "expected_revision": created["revision"], "expected_generation": created["execution_generation"],
+                "operation": "reset", "payload": {},
+            },
+        }))["result"]
+        current_seg = reset_res["target_session_id"]
+        assert current_seg != logical_root
+
+        # Remove viewer subscribers so no open-tab exclusion hides the bug; put today's message on current segment,
+        # and age the logical root row by 5 days.
+        authority.sessions[logical_root].subscribers.clear()
+        conn.subscriptions.pop(logical_root, None)
+        db = authority.persistence
+        now = time.time()
+        old = now - 5 * 86400
+        seed_messages(db, current_seg, {"role": "user", "content": "fresh message today", "timestamp": now})
+        raw_holder(db)._write_sql(
+            "UPDATE sessions SET started_at = ?, last_activity_at = ?, ended_at = ? WHERE id = ?",
+            (old, old, old, logical_root),
+        )
+
+        before_ids = [r["id"] for r in (await conn.dispatch({"id": 3, "method": "session.list", "params": {}}))["result"]["sessions"]]
+        assert before_ids == [logical_root]
+
+        assert db.maintenance.list_idle_archive_candidates(1) == ()
+        assert db.maintenance.auto_archive_lineage(SessionId(logical_root), cutoff=now - 86400) is False
+        res = run_auto_archive(db, idle_days=1, min_interval_hours=0)
+        assert res["archived"] == 0
+        assert db.sessions.get(logical_root).archived is False
+        assert db.sessions.get(current_seg).archived is False
+
+        after_ids = [r["id"] for r in (await conn.dispatch({"id": 4, "method": "session.list", "params": {}}))["result"]["sessions"]]
+        assert after_ids == [logical_root]
+    finally:
+        await conn.close()
+        close_stores_under(authority.persistence.scope.profile_dir)

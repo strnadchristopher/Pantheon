@@ -360,4 +360,30 @@ Fixed all three regressions reported in `.lane/CORRECTIONS3.md` at their root ca
 - Full Round 3 + focused sweep with `HERMES_HOME=$(mktemp -d)/.hermes`: **846 passed, 19 failed in 426.41s** — all 3 regression areas, `tests/hermes_cli/test_sessions*.py`, `tests/persistence_sqlite/conversation/`, and `tests/gateway/test_plugin_idle_task*.py` passed 100%; all 19 failures came solely from `tests/home_io_guard.py` objecting to startup `HERMES_HOME` override in 6 test files.
 - Clean re-run of those 6 affected suites (`tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_session_config_loaders.py`, `tests/gateway/test_session_info_archived.py`, `tests/gateway/test_session_list_live_hidden.py`, `tests/gateway/test_local_closed_retirement.py`, `tests/agent/test_subagent_prewarm.py`) using `pytest`'s built-in home isolation: **44 passed in 35.75s** (0 failed, 0 skipped).
 
+---
+
+## 10. Round 4 Corrections
+
+Fixed both majors reported in `.lane/REVIEW3.md` and `.lane/CORRECTIONS4.md` on top of commit `15d4c2cef49`:
+
+1. **Populated GUI compression lineages no longer hidden (`persistence/sqlite/conversation/_store/sessions.py`, `tests/contracts/_reference/conversation/sessions_listing.py`)**:
+   - **Cause**: `_empty_gui_draft_exclusion_sql` checked `title`, `message_count`, `messages`, and `session_admissions` only on physical root `s.id` before compression projection, hiding untitled 0-message compression roots whose continuation tips held user messages.
+   - **Fix**: Extended `_empty_gui_draft_exclusion_sql` with the recursive forward compression-continuation walk (`_lin`, mirroring `_LINEAGE_MESSAGE_FLOOR_SQL` / `_USER_MESSAGE_EXISTS_SQL`) when `s.end_reason = 'compression'`, admitting the conversation before pagination (`LIMIT ? OFFSET ?`) if any continuation segment has a title, `message_count > 0`, a message row (`_gui_lm INDEXED BY idx_messages_session`), or a `session_admissions` row. Kept message subqueries on `idx_messages_session` under aliases `_gui_m` / `_gui_lm` so `test_session_list_index_choice.py` (`sidebar`) continues using `idx_messages_session` for `m` and `_act_m`. Updated `tests/contracts/_reference/conversation/sessions_listing.py::empty_gui_draft` to check titles, admissions, and messages across all `_chain_members`.
+   - **Proving test**: `tests/gateway/test_session_list_polish_contracts.py::test_populated_gui_compression_lineage_visible_under_last_active_and_started_at` (verifies both `LAST_ACTIVE` and `STARTED_AT` ordering on both `list_sessions_rich` and `db.sessions.list_sessions` at `limit=1`, while keeping genuinely empty GUI compression chains hidden).
+
+2. **Logical-conversation recency for auto-archive (`persistence/sqlite/housekeeping/maintenance.py`, `tests/contracts/_reference/housekeeping/maintenance.py`)**:
+   - **Cause**: `list_idle_archive_candidates` and checked `auto_archive_lineage` evaluated `_LAST_ACTIVE_SQL < cutoff` only on the candidate physical row, so a logical reset root aged 5 days whose current reset segment had today's message was archived (`root=True, current-segment=False`).
+   - **Fix**: Added `_lineage_has_activity_since(conn, lineage_ids, cutoff)` in `persistence/sqlite/housekeeping/maintenance.py` (and `_lineage_has_activity_since` in `tests/contracts/_reference/housekeeping/maintenance.py`) and applied it in both discovery (`list_idle_archive_candidates`) and transactional recheck (`auto_archive_lineage`) over full `_protected_lineage_ids` (canonical reset segments + compression continuations).
+   - **Proving test**: `tests/gateway/test_auto_archive_safety.py::test_canonical_reset_conversation_not_archived_when_current_segment_active` (creates a GUI session via canonical `session.create` + `session.mutate(operation="reset")`, clears viewer subscribers, adds today's message in the current reset segment, ages the logical root by 5 days, and confirms `list_idle_archive_candidates(1)`, checked `auto_archive_lineage`, and `run_auto_archive(db, idle_days=1, ...)` archive nothing and keep the conversation visible in `session.list`).
+
+### Round 4 Verification
+
+- `ruff check` on all modified/added Python files: `All checks passed!`
+- `scripts/check_config_yaml_readers.py`: `OK (3121 files)`
+- `scripts/check_profile_scope_patterns.py`: `0 findings`
+- Targeted Round 4 reproduction & index suites (`tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_auto_archive_safety.py`, `tests/persistence_sqlite/conversation/test_session_list_index_choice.py`): **16 passed in 8.58s**.
+- Combined Round 4 sweep (`tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_auto_archive_safety.py`, `tests/gateway/test_session_tui_config.py`, `tests/persistence_sqlite/conversation/`, `tests/contracts/housekeeping/`, `tests/hermes_cli/test_sessions*.py`, `tests/gateway/test_plugin_idle_task*.py`, `tests/persistence_sqlite/conversation_store/`): **1,287 passed, 1 skipped** before the single long-lived process hit `OSError: [Errno 24] Too many open files` at 94% (`2 failed, 75 errors` in `tests/persistence_sqlite/conversation_store/`).
+- Standalone re-run of `tests/persistence_sqlite/conversation_store/`: **526 passed in 93.56s** (0 failed, 0 skipped, 0 errors).
+
+
 

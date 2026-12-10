@@ -15,7 +15,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
@@ -535,6 +535,9 @@ class InMemoryMaintenance:
         )
         return seeds
 
+    def _lineage_has_activity_since(self, table: Mapping[str, Any], logical_lineage: Iterable[str], cutoff: float) -> bool:
+        return any(sid in table and self._recency(table[sid]) >= cutoff for sid in logical_lineage)
+
     def list_idle_archive_candidates(
         self,
         idle_days: float,
@@ -557,6 +560,11 @@ class InMemoryMaintenance:
             and not (exclude_pinned and (row.get("pinned") or sid in tail))
             and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
             and self._recency(row) < cutoff
+            and not self._lineage_has_activity_since(
+                table,
+                self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(sid)]),
+                cutoff,
+            )
         ]
         rows.sort(key=lambda row: row["started_at"])
         return tuple(SessionId(row["session_id"]) for row in rows)
@@ -591,6 +599,8 @@ class InMemoryMaintenance:
             ):
                 return False
             logical_lineage = set(self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(session_id)]))
+            if cutoff is not None and self._lineage_has_activity_since(table, logical_lineage, cutoff):
+                return False
             live_excluded = {str(sid) for sid in (exclude_ids_fn() if exclude_ids_fn is not None else ()) if sid}
             excluded_set = {str(sid) for sid in exclude_ids if sid} | live_excluded
             snapshot = authority_state(self._backend, self._backend.scope).snapshot
