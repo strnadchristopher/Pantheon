@@ -15,7 +15,7 @@ pub fn raw(args: &str, result: &str) -> String {
 pub fn summary(args: &str, result: &str) -> String {
     let args = parse(args);
     let result = parse(result);
-    let primary = ["command", "path", "file_path", "query", "pattern", "url"]
+    let primary = ["command", "query", "pattern", "path", "file_path", "url"]
         .iter()
         .find_map(|key| args[*key].as_str())
         .unwrap_or("");
@@ -151,7 +151,7 @@ mod tests {
             "cargo check · exit 1"
         );
         assert_eq!(
-            summary(r#"{"query":"needle"}"#, r#"{"hits":[{},{}]}"#),
+            summary(r#"{"query":"needle","path":"src/"}"#, r#"{"hits":[{},{}]}"#),
             "needle · 2 hits"
         );
         assert_eq!(language("content", Some("src/main.rs")), Some("rust"));

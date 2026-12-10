@@ -695,7 +695,8 @@ def journey(window, out, log):
     from transcript_acceptance import transcript_journey
     reset_journey_chat(window)
     transcript_journey(window, out)
-    from transcript_details_acceptance import transcript_details_journey
+    from transcript_details_acceptance import transcript_details_journey, assert_list_geometry
+    assert_list_geometry(window)
     reset_journey_chat(window)
     transcript_details_journey(window, out)
     reset_journey_chat(window)
