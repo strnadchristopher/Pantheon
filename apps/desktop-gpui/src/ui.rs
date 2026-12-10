@@ -1122,7 +1122,7 @@ impl Workspace {
         // full-strength veil here drew a hard band under it. A lighter wash
         // still fades text out without the step.
         let fade_color = if palette.glass {
-            palette.backdrop.opacity(0.7)
+            palette.backdrop.opacity(0.6)
         } else {
             palette.stage
         };
@@ -2933,6 +2933,28 @@ impl Render for Workspace {
             } else {
                 self.workspace(palette, size, cx).into_any_element()
             })
+            // The status bar's floor also runs under the docked sidebar: carry
+            // the sidebar's veil and seam to the window's bottom edge so the
+            // sidebar doesn't stop 40px short over the wallpaper.
+            .when(
+                !self.classic
+                    && shell.floor > 0.
+                    && self.sidebar_docked(width)
+                    && (self.archie.is_some() || palette.glass),
+                |root| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .left(px(shell.rail))
+                            .bottom_0()
+                            .w(px(self.sidebar_width))
+                            .h(px(shell.floor))
+                            .bg(palette.sidebar)
+                            .border_r_1()
+                            .border_color(palette.hairline),
+                    )
+                },
+            )
             .on_action(cx.listener(|app, _: &FlipLayout, _, cx| app.flip_tiles(cx)))
             .on_action(cx.listener(|app, _: &FullscreenTile, _, cx| app.fullscreen_tile(cx)))
             .on_action(
