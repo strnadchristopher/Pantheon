@@ -24,6 +24,8 @@ mod update_panel;
 mod updates;
 #[path = "workflow_pages.rs"]
 mod workflow;
+#[path = "right_sidebar_ui.rs"]
+pub(crate) mod right_sidebar;
 
 use crate::editor::Editor;
 use gpui::{prelude::*, *};
@@ -139,6 +141,7 @@ pub(crate) enum ThreadItem {
 }
 
 pub struct Tile {
+    pub artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
     pub key: u64,
     pub images: Vec<PastedImage>,
     pub next_image: u64,
@@ -228,6 +231,7 @@ impl Tile {
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
         Self {
+            artifacts: Vec::new(),
             key,
             images: Vec::new(),
             next_image: 0,
@@ -278,6 +282,7 @@ impl Tile {
     }
 
     fn install(&mut self, mut snapshot: Snapshot) {
+        self.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts(&snapshot.messages);
         self.draft_model = None;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         self.stored = Some(snapshot.stored_session_id.clone());
@@ -373,6 +378,16 @@ impl Tile {
     fn push_message(&mut self, message: Message) {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden");
+        for mut artifact in hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message)) {
+            if artifact.id.starts_with("code:") {
+                artifact.id = format!("live:{msg_ix}:{}", artifact.id);
+            }
+            if let Some(existing) = self.artifacts.iter_mut().find(|a| a.id == artifact.id) {
+                *existing = artifact;
+            } else if self.artifacts.len() < 200 {
+                self.artifacts.push(artifact);
+            }
+        }
         self.messages.push(message);
         self.parsed_messages.push(OnceCell::new());
         if visible {
@@ -541,6 +556,7 @@ impl Tile {
 }
 
 enum Operation {
+    RightSidebar(right_sidebar::Pending),
     NativeInventory,
     NativeToggle,
     Native(plugin_ui::Pending),
@@ -587,6 +603,7 @@ enum Operation {
 }
 
 pub struct Workspace {
+    pub right_sidebar: right_sidebar::State,
     pub(super) native: plugin_ui::Native,
     pub launch: Launch,
     pub machines: machines::Machines,
@@ -737,6 +754,7 @@ impl Workspace {
             parked_drafts: Vec::new(),
             active: 1,
             sidebar: true,
+            right_sidebar: right_sidebar::State::default(),
             overlay_surface: OverlaySurface::Hidden,
             theme: if probe.is_some() {
                 Theme::Dark
@@ -1188,6 +1206,7 @@ impl Workspace {
 
     fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
+            Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
@@ -1830,7 +1849,12 @@ impl Workspace {
                     .or_else(|| event.text("name"))
                     .map(str::to_owned);
             }
-            "tool.complete" => tile.tool = None,
+            "tool.complete" => {
+                tile.tool = None;
+                if key == self.active {
+                    self.refresh_right_sidebar(cx);
+                }
+            }
             "approval.request" | "clarify.request" => {
                 if let Ok(prompt) = serde_json::from_value::<PendingPrompt>(event.payload) {
                     tile.prompts
@@ -2089,6 +2113,7 @@ impl Workspace {
         self.return_focus = None;
         self.schedule_save(cx);
         self.resume_active(cx);
+        self.refresh_right_sidebar(cx);
         cx.notify();
     }
 

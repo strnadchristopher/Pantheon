@@ -22,6 +22,7 @@ enum Command {
     Navigate(Direction, bool),
     Promote,
     ToggleSidebar,
+    ToggleRightSidebar,
     ToggleStatus,
     ResetLayout,
 }
@@ -62,6 +63,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Reload desktop plugins", None),
             ("Reset layout", Some(ResetLayout)),
             ("Toggle status bar", Some(ToggleStatus)),
+            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Simple mode", None),
             ("Toggle tabs", None),
             ("Keyboard shortcuts", Some(WORKSPACES)),
@@ -185,6 +187,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         "Window",
         &[
             ("Toggle sidebar", Some(ToggleSidebar)),
+            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
         ],
     ),
@@ -378,6 +381,7 @@ impl Workspace {
             Navigate(direction, swap) => self.navigate_tiles(direction, swap, window, cx),
             Promote => self.promote_tile(cx),
             ToggleSidebar => self.toggle_sidebar(window, cx),
+            ToggleRightSidebar => self.toggle_right_sidebar(cx),
             ToggleStatus => {
                 self.status_open = !self.status_open;
                 self.save_ui_settings(cx);

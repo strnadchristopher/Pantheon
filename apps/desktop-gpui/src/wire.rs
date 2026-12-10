@@ -570,6 +570,10 @@ pub struct SessionInfo {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub tool_calls: Vec<Value>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
     pub row_id: Option<u64>,
     #[serde(skip)]
     pub duration_s: Option<u64>,
@@ -607,6 +611,8 @@ impl Message {
 
     pub fn plain(role: &str, text: String) -> Self {
         Self {
+            tool_calls: Vec::new(),
+            tool_call_id: None,
             row_id: None,
             duration_s: None,
             role: role.into(),
