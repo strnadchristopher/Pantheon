@@ -16,6 +16,7 @@ pub mod model_catalog;
 pub mod mvp;
 
 pub mod transcript;
+pub mod ui_settings;
 
 pub mod workspace_lifecycle;
 
