@@ -292,7 +292,7 @@ impl Workspace {
                                     .top_0()
                                     .bottom_0()
                                     .occlude()
-                                    .when(width < px(COMPACT), |sheet| {
+                                    .when(width < px(COMPACT) && !crate::mvp::MVP, |sheet| {
                                         sheet.child(self.rail(palette, RAIL, cx).h_full())
                                     })
                                     .child(self.sidebar(palette, sheet_panel, cx).h_full()),
@@ -1848,11 +1848,13 @@ impl Workspace {
         }
         options.extend(self.archie_theme_rows(palette, cx));
         options.push(self.classic_setting(palette, cx));
-        options.extend(self.native_nav(
-            hermes_desktop_gpui::native_plugins::Area::Settings,
-            palette,
-            cx,
-        ));
+        if !crate::mvp::MVP {
+            options.extend(self.native_nav(
+                hermes_desktop_gpui::native_plugins::Area::Settings,
+                palette,
+                cx,
+            ));
+        }
         options.push(self.writing_style_rows(palette, cx));
         options.push(
             div()
@@ -2234,7 +2236,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|a, _: &AppearanceOpen, w, cx| a.show(Overlay::Appearance, w, cx)),
             )
-            .on_action(cx.listener(|a, _: &Notifications, w, cx| a.show(Overlay::Tray, w, cx)))
+            .on_action(cx.listener(|a, _: &Notifications, w, cx| {
+                // The notifications tray lives behind the hidden rail in the MVP shell.
+                if !crate::mvp::MVP {
+                    a.show(Overlay::Tray, w, cx)
+                }
+            }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 if a.boot_recovery.visible {
                     a.boot_recovery.dismiss(w, &a.focus, cx);

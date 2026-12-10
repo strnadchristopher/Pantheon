@@ -59,10 +59,21 @@ pub struct ShellGeometry {
 }
 
 /// Portal's layout cover and the inner stage share these bounds. The sidebar
-/// sash sits on the seam and consumes no space in the split.
+/// sash sits on the seam and consumes no space in the split. The MVP shell
+/// drops Portal's far-left rail.
 pub fn shell_geometry(width: f32, height: f32, sidebar: f32, status_open: bool) -> ShellGeometry {
+    portal_geometry(width, height, sidebar, status_open, !crate::mvp::MVP)
+}
+
+fn portal_geometry(
+    width: f32,
+    height: f32,
+    sidebar: f32,
+    status_open: bool,
+    with_rail: bool,
+) -> ShellGeometry {
     let desktop = width >= COMPACT_WIDTH;
-    let rail = if desktop { RAIL_WIDTH } else { 0. };
+    let rail = if desktop && with_rail { RAIL_WIDTH } else { 0. };
     let inset = if desktop { FRAME_INSET } else { 0. };
     let border = if desktop { FRAME_BORDER } else { 0. };
     let floor = if desktop && height > SHORT_WINDOW && status_open {
@@ -336,8 +347,15 @@ mod tests {
         );
     }
     #[test]
+    fn mvp_shell_has_no_rail() {
+        let shell = shell_geometry(1240., 800., 340., true);
+        assert_eq!(shell.rail, if crate::mvp::MVP { 0. } else { RAIL_WIDTH });
+        assert_eq!(shell.stage_width, 1240. - shell.rail - 6. - 2. - 340.);
+    }
+
+    #[test]
     fn portal_rail_and_frame_allocate_the_stage_at_the_intro_viewport() {
-        let shell = shell_geometry(1280., 860., 340., true);
+        let shell = portal_geometry(1280., 860., 340., true, true);
         let left = shell.rail + shell.border + 340.;
         let top = shell.inset + shell.border + CHAT_BAR_HEIGHT;
         assert_eq!(
@@ -358,8 +376,8 @@ mod tests {
 
     #[test]
     fn portal_frame_releases_the_status_floor_on_small_or_collapsed_windows() {
-        let wide = shell_geometry(1280., 860., 0., false);
-        let short = shell_geometry(1280., 480., 340., true);
+        let wide = portal_geometry(1280., 860., 0., false, true);
+        let short = portal_geometry(1280., 480., 340., true, true);
         let compact = shell_geometry(639., 900., 0., true);
         assert_eq!((wide.floor, wide.stage_width), (6., 1216.));
         assert_eq!((short.floor, short.stage_height), (6., 418.));
@@ -382,7 +400,7 @@ mod tests {
 
     #[test]
     fn expanded_dock_shares_the_transcript_column_and_keeps_its_floor() {
-        let shell = shell_geometry(1280., 860., 340., true);
+        let shell = portal_geometry(1280., 860., 340., true, true);
         let dock_width = conversation_dock_width(shell.stage_width);
         let (fade, floor) = conversation_dock_insets(false, false);
         let dock_height = fade + COMPOSER_CARD_MIN + COMPOSER_EDGE + floor;
