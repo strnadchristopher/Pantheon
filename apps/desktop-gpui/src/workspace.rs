@@ -35,14 +35,17 @@ use hermes_desktop_gpui::workspace_lifecycle::{
 };
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
+    markdown::{self, MdBlock},
+    reveal::Reveal,
     transcript::{TurnClock, retain_elapsed},
     ui_settings::UiSettings,
     wire::*,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -94,6 +97,47 @@ pub struct PastedImage {
     pub staged: Option<Attachment>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ThreadTail {
+    has_updates: bool,
+    visible_len: usize,
+    has_pending: bool,
+    has_stream: bool,
+    outbox: Vec<u8>,
+    has_working: bool,
+    tool: Option<String>,
+}
+
+impl ThreadTail {
+    fn prefix_len(&self) -> usize {
+        self.has_updates as usize + self.visible_len
+    }
+
+    fn tail_len(&self) -> usize {
+        self.has_pending as usize
+            + self.has_stream as usize
+            + self.outbox.len()
+            + self.has_working as usize
+    }
+
+    fn total(&self) -> usize {
+        self.prefix_len() + self.tail_len()
+    }
+
+    fn stream_index(&self) -> usize {
+        self.prefix_len() + self.has_pending as usize
+    }
+}
+
+pub(crate) enum ThreadItem {
+    Updates,
+    Message(usize),
+    PendingSubmission,
+    Stream,
+    Outbox(usize),
+    Working,
+}
+
 pub struct Tile {
     pub key: u64,
     pub images: Vec<PastedImage>,
@@ -108,13 +152,22 @@ pub struct Tile {
     pub stop_focus: FocusHandle,
     pub send_focus: FocusHandle,
     pub clarify: Entity<Editor>,
-    pub scroll: ScrollHandle,
+    pub list: ListState,
+    visible_messages: Vec<usize>,
+    list_tail: ThreadTail,
+    list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
     pub session: Option<Snapshot>,
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
+    parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
+    pub animated_from: usize,
     pub stream: String,
+    pub stream_utf16: usize,
+    pub reveal: Reveal,
+    completing: Option<Message>,
+    resume_after_reveal: bool,
     pub running: bool,
     turn_clock: TurnClock,
     pub refreshing: bool,
@@ -187,12 +240,21 @@ impl Tile {
             stop_focus: cx.focus_handle(),
             send_focus: cx.focus_handle(),
             clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            visible_messages: Vec::new(),
+            list_tail: ThreadTail::default(),
+            list_stream_dirty: false,
             thread: std::cell::OnceCell::new(),
             session: None,
             cwd: None,
             messages: Vec::new(),
+            parsed_messages: Vec::new(),
+            animated_from: 0,
             stream: String::new(),
+            stream_utf16: 0,
+            reveal: Reveal::default(),
+            completing: None,
+            resume_after_reveal: false,
             running: false,
             turn_clock: TurnClock::default(),
             refreshing: false,
@@ -233,14 +295,18 @@ impl Tile {
             retain_elapsed(&self.messages, &mut messages);
         }
         self.messages = messages;
+        self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
+        self.animated_from = self.messages.len();
         self.turn_clock = TurnClock::default();
+        self.completing = None;
+        self.resume_after_reveal = false;
         if let Some(text) = snapshot.stream_text.take() {
-            self.stream = text;
+            self.set_stream(text);
         } else if !same_session
             || !snapshot.running
             || self.generation != snapshot.execution_generation
         {
-            self.stream.clear();
+            self.clear_stream();
         }
         self.tool = None;
         self.running = snapshot.running;
@@ -252,16 +318,225 @@ impl Tile {
         self.session = Some(snapshot);
         self.draft_effort = None;
         self.refreshing = false;
+        self.reset_list();
     }
 
     pub fn submission_completed(&self) -> bool {
         matches!(self.submission, Submission::CompletedBeforeReceipt(_))
     }
 
-    fn follow(&self) {
-        if self.scroll.max_offset().height + self.scroll.offset().y < px(80.) {
-            self.scroll.scroll_to_bottom();
+    fn has_pending_submission(&self) -> bool {
+        self.submission.pending().is_some() && !self.submission_completed()
+    }
+
+    fn has_stream_item(&self) -> bool {
+        !self.stream.is_empty()
+    }
+
+    fn has_working_item(&self) -> bool {
+        self.running && (self.stream.is_empty() || self.tool.is_some())
+    }
+
+    fn current_thread_tail(&self) -> ThreadTail {
+        ThreadTail {
+            has_updates: self.is_updates(),
+            visible_len: self.visible_messages.len(),
+            has_pending: self.has_pending_submission(),
+            has_stream: self.has_stream_item(),
+            outbox: self
+                .outbox
+                .iter()
+                .map(|entry| match entry.delivery {
+                    OutboxDelivery::Queued => 0,
+                    OutboxDelivery::Sending => 1,
+                    OutboxDelivery::Sent => 2,
+                    OutboxDelivery::Failed { .. } => 3,
+                })
+                .collect(),
+            has_working: self.has_working_item(),
+            tool: self.tool.clone(),
         }
+    }
+
+    fn reset_list(&mut self) {
+        self.visible_messages = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| (item.display_kind.as_deref() != Some("hidden")).then_some(ix))
+            .collect();
+        self.list_tail = self.current_thread_tail();
+        self.list_stream_dirty = false;
+        self.list.reset(self.list_tail.total());
+    }
+
+    fn push_message(&mut self, message: Message) {
+        let msg_ix = self.messages.len();
+        let visible = message.display_kind.as_deref() != Some("hidden");
+        self.messages.push(message);
+        self.parsed_messages.push(OnceCell::new());
+        if visible {
+            let insert_at = self.list_tail.prefix_len();
+            self.visible_messages.push(msg_ix);
+            self.list.splice(insert_at..insert_at, 1);
+            self.list_tail.visible_len = self.visible_messages.len();
+        }
+    }
+
+    pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
+        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text()));
+        match self.parsed_messages.get(msg_ix) {
+            Some(cell) => cell.get_or_init(parse).clone(),
+            None => parse(),
+        }
+    }
+
+    pub(crate) fn mark_stream_changed(&mut self) {
+        if self.list_tail.has_stream && self.has_stream_item() {
+            let stream_ix = self.list_tail.stream_index();
+            self.list.splice(stream_ix..stream_ix + 1, 1);
+            self.list_stream_dirty = false;
+        } else {
+            self.list_stream_dirty = true;
+        }
+    }
+
+    pub(crate) fn sync_list_tail(&mut self) {
+        let has_updates = self.is_updates();
+        if has_updates != self.list_tail.has_updates
+            || self.list.item_count() != self.list_tail.total()
+        {
+            self.reset_list();
+            return;
+        }
+        let next = self.current_thread_tail();
+        if next != self.list_tail {
+            let prefix = self.list_tail.prefix_len();
+            let old_total = self.list_tail.total();
+            self.list.splice(prefix..old_total, next.tail_len());
+            self.list_tail = next;
+            self.list_stream_dirty = false;
+        } else if self.list_stream_dirty {
+            if self.list_tail.has_stream {
+                let stream_ix = self.list_tail.stream_index();
+                self.list.splice(stream_ix..stream_ix + 1, 1);
+            }
+            self.list_stream_dirty = false;
+        }
+    }
+
+    pub(crate) fn thread_item_at(&self, mut ix: usize) -> Option<ThreadItem> {
+        if self.is_updates() {
+            if ix == 0 {
+                return Some(ThreadItem::Updates);
+            }
+            ix -= 1;
+        }
+        if ix < self.visible_messages.len() {
+            return Some(ThreadItem::Message(self.visible_messages[ix]));
+        }
+        ix -= self.visible_messages.len();
+        if self.has_pending_submission() {
+            if ix == 0 {
+                return Some(ThreadItem::PendingSubmission);
+            }
+            ix -= 1;
+        }
+        if self.has_stream_item() {
+            if ix == 0 {
+                return Some(ThreadItem::Stream);
+            }
+            ix -= 1;
+        }
+        if ix < self.outbox.len() {
+            return Some(ThreadItem::Outbox(ix));
+        }
+        ix -= self.outbox.len();
+        if self.has_working_item() && ix == 0 {
+            return Some(ThreadItem::Working);
+        }
+        None
+    }
+
+    pub(crate) fn scroll_to_bottom(&self) {
+        self.list.scroll_to(ListOffset {
+            item_ix: self.list.item_count(),
+            offset_in_item: px(0.),
+        });
+    }
+
+    pub(crate) fn is_scrolled_up(&self) -> bool {
+        let count = self.list.item_count();
+        count > 0 && self.list.logical_scroll_top().item_ix < count
+    }
+
+    pub(crate) fn revealed_stream(&self) -> &str {
+        let mut end = self.reveal.shown().min(self.stream.len());
+        while end > 0 && !self.stream.is_char_boundary(end) {
+            end -= 1;
+        }
+        &self.stream[..end]
+    }
+
+    pub(crate) fn flush_completing(&mut self) {
+        if let Some(message) = self.completing.take() {
+            self.push_message(message);
+            self.clear_stream();
+        }
+    }
+
+    pub(crate) fn skip_reveal(&mut self) {
+        if !self.stream.is_empty() {
+            self.reveal.skip_to_end(&self.stream);
+            if self.completing.is_some() {
+                self.flush_completing();
+            } else {
+                self.mark_stream_changed();
+            }
+        }
+    }
+
+    pub(crate) fn take_deferred_resume(&mut self) -> bool {
+        if self.completing.is_none() {
+            std::mem::take(&mut self.resume_after_reveal)
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn advance_reveal(&mut self, now: Instant) -> bool {
+        if self.stream.is_empty() {
+            return false;
+        }
+        if self.is_scrolled_up() {
+            self.skip_reveal();
+            return false;
+        }
+        let prev = self.reveal.shown();
+        let more = self.reveal.tick(&self.stream, now);
+        if self.reveal.shown() != prev {
+            self.mark_stream_changed();
+        }
+        if !more && self.completing.is_some() {
+            self.flush_completing();
+            return false;
+        }
+        more || self.running
+    }
+
+    fn clear_stream(&mut self) {
+        self.stream.clear();
+        self.stream_utf16 = 0;
+        self.reveal.reset();
+        self.completing = None;
+        self.list_stream_dirty = true;
+    }
+
+    fn set_stream(&mut self, text: String) {
+        self.stream_utf16 = text.encode_utf16().count();
+        self.stream = text;
+        self.reveal.skip_to_end(&self.stream);
+        self.list_stream_dirty = true;
     }
 }
 
@@ -1241,8 +1516,11 @@ impl Workspace {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
-            if first && !tile.is_updates() {
-                tile.scroll.scroll_to_bottom();
+            if first && tile.is_updates() {
+                tile.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
             }
         } else {
             self.call(
@@ -1340,7 +1618,7 @@ impl Workspace {
             {
                 // The terminal event can beat its admission receipt.
                 if !completed {
-                    tile.messages.push(Message::plain("user", sent.text));
+                    tile.push_message(Message::plain("user", sent.text));
                 }
                 if tile.sequence <= sent.sequence {
                     tile.running = ack.status == "started";
@@ -1348,7 +1626,6 @@ impl Workspace {
                         tile.generation = generation;
                     }
                 }
-                tile.follow();
                 if completed {
                     self.resume(key, cx);
                 }
@@ -1396,6 +1673,7 @@ impl Workspace {
             }
             return;
         };
+        let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -1433,7 +1711,8 @@ impl Workspace {
             if generation > tile.generation {
                 tile.generation = generation;
                 tile.turn_clock = TurnClock::default();
-                tile.stream.clear();
+                tile.flush_completing();
+                tile.clear_stream();
                 tile.prompts.clear();
                 tile.tool = None;
             }
@@ -1442,32 +1721,38 @@ impl Workspace {
         let observation = event_generation.zip(observed_at);
         match event.kind.as_str() {
             "message.start" => {
+                tile.flush_completing();
+                tile.reveal.reset();
                 tile.running = true;
                 tile.turn_clock.start(observation);
             }
             "message.delta" => {
                 if let Some(text) = event.text("text") {
-                    if event.payload["offset"]
-                        .as_u64()
-                        .is_none_or(|offset| offset == tile.stream.encode_utf16().count() as u64)
-                    {
-                        tile.stream.push_str(text);
+                    if push_stream_delta(
+                        &mut tile.stream,
+                        &mut tile.stream_utf16,
+                        event.payload["offset"].as_u64(),
+                        text,
+                    ) {
+                        if tile_hidden || tile.is_scrolled_up() {
+                            tile.reveal.skip_to_end(&tile.stream);
+                        }
+                        tile.mark_stream_changed();
                     }
-                    tile.follow();
                 } else if event
                     .payload
                     .get("text")
                     .is_some_and(serde_json::Value::is_null)
                 {
-                    tile.stream.clear();
+                    tile.clear_stream();
                 }
             }
             "message.interim" => {
+                tile.flush_completing();
                 if let Some(text) = event.text("text") {
-                    tile.messages
-                        .push(Message::plain("assistant", text.to_owned()));
+                    tile.push_message(Message::plain("assistant", text.to_owned()));
                 }
-                tile.stream.clear();
+                tile.clear_stream();
             }
             "message.complete" => {
                 let completed = event.text("status") == Some("complete")
@@ -1481,30 +1766,47 @@ impl Workspace {
                 // Keep the user row ahead of a completion that arrived before admission receipt.
                 if let Submission::AwaitingReceipt(sent) = &tile.submission {
                     let sent = sent.clone();
-                    tile.messages
-                        .push(Message::plain("user", sent.text.clone()));
+                    tile.push_message(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                 }
                 let text = event
                     .text("text")
                     .filter(|text| !text.is_empty())
-                    .unwrap_or(&tile.stream);
-                if !text.is_empty() {
-                    let mut message = Message::plain("assistant", text.to_owned());
+                    .unwrap_or(&tile.stream)
+                    .to_owned();
+                let final_message = (!text.is_empty()).then(|| {
+                    let mut message = Message::plain("assistant", text.clone());
                     message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
                         .as_u64()
                         .filter(|&id| id > 0);
                     message.duration_s = duration;
-                    tile.messages.push(message);
+                    message
+                });
+                let should_drain = !tile_hidden
+                    && !tile.is_scrolled_up()
+                    && !tile.stream.is_empty()
+                    && !tile.reveal.done(&tile.stream)
+                    && final_message.is_some();
+                if should_drain {
+                    if tile.stream != text {
+                        tile.stream_utf16 = text.encode_utf16().count();
+                        tile.stream = text;
+                        tile.mark_stream_changed();
+                    }
+                    tile.completing = final_message;
+                    tile.resume_after_reveal = tile.submission.pending().is_none();
+                } else {
+                    if let Some(message) = final_message {
+                        tile.push_message(message);
+                    }
+                    tile.clear_stream();
                 }
-                tile.stream.clear();
                 if event.text("status") == Some("error") {
                     tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
-                tile.follow();
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
-                if tile.submission.pending().is_none() {
+                if !should_drain && tile.submission.pending().is_none() {
                     self.resume(key, cx);
                 }
                 self.refresh_list(false, cx);
@@ -1767,6 +2069,18 @@ impl Workspace {
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            let mut to_resume = Vec::new();
+            for tile in &mut self.tabs {
+                if tile.key != key && self.fullscreen.is_some() {
+                    tile.skip_reveal();
+                    if tile.take_deferred_resume() {
+                        to_resume.push(tile.key);
+                    }
+                }
+            }
+            for tile_key in to_resume {
+                self.resume(tile_key, cx);
+            }
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
@@ -1917,7 +2231,7 @@ impl Workspace {
         }
     }
 
-    fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
+    pub(crate) fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -2125,7 +2439,7 @@ impl Workspace {
             });
             tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
             tile.notice = None;
-            tile.scroll.scroll_to_bottom();
+            tile.scroll_to_bottom();
             true
         } else {
             false
@@ -2483,5 +2797,40 @@ mod agent_name_tests {
         );
         assert_eq!(profile_agent_name(&row("default", None)), None);
         assert_eq!(profile_agent_name(&row("default", Some("   "))), None);
+    }
+}
+
+fn push_stream_delta(
+    stream: &mut String,
+    stream_utf16: &mut usize,
+    offset: Option<u64>,
+    text: &str,
+) -> bool {
+    if offset.is_none_or(|offset| offset == *stream_utf16 as u64) {
+        stream.push_str(text);
+        *stream_utf16 += text.encode_utf16().count();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_stream_delta;
+
+    #[test]
+    fn stream_delta_tracks_utf16_length() {
+        let mut stream = String::new();
+        let mut stream_utf16 = 0;
+        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "héllo"));
+        assert_eq!(stream_utf16, 5);
+        // Stale offset is ignored.
+        assert!(!push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "ignored"));
+        assert_eq!(stream_utf16, 5);
+        // Surrogate-pair emoji counts as 2 UTF-16 code units: 5 + 2 = 7.
+        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(5), "🎉"));
+        assert_eq!(stream_utf16, 7);
+        assert_eq!(stream, "héllo🎉");
     }
 }

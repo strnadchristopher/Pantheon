@@ -28,6 +28,7 @@ hermes-native-quota = { path = "plugins/quota", optional = true }
 hermes-native-memory = { path = "plugins/hermes-memory-ui", optional = true }
 hermes-native-session-appearance = { path = "plugins/better-session-appearance", optional = true }
 async-channel = "=2.5.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 regex = "=1.13.2"
 gpui = { version = "=0.2.2", optional = true }
 serde = { version = "=1.0.228", features = ["derive"] }
