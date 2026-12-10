@@ -34,6 +34,10 @@ pub enum MdBlock {
         cells: Vec<Inline>,
         header: bool,
     },
+    Image {
+        url: String,
+        alt: String,
+    },
     Rule,
 }
 
@@ -46,6 +50,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
     };
     let mut style = Style::default();
     let mut link = None;
+    let mut image: Option<(String, String)> = None;
     let mut table_header = false;
     let mut table_cells = Vec::new();
     let mut lists: Vec<Option<u64>> = Vec::new();
@@ -221,6 +226,22 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
             Event::End(TagEnd::Emphasis) => style.italic = false,
             Event::Start(Tag::Strikethrough) => style.strike = true,
             Event::End(TagEnd::Strikethrough) => style.strike = false,
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                flush(
+                    &mut out,
+                    &mut inline,
+                    heading,
+                    quote,
+                    &lists,
+                    &mut item_marker,
+                );
+                image = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((url, alt)) = image.take() {
+                    out.push(MdBlock::Image { url, alt });
+                }
+            }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 style.link = true;
                 link = Some((inline.text.len(), dest_url.to_string()));
@@ -263,6 +284,9 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
             Event::TaskListMarker(done) => {
                 item_marker = Some(if done { "☑".into() } else { "☐".into() });
             }
+            Event::Text(t) if image.is_some() => {
+                image.as_mut().unwrap().1.push_str(&t);
+            }
             Event::Text(t) => match &mut code {
                 Some((_, body)) => body.push_str(&t),
                 None => push(&mut inline, &t, style),
@@ -275,7 +299,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
                     ..style
                 },
             ),
-            Event::SoftBreak => push(&mut inline, " ", style),
+            Event::SoftBreak => push(&mut inline, "\n", style),
             Event::HardBreak => push(&mut inline, "\n", style),
             _ => {}
         }
@@ -307,6 +331,31 @@ fn push(inline: &mut Inline, text: &str, style: Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_breaks_preserve_the_authored_lines() {
+        let MdBlock::Paragraph(body) = &parse("First line\nSecond line")[0] else {
+            panic!()
+        };
+        assert_eq!(body.text, "First line\nSecond line");
+    }
+
+    #[test]
+    fn images_keep_their_source_and_alt_text() {
+        assert!(
+            matches!(&parse("![Build graph](https://example.com/build.png)")[0], MdBlock::Image { url, alt } if url.ends_with("build.png") && alt == "Build graph")
+        );
+    }
+
+    #[test]
+    fn nested_tasks_keep_order_depth_and_inline_formatting() {
+        let blocks = parse("- [x] **Build**\n  - [ ] Test\n\n3. Review\n4. Ship");
+        assert!(
+            matches!(&blocks[0], MdBlock::Item { depth: 0, marker, body } if marker == "☑" && body.spans[0].1.bold)
+        );
+        assert!(matches!(&blocks[1], MdBlock::Item { depth: 1, marker, .. } if marker == "☐"));
+        assert!(matches!(&blocks[2], MdBlock::Item { marker, .. } if marker == "3."));
+    }
 
     #[test]
     fn table_rows_remain_separate() {
