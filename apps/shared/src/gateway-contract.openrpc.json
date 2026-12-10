@@ -8692,6 +8692,12 @@
                 "type": "boolean"
               },
               {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -9773,6 +9779,16 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "archived": {
+            "default": "exclude",
+            "enum": [
+              "exclude",
+              "only",
+              "include"
+            ],
+            "title": "Archived",
+            "type": "string"
           }
         },
         "title": "CanonicalListParams",
@@ -11281,6 +11297,11 @@
           },
           "running": {
             "title": "Running",
+            "type": "boolean"
+          },
+          "archived": {
+            "default": false,
+            "title": "Archived",
             "type": "boolean"
           },
           "model": {
@@ -14139,6 +14160,12 @@
                 "type": "boolean"
               },
               {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -14415,7 +14442,7 @@
       },
       "ConfigSetResult": {
         "additionalProperties": false,
-        "description": "``{key, value}`` plus the setter's extras: model switches add ``warning`` /\n``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds\n``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` /\n``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles.",
+        "description": "``{key, value}`` plus the setter's extras: model switches add ``warning`` /\n``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds\n``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` /\n``info``; ``yolo`` reports its ``scope``; ``sessions.auto_archive*`` include ``saved``.\n``value`` is a bool only for the display toggles.",
         "properties": {
           "key": {
             "title": "Key",
@@ -14430,11 +14457,29 @@
                 "type": "boolean"
               },
               {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
                 "type": "null"
               }
             ],
             "default": null,
             "title": "Value"
+          },
+          "saved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Saved"
           },
           "warning": {
             "anyOf": [
@@ -33003,7 +33048,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -42458,6 +42502,21 @@
             "default": false,
             "title": "Include Hidden",
             "type": "boolean"
+          },
+          "archived": {
+            "default": "exclude",
+            "enum": [
+              "exclude",
+              "only",
+              "include"
+            ],
+            "title": "Archived",
+            "type": "string"
+          },
+          "picker": {
+            "default": false,
+            "title": "Picker",
+            "type": "boolean"
           }
         },
         "title": "SessionListParams",
@@ -42536,6 +42595,11 @@
             "default": "",
             "title": "Source",
             "type": "string"
+          },
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
           },
           "_lineage_root_id": {
             "anyOf": [
@@ -43054,6 +43118,18 @@
             ],
             "default": null,
             "title": "Empty"
+          },
+          "empty_untitled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Untitled"
           }
         },
         "title": "SessionPruneParams",

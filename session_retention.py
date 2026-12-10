@@ -6,11 +6,12 @@ A delete or prune verb returns the ids it removed; its caller runs ``after_sessi
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.admin import AdminUnsupported, StoreAdmin
@@ -120,7 +121,65 @@ def archive_sessions(store, store_home, older_than_days: Optional[float] = None,
     return len(rows)
 
 
-def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, exclude_pinned: bool = True) -> dict[str, Any]:
+_AUTO_ARCHIVE_BOOL_WORDS = {
+    "1": True, "on": True, "true": True, "yes": True,
+    "0": False, "off": False, "false": False, "no": False,
+}
+DEFAULT_AUTO_ARCHIVE_DAYS = 3.0
+
+
+def normalize_auto_archive_enabled(value: Any) -> bool:
+    """Validate and normalize ``sessions.auto_archive``; raises ``ValueError`` on invalid inputs."""
+    if isinstance(value, bool):
+        return value
+    parsed = _AUTO_ARCHIVE_BOOL_WORDS.get(("" if value is None else str(value)).strip().lower())
+    if parsed is None:
+        raise ValueError("sessions.auto_archive takes true or false")
+    return parsed
+
+
+def normalize_auto_archive_days(value: Any) -> int | float:
+    """Validate ``sessions.auto_archive_days`` (positive finite number, non-bool); raises ``ValueError``."""
+    if isinstance(value, bool):
+        raise ValueError("sessions.auto_archive_days must be a positive number of days")
+    try:
+        days = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("sessions.auto_archive_days must be a positive number of days") from exc
+    if not math.isfinite(days) or days <= 0:
+        raise ValueError("sessions.auto_archive_days must be greater than 0")
+    return int(days) if days.is_integer() else days
+
+
+def read_auto_archive_enabled(cfg: Mapping[str, Any] | None) -> bool:
+    """Safely read ``sessions.auto_archive`` (defaults to ``False``)."""
+    sessions_cfg = (cfg or {}).get("sessions")
+    if not isinstance(sessions_cfg, Mapping):
+        return False
+    return bool(sessions_cfg.get("auto_archive", False))
+
+
+def read_auto_archive_days(cfg: Mapping[str, Any] | None) -> float:
+    """Safely read ``sessions.auto_archive_days`` as a finite positive float (defaults to ``3.0``)."""
+    sessions_cfg = (cfg or {}).get("sessions")
+    raw = sessions_cfg.get("auto_archive_days", DEFAULT_AUTO_ARCHIVE_DAYS) if isinstance(sessions_cfg, Mapping) else DEFAULT_AUTO_ARCHIVE_DAYS
+    if isinstance(raw, bool):
+        return DEFAULT_AUTO_ARCHIVE_DAYS
+    try:
+        days = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_AUTO_ARCHIVE_DAYS
+    return days if math.isfinite(days) and days > 0 else DEFAULT_AUTO_ARCHIVE_DAYS
+
+
+def run_auto_archive(
+    store,
+    idle_days: float = 3,
+    min_interval_hours: int = 24,
+    exclude_pinned: bool = True,
+    exclude_ids: Sequence[str] = (),
+    exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
+) -> dict[str, Any]:
     """Idempotent, non-destructive auto-archive of sessions idle for ``idle_days``; the ``last_auto_archive`` state key gates runs within ``min_interval_hours``. Never raises."""
     result: dict[str, Any] = {"skipped": False, "archived": 0}
     try:
@@ -136,11 +195,27 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
         # which the watchdog's CPU fallback misreads as a parked deadlock.
         # No-op when the watchdog is not armed; never raises.
         report_startup_progress(900.0, phase="state_db_auto_archive")
-        ids = () if idle_days is None else store.maintenance.list_idle_archive_candidates(idle_days, exclude_pinned=exclude_pinned)
+        initial_live = exclude_ids_fn() if exclude_ids_fn is not None else ()
+        excl = tuple(sorted({*(str(sid) for sid in exclude_ids if sid), *(str(sid) for sid in initial_live if sid)}))
+        cutoff = None if idle_days is None or float(idle_days) < 0 else (now - float(idle_days) * 86400.0)
+        ids = () if idle_days is None else store.maintenance.list_idle_archive_candidates(
+            idle_days, exclude_pinned=exclude_pinned, exclude_ids=excl,
+        )
+        static_excl = tuple(sorted({str(sid) for sid in exclude_ids if sid}))
+        archived = 0
         for session_id in ids:
-            # Sweep provenance: a later compression/resume of this lineage un-hides it.
-            store.maintenance.auto_archive_lineage(session_id)
-        archived = result["archived"] = len(ids)
+            # Sweep provenance: a later compression/resume of this lineage un-hides it;
+            # re-verified inside the write transaction against cutoff, pins, leases, workers, and live open tabs.
+            kwargs: dict[str, Any] = {
+                "cutoff": cutoff,
+                "exclude_pinned": exclude_pinned,
+                "exclude_ids": static_excl if exclude_ids_fn is not None else excl,
+            }
+            if exclude_ids_fn is not None:
+                kwargs["exclude_ids_fn"] = exclude_ids_fn
+            if store.maintenance.auto_archive_lineage(session_id, **kwargs):
+                archived += 1
+        result["archived"] = archived
         # Record even a zero-archive run so we don't re-sweep every call.
         store.state_meta.set("last_auto_archive", str(now))
         if archived > 0:
@@ -151,6 +226,36 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
         logger.warning("state.db auto-archive failed: %s", exc)
         result["error"] = str(exc)
     return result
+
+
+def prune_empty_untitled_sessions(
+    store,
+    *,
+    store_home,
+    media_root: str,
+    sessions_dir: Optional[Path] = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Safely list (when ``dry_run=True``) or delete sessions with zero messages and no title,
+    never touching sessions with any message, children, cron, pins, or live guards.
+    """
+    candidates = store.maintenance.list_empty_untitled_sessions()
+    if dry_run or not candidates:
+        return {"dry_run": bool(dry_run), "candidates": candidates, "deleted": 0, "deleted_ids": ()}
+    outcome = store.maintenance.prune_empty_untitled_sessions(media_root=media_root)
+    after_sessions_removed(
+        store,
+        store_home,
+        outcome.deleted_ids,
+        reason="prune",
+        sessions_dir=sessions_dir,
+    )
+    return {
+        "dry_run": False,
+        "candidates": candidates,
+        "deleted": outcome.count,
+        "deleted_ids": outcome.deleted_ids,
+    }
 
 
 def _seconds_since(now: float, raw) -> Optional[float]:

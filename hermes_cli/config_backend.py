@@ -27,7 +27,12 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Protocol, Union, runtime_checkable
+from typing import Any, Iterator, Mapping, Optional, Protocol, Union, runtime_checkable
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    _fcntl = None
 
 CONFIG_FILENAME = "config.yaml"
 BACKEND_ENV = "HERMES_CONFIG_BACKEND"
@@ -320,6 +325,44 @@ _FILE_BACKEND = FileBackend()
 # covers each call only, and every on-loop reader takes it, so holding THAT across a span would stall
 # the event loop. Re-entrant because nested writers take it again.
 CONFIG_MUTATION_LOCK = threading.RLock()
+_ACTIVE_FILE_LOCKS = threading.local()
+
+
+@contextlib.contextmanager
+def config_file_write_lock(config_path: Optional[PathLike]) -> Iterator[None]:
+    """Serialize a read/modify/write cycle across threads (``CONFIG_MUTATION_LOCK``)
+    and processes (``fcntl.flock`` on a sidecar ``.lock`` file beside *config_path*)."""
+    with CONFIG_MUTATION_LOCK:
+        if config_path is None or _fcntl is None or not supports_file_tooling():
+            yield
+            return
+        target = Path(config_path)
+        lock_path = target.with_name(f"{target.name}.lock")
+        lock_key = str(lock_path.resolve(strict=False))
+        held: dict[str, int] = getattr(_ACTIVE_FILE_LOCKS, "held", None)
+        if held is None:
+            held = {}
+            _ACTIVE_FILE_LOCKS.held = held
+        depth = held.get(lock_key, 0)
+        if depth > 0:
+            held[lock_key] = depth + 1
+            try:
+                yield
+            finally:
+                held[lock_key] = depth
+            return
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+            held[lock_key] = 1
+            try:
+                yield
+            finally:
+                held.pop(lock_key, None)
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 # Reentrant: publishing the deployment can import modules whose import-time config read selects
 # the backend again on the SAME thread (``_BOOTSTRAP_OWNER``); every other thread waits for it.
 _BOOTSTRAP_LOCK = threading.RLock()

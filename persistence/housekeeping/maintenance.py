@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Callable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..conversation.messages import TranscriptRow
 from ..core.identity import JsonValue, SessionId
@@ -333,6 +333,14 @@ class SessionMaintenance(Protocol):
         """Delete every OPEN row of a ``STALE_OPEN_EMPTY_SOURCES`` source that started more than ``STALE_OPEN_EMPTY_MIN_AGE`` ago, has been equally idle, is untitled and holds no message row, in one write; return the deleted ids. Spared: pinned rows (and continuations of a pinned segment), rows a live turn lease or compression lock guards (expired guards are reclaimed), and rows whose ledger holds work; a local reset/compression conversation is swept only whole, as ``retire_prunable`` fences it. The sources are the fire-driven lifecycles only — a ``cli``/``api_server``/``acp`` row can be a live process's own empty session between turns, so those keep the orphan sweep's close-after-retention semantics. An empty row of a reaped source holds nothing to resume, so unlike the orphan sweep it is deleted outright rather than closed to age another retention window. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
+    def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
+        """List sessions with zero messages and no title, excluding sessions with any message, children, cron, pins, or live guards."""
+        ...
+
+    def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
+        """Delete empty untitled sessions matching ``list_empty_untitled_sessions`` safely under write guards and ``retire_prunable``."""
+        ...
+
     def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
         """End the open rows of ``sources`` whose ``started_at`` and recency are both older than ``max_idle_seconds``, with ``end_reason = ORPHAN_REAP_END_REASON``, and return their ids. ``max_idle_seconds <= 0`` or no non-empty source returns () without store access. Spared: ``exclude_ids``, pinned rows (and continuations of a pinned segment) under ``exclude_pinned``, rows under a live turn lease or compression lock, and, with ``respect_gateway_heartbeats``, rows a live backend could own (a heartbeat within the staleness window, default ``2 * max_idle_seconds``, whose ``started_at`` is at most the row's ``started_at`` plus the grace, default the staleness). Selection and update are one write."""
         ...
@@ -341,8 +349,16 @@ class SessionMaintenance(Protocol):
         """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in one write: the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
         ...
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
-        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
+    def auto_archive_lineage(
+        self,
+        session_id: SessionId,
+        *,
+        cutoff: Optional[float] = None,
+        exclude_pinned: Optional[bool] = None,
+        exclude_ids: Sequence[str] = (),
+        exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
+    ) -> bool:
+        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. When ``cutoff``, ``exclude_ids``, or ``exclude_ids_fn`` is supplied, re-verifies eligibility (cutoff, pins, live leases/locks/admissions/workers, and logical-lineage exclusions across compression + canonical reset chains) inside the write transaction. True when rows were archived (or when already-missing check returns False)."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:
@@ -377,8 +393,14 @@ class SessionMaintenance(Protocol):
         """The prune's selection counted against every row, then, only when it selects a row, the stored size of the selected rows' messages and, with ``measure_total_bytes``, of every message row (hermes_cli/prune_advisor.py:171-191). The selection and its cutoff are built once, as ``list_prune_candidates`` builds them. A message row's size is the summed stored length of its text and binary fields; active and inactive rows both count. A negative ``older_than_days`` raises ``ValueError``."""
         ...
 
-    def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
-        """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
+    def list_idle_archive_candidates(
+        self,
+        idle_days: float,
+        *,
+        exclude_pinned: bool = True,
+        exclude_ids: Sequence[str] = (),
+    ) -> tuple[SessionId, ...]:
+        """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, along with live turn leases, compression locks, non-terminal admissions, ``exclude_ids`` resolved across the logical lineage, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
         ...
 
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:

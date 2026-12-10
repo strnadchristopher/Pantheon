@@ -89,6 +89,7 @@ async def config_get(connection, ref, params):
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_constants import DEFAULT_INDICATOR_STYLE
         from approval.context import _get_approval_mode
+        from session_retention import read_auto_archive_days, read_auto_archive_enabled
         home = Path(connection.authority.profile_id)
         with _profile_runtime_scope(home):
             cfg = load_config()
@@ -111,6 +112,8 @@ async def config_get(connection, ref, params):
                 'details_mode': lambda: {'value': display.get('details_mode', 'collapsed')},
                 'approvals.mode': lambda: {'value': _get_approval_mode()},
                 'approval_mode': lambda: {'value': _get_approval_mode()},
+                'sessions.auto_archive': lambda: {'value': read_auto_archive_enabled(cfg)},
+                'sessions.auto_archive_days': lambda: {'value': read_auto_archive_days(cfg)},
                 'project': lambda: _project(params, policy, cfg),
                 'profile': lambda: {'home': str(home), 'display': str(home)},
             }
