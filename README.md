@@ -24,7 +24,7 @@ A watcher looks for soft locks, including a background terminal job that stops p
 
 ![An acolyte sweeps ash and scattered pages into a brazier in a vaulted crypt-library, watched from the dark](assets/pantheon/janitor.webp)
 
-**Janitor** makes cleanup a built-in responsibility, alongside self-improvement. An idle-time pass removes old worktrees, build outputs, and caches **only when Pantheon can prove the agent created them**. A disk guard blocks heavy work at critical disk levels to prevent the agent from filling its own disk.
+**Janitor** reclaims inactive, clean linked Git worktrees that Pantheon recorded or found under an agent worktree root. It verifies that the commits will stay reachable and keeps branches intact. When a checkout still contains work, Janitor can reclaim idle build directories that Git ignores and that match the configured rebuildable names. Low disk space accelerates cleanup, and critical disk space pauses guarded heavy work. Use `hermes cleanup` to preview decisions and `hermes cleanup --audit` to review removals.
 
 ```bash
 hermes cleanup             # preview by default; inspect before deleting

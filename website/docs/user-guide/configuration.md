@@ -2409,19 +2409,41 @@ Legitimately slow work is not penalized: streaming responses, tool heartbeats (e
 
 ## Disk cleanup
 
-Cleanup tracks resources created by Hermes and applies its retention policy to verified candidates. Run `hermes cleanup` to preview decisions and `hermes cleanup --status` to inspect the last pass. Set `cleanup.enabled` to `false` to disable automatic passes.
+Run `hermes cleanup` to preview each decision without writing to the ledger. Use `hermes cleanup --apply` to apply the policy and `hermes cleanup --status` to see the settings, disk status, and latest applied pass. Use `--apply --purge` to bypass retention while keeping the safety checks. The removal audit (`hermes cleanup --audit`) includes the path, repository, branch, and HEAD for a removed checkout. Add `--json` for machine-readable output. Set `cleanup.enabled` to `false` to disable automatic passes. The critical disk guard and explicit cleanup commands still operate.
 
 ```yaml
 cleanup:
   enabled: true
   retain_days: 7
   scratch_days: 14
+  worktree_roots: []
+  rebuildable:
+    - node_modules
+    - target
+    - dist
+    - .venv
+    - build
+    - coverage
+    - .next
+    - __pycache__
+    - .turbo
+    - .pytest_cache
+    - .ruff_cache
+    - .mypy_cache
+    - .tox
+    - .nox
+  merged_grace_hours: 24
+  worktree_days: 14
   warn_mib: 5120
-  act_mib: 2048
+  act_mib: 3072
   critical_mib: 512
 ```
 
-`cleanup.retain_days` sets the ordinary retention period. `cleanup.scratch_days` sets the retention period for recorded scratch. Free space below `cleanup.warn_mib` produces a warning, below `cleanup.act_mib` can trigger automatic cleanup, and below `cleanup.critical_mib` pauses guarded builds, clones, and model downloads.
+- `worktree_roots` adds directories reserved for agent worktrees. Use absolute paths or paths starting with `~/`. With an empty list, Pantheon discovers linked checkouts only in its usual `<repo>/.worktrees` directories for repositories identified from the current workspace, watched workspaces, or ledger records. Add a separate shared agent directory such as `~/GitHub/.worktrees` explicitly. A checkout's location under such a root establishes ownership once Git confirms its registration. Existing creation records also establish ownership. Repository main checkouts are excluded.
+- A linked checkout must be idle, unlocked, and free of Git operations, tracked changes, untracked files, and index flags that can hide changes. Ignored content must be inside a Git-ignored directory whose name is in `rebuildable`. Unknown ignored content, such as `.env` or evidence folders, keeps the checkout. Mounts and nested repositories also protect a checkout.
+- A checkout that matches a cached remote-tracking ref or is merged into a verified local or remote default branch can go after `merged_grace_hours` of inactivity. Other checkouts can go after `worktree_days`. Checked-out branches remain. Detached HEAD must be reachable from a branch, tag, or remote-tracking ref. Checkout-only refs or reflog entries with otherwise unreachable commits protect the checkout. A live process using the checkout or a live recorded owner also protects it.
+- A checkout that stays can still have idle build directories removed after `retain_days` if Git reports the directory ignored, there are no tracked files inside it, and the directory is inside the checkout and free of symlinks in its path. The configured directory names designate their entire contents as rebuildable, including files added by hand. Recorded scratch follows `scratch_days` or `retain_days`, whichever is longer. Missing ledger paths settle after a safe Git metadata prune has been considered.
+- Ordinary automatic passes run at most once per 24 hours and require 30 idle minutes when the host measures session inactivity. Free space below `warn_mib` produces a warning. Below `act_mib`, the next idle check can start a pass without the ordinary wait. Pressure passes are limited to one attempt every five minutes and shorten the merged-worktree and build-output ages to one hour. The unmerged age and all safety checks still apply. Below `critical_mib`, the guard pauses guarded builds, clones, and model downloads while space remains critical.
 
 ## TTS Configuration
 
