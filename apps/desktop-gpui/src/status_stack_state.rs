@@ -1,0 +1,507 @@
+//! Transport hooks for the activity stack, always fenced to its owning tile/session.
+use super::{Operation, Tile, Workspace};
+use gpui::Context;
+use hermes_desktop_gpui::{activity_state::*, gateway::Reply, wire::Message};
+use serde_json::Value;
+
+pub(super) enum Request {
+    Read {
+        tile: u64,
+        session: String,
+        revision: u64,
+        kind: ReadKind,
+        child: String,
+        path: Option<String>,
+    },
+    Stop {
+        tile: u64,
+        session: String,
+        id: String,
+        process: bool,
+    },
+}
+
+impl Workspace {
+    pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return;
+        };
+        let Some(snapshot) = tile.session.as_ref().filter(|_| !tile.refreshing) else {
+            return;
+        };
+        let session = snapshot.session_id.clone();
+        let revision = tile.live_activity.revision;
+        let cwd = tile.cwd.clone();
+        let unsupported = tile.live_activity.unsupported.clone();
+        let children: Vec<_> = tile
+            .live_activity
+            .subagents
+            .values()
+            .filter(|child| {
+                !child.terminal()
+                    && tile
+                        .live_activity
+                        .expanded
+                        .contains(&format!("child:{}", child.subagent_id))
+            })
+            .map(|child| child.subagent_id.clone())
+            .collect();
+        for (kind, child) in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
+            .into_iter()
+            .map(|kind| (kind, String::new()))
+            .chain(children.into_iter().map(|child| (ReadKind::Tail, child)))
+        {
+            if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
+                continue;
+            }
+            if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, child: pending_child, .. }) if *tile == key && *pending == kind && *pending_child == child)) { continue; }
+            let operation = Operation::StatusStack(Request::Read {
+                tile: key,
+                session: session.clone(),
+                revision,
+                kind,
+                child: child.clone(),
+                path: cwd.clone(),
+            });
+            match kind {
+                ReadKind::Subagents => {
+                    self.call(
+                        operation,
+                        ReadSubagents {
+                            session_id: session.clone(),
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Processes => {
+                    self.call(
+                        operation,
+                        ReadProcesses {
+                            session_id: session.clone(),
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Git => {
+                    self.call(
+                        operation,
+                        ReadGit {
+                            path: cwd.clone().unwrap_or_default(),
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Tail => {
+                    self.call(
+                        operation,
+                        ReadTail {
+                            session_id: session.clone(),
+                            subagent_id: child,
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Review => {}
+            }
+        }
+    }
+
+    pub(crate) fn toggle_stack(&mut self, key: u64, id: String, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        tile.live_activity.toggle(&id);
+        if id == "review" && tile.live_activity.expanded.contains(&id) {
+            tile.live_activity.review_error = false;
+            let Some(snapshot) = tile.session.as_ref() else {
+                return;
+            };
+            let (session, revision, path) = (
+                snapshot.session_id.clone(),
+                tile.live_activity.revision,
+                tile.cwd.clone().unwrap_or_default(),
+            );
+            self.call(
+                Operation::StatusStack(Request::Read {
+                    tile: key,
+                    session,
+                    revision,
+                    kind: ReadKind::Review,
+                    child: String::new(),
+                    path: Some(path.clone()),
+                }),
+                ReadReview {
+                    path,
+                    scope: "uncommitted",
+                },
+                cx,
+            );
+        } else if id.starts_with("child:") {
+            self.refresh_status_stack(key, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn stop_stack_work(
+        &mut self,
+        key: u64,
+        id: String,
+        process: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(snapshot) = tile.session.as_ref() else {
+            return;
+        };
+        let session = snapshot.session_id.clone();
+        if process {
+            let Some(item) = tile
+                .live_activity
+                .processes
+                .iter_mut()
+                .find(|item| item.session_id == id && item.running() && !item.stopping)
+            else {
+                return;
+            };
+            item.stopping = true;
+            item.feedback = None;
+        } else {
+            let Some(item) = tile
+                .live_activity
+                .subagents
+                .get_mut(&id)
+                .filter(|item| !item.terminal() && !item.stopping)
+            else {
+                return;
+            };
+            item.stopping = true;
+            item.feedback = None;
+        }
+        let operation = Operation::StatusStack(Request::Stop {
+            tile: key,
+            session: session.clone(),
+            id: id.clone(),
+            process,
+        });
+        let sent = if process {
+            self.call(
+                operation,
+                StopProcess {
+                    session_id: session,
+                    process_id: id.clone(),
+                },
+                cx,
+            )
+        } else {
+            self.call(
+                operation,
+                StopSubagent {
+                    session_id: session,
+                    subagent_id: id.clone(),
+                },
+                cx,
+            )
+        };
+        if !sent && let Some(tile) = self.tile_mut(key) {
+            tile.stop_feedback(&id, process, false);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_status_stack(
+        &mut self,
+        request: Request,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            Request::Read {
+                tile: key,
+                session,
+                revision,
+                kind,
+                child,
+                path,
+            } => {
+                let Some(tile) = self.tile_mut(key).filter(|tile| {
+                    tile.session
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.session_id == session)
+                }) else {
+                    return;
+                };
+                if matches!(kind, ReadKind::Git | ReadKind::Review) && tile.cwd != path {
+                    return;
+                }
+                match kind {
+                    ReadKind::Subagents => match reply.decode::<ReadSubagents>() {
+                        Ok(snapshot) if tile.live_activity.revision == revision => {
+                            let ids: Vec<_> = snapshot
+                                .subagents
+                                .iter()
+                                .filter_map(|item| item["subagent_id"].as_str())
+                                .map(str::to_owned)
+                                .collect();
+                            // A missing worker is no longer live. Keep terminal tombstones against late starts.
+                            for (id, item) in &mut tile.live_activity.subagents {
+                                if !ids.contains(id) && !item.terminal() {
+                                    item.status = "completed".into();
+                                    item.leaving_at = Some(std::time::Instant::now());
+                                }
+                            }
+                            for item in snapshot.subagents {
+                                tile.live_activity.subagent_event("snapshot", &item);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            tile.live_activity.unsupported.insert(kind);
+                        }
+                    },
+                    ReadKind::Processes => match reply.decode::<ReadProcesses>() {
+                        Ok(snapshot) if tile.live_activity.revision == revision => {
+                            let mut processes = snapshot.processes;
+                            for item in &mut processes {
+                                if let Some(previous) = tile
+                                    .live_activity
+                                    .processes
+                                    .iter()
+                                    .find(|old| old.session_id == item.session_id)
+                                {
+                                    item.stopping = previous.stopping && item.running();
+                                    item.feedback.clone_from(&previous.feedback);
+                                }
+                            }
+                            tile.live_activity.processes = processes;
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            tile.live_activity.unsupported.insert(kind);
+                        }
+                    },
+                    ReadKind::Git => match reply.decode::<ReadGit>() {
+                        Ok(status) => tile.live_activity.git = status,
+                        Err(_) => {
+                            tile.live_activity.unsupported.insert(kind);
+                        }
+                    },
+                    ReadKind::Review => match reply.decode::<ReadReview>() {
+                        Ok(review) => tile.live_activity.files = Some(review.files),
+                        Err(_) => tile.live_activity.review_error = true,
+                    },
+                    ReadKind::Tail => {
+                        if let Some(item) = tile.live_activity.subagents.get_mut(&child) {
+                            item.tail = Some(
+                                reply
+                                    .decode::<ReadTail>()
+                                    .ok()
+                                    .filter(|tail| tail.available)
+                                    .map(|tail| {
+                                        let start = tail
+                                            .text
+                                            .char_indices()
+                                            .rev()
+                                            .nth(16_383)
+                                            .map_or(0, |(index, _)| index);
+                                        tail.text[start..].to_owned()
+                                    })
+                                    .unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            }
+            Request::Stop {
+                tile: key,
+                session,
+                id,
+                process,
+            } => {
+                let confirmed = if process {
+                    reply.decode::<StopProcess>().is_ok_and(|receipt| {
+                        matches!(receipt.status.as_str(), "killed" | "already_exited")
+                    })
+                } else {
+                    reply
+                        .decode::<StopSubagent>()
+                        .is_ok_and(|receipt| receipt.found)
+                };
+                if let Some(tile) = self.tile_mut(key).filter(|tile| {
+                    tile.session
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.session_id == session)
+                }) {
+                    tile.stop_feedback(&id, process, confirmed);
+                }
+                self.refresh_status_stack(key, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_activity_row(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::activity_rows::toggle(&id, cx);
+        for tile in &mut self.tabs {
+            let count = tile.list_tail.total();
+            tile.list.splice(0..count, count);
+        }
+        cx.notify();
+    }
+}
+
+impl Tile {
+    fn stop_feedback(&mut self, id: &str, process: bool, confirmed: bool) {
+        let feedback = Some(
+            if confirmed {
+                "Stop requested"
+            } else {
+                "Couldn't stop. Try again."
+            }
+            .into(),
+        );
+        if process {
+            if let Some(item) = self
+                .live_activity
+                .processes
+                .iter_mut()
+                .find(|item| item.session_id == id)
+            {
+                item.stopping = false;
+                item.feedback = feedback;
+                if confirmed {
+                    item.status = "exited".into();
+                }
+            }
+        } else if let Some(item) = self.live_activity.subagents.get_mut(id) {
+            item.stopping = false;
+            item.feedback = feedback;
+        }
+    }
+
+    pub(super) fn activity_event(&mut self, kind: &str, payload: &Value) {
+        if matches!(
+            kind,
+            "subagent.spawn_requested"
+                | "subagent.start"
+                | "subagent.progress"
+                | "subagent.thinking"
+                | "subagent.tool"
+                | "subagent.complete"
+        ) {
+            self.live_activity.subagent_event(kind, payload);
+        }
+        if kind == "todo.updated" || kind == "tool.complete" && payload["todos"].is_array() {
+            self.live_activity.todos_event(payload);
+        }
+        if matches!(kind, "agent.terminal.output" | "terminal.close") {
+            if let Some(id) = payload["process_id"].as_str() {
+                if let Some(process) = self
+                    .live_activity
+                    .processes
+                    .iter_mut()
+                    .find(|process| process.session_id == id)
+                {
+                    if kind == "terminal.close" {
+                        process.status = "exited".into();
+                    } else if let Some(chunk) = payload["chunk"].as_str() {
+                        let tail = process.output_tail.get_or_insert_with(String::new);
+                        tail.push_str(chunk);
+                        if let Some((cut, _)) = tail.char_indices().rev().nth(16_383) {
+                            *tail = tail[cut..].to_owned();
+                        }
+                    }
+                }
+            }
+            self.live_activity.revision += 1;
+        }
+        if matches!(kind, "tool.start" | "tool.complete") {
+            if self.submission.pending().is_some() {
+                self.live_activity
+                    .deferred_tools
+                    .push((kind.into(), payload.clone()));
+            } else {
+                self.apply_activity_tool(kind, payload);
+            }
+        }
+        if kind == "message.complete" {
+            for row in &mut self.messages {
+                if row.tool_status.as_deref() == Some("running") {
+                    row.tool_status = Some("interrupted".into());
+                    row.tool_duration_s = row
+                        .tool_started_at
+                        .take()
+                        .map(|at| at.elapsed().as_secs_f64());
+                }
+            }
+            self.reset_list();
+        }
+    }
+    pub(super) fn flush_activity_tools(&mut self) {
+        for (kind, payload) in std::mem::take(&mut self.live_activity.deferred_tools) {
+            self.apply_activity_tool(&kind, &payload);
+        }
+        self.reset_list();
+    }
+
+    fn apply_activity_tool(&mut self, kind: &str, payload: &Value) {
+        let Some(id) = payload["tool_id"].as_str() else {
+            return;
+        };
+        let existing = self
+            .messages
+            .iter()
+            .position(|row| row.role == "tool" && row.tool_call_id.as_deref() == Some(id));
+        let mut message = existing
+            .map(|index| self.messages[index].clone())
+            .unwrap_or_else(|| Message::plain("tool", String::new()));
+        message.tool_call_id = Some(id.into());
+        message.name = payload["name"].as_str().map(str::to_owned).or(message.name);
+        if let Some(args) = payload.get("args") {
+            message.tool_args = Some(args.clone());
+        }
+        if kind == "tool.start" {
+            message
+                .tool_started_at
+                .get_or_insert_with(std::time::Instant::now);
+        }
+        message.tool_duration_s = payload["duration_s"].as_f64().or_else(|| {
+            (kind == "tool.complete")
+                .then(|| {
+                    message
+                        .tool_started_at
+                        .take()
+                        .map(|at| at.elapsed().as_secs_f64())
+                })
+                .flatten()
+        });
+        message.tool_status = Some(
+            if kind == "tool.start" {
+                "running"
+            } else if result_failed(
+                payload.get("result"),
+                payload["result_text"].as_str().unwrap_or(""),
+            ) {
+                "failed"
+            } else {
+                "done"
+            }
+            .into(),
+        );
+        if kind == "tool.complete" {
+            message.text = Some(
+                payload["result_text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| payload.get("result").map(pretty).unwrap_or_default()),
+            );
+        }
+        if let Some(index) = existing {
+            self.messages[index] = message;
+        } else {
+            self.push_message(message);
+        }
+        self.reset_list();
+    }
+}
