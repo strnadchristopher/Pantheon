@@ -13,6 +13,7 @@ pub fn render_background_result(msg: &Message, palette: &Palette, _cx: &mut App)
     div()
         .w_full()
         .py(px(4.))
+        .truncate()
         .text_size(px(12.))
         .text_color(palette.muted)
         .child(format!(
