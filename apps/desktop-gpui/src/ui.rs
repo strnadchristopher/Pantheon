@@ -114,12 +114,26 @@ fn heading(label: impl Into<SharedString>, size: f32) -> Div {
         .child(label.into())
 }
 
+thread_local! {
+    static KEYBOARD_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Focus moved by Tab/Shift+Tab since the last mouse press.
+pub(crate) fn keyboard_focus() -> bool {
+    KEYBOARD_FOCUS.with(std::cell::Cell::get)
+}
+
+pub(crate) fn set_keyboard_focus(keyboard: bool) {
+    KEYBOARD_FOCUS.with(|cell| cell.set(keyboard));
+}
+
 pub(crate) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     palette: Palette,
 ) -> Stateful<Div> {
     let label = label.into();
+    let ring = keyboard_focus();
     row()
         .id(id)
         .tab_index(0)
@@ -130,10 +144,11 @@ pub(crate) fn button(
         .cursor_pointer()
         // GPUI accepts one hover refinement per element. Callers can set its base style.
         .hover(move |style| style.bg(palette.hover))
-        // GPUI has no focus-visible, so a click leaves focus here too: keep the
-        // ring a neutral hairline (no fill, so a clicked button doesn't look
-        // stuck on) rather than a bright brand outline.
-        .focus(move |style| style.border_color(palette.ink.opacity(0.24)))
+        // A neutral hairline ring, only while navigating by keyboard (GPUI
+        // has no focus-visible, so a click would otherwise leave a box).
+        .when(ring, |button| {
+            button.focus(move |style| style.border_color(palette.ink.opacity(0.28)))
+        })
         .border_1()
         .border_color(gpui::transparent_black())
         // An empty label would still take a flex gap and push content right.
@@ -1943,6 +1958,34 @@ impl Workspace {
                             | Overlay::ModelPicker
                             | Overlay::Page(_) => Vec::new(),
                         }),
+                )
+                // A long sheet cut by the card's edge read as clipped. A soft
+                // fade says "more below"; at the end it only covers padding.
+                .when(
+                    matches!(
+                        mode,
+                        Overlay::Appearance
+                            | Overlay::Cleanup
+                            | Overlay::Updates
+                            | Overlay::History
+                            | Overlay::Workspaces
+                    ),
+                    |card| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .left(px(1.))
+                                .right(px(1.))
+                                .bottom(px(1.))
+                                .h(px(28.))
+                                .rounded_b(px(7.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(palette.elevated.opacity(0.), 0.),
+                                    linear_color_stop(palette.elevated, 1.),
+                                )),
+                        )
+                    },
                 );
         div()
             .id("portal-overlay")
@@ -2903,10 +2946,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Forward, w, cx| a.navigate(true, w, cx)))
             .on_action(cx.listener(|a, _: &NextTab, w, cx| a.cycle_tab(1, w, cx)))
             .on_action(cx.listener(|a, _: &PreviousTab, w, cx| a.cycle_tab(-1, w, cx)))
+            // GPUI has no :focus-visible. Rings show after Tab and hide again
+            // on the next mouse press, so a clicked button doesn't keep a box.
+            .capture_any_mouse_down(|_, _, _| set_keyboard_focus(false))
             .on_action(cx.listener(|a, _: &NextFocus, w, cx| {
                 if a.current_overlay().is_some_and(Overlay::is_chrome_menu) {
                     return;
                 }
+                set_keyboard_focus(true);
                 w.focus_next();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -2918,6 +2965,7 @@ impl Render for Workspace {
                 if a.current_overlay().is_some_and(Overlay::is_chrome_menu) {
                     return;
                 }
+                set_keyboard_focus(true);
                 w.focus_prev();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);

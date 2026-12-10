@@ -241,7 +241,9 @@ impl RenderOnce for Switch {
                 row.tab_index(0)
                     .cursor_pointer()
                     .hover(move |row| row.bg(palette.hover))
-                    .focus(move |row| row.border_color(palette.ink.opacity(0.28)))
+                    .when(crate::ui::keyboard_focus(), |row| {
+                        row.focus(move |row| row.border_color(palette.ink.opacity(0.28)))
+                    })
             })
             .when(disabled, |row| row.opacity(0.45))
             .child(
