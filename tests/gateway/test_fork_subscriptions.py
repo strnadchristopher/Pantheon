@@ -32,11 +32,15 @@ def fork_config(tmp_path):
             "fallback_providers": [{"provider": "openai", "model": "profile-model"}]}
 
 
-def quota_snapshot(a, b, *, now=1000, read=1000, weekly=(None, None), openai=None):
+def quota_snapshot(a, b, *, now=1000, read=1000, weekly=(None, None), openai=None, max_used=None, max_weekly=None):
+    """``a``/``b`` are Claude 1/2 used %; Claude Max has a row only when ``max_used`` is given."""
     rows = [
         subscriptions._row(key, read, subscriptions._window(used), subscriptions._window(week))
-        for key, used, week in zip(subscriptions.CLAUDE_SEATS, (a, b), weekly)
+        for key, used, week in zip(("claude-1", "claude-2"), (a, b), weekly)
     ]
+    if max_used is not None:
+        rows.append(subscriptions._row("claude-max", read, subscriptions._window(max_used),
+                                       subscriptions._window(max_weekly)))
     if openai is not None:
         rows.append(subscriptions._row(subscriptions.CODEX, read, subscriptions.UNSUPPORTED,
                                        subscriptions._window(openai)))
@@ -58,6 +62,33 @@ def test_auto_threshold_and_unknown(a, b, winner):
         assert pick[1:] == ("gpt-6.2-sol", "high")
     else:
         assert pick[1:] == ("claude-opus-5-5", "medium")
+
+
+def test_claude_max_is_the_default_whenever_it_has_headroom():
+    # Max wins even when another seat has more 5h room.
+    assert subscriptions.auto_pick(quota_snapshot(0, 0, max_used=90))[:1] == ("claude-max",)
+    assert subscriptions.auto_pick(quota_snapshot(0, 0, max_used=90)) == ("claude-max", subscriptions.OPUS, "medium")
+
+
+@pytest.mark.parametrize(("max_used", "max_weekly"), [(96, None), (10, 100), (None, None)])
+def test_claude_max_without_headroom_falls_back_to_the_other_seats(max_used, max_weekly):
+    snapshot = quota_snapshot(30, 10, max_used=max_used, max_weekly=max_weekly)
+    assert subscriptions.auto_pick(snapshot)[0] == "claude-2"
+
+
+def test_spent_openai_prefers_unread_claude_max_first():
+    rows = [subscriptions._row(key, 1000) for key in subscriptions.CLAUDE_SEATS]
+    rows.append(subscriptions._row(subscriptions.CODEX, 1000, subscriptions.UNSUPPORTED, subscriptions._window(100)))
+    assert subscriptions.auto_pick(subscriptions._with_age({"accounts": rows}, 1000))[0] == "claude-max"
+
+
+def test_seats_sharing_a_login_are_unbound_without_touching_the_others(fork_config, tmp_path):
+    accounts = fork_config["fork_subscriptions"]["accounts"]
+    accounts["claude-2"]["identity_sha256"] = accounts["claude-max"]["identity_sha256"]
+    seats = dict(zip(subscriptions.CLAUDE_SEATS, subscriptions.bindings(fork_config).claude))
+    assert seats["claude-max"] is seats["claude-2"] is None
+    assert seats["claude-1"].directory == (tmp_path / "claude-1").resolve()
+    assert list(subscriptions.LABELS)[:2] == ["claude-max", subscriptions.CODEX]
 
 
 def test_both_claude_seats_out_for_the_week_fall_back_to_openai():
@@ -135,6 +166,7 @@ def test_manual_catalog_uses_verified_seat_and_oauth_discovery(fork_config, monk
     accounts = fork_config["fork_subscriptions"]["accounts"]
     accounts["openai"] = {"identity_sha256": subscriptions.identity_hash("codex:fixture-account:fixture-member")}
     claude_models = {
+        "claude-max": ["claude-opus-5-5"],
         "claude-1": ["claude-sonnet-5", "claude-opus-5-5[1m]"],
         "claude-2": ["claude-sonnet-5", "claude-haiku-4-5"],
     }
@@ -347,7 +379,7 @@ def test_fork_quota_rpc_reads_the_socket_bound_profile(
     }))
 
     def claude_usage(key, _seat, now):
-        short, week = (9, 29) if key == "claude-1" else (21, 44)
+        short, week = {"claude-max": (5, 50), "claude-1": (9, 29)}.get(key, (21, 44))
         return subscriptions._row(key, now, subscriptions._window(short), subscriptions._window(week))
 
     monkeypatch.setattr(subscriptions, "_claude", claude_usage)
@@ -376,7 +408,7 @@ def test_fork_quota_rpc_reads_the_socket_bound_profile(
             assert [row["id"] for row in result["accounts"]] == list(subscriptions.LABELS)
             values = [(row["five_hour"].get("remaining_pct"), row["weekly"].get("remaining_pct"))
                       for row in result["accounts"]]
-            assert values == [(83, 39), (91, 71), (79, 56), (82, 37)]
+            assert values == [(95, 50), (83, 39), (91, 71), (79, 56), (82, 37)]
         finally:
             await owner.close()
             store.close_all_db_handles()

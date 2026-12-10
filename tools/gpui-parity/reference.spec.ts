@@ -836,7 +836,7 @@ journey(['fork-quota'], 'fork quota rows and model picker use the synthetic acco
     const { page, ws } = ref
     await ready(ref, true)
     const quota = slot(page, 'portal-status-bar-items')
-    for (const label of ['OpenAI', 'Claude 1', 'Claude 2', 'Antigravity CLI', '82% / 37%']) {
+    for (const label of ['Claude Max', 'OpenAI', 'Claude 1', 'Claude 2', 'Antigravity CLI', '82% / 37%']) {
       await expect(quota.getByText(label, { exact: true })).toBeVisible()
     }
     assert(ws.sent.some(frame => frame.method === 'fork.subscriptions'), 'quota request missing')

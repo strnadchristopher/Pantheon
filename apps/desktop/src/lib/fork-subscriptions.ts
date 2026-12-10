@@ -3,7 +3,14 @@ import type { SwitchboardControls } from '@hermes/shared'
 export const switchboardProvider = 'fork-switchboard'
 export const switchboardAuto = 'switchboard-auto'
 export const switchboardOn = 'switchboard-on'
-export const forkSubscriptionRoutes = new Set(['fork-auto', 'fork-openai', 'claude-1', 'claude-2', switchboardProvider])
+export const forkSubscriptionRoutes = new Set([
+  'fork-auto',
+  'fork-openai',
+  'claude-max',
+  'claude-1',
+  'claude-2',
+  switchboardProvider
+])
 
 export function switchboardEffort(controls: SwitchboardControls, value: string): string {
   if (

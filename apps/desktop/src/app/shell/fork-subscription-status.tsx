@@ -19,6 +19,26 @@ import { $gatewayState } from '@/store/session'
 import type { StatusbarItem } from './statusbar-controls'
 
 const QUOTA_LABEL = { stale: 'Stale', unknown: 'Unknown', unsupported: 'Unsupported' }
+const QUOTA_WINDOWS = [
+  ['five_hour', '5h'],
+  ['weekly', 'weekly']
+] as const
+
+// A window the provider does not have (OpenAI has no 5h limit) is left out, not labelled.
+interface QuotaWindows {
+  five_hour: ForkQuotaWindow
+  weekly: ForkQuotaWindow
+}
+
+function windowsOf(account: QuotaWindows) {
+  return QUOTA_WINDOWS.filter(([key]) => account[key].status !== 'unsupported')
+}
+
+function remainingAll(account: QuotaWindows): string {
+  return windowsOf(account)
+    .map(([key]) => remaining(account[key]))
+    .join(' / ')
+}
 
 function remaining(window: ForkQuotaWindow): string {
   if (window.status !== 'known' || window.remaining_pct == null) {
@@ -84,13 +104,15 @@ export function useForkSubscriptionStatus() {
               id: `fork-quota-${account.id}`,
               label: account.label,
               variant: 'text',
-              detail: `${remaining(account.five_hour)} / ${remaining(account.weekly)}`,
+              detail: remainingAll(account),
               title: [
                 account.label,
                 account.bucket_label && `${account.bucket_label} bucket`,
-                '5h remaining / weekly remaining',
+                windowsOf(account)
+                  .map(([, name]) => `${name} remaining`)
+                  .join(' / '),
                 ...(account.groups ?? []).map(
-                  group => `${group.label} bucket · ${remaining(group.five_hour)} / ${remaining(group.weekly)}`
+                  (group: QuotaWindows & { label: string }) => `${group.label} bucket · ${remainingAll(group)}`
                 ),
                 account.identity_note,
                 account.age_s == null ? null : `${Math.floor(account.age_s)}s old`

@@ -1077,8 +1077,9 @@ def fork_quota(runner):
         w.state(boot="welcome")
         w.ids.key("Escape")
         w.ready()
-        labels = ["OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"]
-        remaining = ["Unsupported / Unknown", "Unknown / Unknown", "Unknown / Unknown", "82% / 37%"]
+        labels = ["Claude Max", "OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"]
+        # OpenAI has no 5h window: it shows only its weekly value.
+        remaining = ["Unknown / Unknown", "Unknown", "Unknown / Unknown", "Unknown / Unknown", "82% / 37%"]
         quota = w.wait(lambda f: f["state"]["quotaRows"] == [list(pair) for pair in zip(labels, remaining)]
                        and "quota" in f["anchors"],
                        "fork quota rows did not paint with the fixture values")

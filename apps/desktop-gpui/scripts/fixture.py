@@ -297,7 +297,7 @@ class Fixture:
             enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
             accounts = []
             if enabled:
-                for label in ("OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
+                for label in ("Claude Max", "OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
                     status = "known" if label == "Antigravity CLI" else "unknown"
                     five_hour = "unsupported" if label == "OpenAI" else status
                     accounts.append({"label": label, "five_hour": {"status": five_hour, "remaining_pct": 82},
