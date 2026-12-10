@@ -6,6 +6,9 @@ mod settings_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
+#[path = "transcript_edge.rs"]
+pub(crate) mod transcript_edge;
+
 use crate::discovery;
 use crate::{
     editor::Editor,
@@ -1118,7 +1121,7 @@ impl Workspace {
         key: u64,
         list_state: ListState,
         pane_focus: FocusHandle,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let selection = self
@@ -1132,15 +1135,6 @@ impl Workspace {
         let offset = list_state.logical_scroll_top();
         let faded = list_state.max_offset_for_scrollbar().height > px(0.)
             && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
-        let palette = self.palette_for(window.appearance());
-        // Over glass the header shows the wallpaper through one veil; a second
-        // full-strength veil here drew a hard band under it. A lighter wash
-        // still fades text out without the step.
-        let fade_color = if palette.glass {
-            palette.backdrop.opacity(0.6)
-        } else {
-            palette.stage
-        };
         div()
             .id(("thread", key as usize))
             .relative()
@@ -1160,15 +1154,17 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, move |_, window, _| {
                 pane_focus.focus(window)
             })
-            .child(
-                gpui::list(
-                    list_state,
+            .child(transcript_edge::Scope {
+                content: gpui::list(
+                    list_state.clone(),
                     cx.processor(move |app, ix, window, cx| {
                         app.render_thread_item(key, ix, window, cx)
                     }),
                 )
-                .size_full(),
-            )
+                .size_full()
+                .into_any_element(),
+                list: list_state,
+            })
             .when(faded, |thread| {
                 thread.child(
                     div()
@@ -1177,11 +1173,6 @@ impl Workspace {
                         .left_0()
                         .w_full()
                         .h(px(40.))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(fade_color, 0.),
-                            linear_color_stop(fade_color.opacity(0.), 1.),
-                        ))
                         .children(probe::region(&self.probe, "transcript-top-fade", None)),
                 )
             })
@@ -1204,6 +1195,10 @@ impl Workspace {
         let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
+        let presentation = crate::activity_rows::Presentation {
+            probe: probe.cloned(),
+            highlighting: self.highlighting.clone(),
+        };
         let inner = match entry {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
@@ -1215,10 +1210,12 @@ impl Workspace {
                         .px(px(16.))
                         .children(probe.map(|probe| probe.region("activity-tools", None)))
                         .child(crate::activity_rows::render_tool_rows(
+                            key,
                             &tile.messages,
                             msg_ix,
                             tile.running,
                             palette,
+                            &presentation,
                             cx,
                         ))
                         .into_any_element();
@@ -1255,7 +1252,9 @@ impl Workspace {
                             Some((&tile.selection, msg_ix, &**cx)),
                         )
                     });
-                let actions = matches!(item.role.as_str(), "user" | "assistant").then(|| {
+                let actions = (matches!(item.role.as_str(), "user" | "assistant")
+                    && !item.text().is_empty())
+                .then(|| {
                     let user = item.role == "user";
                     let source = item.text();
                     let enabled = !tile.running
@@ -1342,6 +1341,15 @@ impl Workspace {
                     }
                     actions
                 });
+                let reasoning = (!item.reasoning_text().trim().is_empty()).then(|| {
+                    crate::activity_rows::render_thinking(
+                        item,
+                        &format!("thinking-{key}-{msg_ix}"),
+                        palette,
+                        &presentation,
+                        cx,
+                    )
+                });
                 let rendered = div().child(
                     div()
                         .id(("message", msg_ix))
@@ -1350,6 +1358,7 @@ impl Workspace {
                         .children(
                             probe.map(|p| p.region(format!("transcript-message/{msg_ix}"), None)),
                         )
+                        .children(reasoning)
                         .child(rendered)
                         .children(actions),
                 );
@@ -2115,11 +2124,15 @@ fn render_transcript_block_with_fade(
         .when(code, |element| {
             element
                 .font_family("JetBrains Mono")
-                .bg(palette
-                    .ink
-                    .opacity(if palette.dark { 0.025 } else { 0.018 }))
                 .border_1()
-                .border_color(palette.ink.opacity(0.08))
+                .border_color(gpui::transparent_black())
+                .child(transcript_edge::surface(
+                    palette
+                        .ink
+                        .opacity(if palette.dark { 0.025 } else { 0.018 }),
+                    palette.ink.opacity(0.08),
+                    7.,
+                ))
                 .rounded(px(7.))
                 .px(px(12.))
                 .py(px(10.))
@@ -2534,6 +2547,44 @@ pub(crate) fn render_md_block(
                         fade_alphas: Vec::new(),
                     })
             })),
+        crate::markdown::MdBlock::Image { url, alt } => {
+            let link = url.clone();
+            let bind = selection.clone();
+            let image = img(SharedString::from(url.clone()))
+                .w_full()
+                .h(px(220.))
+                .object_fit(ObjectFit::Contain)
+                .with_loading(move || muted("Loading image…", palette).into_any_element())
+                .with_fallback(move || {
+                    muted("Image unavailable · open in Artifacts", palette).into_any_element()
+                });
+            column()
+                .w_full()
+                .gap(px(6.))
+                .child(transcript_edge::Row(
+                    div()
+                        .id(SharedString::from(format!("image-{url}")))
+                        .w_full()
+                        .cursor_pointer()
+                        .tooltip(crate::shell_widgets::tooltip(
+                            "View image in Artifacts",
+                            palette,
+                        ))
+                        .child(image)
+                        .on_click(move |_, _, cx| {
+                            if let Some(binding) = &bind {
+                                binding.state.update(cx, |_, cx| {
+                                    cx.emit(crate::transcript_selection::OpenArtifacts)
+                                });
+                            } else if link.starts_with("https://") {
+                                cx.open_url(&link);
+                            }
+                        }),
+                ))
+                .when(!alt.is_empty(), |v| {
+                    v.child(muted(alt.clone(), palette).text_size(px(12.)))
+                })
+        }
         crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
     }
     .when_some(menu, |body, binding| {
@@ -2654,7 +2705,12 @@ fn render_message(
                         .px(px(10.))
                         .py(px(6.))
                         .gap(px(10.))
-                        .bg(palette.bubble)
+                        .relative()
+                        .child(transcript_edge::surface(
+                            palette.bubble,
+                            gpui::transparent_black(),
+                            6.,
+                        ))
                         .rounded(px(6.))
                         .text_size(px(landing::CHAT_TEXT))
                         .line_height(px(landing::CHAT_LINE))

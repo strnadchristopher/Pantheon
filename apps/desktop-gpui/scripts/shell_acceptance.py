@@ -695,6 +695,9 @@ def journey(window, out, log):
     from transcript_acceptance import transcript_journey
     reset_journey_chat(window)
     transcript_journey(window, out)
+    from transcript_details_acceptance import transcript_details_journey
+    reset_journey_chat(window)
+    transcript_details_journey(window, out)
     reset_journey_chat(window)
     activity_journey(window, out, log)
     # The activity journey ends on a shelf Stop: Ctrl+Alt+W must still close

@@ -395,10 +395,11 @@ pub fn result_failed(value: Option<&Value>, text: &str) -> bool {
 
 /// Tool-only assistant scaffolding carries arguments, never its own blank transcript row.
 fn scaffolding(message: &Message) -> bool {
-    message.display_kind.as_deref() == Some("hidden")
-        || message.role == "assistant"
-            && message.text().trim().is_empty()
-            && !message.tool_calls.is_empty()
+    message.reasoning_text().trim().is_empty()
+        && (message.display_kind.as_deref() == Some("hidden")
+            || message.role == "assistant"
+                && message.text().trim().is_empty()
+                && !message.tool_calls.is_empty())
 }
 
 pub fn tool_group_indices(messages: &[Message], start: usize) -> Vec<usize> {
@@ -438,6 +439,17 @@ pub fn visible_indices(messages: &[Message], running: bool) -> Vec<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hidden_reasoning_carriers_stay_visible_between_tools() {
+        let rows: Vec<Message> = serde_json::from_value(json!([
+            {"role":"tool", "content":"read complete"},
+            {"role":"assistant", "display_kind":"hidden", "reasoning_content":"Inspect the result", "tool_calls":[{"id":"next"}]},
+            {"role":"tool", "content":"write complete"}
+        ])).unwrap();
+        assert_eq!(visible_indices(&rows, false), [0, 1, 2]);
+        assert_eq!(tool_group_indices(&rows, 0), [0]);
+    }
 
     #[test]
     fn terminal_subagent_cannot_be_revived_and_patches_keep_identity() {
