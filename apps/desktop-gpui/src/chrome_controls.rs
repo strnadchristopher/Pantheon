@@ -367,6 +367,10 @@ impl Workspace {
         })
     }
 
+    /// The sidebar's ⋯ tiling menu. Removed from the shell (its commands —
+    /// save workspace, workspaces and settings, re-tile — are in Ctrl+P);
+    /// kept compiled so it can return without archaeology.
+    #[allow(dead_code)]
     pub fn tiling_menu_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         button("tiling-menu-trigger", "", palette)
             .relative()

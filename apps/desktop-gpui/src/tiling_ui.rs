@@ -1,5 +1,6 @@
 use crate::{
     probe,
+    shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
     ui::{button, muted, row},
     workspace::Workspace,
@@ -9,6 +10,104 @@ use hermes_desktop_gpui::{
     landing,
     tiling::{self, Area, Direction, Layout, Rect},
 };
+
+/// Header height for tiles below the top row (the top row uses the full
+/// chat bar height so titles line up with the sidebar header).
+const LOWER_HEADER: f32 = 36.;
+
+/// 1px separators wherever tiles meet. Each tile paints only its right and
+/// bottom edges, and only where another tile continues past them, so every
+/// internal seam is drawn exactly once and the stage's outer edge never is.
+fn seams(rects: &[(u64, Rect)], area: Area) -> Vec<Div> {
+    seam_lines(rects, area)
+        .into_iter()
+        .map(|[left, top, width, height]| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+        })
+        .collect()
+}
+
+/// `[left, top, width, height]` of every seam, in whole pixels.
+fn seam_lines(rects: &[(u64, Rect)], area: Area) -> Vec<[f32; 4]> {
+    let mut lines = Vec::new();
+    for (_, bounds) in rects {
+        let (left, top) = (bounds.x.round(), bounds.y.round());
+        let right = (bounds.x + bounds.area.width).round();
+        let bottom = (bounds.y + bounds.area.height).round();
+        if right < area.width.round() {
+            lines.push([right - 1., top, 1., bottom - top]);
+        }
+        if bottom < area.height.round() {
+            lines.push([left, bottom - 1., right - left, 1.]);
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that would bring gpui's `test` macro over `#[test]`.
+    use super::{seam_lines, tiling, Area, Layout, Rect};
+
+    fn rects(layout: Layout, count: u64) -> (Vec<(u64, Rect)>, Area) {
+        let area = Area {
+            width: 900.,
+            height: 760.,
+        };
+        let ids = (1..=count).collect::<Vec<_>>();
+        let node = tiling::arrangement(layout, &ids, area, false, false, 0.55);
+        let mut out = Vec::new();
+        node.rects(Rect { x: 0., y: 0., area }, &mut out);
+        (out, area)
+    }
+
+    #[test]
+    fn one_tile_has_no_seams() {
+        let (r, area) = rects(Layout::Grid, 1);
+        assert!(seam_lines(&r, area).is_empty());
+    }
+
+    #[test]
+    fn every_internal_edge_is_painted_once_and_outer_edges_never() {
+        for layout in Layout::ALL {
+            for count in 2..=4 {
+                let (r, area) = rects(layout, count);
+                let lines = seam_lines(&r, area);
+                assert!(!lines.is_empty(), "{layout:?} x{count}");
+                for [left, top, width, height] in &lines {
+                    assert!(*width == 1. || *height == 1.);
+                    assert!(*left >= 0. && *top >= 0.);
+                    assert!(left + width <= area.width && top + height <= area.height);
+                    // Never on the stage's outer right/bottom edge.
+                    assert!(left + width < area.width || *width > 1.);
+                    assert!(top + height < area.height || *height > 1.);
+                }
+                // No two seams of the same orientation overlap.
+                for (i, a) in lines.iter().enumerate() {
+                    for b in &lines[i + 1..] {
+                        let same_axis = (a[2] == 1.) == (b[2] == 1.);
+                        let overlap = a[0] < b[0] + b[2]
+                            && b[0] < a[0] + a[2]
+                            && a[1] < b[1] + b[3]
+                            && b[1] < a[1] + a[3];
+                        assert!(!(same_axis && overlap), "{layout:?} x{count}: {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_columns_share_one_vertical_seam() {
+        let (r, area) = rects(Layout::Columns, 2);
+        assert_eq!(seam_lines(&r, area), vec![[449., 0., 1., 760.]]);
+    }
+}
 
 pub(super) struct SidebarDrag {
     start: Pixels,
@@ -63,6 +162,16 @@ impl Workspace {
         let (node, area) = self.tile_arrangement(size);
         let mut rects = Vec::new();
         node.rects(Rect { x: 0., y: 0., area }, &mut rects);
+        self.shell.leading_tile.set(
+            rects
+                .iter()
+                .find(|(_, bounds)| bounds.x < 0.5 && bounds.y < 0.5)
+                .map(|(key, _)| *key),
+        );
+        let seams = seams(&rects, area)
+            .into_iter()
+            .map(|seam| seam.bg(palette.hairline))
+            .collect::<Vec<_>>();
         let master_sash = if self.fullscreen.is_none() && self.layout == Layout::Master {
             if let tiling::Node::Split { axis, weights, .. } = &node {
                 Some(self.master_sash(*axis, weights[0] / weights.iter().sum::<f32>(), area, cx))
@@ -87,7 +196,7 @@ impl Workspace {
                         let header = if !self.classic && bounds.y == 0. {
                             landing::CHAT_BAR_HEIGHT
                         } else {
-                            28.
+                            LOWER_HEADER
                         };
                         let caption_edge = header == landing::CHAT_BAR_HEIGHT
                             && bounds.x + bounds.area.width >= area.width - 0.5;
@@ -108,7 +217,88 @@ impl Workspace {
                         )
                     }),
             )
+            .children(seams)
             .children(master_sash)
+    }
+
+    /// The one chat header: transparent, the chat's name and a close button.
+    /// A lone chat and every tile wear it; the top-left one also offers the
+    /// sidebar while it is hidden.
+    pub(super) fn chat_header(
+        &self,
+        tile: &crate::workspace::Tile,
+        height: f32,
+        caption_edge: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = tile.key;
+        let active = key == self.active || self.tabs.len() == 1;
+        let leading = !self.classic
+            && !self.shell.sidebar_docked
+            && self.shell.leading_tile.get() == Some(key);
+        let icon_button = |id: ElementId, icon: &'static str| {
+            button(id, "", palette)
+                .relative()
+                .size(px(28.))
+                .flex_none()
+                .px(px(0.))
+                .rounded(px(6.))
+                .justify_center()
+                .child(crate::theme::icon(
+                    icon,
+                    "×",
+                    palette.ink.opacity(0.6),
+                    16.,
+                    true,
+                ))
+        };
+        row()
+            .flex_none()
+            .h(px(height))
+            .relative()
+            .gap(px(6.))
+            .pl(px(if leading { 8. } else { 16. }))
+            .pr(px(8.))
+            .when(leading, |header| {
+                header.child(
+                    icon_button("show-sidebar".into(), "layout-sidebar-left")
+                        .children(probe::region(&self.probe, "show-sidebar", None))
+                        .tooltip(tooltip_with("Show sidebar", Some("Ctrl B"), palette))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.toggle_sidebar(window, cx);
+                            // The button goes away with the click; keep typing.
+                            app.focus_draft(window, cx);
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { palette.ink } else { palette.muted })
+                    .child(tile.title.clone()),
+            )
+            .child(
+                icon_button(("tile-header-close", key as usize).into(), "close")
+                    .children(probe::region(
+                        &self.probe,
+                        format!("tile-close-{key}"),
+                        None,
+                    ))
+                    .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.close_tile(key, w, cx);
+                        // The clicked button is gone; hand focus to the draft.
+                        app.focus_draft(w, cx);
+                    })),
+            )
+            .when(caption_edge && cfg!(target_os = "macos"), |header| {
+                header.child(div().w(px(8.)).flex_none())
+            })
     }
 
     pub(super) fn sidebar_sash(&self, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {

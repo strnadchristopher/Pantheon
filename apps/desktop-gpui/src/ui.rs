@@ -201,7 +201,7 @@ impl Workspace {
         shell
     }
 
-    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.viewport_size().width >= px(WIDE) {
             self.sidebar = !self.sidebar;
         } else {
@@ -652,6 +652,14 @@ impl Workspace {
         }
         let mut group = "";
         for session in ordered {
+            // Chats with no title and no preview are noise ("Untitled"). Keep
+            // one only while it is the chat on screen.
+            if crate::workspace::shell_state::is_blank(session)
+                && self.tile().stored.as_deref()
+                    != Some(crate::workspace::shell_state::session_id(session).as_str())
+            {
+                continue;
+            }
             if !history {
                 let label = session_group(session, now);
                 if label != group {
@@ -672,7 +680,6 @@ impl Workspace {
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
             let title = session.display_title();
-            let selected = self.tile().stored.as_deref() == Some(sid.as_str());
             let state = self
                 .activity
                 .get(&sid)
@@ -683,36 +690,33 @@ impl Workspace {
                 } else {
                     ActivityState::Idle
                 });
-            rows.push(
-                button(SharedString::from(format!("stored:{sid}")), "", palette)
-                    // A scroll column has a definite height, so shrinkable rows with
-                    // overflow (min-height 0) collapsed once history outgrew it.
-                    .h(px(SESSION_ROW_HEIGHT))
-                    .w_full()
-                    .flex_none()
-                    .gap(px(8.))
-                    .relative()
-                    .children(probe::region(&self.probe, format!("stored:{sid}"), None))
-                    .when(selected, |item| item.bg(palette.selected))
-                    .child(row_title(title.clone()))
-                    .children(self.native_session_control(
-                        &sid,
-                        state == ActivityState::Idle,
-                        palette,
-                        cx,
-                    ))
-                    .child(
+            let status = row()
+                .gap(px(8.))
+                .children(self.native_session_control(
+                    &sid,
+                    state == ActivityState::Idle,
+                    palette,
+                    cx,
+                ))
+                // Idle is the norm; only a chat doing something gets a dot.
+                .when(state != ActivityState::Idle, |status| {
+                    status.child(
                         div()
                             .flex_none()
                             .size(px(5.))
                             .rounded_full()
                             .bg(crate::activity_ui::activity_color(state, palette)),
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.open_stored(sid.clone(), title.clone(), window, cx)
-                    }))
-                    .into_any_element(),
-            );
+                })
+                .into_any_element();
+            rows.push(self.session_row(
+                sid,
+                title,
+                Some(status),
+                sidebar_ui::RowAction::Archive,
+                palette,
+                cx,
+            ));
         }
         if history && let Some(error) = &self.history_error {
             rows.push(
@@ -788,7 +792,7 @@ impl Workspace {
                 },
             )
             .when(!tiled || self.classic, |stage| {
-                stage.child(self.band(palette, size.width, cx))
+                stage.child(self.band(palette, cx))
             })
             .when_some(self.banner.clone(), |stage, banner| {
                 stage.child(
@@ -879,214 +883,26 @@ impl Workspace {
             .capture_any_mouse_down(cx.listener(move |app, _, _, cx| app.activate_tile(key, cx)))
             .when_some(header, |tile_view, (index, height, caption_edge)| {
                 tile_view.child(
-                    row()
-                        .flex_none()
-                        .h(px(height))
-                        .relative()
+                    self.chat_header(tile, height, caption_edge, palette, cx)
                         .children(probe::region(
                             &self.probe,
                             format!("tileHeader{index}"),
                             None,
-                        ))
-                        .pl(px(8.))
-                        .pr(px(4.))
-                        .when(
-                            !self.classic && self.tight_composer && index == 1,
-                            |strip| strip.pl(px(46.)),
-                        )
-                        .bg(palette.panel)
-                        .border_b_1()
-                        .border_color(if key == self.active {
-                            palette.brand_ink
-                        } else {
-                            palette.line
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(12.))
-                                .child(tile.title.clone()),
-                        )
-                        .child(
-                            button(("tile-header-close", key), "×", palette)
-                                .h(px(24.))
-                                .on_click(
-                                    cx.listener(move |app, _, w, cx| app.close_tile(key, w, cx)),
-                                ),
-                        )
-                        .when(caption_edge, |strip| {
-                            strip.child(
-                                div()
-                                    .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
-                                    .flex_none(),
-                            )
-                        }),
+                        )),
                 )
             })
             .when(!header_only, |view| view.child(body))
     }
 
-    fn band(&self, palette: Palette, width: Pixels, cx: &mut Context<Self>) -> Div {
+    fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let tile = self.tile();
         if self.classic {
             return self.classic_band(tile, palette, cx);
         }
-        if self.tabs.len() == 1 && self.sidebar_docked(width) {
-            let key = tile.key;
-            return row()
-                .h(px(landing::CHAT_BAR_HEIGHT))
-                .flex_none()
-                .pl(px(8.))
-                .pr(px(4.))
-                .border_b_1()
-                .border_color(palette.line)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pl(px(8.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_ellipsis()
-                        .child(tile.title.clone()),
-                )
-                .child(
-                    button(("close", key as usize), "×", palette)
-                        .size(px(24.))
-                        .px(px(0.))
-                        .justify_center()
-                        .text_color(palette.ink.opacity(0.6))
-                        .on_click(
-                            cx.listener(move |app, _, window, cx| app.close_tile(key, window, cx)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
-                        .flex_none(),
-                );
-        }
-        row()
-            .h(px(landing::CHAT_BAR_HEIGHT))
-            .flex_none()
-            .gap(px(4.))
-            .px(px(12.))
-            .when(width < px(COMPACT), |band| band.pl(px(46.)))
-            .bg(palette.canvas)
-            .child(
-                button("sidebar", "☰", palette)
-                    .on_click(cx.listener(|app, _, w, cx| app.toggle_sidebar(w, cx))),
-            )
-            .when(width >= px(COMPACT), |bar| {
-                bar.child(
-                    button("back", "‹", palette)
-                        .when(self.route_back.is_empty(), |b| b.text_color(palette.muted))
-                        .on_click(cx.listener(|app, _, w, cx| app.navigate(false, w, cx))),
-                )
-                .child(
-                    button("forward", "›", palette)
-                        .when(self.route_forward.is_empty(), |b| {
-                            b.text_color(palette.muted)
-                        })
-                        .on_click(cx.listener(|app, _, w, cx| app.navigate(true, w, cx))),
-                )
-            })
-            .child(
-                row()
-                    .id("tabs")
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_x_scroll()
-                    .gap(px(4.))
-                    .children(
-                        self.tabs
-                            .iter()
-                            .filter(|tile| width >= px(COMPACT) || tile.key == self.active)
-                            .map(|tile| {
-                                let key = tile.key;
-                                let active = key == self.active;
-                                row()
-                                    .id(("tile", key as usize))
-                                    .flex_none()
-                                    .max_w(px(228.))
-                                    .rounded(px(3.))
-                                    .when(active, |tab| {
-                                        tab.bg(palette.selected)
-                                            .border_b_1()
-                                            .border_color(palette.brand)
-                                    })
-                                    .child(
-                                        button(
-                                            ("select", key as usize),
-                                            tile.title.clone(),
-                                            palette,
-                                        )
-                                        .max_w(px(196.))
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .on_click(
-                                            cx.listener(move |app, _, w, cx| {
-                                                app.select(key, w, cx)
-                                            }),
-                                        ),
-                                    )
-                                    .when(active || self.tabs.len() > 1, |tab| {
-                                        tab.child(
-                                            button(("close", key as usize), "×", palette)
-                                                .px(px(5.))
-                                                .on_click(cx.listener(move |app, _, w, cx| {
-                                                    app.close_tile(key, w, cx)
-                                                })),
-                                        )
-                                    })
-                            }),
-                    ),
-            )
-            .when(self.tabs.len() > 1 && !self.sidebar_docked(width), |bar| {
-                bar.children(
-                    self.tiling_preferences
-                        .layouts
-                        .iter()
-                        .copied()
-                        .map(|layout| {
-                            button(layout.label(), layout.label(), palette)
-                                .relative()
-                                .children(probe::region(
-                                    &self.probe,
-                                    format!("layout-{}", layout.label()),
-                                    None,
-                                ))
-                                .when(layout == self.layout && self.fullscreen.is_none(), |b| {
-                                    b.bg(palette.selected)
-                                })
-                                .on_click(
-                                    cx.listener(move |app, _, _, cx| {
-                                        app.set_tile_layout(layout, cx)
-                                    }),
-                                )
-                        }),
-                )
-                .child(
-                    button("flip-layout", "⇄", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "flip", None))
-                        .when(self.flipped, |b| b.bg(palette.selected))
-                        .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
-                )
-                .child(
-                    button("fullscreen-tile", "⛶", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "fullscreen", None))
-                        .when(self.fullscreen.is_some(), |b| b.bg(palette.selected))
-                        .on_click(cx.listener(|app, _, _, cx| app.fullscreen_tile(cx))),
-                )
-                .child(self.tiling_menu_button(palette, cx))
-            })
-            .child(
-                button("new-tile", "+", palette)
-                    .on_click(cx.listener(|app, _, w, cx| app.new_tile(w, cx))),
-            )
+        // One header for a lone chat and for every tile: transparent, the
+        // chat's name and a close button (no back/forward, no tab strip).
+        self.shell.leading_tile.set(Some(tile.key));
+        self.chat_header(tile, landing::CHAT_BAR_HEIGHT, true, palette, cx)
     }
 
     fn startup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -2318,6 +2134,7 @@ impl Render for Workspace {
             }
         }
         self.stage_height = px(self.shell_geometry(size).stage_height);
+        self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
         self.landing_focus = self.tile().draft.read(cx).focus.is_focused(window);
         if self.focus_on_landing {
