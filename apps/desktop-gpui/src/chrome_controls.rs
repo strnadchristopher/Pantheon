@@ -494,6 +494,10 @@ impl Workspace {
         })
     }
 
+    /// The sidebar's ⋯ tiling menu. Removed from the shell (its commands —
+    /// save workspace, workspaces and settings, re-tile — are in Ctrl+P);
+    /// kept compiled so it can return without archaeology.
+    #[allow(dead_code)]
     pub fn tiling_menu_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         button("tiling-menu-trigger", "", palette)
             .relative()
@@ -769,31 +773,27 @@ impl Workspace {
     }
 
     pub fn writing_style_rows(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        const LABEL: &str = "Talk like me";
+        const DETAIL: &str =
+            "Learn from messages you type. Reply style changes apply to new chats.";
         let status = self.chrome.writing_style.as_ref();
-        let preference = column()
-            .gap(px(4.))
-            .p(px(8.))
-            .child("Talk like me")
-            .child(muted(
-                "Learn from messages you type. Changes to reply style apply to new chats.",
-                palette,
-            ));
+        let note = |text: SharedString| {
+            muted(text, palette)
+                .px(px(10.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .line_height(px(17.))
+        };
         match status {
             Some(Ok(style)) => {
                 let enabled = style.value;
-                let toggle = button(
-                    "settings-writing-style",
-                    if enabled { "On" } else { "Off" },
-                    palette,
-                )
-                .relative()
-                .children(probe::region(&self.probe, "settings-writing-style", None))
-                .tab_stop(self.chrome.writing_style_request == WritingStyleRequest::Idle)
-                .when(enabled, |control| control.bg(palette.selected))
-                .when(
-                    self.chrome.writing_style_request == WritingStyleRequest::Idle,
-                    |control| {
-                        control.on_click(cx.listener(move |app, _, _, cx| {
+                let idle = self.chrome.writing_style_request == WritingStyleRequest::Idle;
+                let toggle =
+                    crate::shell_widgets::switch("settings-writing-style", LABEL, enabled, palette)
+                        .description(DETAIL)
+                        .disabled(!idle)
+                        .probe(probe::region(&self.probe, "settings-writing-style", None))
+                        .on_toggle(self.act(cx, move |app, _, cx| {
                             if app.call(
                                 Operation::WriteWritingStyle,
                                 SetWritingStyle {
@@ -805,27 +805,31 @@ impl Workspace {
                                 app.chrome.writing_style_request = WritingStyleRequest::Saving;
                             }
                             cx.notify();
-                        }))
-                    },
-                );
-
-                preference.child(toggle).when(enabled, |row| {
-                    let mut rules = style.rules().peekable();
-                    if rules.peek().is_none() {
-                        row.child(muted(
-                            "The profile appears here after Hermes has enough examples.",
-                            palette,
-                        ))
-                    } else {
-                        row.children(rules.map(|rule| muted(format!("• {rule}"), palette)))
-                    }
-                })
+                        }));
+                column()
+                    .child(toggle)
+                    .when(enabled, |column| {
+                        let mut rules = style.rules().peekable();
+                        if rules.peek().is_none() {
+                            column.child(note(
+                                "Your style appears here once Hermes has enough examples.".into(),
+                            ))
+                        } else {
+                            column.children(rules.map(|rule| note(format!("· {rule}").into())))
+                        }
+                    })
+                    .into_any_element()
             }
             Some(Err(_)) => {
-                preference.child(muted("Could not load the writing style settings.", palette))
+                crate::shell_widgets::switch("settings-writing-style", LABEL, false, palette)
+                    .description("Couldn't load this setting. Reopen Settings to retry.")
+                    .disabled(true)
+                    .into_any_element()
             }
-            None => preference.child(muted("Loading writing style…", palette)),
+            None => crate::shell_widgets::switch("settings-writing-style", LABEL, false, palette)
+                .description("Loading…")
+                .disabled(true)
+                .into_any_element(),
         }
-        .into_any_element()
     }
 }

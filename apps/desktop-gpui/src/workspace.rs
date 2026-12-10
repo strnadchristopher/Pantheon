@@ -26,6 +26,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
+#[path = "shell_state.rs"]
+pub(crate) mod shell_state;
 #[path = "workspace_state.rs"]
 mod state;
 #[path = "status_stack_state.rs"]
@@ -658,6 +660,7 @@ enum Operation {
     Interrupt(u64),
     Answer(u64, PromptKind),
     Detach,
+    Shell(shell_state::ShellOp),
 }
 
 pub struct Workspace {
@@ -741,6 +744,7 @@ pub struct Workspace {
     pub status_open: bool,
     pub status_menu: Option<Point<Pixels>>,
     pub ui_settings: UiSettings,
+    pub(crate) shell: shell_state::Shell,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
@@ -876,6 +880,7 @@ impl Workspace {
             status_open: true,
             status_menu: None,
             ui_settings: UiSettings::default(),
+            shell: Default::default(),
             ui_settings_revision: None,
             ui_settings_save: None,
             sidebar_width_dirty: false,
@@ -907,6 +912,7 @@ impl Workspace {
             route_back: Vec::new(),
             route_forward: Vec::new(),
         };
+        app.adopt_cached_look();
         let draft = app.tabs[0].draft.clone();
         Self::watch_draft(&draft, cx);
         let palette = app.palette_input.clone();
@@ -1301,6 +1307,7 @@ impl Workspace {
                 }
             }
             Operation::Native(pending) => self.finish_native(pending, reply, cx),
+            Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
@@ -1313,6 +1320,7 @@ impl Workspace {
                     self.ui_settings = UiSettings::from_value(doc.settings);
                     self.ui_settings_revision = Some(doc.revision);
                     self.status_open = self.ui_settings.status_open;
+                    self.adopt_saved_look();
                     if let Some(width) = self.ui_settings.sidebar_width.filter(|w| w.is_finite()) {
                         self.sidebar_width =
                             width.clamp(crate::theme::SIDEBAR_MIN, crate::theme::SIDEBAR_MAX);
@@ -1466,6 +1474,10 @@ impl Workspace {
                         });
                         self.rows.extend(page.sessions);
                         self.cursor = page.next_cursor;
+                        if !append {
+                            self.probe_archived(cx);
+                            self.read_auto_archive(cx);
+                        }
                     }
                     Err(reason) => self.banner = Some(reason),
                 }
@@ -2894,7 +2906,10 @@ impl Workspace {
                 }
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
-            Overlay::Appearance => self.load_writing_style(cx),
+            Overlay::Appearance => {
+                self.load_writing_style(cx);
+                self.read_auto_archive(cx);
+            }
             Overlay::History => {
                 self.search_history(false, cx);
                 self.search.read(cx).focus.focus(window);

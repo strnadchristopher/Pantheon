@@ -164,27 +164,13 @@ impl Workspace {
         let enabled = status.settings.enabled;
         let busy = self.cleanup.pending.is_some();
         rows.push(
-            row()
-                .justify_between()
-                .gap(px(8.))
-                .child(column().child("Automatic cleanup").child(muted(
-                    "Remove eligible agent files while idle or low on disk space.",
-                    palette,
-                )))
-                .child(
-                    button(
-                        "cleanup-enabled",
-                        if enabled { "On" } else { "Off" },
-                        palette,
-                    )
-                    .relative()
-                    .children(probe::region(&self.probe, "cleanup-toggle", None))
-                    .when(!busy, |control| {
-                        control.on_click(cx.listener(move |app, _, _, cx| {
-                            app.request_cleanup(Action::Toggle(!enabled), cx)
-                        }))
-                    }),
-                )
+            crate::shell_widgets::switch("cleanup-enabled", "Automatic cleanup", enabled, palette)
+                .description("Remove eligible agent files while idle or low on disk space.")
+                .disabled(busy)
+                .probe(probe::region(&self.probe, "cleanup-toggle", None))
+                .on_toggle(self.act(cx, move |app, _, cx| {
+                    app.request_cleanup(Action::Toggle(!enabled), cx)
+                }))
                 .into_any_element(),
         );
         for (index, (editor, label)) in self

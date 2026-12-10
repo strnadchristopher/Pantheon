@@ -40,6 +40,15 @@ pub struct Palette {
     pub error: Hsla,
     pub dark: bool,
     pub classic: bool,
+    /// The window's own fill, under every surface. Translucent in glass mode.
+    pub backdrop: Hsla,
+    /// The sidebar's tint (glass and Walglass; Portal keeps its painted veil).
+    pub sidebar: Hsla,
+    /// 1px separators between tiles and between the sidebar and the stage.
+    pub hairline: Hsla,
+    /// The window is transparent: canvas/stage/landing/panel let the
+    /// (blurred) wallpaper through `backdrop`.
+    pub glass: bool,
 }
 
 impl Palette {
@@ -56,8 +65,9 @@ impl Palette {
             |light, dark_color| -> Hsla { rgb(if dark { dark_color } else { light }).into() };
         let ink = color(0x171719, 0xf2f2f2);
         let surfaces = hermes_desktop_gpui::landing::surfaces(dark);
+        let canvas = discovery_color(surfaces.canvas);
         Self {
-            canvas: discovery_color(surfaces.canvas),
+            canvas,
             panel: color(0xfcfcfc, 0x0d0d24),
             stage: discovery_color(surfaces.conversation),
             landing: discovery_color(surfaces.landing),
@@ -76,7 +86,39 @@ impl Palette {
             error: color(0xb3293d, 0xf0949e),
             dark,
             classic: false,
+            backdrop: canvas,
+            sidebar: sidebar_tint(dark),
+            hairline: hairline(ink, dark),
+            glass: false,
         }
+    }
+
+    /// Glass: the window is transparent, so the flat surfaces drop their fill
+    /// and one translucent `backdrop` veils the wallpaper. The veil is opaque
+    /// enough that body text keeps its contrast over a bright, busy wallpaper;
+    /// raised surfaces (menus, dialogs) stay opaque.
+    pub fn glass(mut self) -> Self {
+        let clear = gpui::transparent_black();
+        let base = self.backdrop;
+        self.glass = true;
+        self.backdrop = base.opacity(if self.dark { GLASS_DARK } else { GLASS_LIGHT });
+        self.canvas = clear;
+        self.stage = clear;
+        self.landing = clear;
+        self.panel = clear;
+        // The sidebar stacks a deeper veil of the same hue on the backdrop:
+        // together they let through under a tenth of the wallpaper, so its
+        // rows read over a bright, busy desktop while the stage stays glassy.
+        self.sidebar = Hsla {
+            l: if self.dark {
+                base.l * 0.72
+            } else {
+                (base.l * 1.04).min(1.)
+            },
+            a: 0.62,
+            ..base
+        };
+        self
     }
 
     pub fn classic(mut self) -> Self {
@@ -92,9 +134,31 @@ impl Palette {
         self.brand = color(0x153a74, 0x8ab4fa);
         self.brand_ink = self.brand;
         self.on_brand = color(0xffffff, 0x0d1117);
+        self.backdrop = self.canvas;
         self
     }
 }
+
+/// Backdrop opacity in glass mode. Measured against a white wallpaper: the
+/// dark veil keeps #f2f2f2 body text above 9:1, the light veil keeps #171719
+/// above 10:1, and the blur still reads as glass.
+pub const GLASS_DARK: f32 = 0.80;
+pub const GLASS_LIGHT: f32 = 0.82;
+
+/// The sidebar sits on the window backdrop. A darker (light: whiter) veil
+/// separates it from the stage and keeps its rows legible on any wallpaper.
+fn sidebar_tint(dark: bool) -> Hsla {
+    if dark {
+        gpui::black().opacity(0.30)
+    } else {
+        gpui::white().opacity(0.55)
+    }
+}
+
+fn hairline(ink: Hsla, dark: bool) -> Hsla {
+    ink.opacity(if dark { 0.09 } else { 0.11 })
+}
+
 pub const SIDEBAR_MIN: f32 = 280.;
 pub const SIDEBAR_MAX: f32 = 380.;
 
@@ -169,9 +233,12 @@ impl ArchieColors {
         .then_some(colors)
     }
 
+    /// Walglass colors. Opaque surfaces use the wallpaper's background; glass
+    /// mode (`Palette::glass`) then clears them over a translucent backdrop.
     pub fn apply(self, mut palette: Palette) -> Palette {
         palette.dark = luminance(self.background) < luminance(self.foreground);
-        palette.canvas = gpui::transparent_black();
+        palette.canvas = rgb(self.background).into();
+        palette.backdrop = palette.canvas;
         palette.stage = palette.canvas;
         palette.landing = palette.canvas;
         palette.panel = palette.canvas;
@@ -183,14 +250,12 @@ impl ArchieColors {
         palette.hover = palette.ink.opacity(0.07);
         palette.selected = palette.ink.opacity(0.10);
         palette.line = palette.ink.opacity(0.15);
+        palette.hairline = hairline(palette.ink, palette.dark);
+        palette.sidebar = sidebar_tint(palette.dark);
         palette.brand = rgb(self.accent).into();
         palette.brand_ink = palette.brand;
         palette.on_brand = rgb(self.selection).into();
         palette
-    }
-
-    pub fn backdrop(self) -> Hsla {
-        Hsla::from(rgb(self.background)).opacity(0.82)
     }
 }
 
@@ -211,55 +276,39 @@ fn contrast(a: u32, b: u32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-impl crate::workspace::Workspace {
-    pub fn archie_theme_rows(
-        &self,
-        palette: Palette,
-        cx: &mut gpui::Context<Self>,
-    ) -> Vec<AnyElement> {
-        use gpui::prelude::*;
-        // Archie Glass paints from a desktop palette file that only exists on that machine;
-        // elsewhere the choice would only ever fail, so it isn't offered.
-        if self.archie.is_none() && !ArchieColors::available() {
-            return Vec::new();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_clears_flat_surfaces_and_keeps_raised_ones_opaque() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let opaque = Palette::new(theme, WindowAppearance::Dark);
+            let glass = opaque.glass();
+            assert!(glass.glass && !opaque.glass);
+            for surface in [glass.canvas, glass.stage, glass.landing, glass.panel] {
+                assert_eq!(surface.a, 0.);
+            }
+            assert_eq!(glass.elevated, opaque.elevated);
+            assert!(glass.backdrop.a >= 0.8 && glass.backdrop.a < 1.);
+            // Wallpaper share left under the sidebar: backdrop veil × sidebar veil.
+            let leak = (1. - glass.backdrop.a) * (1. - glass.sidebar.a);
+            assert!(leak < 0.1, "{leak}");
         }
-        ["Portal", "Archie Glass"]
-            .into_iter()
-            .map(|label| {
-                let archie = label == "Archie Glass";
-                let id = if archie {
-                    "theme-archie"
-                } else {
-                    "theme-portal"
-                };
-                crate::ui::button(id, label, palette)
-                    .relative()
-                    .children(crate::probe::region(&self.probe, id, None))
-                    .when(self.archie.is_some() == archie, |button| {
-                        button.bg(palette.selected).border_color(palette.brand_ink)
-                    })
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        if archie {
-                            if let Some(colors) = ArchieColors::load() {
-                                app.archie = Some(colors);
-                                window.set_background_appearance(
-                                    gpui::WindowBackgroundAppearance::Blurred,
-                                );
-                            } else {
-                                app.banner =
-                                    Some("Archie Glass palette is unavailable or invalid".into());
-                            }
-                        } else {
-                            app.archie = None;
-                            window.set_background_appearance(
-                                gpui::WindowBackgroundAppearance::Opaque,
-                            );
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect()
+    }
+
+    #[test]
+    fn walglass_is_opaque_until_glass_is_applied() {
+        let colors = ArchieColors {
+            background: 0x1b1f2a,
+            surface: 0x262b38,
+            foreground: 0xe8e6e3,
+            accent: 0x7aa2f7,
+            selection: 0x10131a,
+        };
+        let palette = colors.apply(Palette::new(Theme::Dark, WindowAppearance::Dark));
+        assert!(palette.dark && palette.canvas.a == 1. && palette.backdrop.a == 1.);
+        assert_eq!(palette.glass().canvas.a, 0.);
     }
 }
 

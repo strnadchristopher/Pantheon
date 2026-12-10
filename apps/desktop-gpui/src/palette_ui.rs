@@ -25,6 +25,8 @@ enum Command {
     ToggleRightSidebar,
     ToggleStatus,
     ResetLayout,
+    ArchiveCurrent,
+    ShowArchived,
 }
 
 use Command::*;
@@ -169,6 +171,8 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
             ("Check for updates", Some(Open(Overlay::Updates))),
+            ("Archived chats", Some(ShowArchived)),
+            ("Archive this chat", Some(ArchiveCurrent)),
         ],
     ),
     (
@@ -178,9 +182,13 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Layout: master", Some(PickLayout(Layout::Master))),
             ("Layout: dwindle", Some(PickLayout(Layout::Dwindle))),
             ("Layout: columns", Some(PickLayout(Layout::Columns))),
+            ("Flip layout", Some(Flip)),
             ("New chat in a new tile", Some(Tile)),
             ("Close focused tile", Some(Close)),
             ("Toggle fullscreen tile", Some(Fullscreen)),
+            ("Re-tile", Some(Retile)),
+            ("Save workspace", Some(Save)),
+            ("Workspaces and tiling settings…", Some(WORKSPACES)),
         ],
     ),
     (
@@ -270,6 +278,7 @@ impl Workspace {
         let matching_sessions: Vec<(String, String)> = self
             .rows
             .iter()
+            .filter(|session| !crate::workspace::shell_state::is_blank(session))
             .filter_map(|session| {
                 let title = session.display_title();
                 if !matches(&title, &query) {
@@ -393,6 +402,17 @@ impl Workspace {
                 self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
+            ArchiveCurrent => {
+                if let Some(sid) = self.tile().stored.clone() {
+                    self.archive_session(sid, true, cx);
+                }
+            }
+            ShowArchived => {
+                if !self.sidebar_docked(window.viewport_size().width) {
+                    self.toggle_sidebar(window, cx);
+                }
+                self.open_archived(true, cx);
+            }
             Open(_) => unreachable!(),
         }
     }
