@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import statistics
 import sys
@@ -18,6 +19,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -59,8 +62,8 @@ class _StubOpenAI:
         if self._http_client is not None:
             try:
                 self._http_client.close()
-            except Exception:
-                pass
+            except (OSError, RuntimeError):
+                logger.debug("Benchmark HTTP client close failed", exc_info=True)
 
 
 _PHASES = (
@@ -177,8 +180,8 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
             try:
                 from agent.subagents.prewarm import shutdown_prewarm_pool
                 shutdown_prewarm_pool()
-            except Exception:
-                pass
+            except (ImportError, RuntimeError):
+                logger.debug("Benchmark prewarm cleanup failed", exc_info=True)
             os.chdir(old_cwd)
             tempfile.tempdir = None
             if old_tmpdir is None:
