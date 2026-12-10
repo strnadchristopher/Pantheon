@@ -20,6 +20,11 @@ def native_plugin_request(frame, profile, profile_id):
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 180:
         raise ValueError("invalid_plugin_timeout")
     route = request.get("route", {})
+    if route.get("kind") == "python":
+        body = json.dumps(route.get("body"), allow_nan=False).encode()
+        if len(body) > 512 * 1024:
+            raise ValueError("plugin_body_too_large")
+        return "POST", f"/api/native-plugins/{plugin}/call?{urlencode({'profile': profile})}", body
     if route.get("kind") == "quota":
         if plugin != "quota" or not isinstance(route.get("refresh"), bool):
             raise ValueError("plugin_capability_denied")

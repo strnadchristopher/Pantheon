@@ -338,7 +338,7 @@ fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option
     if request["scope"]["profile"] != profile_id || !(1..=180).contains(&timeout) {
         return Err(Failure::InvalidResponse);
     }
-    if route["kind"] == "rest" {
+    if route["kind"] == "rest" || route["kind"] == "python" {
         plugin_route(frame, profile)?;
         return Ok(None);
     }
@@ -369,6 +369,19 @@ fn plugin_route(
     let request = &frame["native_plugin"];
     let plugin = request["plugin"].as_str().ok_or(Failure::InvalidResponse)?;
     let route = &request["route"];
+    if route["kind"] == "python" {
+        if !hermes_native_plugin::valid_id(plugin) || route["body"].to_string().len() > 512 * 1024 {
+            return Err(Failure::InvalidResponse);
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("profile", profile)
+            .finish();
+        return Ok((
+            reqwest::Method::POST,
+            format!("/api/native-plugins/{plugin}/call?{query}"),
+            Some(route["body"].clone()),
+        ));
+    }
     let path = route["path"].as_str().ok_or(Failure::InvalidResponse)?;
     if !hermes_native_plugin::valid_id(plugin) || route["kind"] != "rest" {
         return Err(Failure::InvalidResponse);
@@ -420,8 +433,11 @@ async fn plugin_http(
         Err(Failure::SignInRequired) => return Err(Failure::SignInRequired),
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":match error {
             Failure::Http(403) => "plugin_disabled",
+                    Failure::Http(404) if frame["native_plugin"]["plugin"] == "hermes-genui" && frame["native_plugin"]["route"]["path"].as_str().is_some_and(|p| p.starts_with("/blocks/")) => "board_unavailable",
                     Failure::Http(404) => "plugin_unavailable",
             Failure::Http(405) => "plugin_route_unavailable",
+                    Failure::Http(502) => "plugin_failed",
+                    Failure::Http(504) => "plugin_timeout",
             _ => "plugin_load_failed",
         }}}),
     };
@@ -597,14 +613,25 @@ mod tests {
 
     #[test]
     fn genui_rest_is_admitted_without_allowing_namespace_or_profile_escape() {
-        let frame = |path: &str| json!({"id":7,"native_plugin":{"plugin":"hermes-genui",
-            "scope":{"profile":"/p"},"route":{"kind":"rest","verb":"GET","path":path}}});
+        let frame = |path: &str| {
+            json!({"id":7,"native_plugin":{"plugin":"hermes-genui",
+            "scope":{"profile":"/p"},"route":{"kind":"rest","verb":"GET","path":path}}})
+        };
         for path in ["/blocks/7f3a09bc", "/blocks/7f3a09bc/state", "/dashboard"] {
             assert!(plugin_frame(&frame(path), "work", "/p").unwrap().is_none());
             let (_, url, _) = plugin_route(&frame(path), "work").unwrap();
             assert_eq!(url, format!("/api/plugins/hermes-genui{path}?profile=work"));
         }
-        for path in ["//evil", "/../config", "/%2e%2e/config", "/%252e", "/%2fconfig", "/x?profile=other", "/x?%70rofile=other", "/%xx"] {
+        for path in [
+            "//evil",
+            "/../config",
+            "/%2e%2e/config",
+            "/%252e",
+            "/%2fconfig",
+            "/x?profile=other",
+            "/x?%70rofile=other",
+            "/%xx",
+        ] {
             assert!(plugin_frame(&frame(path), "work", "/p").is_err(), "{path}");
         }
         assert!(plugin_frame(&frame("/dashboard"), "work", "/foreign").is_err());

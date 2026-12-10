@@ -1,7 +1,8 @@
 # Native desktop plugins
 
-GPUI hosts compiled Rust plugins. It does not load a plugin's JavaScript, React,
-HTML, or a web view. The Python half continues to run unchanged on the gateway.
+GPUI hosts compiled Rust plugins and Python agent plugins with a `native_ui` declaration.
+Both return the same native node trees. JavaScript, React, HTML and web views are not loaded.
+Python UI logic runs beside the agent plugin on the gateway, including for remote clients.
 A plugin is an ordinary crate in `plugins/<id>/`; `plugins/api` is its only host
 API dependency. `src/native_plugins.rs` contains the static registry.
 
@@ -10,6 +11,117 @@ handles, scroll containers, images and canvas paths. This makes the same tree
 inspectable in headless library tests without initializing a window or GPU.
 The initial ports are `hermes-genui`, `quota`, `hermes-memory-ui` and
 `better-session-appearance`.
+
+## Python native UI (no Rust and no desktop rebuild)
+
+An ordinary opt-in agent plugin needs one Python file and a `native_ui` manifest
+entry. `plugins.manage` advertises the declarations without importing Python.
+The gateway rechecks the owning profile's plugin inventory and enabled state on
+every call. The client uses `POST /api/native-plugins/<id>/call`; the transport
+constructs that endpoint and its profile, never plugin-supplied URLs or RPC names.
+An older gateway omits these declarations, so compiled plugins keep working and
+unsupported Python plugins do not register empty surfaces. A missing lifecycle
+endpoint produces a clear unavailable message.
+
+Complete minimal `plugin.yaml`:
+
+```yaml
+manifest_version: 2
+name: counter
+version: "1.0.0"
+description: A native counter
+native_ui:
+  version: 1
+  entry: __init__.py
+  contributions:
+    - {id: page, title: Counter, area: Page}
+    - {id: open, title: Open Counter, area: Command, open: {surface: page}}
+```
+
+Complete `__init__.py`:
+
+```python
+from hermes_cli.native_plugin_ui import column, heading, text, button, save, add, template
+
+def register(ctx):
+    pass  # Register ordinary agent tools/hooks here, if needed.
+
+def load(view):
+    return []
+
+def render(view):
+    count = view['local'].get('count', view['saved'].get('count', 0))
+    return column('counter', heading('title', 'Counter'),
+        text('count', str(count)),
+        button('add', 'Add one', 'add', count + 1,
+            optimistic={'count': add()}, patches={'count': {'text': template('{count}')}}))
+
+def act(view, action):
+    return [save('count', view['local']['count'])]
+```
+
+Enable it with the usual `hermes plugins enable counter`; open **Open Counter**
+from the command palette. `plugins/native-ui-example` is the complete Observatory
+example: page, pane, settings, status, directive, commands, stateful actions and
+optional polling. `plugins/native-session-appearance` ports the compiled
+appearance settings' swatches, custom color, glyph choices and reset, using the
+same per-session map keys. Its separate preference namespace lets it coexist
+with the compiled plugin; it demonstrates the settings surface, and does not
+replace the compiled sidebar decoration.
+
+`hermes_cli.native_plugin_ui` supplies typed `View`, `Action`, `Node`, `Effect`,
+node builders and local/save/data/open helpers. Raw nodes follow the Rust ABI:
+`{key, kind, text, children, action}`. Unit kinds are strings (`Column`, `Text`,
+`Heading`, `Button`, `Metric`, etc.); payload kinds use serde's tagged objects
+such as `{"Check": true}` or `{"Input":{"value":"","multiline":false}}`.
+All existing Rust node kinds are supported. Stable keys preserve editor/focus
+identity. Input actions receive the edited text in `action['value']['value']`.
+
+A lifecycle request is `{version:1, operation:load|render|act|poll, view, action}`.
+`view` includes surface, resource, owning session, data, saved preferences and
+transient local state. `load` / `act` / optional `poll` return effect lists;
+`render(view)` returns a tree and performs no network work. The worker applies
+local/save/data effects before rendering and returns
+`{version:1, tree, data, effects}`. Module globals do not survive calls: keep
+state in View. A `data` effect replaces `view.data`; host preferences are written
+only after a successful response. `poll_interval: 10` declares a visible-surface
+poll. Omitted `poll` falls back to `load`.
+
+Manifest areas are `Page`, `Pane`, `Command`, `Settings`, `Status`, `Directive`
+and `SessionRow`, exactly the native ABI. Commands' `open` accepts `surface`,
+`pane` and `recent_resource`. Panes' `dock` accepts `preference` and `default`.
+The compact shell exposes page/pane/settings navigation through declared commands;
+status and transcript directives use their existing native slots. Session row
+presentation retains the current compiled appearance integration.
+
+Effects use a `kind` field: `local` / `save` carry key/value, `send` carries
+text/force, `open` carries surface/resource, `external` carries an HTTP(S) URL.
+`request` carries slot/verb/path/body. Request routes must appear exactly in
+`native_ui.routes: [{verb: GET, path: /summary}]`; the host only constructs a
+request in that plugin's own backend namespace. Use a `refresh` slot to reload
+the native tree after a backend write. A Python plugin cannot claim a compiled
+plugin's identity or choose another plugin, profile, connection, CLI argv or
+RPC method through the UI protocol.
+
+Button helpers can declare optimistic local values and patches to node text or
+kind. `add()` resolves against current local state, including pending clicks;
+`template("{count}")` keeps labels in step, and check helpers resolve toggles
+against the latest state. The host applies them in the same frame, keeps the tree visible while
+loading, and restores transient state on failure with a Retry control. The
+subsequent Python reply supplies authoritative presentation and preference
+changes. Keep actions idempotent when retrying external side effects. Surface,
+resource, session, profile and connection revision fences reject late replies.
+
+Each call runs in a disposable Python process with a 3-second gateway deadline
+and an 8-second client budget. Crashes, imports, exceptions and stuck callbacks
+are confined to that call; another plugin uses its own process. The worker binds
+the owning profile before importing plugin code and inherits only runtime
+platform variables, not the launch profile's environment credentials or gateway
+tokens. This is fault isolation for trusted, enabled plugins, not a Python
+sandbox. Input/output are bounded to 512 KiB, trees to 512 nodes/32 levels and
+effects to 64 per reply. Static metadata is interned under a bounded 128-descriptor
+lifetime budget to satisfy the compiled API's static callback contract; no
+profile state is interned. Native preference files remain profile/plugin scoped.
 
 ## Build and activation
 

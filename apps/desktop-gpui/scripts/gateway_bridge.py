@@ -215,8 +215,11 @@ def read_workflow(frame, endpoint):
         connection.request(method, path, body=body, headers=headers)
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
-                error = ({403: "plugin_disabled", 404: "plugin_unavailable", 405: "plugin_route_unavailable"}.get(response.status)
+                error = ({403: "plugin_disabled", 404: "plugin_unavailable", 405: "plugin_route_unavailable", 502: "plugin_failed", 504: "plugin_timeout"}.get(response.status)
                          if "native_plugin" in frame else None)
+                if (response.status == 404 and frame.get("native_plugin", {}).get("plugin") == "hermes-genui"
+                        and frame["native_plugin"]["route"].get("path", "").startswith("/blocks/")):
+                    error = "board_unavailable"
                 return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
         if len(body) > FRAME_LIMIT:
