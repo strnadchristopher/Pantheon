@@ -21,8 +21,8 @@ mod plugin_images;
 mod portal_background;
 mod probe;
 mod release_status;
-mod status_stack_ui;
 mod shell_widgets;
+mod status_stack_ui;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod theme;

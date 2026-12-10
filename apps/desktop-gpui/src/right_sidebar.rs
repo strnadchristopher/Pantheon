@@ -80,6 +80,56 @@ pub struct Artifact {
     pub output: Output,
 }
 
+/// Local file mentions and downloadable web outputs open the chat's artifacts.
+/// Ordinary web links retain their browser behavior.
+pub fn is_artifact_link(target: &str) -> bool {
+    if target.starts_with(['/', '.'])
+        || target.starts_with("file:")
+        || target.starts_with("artifact:")
+        || target.starts_with("data:image/")
+    {
+        return true;
+    }
+    if !target.contains(':') {
+        return !target.starts_with('#') && target.rsplit_once('.').is_some();
+    }
+    if !target.starts_with("https://") && !target.starts_with("http://") {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(target) else {
+        return false;
+    };
+    let extension = url
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "pdf"
+            | "md"
+            | "txt"
+            | "csv"
+            | "json"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "svg"
+            | "zip"
+            | "rs"
+            | "py"
+            | "js"
+            | "ts"
+            | "html"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+    )
+}
+
 fn short_name(path: &str) -> String {
     path.trim_end_matches('/')
         .rsplit(['/', '\\'])
@@ -226,7 +276,7 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
     let mut files = BTreeMap::new();
     for (index, message) in messages.iter().enumerate() {
         if message.role == "assistant" {
-            for call in message.tool_calls.iter().flatten() {
+            for call in &message.tool_calls {
                 let function = call.get("function").unwrap_or(call);
                 if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
                     continue;
@@ -386,6 +436,29 @@ pub struct ImagePreview {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn file_mentions_open_artifacts_and_web_navigation_stays_external() {
+        for target in [
+            "/workspace/report.pdf",
+            "./src/lib.rs",
+            "notes.md",
+            "file:///tmp/report.pdf",
+            "artifact:report",
+            "https://example.com/release.pdf?download=1",
+        ] {
+            assert!(is_artifact_link(target), "{target}");
+        }
+        for target in [
+            "https://example.com/releases",
+            "https://example.com",
+            "mailto:dev@example.com",
+            "#details",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_artifact_link(target), "{target}");
+        }
+    }
+
     #[test]
     fn outputs_fold_deliverables_and_promote_assistant_code_only() {
         let rows: Vec<Message> = serde_json::from_value(json!([

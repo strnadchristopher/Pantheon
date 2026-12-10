@@ -59,6 +59,18 @@ def transcript_journey(window, out):
     window.wait(lambda f: 'code-copied' not in f['anchors'], 'copy checkmark did not reset')
     window.png(out / 'transcript-code-copy.png')
 
+    window.click('code-artifacts/25-2048')
+    window.wait(lambda f: 'rightbar-item-0' in f['anchors'], 'code mention did not open Artifacts')
+    window.png(out / 'integration-transcript-artifacts.png')
+    window.click('rightbar-close')
+    time.sleep(.3)
+    window.click('transcript-text/25-0', from_edge=(20, 8))
+    window.wait(lambda f: 'rightbar-artifacts' in f['anchors'] and 'rightbar-item-0' in f['anchors'],
+                'local file link did not open Artifacts')
+    window.png(out / 'integration-transcript-file-link.png')
+    window.click('rightbar-close')
+    time.sleep(.3)
+
     frame = window.read()
     p = apply_rect(frame['anchors']['transcript-text/25-1024'])
     window.ids.move_in_client(window.window, round(p[0] + 30), round(p[1] + 8))
@@ -118,15 +130,11 @@ def transcript_journey(window, out):
     palette.write_text(json.dumps({'background': '#161b22', 'surface': '#202730',
         'foreground': '#eef2f6', 'accent': '#9cc7ec', 'selection_text': '#111820',
         'selection_contrast': 10, 'worst_case_body_contrast': 10}))
-    for theme in ('light', 'archie', 'portal', 'dark'):
-        window.click('sidebar-settings')
-        window.state(overlay='appearance')
-        window.click('theme-' + theme)
-        window.ids.key('Escape')
-        window.ready()
-        time.sleep(.2)
+    from shell_acceptance import set_appearance
+    for theme, appearance, glass in (("light", "Light", False), ("archie", "Walglass", True), ("dark", "Dark", False)):
+        set_appearance(window, appearance, glass)
         window.png(out / f'transcript-theme-{theme}.png')
-        if theme == 'archie':
+        if glass:
             scroll_under_top(window)
             window.png(out / 'transcript-glass-top-fade.png')
             window.click('transcript-bottom')

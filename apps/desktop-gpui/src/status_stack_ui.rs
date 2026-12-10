@@ -383,7 +383,12 @@ impl Workspace {
                                 )
                                 .child(muted(if open { "⌃" } else { "⌄" }, palette))
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.toggle_stack(key, "review".into(), cx)
+                                    app.activate_tile(key, cx);
+                                    app.toggle_stack(key, "review".into(), cx);
+                                    app.open_right_sidebar(
+                                        crate::workspace::right_sidebar::RightTab::Changes,
+                                        cx,
+                                    );
                                 })),
                         )
                         .when(open, |view| {

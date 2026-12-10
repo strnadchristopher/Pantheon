@@ -310,12 +310,7 @@ impl Workspace {
                             .child(row_title(title))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.dismiss(window, cx);
-                                app.open_stored(
-                                    click_sid.clone(),
-                                    click_title.clone(),
-                                    window,
-                                    cx,
-                                );
+                                app.open_stored(click_sid.clone(), click_title.clone(), window, cx);
                             }))
                     }))
                     .into_any_element(),

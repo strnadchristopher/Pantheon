@@ -13,6 +13,9 @@ pub struct Binding {
     pub hovered_link: Option<Range<usize>>,
 }
 
+pub struct OpenArtifacts;
+impl EventEmitter<OpenArtifacts> for Selection {}
+
 pub struct Selection {
     pub focus: FocusHandle,
     pub texts: BTreeMap<TextKey, String>,
@@ -115,24 +118,6 @@ pub fn click_range(text: &str, index: usize, clicks: usize) -> Range<usize> {
         .find(|(_, c)| Some(word(*c)) != class)
         .map_or(text.len(), |(i, _)| index + i);
     start..end
-}
-
-/// Small shared tooltip for transcript icon controls.
-struct Tooltip(SharedString);
-impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(5.))
-            .bg(rgb(0x202024))
-            .text_color(rgb(0xf2f2f2))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-pub fn tooltip(label: &'static str, cx: &mut App) -> AnyView {
-    cx.new(|_| Tooltip(label.into())).into()
 }
 
 #[cfg(test)]
