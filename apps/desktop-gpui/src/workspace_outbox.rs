@@ -12,7 +12,7 @@ impl Workspace {
             return;
         };
         let editor = tile.draft.read(cx);
-        if editor.is_composing() || editor.text.trim().is_empty() {
+        if editor.is_composing() || (editor.text.trim().is_empty() && tile.images.is_empty()) {
             return;
         }
         if tile.outbox.len() >= 16 || editor.text.len() > 64 * 1024 {
@@ -21,13 +21,21 @@ impl Workspace {
         }
         tile.outbox.push(OutboxPrompt {
             id: Uuid::new_v4().to_string(),
-            text: editor.text.clone(),
+            text: if editor.text.trim().is_empty() {
+                "[User attached files]".into()
+            } else {
+                editor.text.clone()
+            },
             typed: editor.has_typed_provenance(),
+            attachments: Vec::new(),
             delivery: OutboxDelivery::Queued,
         });
         tile.draft
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
+        tile.sync_list_tail();
+        tile.scroll_to_bottom();
         self.flush_workspace(cx);
+        cx.notify();
     }
 
     pub(crate) fn drain_outbox(&mut self, key: u64, manual: bool, cx: &mut Context<Self>) {
@@ -55,12 +63,30 @@ impl Workspace {
             return;
         }
 
-        let Some(session) = tile.session.as_ref() else {
+        let Some(_) = tile.session.as_ref() else {
             if tile.stored.is_none() && tile.creating.is_none() {
                 self.create_tile(key, None, cx);
             }
             return;
         };
+        if tile
+            .images
+            .iter()
+            .any(|image| image.staged.is_none() && image.reference.is_none())
+        {
+            self.stage_attachment(key, None, cx);
+            return;
+        }
+        let references = tile
+            .images
+            .iter()
+            .filter_map(|image| image.reference.clone())
+            .collect::<Vec<_>>();
+        let staged = tile
+            .images
+            .iter()
+            .filter_map(|image| image.staged.clone())
+            .collect::<Vec<_>>();
         let id = entry.id.clone();
         let typed = entry.typed
             && self.runtime.as_ref().is_some_and(|runtime| {
@@ -69,13 +95,39 @@ impl Workspace {
                     .iter()
                     .any(|capability| capability == WRITING_STYLE_CAPABILITY)
             });
+        let mut text = entry.text.clone();
+        for reference in references {
+            if !text.contains(&reference) {
+                text.push_str("\n\n");
+                text.push_str(&reference);
+            }
+        }
+        let attachments = if staged.is_empty() {
+            entry.attachments.clone()
+        } else {
+            staged
+        };
+        if let Some(tile) = self.tile_mut(key) {
+            if let Some(entry) = tile.outbox.first_mut() {
+                entry.text = text.clone();
+                entry.attachments = attachments.clone();
+            }
+            tile.images.clear();
+        }
+        let session_id = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .and_then(|tile| tile.session.as_ref())
+            .map(|session| session.session_id.clone())
+            .unwrap_or_default();
         let submit = Submit {
-            session_id: session.session_id.clone(),
+            session_id,
             input_id: id.clone(),
-            text: entry.text.clone(),
+            text,
             typed_style: typed.then_some(true),
             queued: None,
-            attachments: Vec::new(),
+            attachments,
         };
         if self.call(Operation::DeliverOutbox(key, id), submit, cx)
             && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())
@@ -123,7 +175,20 @@ impl Workspace {
         if let Some(delivery) = entry.delivery.transition(next) {
             entry.delivery = delivery;
             if delivery == OutboxDelivery::Sent {
-                tile.outbox.remove(0);
+                let entry = tile.outbox.remove(0);
+                // Keep the local user row present while the authoritative snapshot catches up.
+                if !tile
+                    .messages
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .any(|message| message.role == "user" && message.text() == entry.text)
+                {
+                    tile.push_message(hermes_desktop_gpui::wire::Message::plain(
+                        "user", entry.text,
+                    ));
+                    tile.animated_from = tile.messages.len();
+                }
                 self.flush_workspace(cx);
                 // Use the owner's snapshot to display the admitted user row, including
                 // when the acknowledgement is a replay of an earlier admission.
@@ -144,5 +209,168 @@ impl Workspace {
             self.drain_outbox(key, false, cx);
             cx.notify();
         }
+    }
+}
+
+impl Workspace {
+    pub(super) fn begin_optimistic_send(
+        &mut self,
+        key: u64,
+        text: String,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tile) = self.tile_mut(key) {
+            tile.optimistic = Some(hermes_desktop_gpui::optimistic_send::OptimisticSend::new(
+                Uuid::new_v4().to_string(),
+                text,
+                typed,
+                tile.messages.len(),
+            ));
+            if let Some(send) = &mut tile.optimistic {
+                send.attachment_names =
+                    tile.images.iter().map(|image| image.name.clone()).collect();
+            }
+            tile.draft.update(cx, |editor, cx| {
+                editor.last_sent = editor.text.clone();
+                editor.set_text(String::new(), cx);
+            });
+            tile.sync_list_tail();
+            tile.scroll_to_bottom();
+        }
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub(super) fn fail_optimistic_send(
+        &mut self,
+        key: u64,
+        uncertain: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tile) = self.tile_mut(key) {
+            if let Some(send) = &mut tile.optimistic {
+                send.fail(uncertain);
+            }
+            tile.sync_list_tail();
+        }
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn retry_optimistic_send(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile.refreshing || tile.running || tile.creating.is_some() || tile.staging {
+            return;
+        }
+        let Some(send) = &mut tile.optimistic else {
+            return;
+        };
+        if !send.retry() {
+            return;
+        }
+        let text = send.text.clone();
+        let typed = send.typed;
+        let has_session = tile.session.is_some();
+        tile.take_recovery();
+        tile.notice = None;
+        tile.sync_list_tail();
+        tile.scroll_to_bottom();
+        if has_session {
+            self.submit_text(key, text, typed, cx);
+        } else {
+            self.create_tile(key, Some((text, typed)), cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn edit_optimistic_send(
+        &mut self,
+        key: u64,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(send) = tile.optimistic.take().filter(|send| {
+            matches!(
+                send.phase,
+                hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
+            )
+        }) else {
+            return;
+        };
+        tile.take_recovery();
+        tile.notice = None;
+        restore_images(tile, &send.attachments);
+        tile.draft.update(cx, |editor, cx| {
+            let text = if editor.text.is_empty() {
+                send.text
+            } else {
+                format!("{}\n\n{}", send.text, editor.text)
+            };
+            editor.set_text(text, cx);
+            editor.focus.focus(window);
+        });
+        tile.sync_list_tail();
+        self.schedule_save(cx);
+        cx.notify();
+    }
+}
+
+impl Workspace {
+    pub(crate) fn edit_outbox(
+        &mut self,
+        key: u64,
+        index: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile
+            .outbox
+            .get(index)
+            .is_none_or(|entry| entry.delivery == OutboxDelivery::Sending)
+        {
+            return;
+        }
+        let entry = tile.outbox.remove(index);
+        restore_images(tile, &entry.attachments);
+        tile.draft.update(cx, |editor, cx| {
+            let text = if editor.text.is_empty() {
+                entry.text
+            } else {
+                format!("{}\n\n{}", entry.text, editor.text)
+            };
+            editor.set_text(text, cx);
+            editor.focus.focus(window);
+        });
+        tile.sync_list_tail();
+        self.schedule_save(cx);
+        cx.notify();
+    }
+}
+fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wire::Attachment]) {
+    for attachment in attachments {
+        tile.next_image += 1;
+        tile.images.push(super::PastedImage {
+            id: tile.next_image,
+            ext: "png",
+            bytes: Vec::new(),
+            staged: Some(attachment.clone()),
+            name: attachment.path.rsplit('/').next().unwrap_or("Image").into(),
+            reference: None,
+            error: None,
+            uploading: false,
+            source: None,
+        });
     }
 }

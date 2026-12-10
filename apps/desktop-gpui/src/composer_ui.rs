@@ -85,28 +85,33 @@ impl Workspace {
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(muted(notice, palette).text_color(palette.error))
             })
-            .when_some(tile.submission.recovery(), |view, recovery| {
-                view.child(
-                    row()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(muted(
-                            if recovery.uncertain {
-                                "Submission outcome unknown"
+            .when_some(
+                tile.submission
+                    .recovery()
+                    .filter(|_| tile.optimistic.is_none()),
+                |view, recovery| {
+                    view.child(
+                        row()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(muted(
+                                if recovery.uncertain {
+                                    "Submission outcome unknown"
+                                } else {
+                                    "Text recovered"
+                                },
+                                palette,
+                            ))
+                            .child(if recovery.uncertain {
+                                button("copy-recovered", "Copy submitted text", palette)
+                                    .on_click(cx.listener(|app, _, _, cx| app.copy_uncertain(cx)))
                             } else {
-                                "Text recovered"
-                            },
-                            palette,
-                        ))
-                        .child(if recovery.uncertain {
-                            button("copy-recovered", "Copy submitted text", palette)
-                                .on_click(cx.listener(|app, _, _, cx| app.copy_uncertain(cx)))
-                        } else {
-                            button("recover", "Restore draft", palette)
-                                .on_click(cx.listener(|app, _, _, cx| app.restore_text(cx)))
-                        }),
-                )
-            })
+                                button("recover", "Restore draft", palette)
+                                    .on_click(cx.listener(|app, _, _, cx| app.restore_text(cx)))
+                            }),
+                    )
+                },
+            )
             .when(
                 self.boot != Boot::Reconnecting
                     && tile.stored.is_some()
@@ -278,7 +283,12 @@ impl Workspace {
                             .child(div().flex_1())
                             .child(self.model_pill(tile, model, palette, cx))
                             .when(tile.composer_width.get() >= px(540.), |footer| {
-                                footer.children(self.effort_chip(tile, palette, cx))
+                                footer.child(
+                                    div()
+                                        .w(px(180.))
+                                        .h(px(50.))
+                                        .children(self.effort_chip(tile, palette, cx)),
+                                )
                             })
                             .when(tile.running, |footer| {
                                 footer.child(
