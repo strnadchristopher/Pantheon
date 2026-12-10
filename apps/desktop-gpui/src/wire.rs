@@ -598,6 +598,8 @@ pub struct Snapshot {
     pub stored_session_id: String,
     pub messages: Vec<Message>,
     pub display_messages: Option<Vec<Message>>,
+    #[serde(default)]
+    pub todo_state: Value,
     pub stream_text: Option<String>,
     pub running: bool,
     pub authority_epoch: u64,
@@ -640,6 +642,22 @@ pub struct Message {
     pub content: Option<Value>,
     pub name: Option<String>,
     pub display_kind: Option<String>,
+    #[serde(default)]
+    pub display_metadata: Value,
+    #[serde(default, deserialize_with = "nullable_tool_calls")]
+    pub tool_calls: Vec<Value>,
+    pub tool_call_id: Option<String>,
+    #[serde(default, rename = "args")]
+    pub tool_args: Option<Value>,
+    pub tool_status: Option<String>,
+    #[serde(alias = "duration_s")]
+    pub tool_duration_s: Option<f64>,
+    #[serde(skip)]
+    pub tool_started_at: Option<std::time::Instant>,
+}
+
+fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
+    Ok(Option::<Vec<Value>>::deserialize(de)?.unwrap_or_default())
 }
 
 impl Message {
@@ -677,6 +695,13 @@ impl Message {
             content: None,
             name: None,
             display_kind: None,
+            display_metadata: Value::Null,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_args: None,
+            tool_status: None,
+            tool_duration_s: None,
+            tool_started_at: None,
         }
     }
 }

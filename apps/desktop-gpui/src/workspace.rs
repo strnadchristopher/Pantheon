@@ -26,6 +26,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "workspace_state.rs"]
 mod state;
+#[path = "status_stack_state.rs"]
+mod status_stack_state;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -198,6 +200,7 @@ pub struct Tile {
     pub stored: Option<String>,
     pub generation: u64,
     pub sequence: u64,
+    pub live_activity: hermes_desktop_gpui::activity_state::Activity,
     pub tool: Option<String>,
     pub interrupting: bool,
     pub answering: Option<String>,
@@ -291,6 +294,7 @@ impl Tile {
             stored: None,
             generation: 0,
             sequence: 0,
+            live_activity: Default::default(),
             tool: None,
             interrupting: false,
             answering: None,
@@ -306,6 +310,10 @@ impl Tile {
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
+        if !same_session {
+            self.live_activity = Default::default();
+        }
+        self.live_activity.todos_event(&snapshot.todo_state);
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
             .info
@@ -341,6 +349,10 @@ impl Tile {
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
         self.prompts = std::mem::take(&mut snapshot.prompts);
+        if self.cwd != snapshot.info.cwd {
+            self.live_activity.git = None;
+            self.live_activity.files = None;
+        }
         self.cwd = snapshot.info.cwd.take();
         self.session = Some(snapshot);
         self.draft_effort = None;
@@ -391,12 +403,8 @@ impl Tile {
     }
 
     fn reset_list(&mut self) {
-        self.visible_messages = self
-            .messages
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, item)| (item.display_kind.as_deref() != Some("hidden")).then_some(ix))
-            .collect();
+        self.visible_messages =
+            hermes_desktop_gpui::activity_state::visible_indices(&self.messages, self.running);
         self.list_tail = self.current_thread_tail();
         self.list_stream_dirty = false;
         self.list.reset(self.list_tail.total());
@@ -573,6 +581,7 @@ impl Tile {
 }
 
 enum Operation {
+    StatusStack(status_stack_state::Request),
     NativeInventory,
     NativeToggle,
     Native(plugin_ui::Pending),
@@ -942,6 +951,9 @@ impl Workspace {
         self.activity.clear();
         self.activity_rows.clear();
         self.activity_open = None;
+        for tile in &mut self.tabs {
+            tile.live_activity.unsupported.clear();
+        }
         self.chrome.reset_connection();
         self.models.reset();
         self.inbox_loading = false;
@@ -1179,7 +1191,8 @@ impl Workspace {
             Err(reason) => {
                 if !matches!(
                     operation,
-                    Operation::BackendCheck
+                    Operation::StatusStack(_)
+                        | Operation::BackendCheck
                         | Operation::BackendApply
                         | Operation::BackendStatus
                         | Operation::PluginCatalog
@@ -1250,6 +1263,7 @@ impl Workspace {
 
     fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
+            Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
@@ -1649,6 +1663,7 @@ impl Workspace {
             );
             return;
         }
+        self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
         let other_refresh_pending = self.tabs.iter().any(|tile| tile.refreshing);
@@ -1710,6 +1725,7 @@ impl Workspace {
                 // The terminal event can beat its admission receipt.
                 if !completed {
                     tile.push_message(Message::plain("user", sent.text));
+                    tile.flush_activity_tools();
                 }
                 if tile.sequence <= sent.sequence {
                     tile.running = ack.status == "started";
@@ -1794,6 +1810,25 @@ impl Workspace {
             }
             tile.sequence = seq;
         }
+        // Children and processes outlive parent turns. Ownership/replay fences above still apply,
+        // but a parent starting another execution must not drop a child's terminal event.
+        if matches!(
+            event.kind.as_str(),
+            "subagent.spawn_requested"
+                | "subagent.start"
+                | "subagent.progress"
+                | "subagent.thinking"
+                | "subagent.tool"
+                | "subagent.complete"
+                | "agent.terminal.output"
+                | "terminal.close"
+        ) {
+            tile.activity_event(&event.kind, &event.payload);
+            if matches!(event.kind.as_str(), "subagent.complete" | "terminal.close") {
+                self.refresh_status_stack(key, cx);
+            }
+            return;
+        }
         let event_generation = event.generation();
         if let Some(generation) = event_generation {
             if generation < tile.generation {
@@ -1810,11 +1845,29 @@ impl Workspace {
         }
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
+        tile.activity_event(&event.kind, &event.payload);
         match event.kind.as_str() {
             "message.start" => {
                 tile.flush_completing();
                 tile.reveal.reset();
+                if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
+                    let mut notice = Message::plain(
+                        "system",
+                        event
+                            .text("text")
+                            .or_else(|| event.text("display_text"))
+                            .unwrap_or("")
+                            .to_owned(),
+                    );
+                    notice.display_kind = Some(kind.into());
+                    notice.display_metadata =
+                        serde_json::json!({"display_text": event.text("display_text")});
+                    if hermes_desktop_gpui::activity_state::machine_notice(&notice) {
+                        tile.push_message(notice);
+                    }
+                }
                 tile.running = true;
+                tile.reset_list();
                 tile.turn_clock.start(observation);
             }
             "message.delta" => {
@@ -1851,6 +1904,7 @@ impl Workspace {
                     && !tile.interrupting;
                 let duration = tile.turn_clock.finish(observation, completed);
                 tile.running = false;
+                tile.reset_list();
                 tile.tool = None;
                 tile.prompts.clear();
                 tile.interrupting = false;
@@ -1859,6 +1913,7 @@ impl Workspace {
                     let sent = sent.clone();
                     tile.push_message(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
+                    tile.flush_activity_tools();
                 }
                 let text = event
                     .text("text")
@@ -1915,7 +1970,7 @@ impl Workspace {
                     tile.title = title.to_owned();
                 }
             }
-            "tool.start" => {
+            "tool.generating" | "tool.start" => {
                 tile.tool = event
                     .text("tool")
                     .or_else(|| event.text("name"))
@@ -1935,6 +1990,12 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+        if matches!(
+            event.kind.as_str(),
+            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.complete"
+        ) {
+            self.refresh_status_stack(key, cx);
         }
     }
 
@@ -2037,6 +2098,15 @@ impl Workspace {
                     .map(|session| session.session_id.clone())
             })
             .collect();
+        let visible_keys: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .map(|tile| tile.key)
+            .collect();
+        for key in visible_keys {
+            self.refresh_status_stack(key, cx);
+        }
         self.activity.retain(|id, _| session_ids.contains(id));
         for session_id in session_ids {
             if !self

@@ -1,0 +1,529 @@
+//! Session-owned activity projections. Optional desktop reads never change admission state.
+use crate::wire::{Message, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn null_values<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
+    Ok(Option::<Vec<Value>>::deserialize(de)?.unwrap_or_default())
+}
+
+fn null_string<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(de)?.unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Subagent {
+    #[serde(deserialize_with = "null_string")]
+    pub subagent_id: String,
+    #[serde(deserialize_with = "null_string")]
+    pub goal: String,
+    #[serde(deserialize_with = "null_string")]
+    pub model: String,
+    #[serde(deserialize_with = "null_string")]
+    pub status: String,
+    #[serde(deserialize_with = "null_string")]
+    #[serde(alias = "last_tool")]
+    pub tool_name: String,
+    #[serde(deserialize_with = "null_string")]
+    pub text: String,
+    #[serde(deserialize_with = "null_string")]
+    pub summary: String,
+    pub duration_seconds: Option<f64>,
+    pub started_at: Option<f64>,
+    #[serde(deserialize_with = "null_values")]
+    pub output_tail: Vec<Value>,
+    #[serde(skip)]
+    pub observed_at: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub lines: Vec<String>,
+    #[serde(skip)]
+    pub tail: Option<String>,
+    #[serde(skip)]
+    pub stopping: bool,
+    #[serde(skip)]
+    pub feedback: Option<String>,
+    #[serde(skip)]
+    pub leaving_at: Option<std::time::Instant>,
+}
+
+impl Subagent {
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "completed" | "failed" | "error" | "timeout" | "interrupted" | "cancelled" | "canceled"
+        )
+    }
+
+    pub fn elapsed(&self) -> Option<u64> {
+        self.duration_seconds
+            .or_else(|| {
+                self.started_at.map(|at| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0., |now| (now.as_secs_f64() - at).max(0.))
+                })
+            })
+            .or_else(|| self.observed_at.map(|at| at.elapsed().as_secs_f64()))
+            .filter(|seconds| seconds.is_finite())
+            .map(|seconds| seconds.max(0.) as u64)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Todo {
+    #[serde(alias = "text", alias = "title")]
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Process {
+    pub session_id: String,
+    pub command: String,
+    pub status: String,
+    pub output_tail: Option<String>,
+    pub output_preview: String,
+    pub uptime_seconds: Option<u64>,
+    pub exit_code: Option<i64>,
+    #[serde(skip)]
+    pub stopping: bool,
+    #[serde(skip)]
+    pub feedback: Option<String>,
+}
+
+impl Process {
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GitStatus {
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub changed: u64,
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ChangedFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    pub status: String,
+}
+
+#[derive(Default)]
+pub struct Activity {
+    pub subagents: BTreeMap<String, Subagent>,
+    pub processes: Vec<Process>,
+    pub todos: Vec<Todo>,
+    pub todo_revision: u64,
+    pub revision: u64,
+    pub deferred_tools: Vec<(String, Value)>,
+    pub git: Option<GitStatus>,
+    pub files: Option<Vec<ChangedFile>>,
+    pub review_error: bool,
+    pub expanded: BTreeSet<String>,
+    pub unsupported: BTreeSet<ReadKind>,
+}
+
+impl Activity {
+    /// Patch frames do not erase goal/model/trace, and terminal identities never revive.
+    pub fn subagent_event(&mut self, kind: &str, payload: &Value) {
+        let Ok(mut incoming) = serde_json::from_value::<Subagent>(payload.clone()) else {
+            return;
+        };
+        if incoming.subagent_id.is_empty() {
+            return;
+        }
+        let previous = self
+            .subagents
+            .entry(incoming.subagent_id.clone())
+            .or_default();
+        if previous.terminal() && kind != "subagent.complete" {
+            return;
+        }
+        if kind == "subagent.complete" && !incoming.terminal() {
+            incoming.status = "failed".into();
+        }
+        if !incoming.goal.is_empty() {
+            previous.goal = incoming.goal;
+        }
+        if !incoming.model.is_empty() {
+            previous.model = incoming.model;
+        }
+        if !incoming.status.is_empty() {
+            previous.status = incoming.status;
+        }
+        if previous.status.is_empty() {
+            previous.status = if kind == "subagent.spawn_requested" {
+                "queued"
+            } else {
+                "running"
+            }
+            .into();
+        }
+        previous.subagent_id = incoming.subagent_id;
+        previous
+            .observed_at
+            .get_or_insert_with(std::time::Instant::now);
+        previous.started_at = incoming.started_at.or(previous.started_at);
+        previous.duration_seconds = incoming.duration_seconds.or(previous.duration_seconds);
+        if !incoming.tool_name.is_empty() {
+            previous.tool_name = incoming.tool_name.clone();
+        }
+        for text in [incoming.tool_name, incoming.text, incoming.summary.clone()] {
+            if !text.is_empty() && previous.lines.last() != Some(&text) {
+                previous.lines.push(text);
+            }
+        }
+        for item in incoming.output_tail {
+            let line = format!(
+                "{} · {}",
+                item["tool"].as_str().unwrap_or(""),
+                item["preview"].as_str().unwrap_or("")
+            );
+            if previous.lines.last() != Some(&line) {
+                previous.lines.push(line);
+            }
+        }
+        if !incoming.summary.is_empty() {
+            previous.summary = incoming.summary;
+        }
+        if previous.lines.len() > 24 {
+            previous.lines.drain(..previous.lines.len() - 24);
+        }
+        if previous.terminal() {
+            previous.tool_name.clear();
+            previous.stopping = false;
+            previous
+                .leaving_at
+                .get_or_insert_with(std::time::Instant::now);
+        }
+        if kind != "snapshot" {
+            self.revision += 1;
+        }
+    }
+
+    pub fn todos_event(&mut self, payload: &Value) {
+        let revision = payload["revision"].as_u64().unwrap_or(0);
+        if revision < self.todo_revision {
+            return;
+        }
+        if let Ok(todos) = serde_json::from_value(payload["todos"].clone()) {
+            self.todos = todos;
+            self.todo_revision = revision;
+        }
+    }
+
+    pub fn toggle(&mut self, id: &str) {
+        if !self.expanded.remove(id) {
+            self.expanded.insert(id.into());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadKind {
+    Subagents,
+    Processes,
+    Git,
+    Review,
+    Tail,
+}
+
+macro_rules! read {
+    ($name:ident, $method:literal, $reply:ty, {$($fields:tt)*}) => {
+        #[derive(Serialize)]
+        pub struct $name { $($fields)* }
+        impl Method for $name { const NAME: &'static str = $method; type Reply = $reply; }
+    };
+}
+read!(ReadSubagents, "subagent.list", SubagentSnapshot, { pub session_id: String });
+read!(ReadProcesses, "process.list", ProcessSnapshot, { pub session_id: String });
+read!(ReadTail, "subagent.tail", Tail, { pub session_id: String, pub subagent_id: String });
+read!(StopSubagent, "subagent.interrupt", StopReceipt, { pub session_id: String, pub subagent_id: String });
+read!(StopProcess, "process.kill", StopReceipt, { pub session_id: String, pub process_id: String });
+
+#[derive(Deserialize)]
+pub struct SubagentSnapshot {
+    pub subagents: Vec<Value>,
+}
+#[derive(Deserialize)]
+pub struct ProcessSnapshot {
+    pub processes: Vec<Process>,
+}
+#[derive(Deserialize)]
+pub struct Tail {
+    pub available: bool,
+    pub text: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct StopReceipt {
+    pub found: bool,
+    pub status: String,
+}
+#[derive(Deserialize)]
+pub struct Review {
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Serialize)]
+pub struct ReadGit {
+    pub path: String,
+}
+impl Method for ReadGit {
+    const NAME: &'static str = "/api/git/status";
+    const HTTP_GET: bool = true;
+    type Reply = Option<GitStatus>;
+}
+#[derive(Serialize)]
+pub struct ReadReview {
+    pub path: String,
+    pub scope: &'static str,
+}
+impl Method for ReadReview {
+    const NAME: &'static str = "/api/git/review/list";
+    const HTTP_GET: bool = true;
+    type Reply = Review;
+}
+
+pub fn machine_notice(message: &Message) -> bool {
+    matches!(
+        message.display_kind.as_deref(),
+        Some(
+            "async_delegation_complete"
+                | "process_complete"
+                | "model_switch"
+                | "auto_continue"
+                | "personality_switch"
+                | "failed_turn"
+                | "content_refused"
+                | "plugin_card"
+        )
+    )
+}
+
+pub fn metadata(message: &Message) -> Value {
+    match &message.display_metadata {
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        value => value.clone(),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: String,
+    pub result: String,
+    pub status: String,
+    pub duration_s: Option<f64>,
+}
+
+pub fn tool_call(messages: &[Message], index: usize) -> ToolCall {
+    let message = &messages[index];
+    let id = message
+        .tool_call_id
+        .clone()
+        .unwrap_or_else(|| format!("row-{index}"));
+    let source = messages[..index]
+        .iter()
+        .rev()
+        .flat_map(|row| row.tool_calls.iter())
+        .find(|call| call["id"].as_str() == Some(&id));
+    let args = message
+        .tool_args
+        .as_ref()
+        .or_else(|| source.map(|call| &call["function"]["arguments"]));
+    ToolCall {
+        id,
+        name: message
+            .name
+            .clone()
+            .or_else(|| {
+                source.and_then(|call| call["function"]["name"].as_str().map(str::to_owned))
+            })
+            .unwrap_or_else(|| "Tool".into()),
+        args: args.map(pretty).unwrap_or_default(),
+        result: message.text(),
+        status: message.tool_status.clone().unwrap_or_else(|| {
+            if result_failed(message.content.as_ref(), &message.text()) {
+                "failed"
+            } else {
+                "done"
+            }
+            .into()
+        }),
+        duration_s: message
+            .tool_duration_s
+            .or_else(|| message.tool_started_at.map(|at| at.elapsed().as_secs_f64())),
+    }
+}
+
+pub fn pretty(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|parsed| serde_json::to_string_pretty(&parsed).ok())
+            .unwrap_or_else(|| text.into())
+    } else {
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    }
+}
+
+pub fn result_failed(value: Option<&Value>, text: &str) -> bool {
+    let parsed = serde_json::from_str::<Value>(text).ok();
+    let value = value.filter(|value| value.is_object()).or(parsed.as_ref());
+    value.is_some_and(|value| {
+        value["is_error"].as_bool() == Some(true)
+            || value["error"].as_str().is_some_and(|s| !s.is_empty())
+            || value["error"].as_bool() == Some(true)
+            || value["exit_code"].as_i64().is_some_and(|code| code != 0)
+            || value["success"].as_bool() == Some(false)
+    })
+}
+
+/// Tool-only assistant scaffolding carries arguments, never its own blank transcript row.
+fn scaffolding(message: &Message) -> bool {
+    message.display_kind.as_deref() == Some("hidden")
+        || message.role == "assistant"
+            && message.text().trim().is_empty()
+            && !message.tool_calls.is_empty()
+}
+
+pub fn tool_group_indices(messages: &[Message], start: usize) -> Vec<usize> {
+    (start..messages.len())
+        .take_while(|&index| messages[index].role == "tool" || scaffolding(&messages[index]))
+        .filter(|&index| messages[index].role == "tool" && !scaffolding(&messages[index]))
+        .collect()
+}
+
+/// A new turn must not reopen older turns' completed tool groups.
+pub fn group_tools(messages: &[Message], index: usize, running: bool) -> bool {
+    !running
+        || messages
+            .iter()
+            .rposition(|message| message.role == "user" || machine_notice(message))
+            .is_some_and(|start| index < start)
+}
+
+/// Preserve order and hide only siblings represented by a finished tool group.
+pub fn visible_indices(messages: &[Message], running: bool) -> Vec<usize> {
+    let mut in_tools = false;
+    messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            if scaffolding(message) {
+                return None;
+            }
+            let sibling = in_tools && message.role == "tool";
+            in_tools = message.role == "tool";
+            (!sibling || !group_tools(messages, index, running)).then_some(index)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_subagent_cannot_be_revived_and_patches_keep_identity() {
+        let mut state = Activity::default();
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id":"a", "goal":"Read source", "model":"local"}),
+        );
+        state.subagent_event(
+            "subagent.tool",
+            &json!({"subagent_id":"a", "tool_name":"read_file"}),
+        );
+        assert_eq!(state.subagents["a"].goal, "Read source");
+        state.subagent_event(
+            "subagent.complete",
+            &json!({"subagent_id":"a", "status":"completed"}),
+        );
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id":"a", "status":"running"}),
+        );
+        assert!(state.subagents["a"].terminal());
+        assert!(state.subagents["a"].tool_name.is_empty());
+    }
+
+    #[test]
+    fn nullable_legacy_snapshot_and_hidden_tool_carriers_are_safe() {
+        let mut state = Activity::default();
+        state.subagent_event("snapshot", &json!({"subagent_id":"a", "goal":"Review", "model":null, "last_tool":"read_file", "output_tail":null, "status":"running"}));
+        assert_eq!(state.subagents["a"].tool_name, "read_file");
+        assert_eq!(
+            state.revision, 0,
+            "snapshot reads cannot invalidate sibling reads"
+        );
+        let rows: Vec<Message> = serde_json::from_value(json!([
+            {"role":"tool", "content":"{\"error\":\"failed\"}", "tool_calls":null},
+            {"role":"assistant", "display_kind":"hidden", "tool_calls":[]},
+            {"role":"tool", "content":"done"}
+        ]))
+        .unwrap();
+        assert_eq!(visible_indices(&rows, false), [0]);
+        assert_eq!(tool_group_indices(&rows, 0), [0, 2]);
+        assert_eq!(tool_call(&rows, 0).status, "failed");
+    }
+
+    #[test]
+    fn a_new_turn_keeps_earlier_tool_groups_collapsed() {
+        let messages: Vec<Message> = serde_json::from_value(json!([
+            {"role":"user", "content":"First turn"},
+            {"role":"tool", "content":"one"},
+            {"role":"tool", "content":"two"},
+            {"role":"user", "content":"Follow-up"},
+            {"role":"tool", "content":"three"},
+            {"role":"tool", "content":"four"}
+        ]))
+        .unwrap();
+        assert_eq!(visible_indices(&messages, true), [0, 1, 3, 4, 5]);
+        assert!(group_tools(&messages, 1, true));
+        assert!(!group_tools(&messages, 4, true));
+    }
+
+    #[test]
+    fn todo_snapshot_is_revision_ordered() {
+        let mut state = Activity::default();
+        state.todos_event(
+            &json!({"revision":2,"todos":[{"content":"Verify","status":"in_progress"}]}),
+        );
+        state.todos_event(&json!({"revision":1,"todos":[]}));
+        assert_eq!(state.todos[0].content, "Verify");
+    }
+
+    #[test]
+    fn persisted_machine_notices_and_tool_arguments_survive_hydration() {
+        let messages: Vec<Message> = serde_json::from_value(json!([
+            {"role":"user", "content":"Report", "display_kind":"async_delegation_complete", "display_metadata":"{\"duration_seconds\":12}"},
+            {"role":"assistant", "display_kind":"hidden", "tool_calls":[{"id":"c1","function":{"name":"terminal","arguments":"{\"command\":\"cargo check\"}"}}]},
+            {"role":"tool", "tool_call_id":"c1", "content":"ok"},
+            {"role":"tool", "name":"read_file", "content":"done"},
+            {"role":"assistant", "content":"Finished"}
+        ])).unwrap();
+        assert!(machine_notice(&messages[0]));
+        assert_eq!(metadata(&messages[0])["duration_seconds"], 12);
+        let call = tool_call(&messages, 2);
+        assert_eq!(call.name, "terminal");
+        assert!(call.args.contains("cargo check"));
+        assert_eq!(visible_indices(&messages, false), [0, 2, 4]);
+        assert_eq!(visible_indices(&messages, true), [0, 2, 3, 4]);
+    }
+}
