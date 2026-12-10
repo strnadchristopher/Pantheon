@@ -362,7 +362,13 @@ impl Workspace {
             rows.push(note("Loading…".into()));
         } else if archived.rows.is_empty() {
             rows.push(note(
-                "Nothing archived yet.".into(),
+                // Only promise the 24-hour sweep when the backend really runs it.
+                if self.shell.auto_archive.supported == Some(true) && self.auto_archive_on() {
+                    "Nothing archived. Chats you archive, or leave for 24 hours, land here."
+                } else {
+                    "Nothing archived. Chats you archive land here."
+                }
+                .into(),
             ));
         } else if archived.cursor.is_some() && !archived.loading {
             rows.push(

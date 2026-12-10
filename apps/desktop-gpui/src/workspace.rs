@@ -1372,6 +1372,7 @@ impl Workspace {
                         self.cursor = page.next_cursor;
                         if !append {
                             self.probe_archived(cx);
+                            self.read_auto_archive(cx);
                         }
                     }
                     Err(reason) => self.banner = Some(reason),
@@ -2686,7 +2687,10 @@ impl Workspace {
                 }
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
-            Overlay::Appearance => self.load_writing_style(cx),
+            Overlay::Appearance => {
+                self.load_writing_style(cx);
+                self.read_auto_archive(cx);
+            }
             Overlay::History => {
                 self.search_history(false, cx);
                 self.search.read(cx).focus.focus(window);
