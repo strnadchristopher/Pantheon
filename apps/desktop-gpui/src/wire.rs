@@ -571,6 +571,8 @@ pub struct SessionInfo {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
     pub row_id: Option<u64>,
+    #[serde(default)]
+    pub archived: bool,
     #[serde(skip)]
     pub duration_s: Option<u64>,
     pub role: String,
@@ -608,6 +610,7 @@ impl Message {
     pub fn plain(role: &str, text: String) -> Self {
         Self {
             row_id: None,
+            archived: false,
             duration_s: None,
             role: role.into(),
             text: Some(text),

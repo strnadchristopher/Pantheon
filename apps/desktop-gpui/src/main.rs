@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod activity_rows;
 mod activity_ui;
 mod boot_recovery;
 mod brand;
@@ -24,6 +25,7 @@ mod release_status;
 mod system_tray;
 mod theme;
 mod tiling_ui;
+mod transcript_selection;
 mod transcript_text;
 mod ui;
 mod workspace;
@@ -78,6 +80,11 @@ macro_rules! bundled_icons {
     };
 }
 const BUNDLED_ICONS: &[(&str, &[u8])] = bundled_icons![
+    "transcript" / "transcript-copy",
+    "transcript" / "transcript-check",
+    "transcript" / "transcript-retry",
+    "transcript" / "transcript-edit",
+    "transcript" / "transcript-fork",
     "pixelarticons" / "message",
     "pixelarticons" / "robot",
     "pixelarticons" / "circle-square",
