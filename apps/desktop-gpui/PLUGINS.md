@@ -90,8 +90,9 @@ poll. Omitted `poll` falls back to `load`.
 Manifest areas are `Page`, `Pane`, `Command`, `Settings`, `Status`, `Directive`
 and `SessionRow`, exactly the native ABI. Commands' `open` accepts `surface`,
 `pane` and `recent_resource`. Panes' `dock` accepts `preference` and `default`.
-The compact shell exposes page/pane/settings navigation through declared commands;
-status and transcript directives use their existing native slots. Session row
+The compact shell exposes page/pane navigation through declared commands and
+settings sections through Settings as well as commands. Status and transcript
+directives use their existing native slots. Session row
 presentation retains the current compiled appearance integration.
 
 Effects use a `kind` field: `local` / `save` carry key/value, `send` carries

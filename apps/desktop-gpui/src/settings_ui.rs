@@ -153,13 +153,11 @@ impl Workspace {
             .into_any_element()
         }));
 
-        if !crate::mvp::MVP {
-            rows.extend(self.native_nav(
-                hermes_desktop_gpui::native_plugins::Area::Settings,
-                palette,
-                cx,
-            ));
-        }
+        rows.extend(self.native_nav(
+            hermes_desktop_gpui::native_plugins::Area::Settings,
+            palette,
+            cx,
+        ));
 
         rows.push(section("More", palette).into_any_element());
         rows.push(

@@ -496,7 +496,19 @@ impl Workspace {
             pending.revision,
             result,
         );
-        let effects = self.native.host.take_effects(&pending.key);
+        let mut effects = self.native.host.take_effects(&pending.key);
+        // An asynchronous Python action still owns the user's explicit link click.
+        // Loading/polling cannot open a URL just by returning a render tree.
+        if matches!(pending.request.route(), Route::Python { body } if body["operation"] == "act") {
+            effects.retain(|effect| {
+                if let Effect::External(url) = effect {
+                    cx.open_url(url);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         if !effects.is_empty() {
             self.native_effects(&pending.key, effects, None, cx);
         }

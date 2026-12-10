@@ -28,7 +28,7 @@ def plugins_journey(window, out, log):
     window.state(overlay="history")
     time.sleep(.1)
     window.ids.type_ascii("Native plugin fixture")
-    window.click("run-search")
+    window.ids.key("Return")
     window.click("stored:fixture-seed", from_edge=(18, 20))
     loaded(window, "blocks")
     # Refresh to pick up the focused board even if the directive was cached earlier.
@@ -36,6 +36,15 @@ def plugins_journey(window, out, log):
     loaded(window, "blocks")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
+    # A three-tile layout also keeps the native block controls usable.
+    for _ in range(2):
+        window.ids.key("Return", "Control_L", "Alt_L")
+    time.sleep(.2)
+    window.png(out / "plugins-genui-blocks-three-tiles.png")
+    for _ in range(2):
+        window.ids.key("w", "Control_L", "Alt_L")
+    window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
+
     command(window, "Open Today", "native-nav/hermes-genui/open-today")
     loaded(window, "today")
     window.png(out / "plugins-genui-today.png")
@@ -62,6 +71,12 @@ def plugins_journey(window, out, log):
     window.ready()
     set_appearance(window)
     stage.unlink()
+    command(window, "Open Memory", "native-nav/hermes-memory-ui/open")
+    window.wait(lambda f: any(v["plugin"] == "hermes-memory-ui" and v["surface"] == "page" and not v["loading"] and not v["error"]
+                             for v in f["state"]["nativePlugins"]), "compiled Memory UI regressed")
+    window.png(out / "plugins-memory-regression.png")
+    window.ids.key("Escape")
+    window.ready()
     python_plugins_journey(window, out, log)
 
 
