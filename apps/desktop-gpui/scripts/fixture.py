@@ -63,7 +63,7 @@ class Fixture:
         self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
         self.native_state_path = Path(os.environ["PARITY_NATIVE_PLUGIN_STATE"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_PLUGIN_STATE") else None
         self.native_state = json.loads(self.native_state_path.read_text(encoding="utf-8-sig")) if self.native_state_path and self.native_state_path.is_file() else {}
-        names = ("parity-block", "contract-probe") if os.environ.get("PARITY_NATIVE_PROBE_ONLY") else ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "parity-block", "contract-probe")
+        names = ("parity-block", "contract-probe") if os.environ.get("PARITY_NATIVE_PROBE_ONLY") else ("hermes-genui", "quota", "hermes-memory-ui", "better-session-appearance", "native-ui-example", "native-session-appearance", "parity-block", "contract-probe")
         self.native_enabled = dict.fromkeys(names, True)
         self.quota_calls = []
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
@@ -380,7 +380,7 @@ class Fixture:
 
     def plugin_row(self, plugin, enabled):
         name = self.PACKAGE_NAMES.get(plugin, plugin)
-        return {"name": name, "key": name, "source": "user", "install_dir": f"/synthetic/home/plugins/{plugin}",
+        return {**self.python_plugin_metadata(plugin), "name": name, "key": name, "source": "user", "install_dir": f"/synthetic/home/plugins/{plugin}",
                 "status": "enabled" if enabled else "disabled"}
 
     def plugin_inventory(self, params):
@@ -414,8 +414,13 @@ class Fixture:
             raise ValueError("plugin_disabled")
         if plugin == "quota" and route["kind"] == "quota":
             return self.quota_reply(route["refresh"] is True)
+        if route["kind"] == "python":
+            return self.python_plugin_reply(plugin, route["body"])
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
+            staged = self.genui_acceptance_reply(route)
+            if staged is not None:
+                return staged
             if path.endswith("/state"):
                 if route["verb"] == "PUT":
                     self.native_state = route["body"]["state"]
@@ -430,6 +435,56 @@ class Fixture:
                 return json.loads((self.native_fixtures / "memory.json").read_text(encoding="utf-8-sig"))
             return {"results": [{"text": "Synthetic query result"}]}
         raise ValueError("unknown native fixture request")
+
+    def python_plugin_metadata(self, plugin):
+        if plugin not in {"native-ui-example", "native-session-appearance"} or not self.native_fixtures:
+            return {}
+        specs = json.loads((self.native_fixtures / "python-plugins.json").read_text())
+        return {"native_ui": specs[plugin]}
+
+    def python_plugin_reply(self, plugin, body):
+        """Run the actual example's pure callbacks, with no gateway dependency in the pipe fixture."""
+        import importlib.util
+        assert self.native_fixtures is not None
+        root = self.native_fixtures.parents[3]
+        sys.path.insert(0, str(root))
+        if self.quota_log_path:
+            stage = self.quota_log_path.with_name("python-plugins-stage")
+            if stage.is_file() and stage.read_text() == "fail" and body["operation"] == "act":
+                raise ValueError("plugin_failed")
+        spec = importlib.util.spec_from_file_location("fixture_native_ui", root / "plugins" / plugin / "__init__.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        view, op = body["view"], body["operation"]
+        if op == "act":
+            time.sleep(.3)  # deterministic opportunity to inspect same-frame optimistic UI
+        callback = getattr(module, op, module.load)
+        effects = callback(view, body["action"]) if op == "act" else callback(view)
+        for effect in effects:
+            if effect["kind"] in {"local", "save"}:
+                view["local" if effect["kind"] == "local" else "saved"][effect["key"]] = effect["value"]
+        return {"version": 1, "tree": module.render(view), "data": view["data"], "effects": effects}
+
+    def genui_acceptance_reply(self, route):
+        """Plugins lane: a small board and controllable transport failure."""
+        if not self.quota_log_path:
+            return None
+        stage = self.quota_log_path.with_name("plugins-stage")
+        if not stage.is_file():
+            return None
+        if stage.read_text() == "fail":
+            raise ValueError("plugin_load_failed")
+        if route["path"].endswith("/state"):
+            return None
+        today = route["path"] == "/dashboard"
+        return {"version": 2, "blocks": [
+            {"type": "heading", "text": "Today at the observatory" if today else "Release observatory"},
+            {"type": "text", "text": "One clear view of the work ahead."},
+            {"type": "kpis", "items": [{"label": "Checks passed", "value": "28"}, {"label": "Open tasks", "value": "3"}]},
+            {"type": "checklist", "items": ["Review the gateway", "Verify the native board", "Publish release notes"]},
+            {"type": "callout", "title": "Profile connected", "text": "Board data and saved checks belong to this profile."},
+        ]}
 
     def append_message(self, sid, role, text):
         row_id = self.next_row_id

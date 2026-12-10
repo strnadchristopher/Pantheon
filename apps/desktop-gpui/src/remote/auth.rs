@@ -244,6 +244,40 @@ impl Session {
         }
         result
     }
+    /// Plugin work must not hold the refresh-rotation lock during network I/O.
+    /// A plugin's 403 is consent refusal, not an account sign-out.
+    pub async fn plugin_request(
+        shared: SharedSession,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failure> {
+        for force in [false, true] {
+            let (http, endpoint, tokens) = {
+                let session = shared.lock().await;
+                if session.backoff.blocked(Instant::now()) {
+                    return Err(Failure::SignInRequired);
+                }
+                (
+                    session.http.clone(),
+                    session.endpoint(path),
+                    session.access(force).await?,
+                )
+            };
+            let mut request = http
+                .request(method.clone(), endpoint)
+                .bearer_auth(&tokens.access_token);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let result = response_json(request.send().await.map_err(|_| Failure::Network)?).await;
+            if result != Err(Failure::Http(401)) || force {
+                return result;
+            }
+        }
+        Err(Failure::SignInRequired)
+    }
+
     pub async fn ticket(&mut self) -> Result<String, Failure> {
         let mut last = Failure::Network;
         for delay in [0, 250, 750] {
@@ -472,6 +506,72 @@ pub mod tests {
         backoff.clear();
         assert!(!backoff.blocked(now));
     }
+    #[tokio::test]
+    async fn plugin_consent_refusal_keeps_account_tokens() {
+        let (base, peer) =
+            http_sequence(vec![("/api/native-plugins/example/call", 403, json!({}))]).await;
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let session = Arc::new(Mutex::new(
+            Session::new(base.clone(), store.clone()).unwrap(),
+        ));
+        assert_eq!(
+            Session::plugin_request(
+                session,
+                reqwest::Method::POST,
+                "/api/native-plugins/example/call",
+                None
+            )
+            .await,
+            Err(Failure::Http(403))
+        );
+        assert!(store.load(&base).unwrap().is_some());
+        peer.await.unwrap();
+    }
+    #[tokio::test]
+    async fn slow_plugin_http_does_not_hold_another_plugins_auth_lock() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (mut slow, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(slow.read_u8().await.unwrap());
+            }
+            started.send(()).unwrap();
+            // The slow response waits for the fast request to finish. A mutex
+            // held across network I/O would deadlock here, not merely run slower.
+            let (mut fast, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(fast.read_u8().await.unwrap());
+            }
+            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            fast.write_all(reply).await.unwrap();
+            slow.write_all(reply).await.unwrap();
+        });
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let session = Arc::new(Mutex::new(Session::new(base, store).unwrap()));
+        let slow_session = session.clone();
+        let slow = tokio::spawn(async move {
+            Session::plugin_request(slow_session, reqwest::Method::POST, "/slow", None).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            ready.await.unwrap();
+            assert!(
+                Session::plugin_request(session, reqwest::Method::POST, "/fast", None)
+                    .await
+                    .is_ok()
+            );
+            assert!(slow.await.unwrap().is_ok());
+            peer.await.unwrap();
+        })
+        .await
+        .expect("a slow plugin blocked another plugin");
+    }
+
     #[tokio::test]
     async fn missing_credentials_never_mint_and_sign_out_deletes() {
         let store = Arc::new(MemoryStore::default());

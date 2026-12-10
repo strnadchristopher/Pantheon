@@ -221,15 +221,11 @@ impl Workspace {
     pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
         let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
-        let mut native = if crate::mvp::MVP {
-            Vec::new()
-        } else {
-            self.native_nav(
-                hermes_desktop_gpui::native_plugins::Area::Command,
-                palette,
-                cx,
-            )
-        };
+        let mut native = self.native_nav(
+            hermes_desktop_gpui::native_plugins::Area::Command,
+            palette,
+            cx,
+        );
         let mut rows: Vec<AnyElement> = groups()
             .iter()
             .filter_map(|(group, rows)| {
@@ -322,13 +318,20 @@ impl Workspace {
 
     pub(super) fn select_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        if !crate::mvp::MVP
-            && let Some((id, contribution)) = self
-                .native
-                .host
-                .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
-                .into_iter()
-                .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
+        if let Some(command) = groups()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
+        {
+            self.run_palette(command, window, cx);
+            return;
+        }
+        if let Some((id, contribution)) = self
+            .native
+            .host
+            .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
+            .into_iter()
+            .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
         {
             let target = contribution.target();
             self.open_native(
@@ -339,14 +342,6 @@ impl Workspace {
                 window,
                 cx,
             );
-            return;
-        }
-        if let Some(command) = groups()
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
-        {
-            self.run_palette(command, window, cx);
             return;
         }
         if let Some((sid, title)) = self.rows.iter().find_map(|session| {

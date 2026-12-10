@@ -1,0 +1,20 @@
+manifest_version: 2
+name: native-ui-example
+label: Observatory
+version: "1.0.0"
+description: A Python native UI example with shared actions, settings and a docked pane.
+author: Pantheon contributors
+license: MIT
+native_ui:
+  version: 1
+  entry: __init__.py
+  poll_interval: 10
+  contributions:
+    - {id: page, title: Observatory, area: Page}
+    - {id: pane, title: Observatory, area: Pane}
+    - {id: settings, title: Observatory settings, area: Settings}
+    - {id: observatory, title: Observatory block, area: Directive}
+    - {id: status, title: Observatory, area: Status}
+    - {id: open, title: Open Observatory, area: Command, open: {surface: page}}
+    - {id: open-pane, title: Open Observatory pane, area: Command, open: {surface: pane, pane: true}}
+    - {id: open-settings, title: Observatory settings, area: Command, open: {surface: settings}}

@@ -67,7 +67,7 @@ impl Workspace {
                 if app
                     .native
                     .inventory_at
-                    .is_none_or(|at| now.duration_since(at).as_secs() >= 60)
+                    .is_none_or(|at| now.duration_since(at).as_secs() >= 10)
                 {
                     app.native.inventory_at = Some(now);
                     app.call(Operation::NativeInventory, ReadInventory::default(), cx);
@@ -98,7 +98,12 @@ impl Workspace {
                         continue;
                     };
                     let interval = interval.clamp(1, 3600);
-                    if !surface.loading.is_empty()
+                    if surface.error.as_ref().is_some_and(|e| {
+                        e.starts_with("This gateway does not have")
+                            || e.starts_with("This board is unavailable")
+                            || e.starts_with("This plugin is disabled")
+                            || e.starts_with("This plugin route is unavailable")
+                    }) || !surface.loading.is_empty()
                         || app
                             .native
                             .polled
@@ -127,7 +132,12 @@ impl Workspace {
     pub(crate) fn open_quota_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = ViewKey::new("quota", "status", "", None);
         if self.native.host.plugin("quota").is_some() {
-            self.native_action(&key, &plugins::Action::new("open-pane", Value::Null), window, cx);
+            self.native_action(
+                &key,
+                &plugins::Action::new("open-pane", Value::Null),
+                window,
+                cx,
+            );
         }
     }
     pub(crate) fn native_status(
@@ -135,28 +145,43 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let key = ViewKey::new("quota", "status", "", None);
-        if self.native.host.plugin("quota").is_none() || !self.native.host.views.contains_key(&key)
-        {
-            return None;
-        }
-        // The status strip is a 20px row of chips beside the workspace label;
-        // the generic renderer's full-width, 30px controls do not fit in it.
-        let chips: Vec<AnyElement> = self
+        let groups: Vec<_> = self
             .native
             .host
-            .render(&key)
-            .children
+            .contributions(Area::Status)
             .into_iter()
-            .filter_map(|node| self.native_status_chip(&key, node, palette, cx))
+            .filter_map(|(id, contribution)| {
+                let key = ViewKey::new(id, contribution.id, "", None);
+                if !self.native.host.views.contains_key(&key) {
+                    return None;
+                }
+                let chips: Vec<_> = self
+                    .native
+                    .host
+                    .render(&key)
+                    .children
+                    .into_iter()
+                    .filter_map(|node| self.native_status_chip(&key, node, palette, cx))
+                    .collect();
+                Some(
+                    row()
+                        .relative()
+                        .flex_none()
+                        .gap(px(6.))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("native-status/{id}"),
+                            None,
+                        ))
+                        .children(chips),
+                )
+            })
             .collect();
-        (!chips.is_empty()).then(|| {
+        (!groups.is_empty()).then(|| {
             row()
-                .relative()
                 .flex_none()
                 .gap(px(6.))
-                .children(probe::region(&self.probe, "native-status/quota", None))
-                .children(chips)
+                .children(groups)
                 .into_any_element()
         })
     }
@@ -193,12 +218,33 @@ impl Workspace {
         // the full error and the explicit Retry; no value is invented here.
         let action = match node.kind {
             Kind::Button => node.action.clone(),
-            Kind::Error => Some(plugins::Action::new("open-pane", Value::Null)),
+            Kind::Error if key.plugin == "quota" => {
+                Some(plugins::Action::new("open-pane", Value::Null))
+            }
+            Kind::Error => {
+                let surface = self
+                    .native
+                    .host
+                    .plugin(&key.plugin)?
+                    .contributions()
+                    .iter()
+                    .find(|c| c.area == Area::Pane)
+                    .map(|c| c.id)
+                    .unwrap_or(&key.surface);
+                Some(plugins::Action::new("host-open-surface", json!(surface)))
+            }
             Kind::Muted => None,
             _ => return None,
         };
         let text = if node.kind == Kind::Error {
-            "Quota unavailable".to_owned()
+            format!(
+                "{} unavailable",
+                self.native
+                    .host
+                    .plugin(&key.plugin)
+                    .map(|p| p.name())
+                    .unwrap_or("Plugin")
+            )
         } else {
             node.text.clone()
         };
@@ -275,8 +321,8 @@ impl Workspace {
         self.native
             .controls
             .retain(|(k, _), _| self.native.host.plugin(&k.plugin).is_some());
-        if self.native.host.plugin("quota").is_some() {
-            let key = ViewKey::new("quota", "status", "", None);
+        for (id, c) in self.native.host.contributions(Area::Status) {
+            let key = ViewKey::new(id, c.id, "", None);
             if !self.native.host.views.contains_key(&key) {
                 self.open_native_key(key, cx);
             }
@@ -390,6 +436,15 @@ impl Workspace {
         let key = ViewKey::new(plugin, surface, &resource, session);
         if !self.native.host.views.contains_key(&key) {
             self.open_native_key(key.clone(), cx);
+        } else if self.native.host.is_python(plugin) {
+            if let (Some(p), Ok(rpc)) = (
+                self.native.host.plugin(plugin),
+                self.native.host.handle(plugin),
+            ) {
+                if let Ok(effects) = p.load(&self.native.host.views[&key].view, &rpc) {
+                    self.native_effects(&key, effects, None, cx);
+                }
+            }
         }
         if !self.native.host.views.contains_key(&key) {
             return;
@@ -441,6 +496,22 @@ impl Workspace {
             pending.revision,
             result,
         );
+        let mut effects = self.native.host.take_effects(&pending.key);
+        // An asynchronous Python action still owns the user's explicit link click.
+        // Loading/polling cannot open a URL just by returning a render tree.
+        if matches!(pending.request.route(), Route::Python { body } if body["operation"] == "act") {
+            effects.retain(|effect| {
+                if let Effect::External(url) = effect {
+                    cx.open_url(url);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !effects.is_empty() {
+            self.native_effects(&pending.key, effects, None, cx);
+        }
         let after = self.native.host.views.get(&pending.key).map(|s| {
             (
                 s.view.data["blocks"].clone(),
@@ -958,6 +1029,9 @@ impl Workspace {
             )
             .into_any_element()
     }
+    pub(crate) fn native_pane_width(&self) -> f32 {
+        if self.native.pane.is_some() { 330. } else { 0. }
+    }
     pub(crate) fn native_pane(
         &self,
         palette: Palette,
@@ -968,8 +1042,10 @@ impl Workspace {
             column()
                 .id("native-plugin-pane")
                 .relative()
-                .w(px(330.))
-                .min_w(px(240.))
+                .w(px(self.native_pane_width()))
+                .flex_none()
+                .border_l_1()
+                .border_color(palette.line)
                 .h_full()
                 .bg(palette.panel)
                 .children(probe::region(&self.probe, "plugin-workspace", None))
@@ -980,14 +1056,16 @@ impl Workspace {
                 ))
                 .children(probe::region(&self.probe, "pluginContent", None))
                 .child(
-                    button("native-pane-close", "Close pane", palette).on_click(cx.listener(
-                        |app, _, _, cx| {
+                    button("native-pane-close", "Close pane", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "native-pane-close", None))
+                        .on_click(cx.listener(|app, _, window, cx| {
                             if let Some(key) = app.native.pane.take() {
                                 app.native.closed_docks.insert(key.plugin);
                             }
+                            app.tile().draft.read(cx).focus.focus(window);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .child(
                     column()
@@ -1058,6 +1136,19 @@ impl Workspace {
                                         .child(self.render_native(&key, palette, cx))
                                         .into_any_element(),
                                 );
+                                found = true;
+                                continue;
+                            }
+                            if let Some(reason) = self.native.host.unavailable_directive(name) {
+                                let before_len = remaining.find(segment).unwrap_or(0);
+                                if before_len > 0 {
+                                    nodes.push(normal(
+                                        Block::Paragraph(&remaining[..before_len]),
+                                        cx,
+                                    ));
+                                }
+                                remaining = &remaining[before_len + segment.len()..];
+                                nodes.push(muted(reason, palette).into_any_element());
                                 found = true;
                                 continue;
                             }
