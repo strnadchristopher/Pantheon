@@ -373,7 +373,9 @@ fn workflow_route(
             | "/api/hermes/update/check"
             | "/api/actions/hermes-update/status",
         )
-        | (true, "/api/cron/jobs" | "/api/hermes/update" | "/api/audio/transcribe") => route.to_owned(),
+        | (true, "/api/cron/jobs" | "/api/hermes/update" | "/api/audio/transcribe") => {
+            route.to_owned()
+        }
         _ => return Err(Failure::InvalidResponse),
     };
     let body = post.then(|| Value::Object(params.clone()));

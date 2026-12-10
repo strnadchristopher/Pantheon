@@ -433,7 +433,7 @@ mod tests {
                 text: text.clone(),
                 typed_style: None,
                 queued: None,
- attachments: Vec::new(),
+                attachments: Vec::new(),
             },
         );
         let SubmitReply::Admission(receipt) = receipt.unwrap() else {
@@ -466,7 +466,7 @@ mod tests {
                 text,
                 typed_style: None,
                 queued: None,
- attachments: Vec::new(),
+                attachments: Vec::new(),
             },
         );
         assert!(replay.0.is_ok() && replay.1.is_empty());
@@ -521,8 +521,8 @@ mod tests {
                     input_id: "detached".into(),
                     text: "Detached".into(),
                     typed_style: None,
-                queued: None,
- attachments: Vec::new(),
+                    queued: None,
+                    attachments: Vec::new(),
                 }
             )
             .0
@@ -788,7 +788,7 @@ mod tests {
                 text: "fixture approval".into(),
                 typed_style: None,
                 queued: None,
- attachments: Vec::new(),
+                attachments: Vec::new(),
             },
         );
         let prompt: PendingPrompt = serde_json::from_value(
@@ -836,7 +836,7 @@ mod tests {
                 text: "fixture clarify".into(),
                 typed_style: None,
                 queued: None,
- attachments: Vec::new(),
+                attachments: Vec::new(),
             },
         );
         let clarification: PendingPrompt = serde_json::from_value(
@@ -874,7 +874,7 @@ mod tests {
                 text: "fixture hold".into(),
                 typed_style: None,
                 queued: None,
- attachments: Vec::new(),
+                attachments: Vec::new(),
             },
         )
         .0

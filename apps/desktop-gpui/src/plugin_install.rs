@@ -151,7 +151,7 @@ impl Workspace {
                         text: prompt(&plugin),
                         typed_style: None,
                         queued: None,
- attachments: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     cx,
                 );

@@ -271,9 +271,13 @@ mod tests {
                 reasoning: Some(crate::wire::Effort::High),
                 ..TileDraft::default()
             }],
-            model_choices: std::collections::BTreeMap::from([("closed-session".into(), crate::model_catalog::ModelChoice {
-                model: "second-model".into(), provider: "mock".into(),
-            })]),
+            model_choices: std::collections::BTreeMap::from([(
+                "closed-session".into(),
+                crate::model_catalog::ModelChoice {
+                    model: "second-model".into(),
+                    provider: "mock".into(),
+                },
+            )]),
             tiles: vec![TileDraft {
                 key: 2,
                 stored: Some("session-test".into()),

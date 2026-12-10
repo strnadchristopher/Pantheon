@@ -62,6 +62,8 @@ impl Workspace {
             || !self.can_send_tile(tile)
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
+        let width = tile.composer_width.clone();
+        let workspace = cx.entity().downgrade();
         let model = tile
             .draft_model
             .as_ref()
@@ -194,8 +196,27 @@ impl Workspace {
             .child(
                 column()
                     .w_full()
+                    .relative()
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let before = width.get() >= px(540.);
+                                width.set(bounds.size.width);
+                                if before != (bounds.size.width >= px(540.)) {
+                                    let workspace = workspace.clone();
+                                    window.on_next_frame(move |_, cx| {
+                                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
-                        app.attach_paths(key, paths.paths().to_vec(), cx)
+                        app.attach_paths(key, paths.paths().to_vec(), cx);
+                        cx.stop_propagation();
                     }))
                     .border_t_1()
                     .border_color(palette.line.opacity(0.55))
@@ -227,10 +248,11 @@ impl Workspace {
                                     })),
                             )
                             .child(self.dictation_button(tile, palette, cx))
-                            .children(self.session_cwd_chip(tile, palette))
                             .child(div().flex_1())
                             .child(self.model_pill(tile, model, palette, cx))
-                            .children(self.effort_chip(tile, palette, cx))
+                            .when(tile.composer_width.get() >= px(540.), |footer| {
+                                footer.children(self.effort_chip(tile, palette, cx))
+                            })
                             .when(tile.running, |footer| {
                                 footer.child(
                                     button(

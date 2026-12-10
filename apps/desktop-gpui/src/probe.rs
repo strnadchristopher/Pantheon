@@ -53,6 +53,12 @@ impl Probe {
         })
     }
 
+    /// Hold the 80 ms composer frame for a deterministic screenshot on a slow compositor.
+    /// A Probe is constructed only by the explicit isolated observation fixture.
+    pub(crate) fn hold_composer_height(&self) -> bool {
+        self.path.with_extension("composer-animation-hold").is_file()
+    }
+
     pub fn reply_target(&self, text: &str) -> bool {
         text == self.reply.0 || text == self.reply.1
     }

@@ -284,6 +284,10 @@ class Fixture:
         self.finish_reply(sid, text, status, final_row_id)
 
     def request(self, method, p):
+        self.composer_log(method, p)
+        handled = self.composer_request(method, p)
+        if handled is not None:
+            return handled
         sid = p.get("session_id")
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
@@ -304,8 +308,7 @@ class Fixture:
                                      "weekly": {"status": status, "remaining_pct": 37}})
             return {"enabled": enabled, "accounts": accounts}
         if method == "model.options":
-            name = "Local inference (Archie)" if os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1" else "Mock"
-            return {"providers": [{"slug": "mock", "name": name, "models": ["mock-model", "second-model"]}]}
+            return self.composer_catalog()
         if method == "plugins.list":
             return {"plugins": []}
         if method == "profiles.list":
@@ -366,9 +369,7 @@ class Fixture:
             return {"sessions": rows[start:end], "scope": "stored",
                     "next_cursor": str(end) if end < len(rows) else None}
         if method == "session.create" and self.desktop and p.get("source") == "gui":
-            effort = p.get("reasoning", "medium")
-            if effort not in EFFORTS:
-                raise ValueError("invalid params")
+            effort = self.composer_creation_effort(p)
             if p["request_id"] in self.creates:
                 return self.snapshot(self.creates[p["request_id"]])
             model = p.get("model", "mock-model")
@@ -410,6 +411,61 @@ class Fixture:
             return {"session_id": sid, "unread": not self.read}
         raise ValueError("unsupported_request")
 
+    def composer_creation_effort(self, params):
+        effort = params.get("reasoning", "medium")
+        if effort not in EFFORTS:
+            raise ValueError("invalid params")
+        return effort
+
+    def composer_log(self, method, p):
+        composer_log = os.environ.get("PARITY_COMPOSER_LOG") or (str(self.quota_log_path.with_name("composer-calls.jsonl")) if self.quota_log_path else None)
+        if composer_log:
+            with open(composer_log, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"method": method, "session_id": p.get("session_id"), "queued": p.get("queued")}) + "\n")
+
+    def composer_catalog(self):
+        name = "Local inference (Archie)" if os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1" else "Mock"
+        return {"providers": [{"slug": "mock", "name": name, "models": ["mock-model", "second-model"],
+                "capabilities": {"mock-model": {"reasoning": True, "reasoning_efforts": ["low", "medium", "high", "max"]},
+                                 "second-model": {"reasoning": True, "reasoning_efforts": ["low", "medium", "high"]}}}]}
+
+    # Composer lane fixtures: policy edits, uploads and busy-input controls are isolated here.
+    def composer_request(self, method, p):
+        sid = p.get("session_id")
+        row = self.sessions.get(sid)
+        if method == "session.mutate" and row and p.get("operation") == "model":
+            if row["running"] or p.get("expected_revision") != row.get("revision", 0) or p.get("expected_generation") != row["generation"]:
+                raise ValueError("stale model edit")
+            model = p["payload"]["model"]
+            if model not in ("mock-model", "second-model", "reset"):
+                raise ValueError("invalid params")
+            revision = row.get("revision", 0)
+            assert isinstance(revision, int)
+            row.update(model="mock-model" if model == "reset" else model, revision=revision + 1)
+            return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"]}
+        if method in ("image.attach_bytes", "file.attach") and row:
+            name = p.get("name", "image.png")
+            if name == "notes.txt":
+                time.sleep(0.35)
+            if name == "retry.txt" and not row.get("upload_failed_once"):
+                row["upload_failed_once"] = True
+                raise ValueError("Synthetic upload failure")
+            if method == "file.attach":
+                return {"ref_text": "@file:attachments/" + name}
+            return {"path": "/synthetic/attachments/image.png", "mime": "image/png"}
+        if method == "image.detach" and row:
+            return {"detached": True}
+        if method == "session.steer" and row:
+            if p["text"] == "fixture refuse steer":
+                return {"status": "rejected", "execution_generation": row["generation"], "authority_epoch": 1}
+            if not row["running"] or p["execution_generation"] != row["generation"]:
+                raise ValueError("stale generation")
+            return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
+        if method == "prompt.submit" and row and row["running"] and p.get("queued"):
+            return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
+                    "ref": {"profile_id": PROFILE, "session_id": sid}}
+        return None
+
     def http_get(self, route, params):
         if route == "/api/profiles/sessions":
             sessions = [{"id": sid, "title": row["title"]}
@@ -440,6 +496,12 @@ class Fixture:
         raise ValueError("unsupported_request")
 
     def http_post(self, route, params):
+        if route == "/api/audio/transcribe":
+            import base64
+            audio = base64.b64decode(params["data_url"].split(",", 1)[1], validate=True)
+            if not audio.startswith(b"RIFF") or params["mime_type"] != "audio/wav":
+                raise ValueError("invalid audio")
+            return {"ok": True, "transcript": "Synthetic dictated text"}
         if route == "/api/hermes/update":
             self.update_polls = 0
             return {"ok": True, "name": "hermes-update"}

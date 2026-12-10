@@ -254,21 +254,29 @@ pub struct Attachment {
     pub mime: String,
 }
 #[derive(Debug, Serialize)]
-pub struct Transcribe { pub data_url: String, pub mime_type: &'static str }
+pub struct Transcribe {
+    pub data_url: String,
+    pub mime_type: &'static str,
+}
 impl Method for Transcribe {
     const NAME: &'static str = "/api/audio/transcribe";
     const HTTP_POST: bool = true;
     type Reply = Transcription;
 }
 #[derive(Debug, Deserialize)]
-pub struct Transcription { pub ok: bool, pub transcript: String }
+pub struct Transcription {
+    pub ok: bool,
+    pub transcript: String,
+}
 method!(StageFile, "file.attach", StagedFile, {
     pub session_id: String,
     pub data_url: String,
     pub name: String,
 });
 #[derive(Debug, Deserialize)]
-pub struct StagedFile { pub ref_text: String }
+pub struct StagedFile {
+    pub ref_text: String,
+}
 method!(DetachImage, "image.detach", Value, { pub session_id: String, pub path: String });
 method!(Steer, "session.steer", SteerReply, {
     pub session_id: String,

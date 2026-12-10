@@ -1,7 +1,13 @@
+#[path = "workspace_attachments.rs"]
+mod attachments;
+#[path = "workspace_busy_input.rs"]
+mod busy_input;
 #[path = "chrome_controls.rs"]
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
+#[path = "workspace_dictation.rs"]
+mod dictation;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -18,12 +24,6 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "workspace_state.rs"]
 mod state;
-#[path = "workspace_busy_input.rs"]
-mod busy_input;
-#[path = "workspace_attachments.rs"]
-mod attachments;
-#[path = "workspace_dictation.rs"]
-mod dictation;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -105,6 +105,7 @@ pub struct PastedImage {
     pub reference: Option<String>,
     pub error: Option<String>,
     pub uploading: bool,
+    pub source: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -182,6 +183,7 @@ pub struct Tile {
     pub(super) busy_input: bool,
     pub(crate) recorder: Option<hermes_desktop_gpui::dictation::Recorder>,
     pub(crate) transcribing: bool,
+    pub(crate) composer_width: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -272,6 +274,7 @@ impl Tile {
             busy_input: false,
             recorder: None,
             transcribing: false,
+            composer_width: Rc::new(Cell::new(px(1000.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
@@ -585,7 +588,11 @@ enum Operation {
     PluginInstallSubmit(String),
     WriteWritingStyle,
     ReadModelCatalog,
-    WriteModel { tile: u64, session: String, choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice> },
+    WriteModel {
+        tile: u64,
+        session: String,
+        choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
+    },
     ReadForkQuotas,
     List(bool),
     Activity(String),
@@ -597,7 +604,12 @@ enum Operation {
     Resume(u64),
     Submit(u64),
     Transcribe(u64),
-    BusyInput { tile: u64, session: String, text: String, queued: bool },
+    BusyInput {
+        tile: u64,
+        session: String,
+        text: String,
+        queued: bool,
+    },
     StageImage(u64, u64, Option<(String, bool)>),
     StageFile(u64, u64, Option<(String, bool)>),
     DeliverOutbox(u64, String),
@@ -1011,6 +1023,17 @@ impl Workspace {
                     uncertain: true,
                 }));
             }
+            if tile.busy_input
+                && let Some(message) = tile
+                    .messages
+                    .iter()
+                    .find(|message| message.display_kind.as_deref() == Some("composer_sending"))
+            {
+                tile.transition_submission(Submission::Recovery(Recovery {
+                    text: message.text(),
+                    uncertain: true,
+                }));
+            }
             tile.creating = None;
             tile.busy_input = false;
             tile.recorder = None;
@@ -1335,7 +1358,11 @@ impl Workspace {
                     Err(reason) => self.banner = Some(reason),
                 }
             }
-            Operation::WriteModel { tile, session, choice } => self.model_written(tile, &session, choice, reply, cx),
+            Operation::WriteModel {
+                tile,
+                session,
+                choice,
+            } => self.model_written(tile, &session, choice, reply, cx),
             Operation::ReadModelCatalog => {
                 self.models.catalog =
                     Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>())
@@ -1416,11 +1443,20 @@ impl Workspace {
             Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
             Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
-            Operation::BusyInput { tile, session, text, queued } => self.busy_input_written(tile, &session, text, queued, reply, cx),
+            Operation::BusyInput {
+                tile,
+                session,
+                text,
+                queued,
+            } => self.busy_input_written(tile, &session, text, queued, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
             Operation::Submit(key) => self.submitted(key, reply, cx),
-            Operation::StageImage(key, id, continuation) => self.attachment_staged(key, id, continuation, false, reply, cx),
-            Operation::StageFile(key, id, continuation) => self.attachment_staged(key, id, continuation, true, reply, cx),
+            Operation::StageImage(key, id, continuation) => {
+                self.attachment_staged(key, id, continuation, false, reply, cx)
+            }
+            Operation::StageFile(key, id, continuation) => {
+                self.attachment_staged(key, id, continuation, true, reply, cx)
+            }
             Operation::Interrupt(key) => {
                 if let Some(tile) = self.tile_mut(key) {
                     tile.interrupting = false;
@@ -1539,15 +1575,34 @@ impl Workspace {
         }
         let sid = snapshot.session_id.clone();
         if let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
-            && let Some(choice) = &tile.draft_model {
-            self.models.selections.insert(snapshot.stored_session_id.clone(), choice.clone());
+            && let Some(choice) = &tile.draft_model
+        {
+            self.models
+                .selections
+                .insert(snapshot.stored_session_id.clone(), choice.clone());
         }
         if let Some(tile) = self.tile_mut(key) {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
-            if let Some(text) = tile.messages.iter().rev().find(|message| message.role == "user" && !message.display_kind.as_deref().is_some_and(|kind| kind.starts_with("async_"))).map(Message::text) {
-                tile.draft.update(cx, |editor, _| { if editor.last_sent.is_empty() { editor.last_sent = text; } });
+            if let Some(text) = tile
+                .messages
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == "user"
+                        && !message
+                            .display_kind
+                            .as_deref()
+                            .is_some_and(|kind| kind.starts_with("async_"))
+                })
+                .map(Message::text)
+            {
+                tile.draft.update(cx, |editor, _| {
+                    if editor.last_sent.is_empty() {
+                        editor.last_sent = text;
+                    }
+                });
             }
             if first && tile.is_updates() {
                 tile.list.scroll_to(ListOffset {
@@ -2301,7 +2356,9 @@ impl Workspace {
                 && !tile.refreshing
                 && !tile.editing_effort
                 && !self.chrome.saving_approval
-                && (tile.session.is_some() || tile.draft_model.is_none() || self.model_choice_supported())
+                && (tile.session.is_some()
+                    || tile.draft_model.is_none()
+                    || self.model_choice_supported())
                 && (tile.draft_effort.is_none()
                     || self
                         .runtime
@@ -2365,6 +2422,10 @@ impl Workspace {
         if draft.is_composing()
             || (draft.text.trim().is_empty() && tile.images.is_empty())
             || tile.staging
+            || tile
+                .images
+                .iter()
+                .any(|image| image.uploading || image.error.is_some())
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
             || tile.refreshing
@@ -2377,7 +2438,10 @@ impl Workspace {
             draft.text.clone()
         };
         let typed = draft.has_typed_provenance();
-        if tile.running { self.send_busy(key, false, cx); return; }
+        if tile.running {
+            self.send_busy(key, false, cx);
+            return;
+        }
         if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
         } else if tile.stored.is_none() {
@@ -2394,10 +2458,21 @@ impl Workspace {
         };
         let sequence = tile.sequence;
         let session_id = session.session_id.clone();
-        if tile.images.iter().any(|image| image.staged.is_none() && image.reference.is_none()) {
+        if tile
+            .images
+            .iter()
+            .any(|image| image.staged.is_none() && image.reference.is_none())
+        {
             return self.stage_attachment(key, Some((text, typed)), cx);
         }
-        let submitted_text = std::iter::once(text.as_str()).chain(tile.images.iter().filter_map(|image| image.reference.as_deref())).collect::<Vec<_>>().join("\n\n");
+        let submitted_text = std::iter::once(text.as_str())
+            .chain(
+                tile.images
+                    .iter()
+                    .filter_map(|image| image.reference.as_deref()),
+            )
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let attachments: Vec<Attachment> = tile
             .images
             .iter()
@@ -2431,7 +2506,10 @@ impl Workspace {
                     editor.set_text(String::new(), cx);
                 }
             });
-            tile.transition_submission(Submission::AwaitingReceipt(Sent { text: submitted_text, sequence }));
+            tile.transition_submission(Submission::AwaitingReceipt(Sent {
+                text: submitted_text,
+                sequence,
+            }));
             tile.notice = None;
             tile.scroll_to_bottom();
             true
@@ -2481,6 +2559,9 @@ impl Workspace {
         let accepted = self.call(Operation::Interrupt(key), control, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.interrupting = accepted;
+            if accepted {
+                tile.notice = None;
+            }
         }
         cx.notify();
     }
@@ -2578,7 +2659,9 @@ impl Workspace {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
-        if text.is_none() && tile.outbox.is_empty() { return; }
+        if text.is_none() && tile.outbox.is_empty() {
+            return;
+        }
         let request_id = tile.create_id.clone();
         let client = self
             .runtime
