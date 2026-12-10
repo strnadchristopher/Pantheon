@@ -25,10 +25,13 @@ PRESSURE_MIN_AGE = HOUR
 
 def implicit_roots(entries: list[Entry], workspaces: list[Path]) -> dict[Path, Path]:
     """Only infer the canonical directory used by -w, Kanban and subagents."""
-    repos = {entry.repo for entry in entries if entry.repo is not None}
-    for workspace in workspaces:
+    sources = {entry.repo for entry in entries if entry.repo is not None}.union(workspaces)
+    repos = set()
+    for source in sources:
         try:
-            repos.add(Path(git_safety.output(workspace, "rev-parse", "--show-toplevel")))
+            records = git_safety.worktrees(source)
+            if records and "bare" not in records[0]:
+                repos.add(Path(records[0]["worktree"]))
         except OBSERVATION_ERRORS:
             continue
     return {repo / ".worktrees": repo for repo in sorted(repos)}

@@ -47,7 +47,7 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
     for repo, missing in repos.items():
         pending = {}
         try:
-            common = Path(git_safety.output(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+            common = git_safety.common_dir(repo)
             admin_root = common / "worktrees"
             if not admin_root.is_dir() or admin_root.resolve() != admin_root:
                 continue
@@ -67,25 +67,22 @@ def prune_missing(ledger, db, entries, config, now: float, *, apply: bool, purge
                 if name == prefix or Path(name).name != name or name in (".", ".."):
                     raise git_safety.UnverifiedGit("Git reported unrecognized prune metadata")
                 admin = admin_root / name
-                pointer = admin / "gitdir"
-                if pointer.is_symlink() or pointer.stat().st_size > 4096 or admin.resolve() != admin:
-                    raise git_safety.UnverifiedGit("Git metadata pointer is unsafe")
-                target = Path(pointer.read_text(encoding="utf-8-sig").strip())
-                entry = missing.get(target.parent)
-                if entry is None or target.name != ".git" or os.path.lexists(entry.path):
+                entry = missing.get(git_safety.admin_worktree(admin))
+                if entry is None or os.path.lexists(entry.path):
                     raise git_safety.UnverifiedGit("Git prune also includes an unowned worktree")
                 verified.append((admin, entry, _candidate(repo, admin, entry, config, now, purge)))
             reasons = {admin: entry.with_provenance("prune owned missing worktree") for admin, entry, _ in verified}
             if apply:
                 for admin, entry, state in verified:
-                    if os.path.lexists(entry.path) or snapshot(admin) != state:
-                        raise git_safety.UnverifiedGit("Git prune candidates changed")
                     pending[admin] = ledger.begin_removal(
                         db, now, "git metadata", str(admin), entry.session,
                         reasons[admin], state.bytes,
                     )
                 if preview_prune() != preview:
                     raise git_safety.UnverifiedGit("Git prune candidates changed")
+                for admin, entry, state in verified:
+                    if os.path.lexists(entry.path) or snapshot(admin) != state:
+                        raise git_safety.UnverifiedGit("Git prune candidates changed")
                 git_safety.git(repo, "worktree", "prune", expiry)
                 for admin, entry, _ in verified:
                     if os.path.lexists(admin):
