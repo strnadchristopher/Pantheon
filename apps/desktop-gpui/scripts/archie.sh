@@ -1,33 +1,65 @@
 #!/usr/bin/env bash
-# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|accept|fullshell
+# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|fullshell|accept
+#        apps/desktop-gpui/scripts/archie.sh pytest tests/path/test_x.py [more paths]
 # Noah lacks the GUI dev libraries, so this mirrors the current worktree to
 # Archie and runs cargo there. Each worktree gets its own source + target dir.
+# The remote script goes over stdin to `bash -s`, because Archie's login shell is fish.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../../.." && pwd)"
 lane="$(basename "$here")"
-base=".cache/gpui-mvp"
-ssh archie "mkdir -p ~/$base/$lane"
+cmd="${1:-check}"
+shift || true
+ssh archie "mkdir -p .cache/gpui-mvp/$lane"
 rsync -a --delete --exclude target --exclude .git --exclude node_modules --exclude .venv \
-  "$here/" "archie:$base/$lane/"
+  "$here/" "archie:.cache/gpui-mvp/$lane/"
+
+ssh archie bash -s -- "$lane" "$cmd" "${MVP:-1}" "$@" <<'REMOTE' 2>&1 | grep -v 'gog.bash'
+set -uo pipefail
+lane="$1"; cmd="$2"; mvp="$3"; shift 3
+source "$HOME/.cargo/env" 2>/dev/null || true
+src="$HOME/.cache/gpui-mvp/$lane"
+export CARGO_TARGET_DIR="$HOME/.cache/gpui-mvp/target-$lane"
 manifest="apps/desktop-gpui/Cargo.toml"
-target="\$HOME/$base/target-$lane"
-case "${1:-check}" in
-  check)     run="cargo check --manifest-path $manifest 2>&1 | grep -E '^(error|warning: unused)|Finished' | tail -40; exit \${PIPESTATUS[0]}" ;;
-  test)      run="cargo test --manifest-path $manifest 2>&1 | grep -E '^(error|test result|failures:|---- )|panicked' | tail -60; exit \${PIPESTATUS[0]}" ;;
-  build)     run="cargo build --release --manifest-path $manifest 2>&1 | tail -5; exit \${PIPESTATUS[0]}" ;;
-  fullshell) run="cargo check --manifest-path $manifest --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20; exit \${PIPESTATUS[0]}" ;;
+cd "$src"
+case "$cmd" in
+  check)
+    cargo check --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
+    exit "${PIPESTATUS[0]}" ;;
+  test)
+    # remote_gateway integration tests need a provisioned Hermes runtime; they run in integration only.
+    cargo test --manifest-path "$manifest" --lib --bins 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
+    exit "${PIPESTATUS[0]}" ;;
+  build)
+    cargo build --release --manifest-path "$manifest" 2>&1 | tail -5
+    exit "${PIPESTATUS[0]}" ;;
+  fullshell)
+    cargo check --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20
+    exit "${PIPESTATUS[0]}" ;;
   accept)
-    # Same disposable Gamescope session as the cached polish runner, pointed at this lane's source and build.
-    r="\$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
-    run="set -euo pipefail; umask 077
-p=(\$r/tools.*/xwininfo); export PATH=\"\${p[0]%/*}:\$PATH\"
-unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
-out=\$(mktemp -d \$HOME/$base/accept-$lane.XXXXXX); mkdir -m 700 \$out/{runtime,home,config,cache,data,state,tmp}
-export XDG_RUNTIME_DIR=\$out/runtime HOME=\$out/home XDG_CONFIG_HOME=\$out/config XDG_CACHE_HOME=\$out/cache XDG_DATA_HOME=\$out/data XDG_STATE_HOME=\$out/state TMPDIR=\$out/tmp PYTHONDONTWRITEBYTECODE=1 MVP=\${MVP:-1}
-echo Acceptance artifacts: \$out
-rc=0; timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 \$r/gamescope-shell-runner.py \$PWD $target/release/hermes-desktop-gpui \$out > \$out/runner.log 2>&1 || rc=\$?
-tail -30 \$out/runner.log; exit \$rc" ;;
-  *) echo "unknown command: $1" >&2; exit 2 ;;
+    # Same disposable Gamescope session as the cached polish runner, pointed at
+    # this lane's source and release build. Run `build` first.
+    set -e; umask 077
+    r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
+    tools=("$r"/tools.*/xwininfo); export PATH="${tools[0]%/*}:$PATH"
+    bin="$CARGO_TARGET_DIR/release/hermes-desktop-gpui"
+    out=$(mktemp -d "$HOME/.cache/gpui-mvp/accept-$lane.XXXXXX")
+    mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp}
+    unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+    export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" \
+      XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \
+      TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 MVP="$mvp"
+    echo "Acceptance artifacts: archie:$out"
+    rc=0
+    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
+      -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$r/gamescope-shell-runner.py" \
+      "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
+    tail -30 "$out/runner.log"
+    exit "$rc" ;;
+  pytest)
+    # The repo runner provisions its own isolated test env (cached on Archie after the first run).
+    scripts/run_tests.sh "$@" 2>&1 | tail -40
+    exit "${PIPESTATUS[0]}" ;;
+  *) echo "unknown command: $cmd" >&2; exit 2 ;;
 esac
-ssh archie "bash -lc 'cd ~/$base/$lane && export CARGO_TARGET_DIR=$target && $run'" 2>&1 | grep -v 'gog.bash'
+REMOTE
 exit "${PIPESTATUS[0]}"
