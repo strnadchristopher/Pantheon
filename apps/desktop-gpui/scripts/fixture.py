@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -52,6 +53,8 @@ class Fixture:
         if self.native_fixtures:
             self.seed_native_session()
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
+        if self.native_fixtures and not self.long_mode:
+            self.seed_transcript_polish()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -78,6 +81,46 @@ class Fixture:
                         {"role": "assistant", "content": "::parity"}]
         self.sessions[SEED] = {"title": "Native plugin fixture", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    # Transcript lane fixtures are intentionally separate from shell/activity fixtures.
+    def seed_transcript_polish(self):
+        messages = []
+        for n in range(12):
+            messages.extend([
+                {"role": "user", "content": f"Review checkpoint {n + 1}.", "row_id": 100000 + n * 2},
+                {"role": "assistant", "content": f"Checkpoint {n + 1} is ready. " + "The transcript keeps its place while new content arrives. " * 3, "row_id": 100001 + n * 2},
+            ])
+        messages.extend([
+            {"role": "user", "row_id": 100024, "content": "Show the release check with a small Python example."},
+            {"role": "assistant", "row_id": 100025, "content": "Release check\n\nSelect this paragraph and continue into the code below. **Formatting** and `inline code` stay readable. Open the [release notes](https://example.com/releases) for details.\n\n```python\ndef release_ready(checks):\n    return all(checks)  # required\n\nprint('ready:', release_ready([True, True]))\n```\n\n> Keep the build small and the result clear.\n\n| Check | Status |\n| --- | --- |\n| Tests | Passed |\n| Package | Ready |"},
+            {"role": "user", "display_kind": "async_delegation_complete", "row_id": 100026, "content": "Build review complete: all checks passed."},
+        ])
+        self.sessions["transcript-polish"] = {"title": "Transcript polish", "messages": messages,
+            "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0}
+
+    def transcript_mutation(self, sid: str, p: dict[str, Any]) -> dict[str, Any]:
+        row: dict[str, Any] = self.sessions[sid]
+        if row["running"] or (p["expected_revision"], p["expected_generation"]) != (row.get("revision", 0), row["generation"]):
+            raise ValueError("revision_conflict")
+        operation, payload = p["operation"], p["payload"]
+        target = payload.get("target_message_id", payload.get("through_message_id"))
+        index = next((i for i, m in enumerate(row["messages"]) if m.get("row_id") == target), None)
+        if index is None:
+            raise ValueError("invalid_target")
+        result = {"session_id": sid, "operation": operation, "revision": row.get("revision", 0) + 1}
+        if operation == "rewind":
+            if row["messages"][index]["role"] != "user":
+                raise ValueError("invalid_target")
+            row["messages"] = row["messages"][:index]
+            row["generation"] += 1
+        elif operation == "branch":
+            child = "transcript-fork-" + str(len(self.sessions))
+            self.sessions[child] = {**row, "title": "Forked chat", "messages": [dict(m) for m in row["messages"][:index + 1]], "seq": 0}
+            result["branched_session_id"] = child
+        else:
+            raise ValueError("unsupported_request")
+        row["revision"] = result["revision"]
+        return result
 
     # The live `_plugin_rows` shape: a status string (no boolean), the canonical
     # key and the install folder. The quota package is a hand-installed clone
@@ -380,17 +423,8 @@ class Fixture:
             self.sessions[sid] = {"title": "New chat", "messages": [], "running": False,
                                   "seq": 0, "generation": 0, "prompts": [], "effort": effort, "model": model}
             return self.snapshot(sid)
-        if method == "session.mutate" and self.desktop and sid in self.sessions and p.get("operation") == "reasoning":
-            row = self.sessions[sid]
-            effort = p.get("payload", {}).get("effort")
-            revision = row.get("revision", 0)
-            if row["running"] or (p.get("expected_revision"), p.get("expected_generation")) != (revision, row["generation"]):
-                raise ValueError("stale reasoning edit")
-            if effort not in EFFORTS:
-                raise ValueError("invalid params")
-            row.update(effort=effort, revision=revision + 1)
-            return {"session_id": sid, "operation": "reasoning", "effort": effort,
-                    "revision": row["revision"], "execution_generation": row["generation"]}
+        if method == "session.mutate" and self.desktop and sid in self.sessions:
+            return self.mutate_fixture_session(sid, p)
         if method == "session.resume" and sid in self.sessions:
             return self.snapshot(sid)
         if method == "session.detach":
@@ -465,6 +499,22 @@ class Fixture:
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
                     "ref": {"profile_id": PROFILE, "session_id": sid}}
         return None
+
+    def mutate_fixture_session(self, sid, p):
+        if sid == "transcript-polish" and p.get("operation") in ("rewind", "branch"):
+            return self.transcript_mutation(sid, p)
+        if p.get("operation") != "reasoning":
+            raise ValueError("unsupported_request")
+        row = self.sessions[sid]
+        effort = p.get("payload", {}).get("effort")
+        revision = row.get("revision", 0)
+        if row["running"] or (p.get("expected_revision"), p.get("expected_generation")) != (revision, row["generation"]):
+            raise ValueError("stale reasoning edit")
+        if effort not in EFFORTS:
+            raise ValueError("invalid params")
+        row.update(effort=effort, revision=revision + 1)
+        return {"session_id": sid, "operation": "reasoning", "effort": effort,
+                "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
         if route == "/api/profiles/sessions":
@@ -570,6 +620,8 @@ class Fixture:
                       "execution_generation": row["generation"]}
             row["prompts"].append(prompt)
             self.event(sid, "clarify.request", prompt)
+        elif text.casefold() == "fixture transcript stream":
+            self.held_long = sid, self._long_stream_reply(text) * 3
         elif self.long_mode and text.casefold() != "fixture hold":
             self.held_long = sid, self._long_stream_reply(text)
         elif text.casefold() != "fixture hold":

@@ -145,13 +145,16 @@ def journey(window, out, log):
         check_no_usage_offer(window.read(), "the notifications tray")
         window.ids.key("Escape")
         window.ready()
-    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
+    settings = "rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings"
+    window.click(settings)
     window.state(overlay="appearance")
     check_no_usage_offer(window.read(), "Settings")
     window.ids.key("Escape")
     window.ready()
 
     composer_journey(window, out, log)
+    from transcript_acceptance import transcript_journey
+    transcript_journey(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")

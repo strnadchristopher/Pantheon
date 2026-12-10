@@ -1,5 +1,7 @@
-use gpui::{prelude::*, *};
-use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest, run_highlighter};
+use gpui::*;
+use hermes_desktop_gpui::transcript::{
+    CodePaint, HighlightRequest, run_fallback_highlighter, run_highlighter,
+};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -16,11 +18,14 @@ pub struct Highlighting {
 }
 
 impl Highlighting {
-    pub fn new(worker: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(worker: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (requests, input) = mpsc::sync_channel(8);
         let (output, results) = async_channel::bounded(8);
-        thread::spawn(move || {
-            let _ = run_highlighter(worker, input, output);
+        thread::spawn(move || match worker {
+            Some(worker) => {
+                let _ = run_highlighter(worker, input, output);
+            }
+            None => run_fallback_highlighter(input, output),
         });
         cx.spawn(async move |entity, cx| {
             while let Ok((key, paint)) = results.recv().await {

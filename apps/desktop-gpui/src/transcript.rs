@@ -9,6 +9,22 @@ use std::{
     time::Instant,
 };
 
+pub fn is_machine_notice(message: &Message) -> bool {
+    matches!(
+        message.display_kind.as_deref(),
+        Some(
+            "model_switch"
+                | "async_delegation_complete"
+                | "process_complete"
+                | "auto_continue"
+                | "personality_switch"
+                | "failed_turn"
+                | "content_refused"
+                | "plugin_card"
+        )
+    )
+}
+
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +145,142 @@ impl CodePaint {
                 token_runs(code, lines).map_or(Self::Plain, Self::Tokens)
             }
             _ => Self::Plain,
+        }
+    }
+}
+
+/// Small offline lexer for installed builds without a prepared Shiki worker.
+/// Token spans always partition the original UTF-8 bytes; unknown grammars stay plain.
+pub fn fallback_paint(request: &HighlightRequest) -> CodePaint {
+    let language = request.language.to_ascii_lowercase();
+    if !matches!(
+        language.as_str(),
+        "python"
+            | "py"
+            | "rust"
+            | "rs"
+            | "javascript"
+            | "js"
+            | "typescript"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "json"
+            | "sh"
+            | "bash"
+            | "shell"
+            | "c"
+            | "cpp"
+            | "go"
+    ) {
+        return CodePaint::Plain;
+    }
+    let colors = if request.dark {
+        [0x6cb6ff, 0x96d0ff, 0x9da9b5, 0xdcbdfb]
+    } else {
+        [0x0550ae, 0x0a3069, 0x57606a, 0x8250df]
+    };
+    let code = &request.code;
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    while offset < code.len() {
+        let rest = &code[offset..];
+        let first = rest.chars().next().unwrap();
+        let (len, color) = if rest.starts_with("//")
+            || (first == '#'
+                && matches!(language.as_str(), "python" | "py" | "sh" | "bash" | "shell"))
+        {
+            (rest.find('\n').unwrap_or(rest.len()), Some(colors[2]))
+        } else if matches!(first, '\'' | '"' | '`') {
+            let mut len = first.len_utf8();
+            let mut escaped = false;
+            for ch in rest[first.len_utf8()..].chars() {
+                len += ch.len_utf8();
+                if ch == first && !escaped {
+                    break;
+                }
+                escaped = ch == '\\' && !escaped;
+            }
+            (len, Some(colors[1]))
+        } else if first.is_alphanumeric() || first == '_' {
+            let len = rest
+                .char_indices()
+                .find(|(_, c)| !c.is_alphanumeric() && *c != '_')
+                .map_or(rest.len(), |(i, _)| i);
+            let token = &rest[..len];
+            let color = if first.is_numeric() {
+                Some(colors[3])
+            } else if matches!(
+                token,
+                "def"
+                    | "return"
+                    | "if"
+                    | "else"
+                    | "elif"
+                    | "for"
+                    | "while"
+                    | "in"
+                    | "import"
+                    | "from"
+                    | "class"
+                    | "with"
+                    | "as"
+                    | "try"
+                    | "except"
+                    | "raise"
+                    | "pass"
+                    | "fn"
+                    | "let"
+                    | "mut"
+                    | "pub"
+                    | "impl"
+                    | "struct"
+                    | "enum"
+                    | "use"
+                    | "match"
+                    | "const"
+                    | "function"
+                    | "async"
+                    | "await"
+                    | "export"
+                    | "new"
+                    | "var"
+                    | "interface"
+                    | "True"
+                    | "False"
+                    | "None"
+                    | "true"
+                    | "false"
+                    | "null"
+                    | "echo"
+            ) {
+                Some(colors[0])
+            } else {
+                None
+            };
+            (len, color)
+        } else {
+            (first.len_utf8(), None)
+        };
+        if let Some((previous_len, previous_color)) = runs.last_mut().filter(|(_, c)| *c == color) {
+            *previous_len += len;
+            let _ = previous_color;
+        } else {
+            runs.push((len, color));
+        }
+        offset += len;
+    }
+    CodePaint::Tokens(runs)
+}
+
+pub fn run_fallback_highlighter(
+    requests: mpsc::Receiver<HighlightRequest>,
+    results: async_channel::Sender<(HighlightRequest, CodePaint)>,
+) {
+    for key in requests {
+        let paint = fallback_paint(&key);
+        if results.send_blocking((key, paint)).is_err() {
+            break;
         }
     }
 }
@@ -255,6 +407,56 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn offline_highlighting_preserves_unicode_bytes_in_both_themes() {
+        let code = "def ready(é):\n    # review\n    return 'café' == True\n";
+        for dark in [true, false] {
+            let request = HighlightRequest::bounded(code, "python", dark).unwrap();
+            let CodePaint::Tokens(runs) = fallback_paint(&request) else {
+                panic!()
+            };
+            assert_eq!(runs.iter().map(|r| r.0).sum::<usize>(), code.len());
+            assert!(
+                runs.iter()
+                    .filter_map(|r| r.1)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    >= 3
+            );
+            let mut offset = 0;
+            for (len, _) in runs {
+                offset += len;
+                assert!(code.is_char_boundary(offset));
+            }
+        }
+        assert_eq!(
+            fallback_paint(&HighlightRequest::bounded(code, "unknown", true).unwrap()),
+            CodePaint::Plain
+        );
+    }
+
+    #[test]
+    fn backend_notices_never_take_the_user_bubble_path() {
+        for kind in [
+            "model_switch",
+            "async_delegation_complete",
+            "process_complete",
+            "auto_continue",
+            "personality_switch",
+            "failed_turn",
+            "content_refused",
+            "plugin_card",
+        ] {
+            let mut row = Message::plain("user", "Machine result".into());
+            row.display_kind = Some(kind.into());
+            assert!(is_machine_notice(&row), "{kind}");
+        }
+        assert!(!is_machine_notice(&Message::plain(
+            "user",
+            "My prompt".into()
+        )));
+    }
 
     #[test]
     fn fences_keep_language_and_payload_without_eating_nested_markers() {

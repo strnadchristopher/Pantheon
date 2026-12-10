@@ -12,6 +12,8 @@ use std::sync::Arc;
 /// Uses the same shaped fragments for painting and observation.
 pub struct TranscriptText {
     pub value: String,
+    pub selection: Option<crate::transcript_selection::Binding>,
+    pub links: Vec<(Range<usize>, String)>,
     pub code: bool,
     pub highlighting: Option<(Entity<Highlighting>, HighlightRequest)>,
     pub paint: Option<Arc<CodePaint>>,
@@ -138,8 +140,37 @@ fn apply_fade_tail(
     out
 }
 
+fn selection_runs(runs: Vec<TextRun>, selected: Range<usize>, color: Hsla) -> Vec<TextRun> {
+    if selected.is_empty() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut offset = 0;
+    for run in runs {
+        let end = offset + run.len;
+        let mut at = offset;
+        for boundary in [
+            selected.start.clamp(offset, end),
+            selected.end.clamp(offset, end),
+            end,
+        ] {
+            if boundary > at {
+                let mut part = run.clone();
+                part.len = boundary - at;
+                if selected.contains(&at) {
+                    part.background_color = Some(color);
+                }
+                out.push(part);
+                at = boundary;
+            }
+        }
+        offset = end;
+    }
+    out
+}
+
 impl TranscriptText {
-    fn shape(&self, width: Pixels, window: &Window) -> Lines {
+    fn shape(&self, width: Pixels, window: &Window, selected: Range<usize>) -> Lines {
         let style = window.text_style();
         let base_font = style.font();
         let run = |len, color| TextRun {
@@ -168,7 +199,31 @@ impl TranscriptText {
                 )
             }
         };
+        let mut runs = runs;
+        if !self.links.is_empty() {
+            let hovered = self
+                .selection
+                .as_ref()
+                .and_then(|b| b.hovered_link.as_ref());
+            let mut offset = 0;
+            for run in &mut runs {
+                if !hovered.is_some_and(|range| range.contains(&offset)) {
+                    run.underline = None;
+                }
+                offset += run.len;
+            }
+        }
         let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);
+        let runs = selection_runs(
+            runs,
+            selected,
+            self.selection
+                .as_ref()
+                .map(|b| b.accent)
+                .or(self.accent)
+                .unwrap_or_else(|| rgb(0x8585ff).into())
+                .opacity(0.24),
+        );
         let fragments: Vec<_> = window
             .text_system()
             .shape_text(
@@ -224,7 +279,7 @@ impl IntoElement for TranscriptText {
 
 impl Element for TranscriptText {
     type RequestLayoutState = ();
-    type PrepaintState = Vec<WrappedLine>;
+    type PrepaintState = (Vec<WrappedLine>, Hitbox);
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -241,6 +296,8 @@ impl Element for TranscriptText {
     ) -> (LayoutId, ()) {
         let text = Self {
             value: self.value.clone(),
+            selection: None,
+            links: Vec::new(),
             code: self.code,
             highlighting: None,
             paint: self.paint.clone(),
@@ -259,7 +316,7 @@ impl Element for TranscriptText {
                     AvailableSpace::Definite(width) => width,
                     _ => px(320.),
                 });
-                let shaped = text.shape(wrap_width, window);
+                let shaped = text.shape(wrap_width, window, 0..0);
                 let width = known
                     .width
                     .unwrap_or_else(|| (shaped.width.ceil() + px(1.)).min(wrap_width));
@@ -277,13 +334,32 @@ impl Element for TranscriptText {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Vec<WrappedLine> {
+    ) -> Self::PrepaintState {
         if let Some((highlighting, key)) = &self.highlighting
             && bounds.intersects(&window.content_mask().bounds)
         {
             highlighting.update(cx, |model, _| model.request(key));
         }
-        self.shape(bounds.size.width, window).fragments
+        let selected = if let Some(binding) = &self.selection {
+            binding.state.update(cx, |s, _| {
+                // Only visible fragments are registered; no history-wide shaping.
+                if s.texts.len() > 256 {
+                    let selected = s.anchor.map(|(key, _)| key.0);
+                    s.texts
+                        .retain(|key, _| Some(key.0) == selected || key.0 == binding.key.0);
+                }
+                if s.texts.get(&binding.key) != Some(&self.value) {
+                    s.texts.insert(binding.key, self.value.clone());
+                }
+                s.range(binding.key, self.value.len())
+            })
+        } else {
+            0..0
+        };
+        (
+            self.shape(bounds.size.width, window, selected).fragments,
+            window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        )
     }
 
     fn paint(
@@ -292,13 +368,34 @@ impl Element for TranscriptText {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        lines: &mut Vec<WrappedLine>,
+        state: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (lines, hitbox) = state;
+        window.set_cursor_style(
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|b| b.hovered_link.is_some())
+            {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            },
+            hitbox,
+        );
         let line_height = self.line_height();
         let mut y = bounds.top();
         for line in lines.iter() {
+            let _ = line.paint_background(
+                point(bounds.left(), y),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
             let _ = line.paint(
                 point(bounds.left(), y),
                 line_height,
@@ -308,6 +405,116 @@ impl Element for TranscriptText {
                 cx,
             );
             y += line.size(line_height).height;
+        }
+        if let Some(binding) = &self.selection {
+            let binding = binding.clone();
+            let source_lines = lines.clone();
+            let links = self.links.clone();
+            let len = self.value.len();
+            let index = move |pos: Point<Pixels>| {
+                let mut top = bounds.top();
+                let mut offset = 0;
+                for line in &source_lines {
+                    let height = line.size(line_height).height;
+                    if pos.y < top + height {
+                        return (offset
+                            + line
+                                .closest_index_for_position(
+                                    pos - point(bounds.left(), top),
+                                    line_height,
+                                )
+                                .unwrap_or_else(|i| i))
+                        .min(len);
+                    }
+                    top += height;
+                    offset += line.len() + 1;
+                }
+                len
+            };
+            let index = std::rc::Rc::new(index);
+            let down_index = index.clone();
+            let down = binding.clone();
+            let hit = hitbox.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if !phase.bubble() || !hit.is_hovered(window) {
+                    return;
+                }
+                let index = down_index(event.position);
+                down.state.update(cx, |s, cx| {
+                    s.focus.focus(window);
+                    if event.button == MouseButton::Right {
+                        s.menu = Some(down.key);
+                    } else if event.button == MouseButton::Left {
+                        s.start(down.key, index, event.click_count, event.modifiers.shift);
+                    }
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            });
+            let moved = binding.clone();
+            let move_index = index.clone();
+            let move_links = self.links.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let inside = bounds.contains(&event.position);
+                moved.state.update(cx, |s, cx| {
+                    let hovered = if inside {
+                        let i = move_index(event.position);
+                        move_links
+                            .iter()
+                            .find(|(range, _)| range.contains(&i))
+                            .map(|(range, _)| (moved.key, range.clone()))
+                    } else {
+                        None
+                    };
+                    if (inside
+                        || s.hovered_link
+                            .as_ref()
+                            .is_some_and(|(key, _)| *key == moved.key))
+                        && s.hovered_link != hovered
+                    {
+                        s.hovered_link = hovered;
+                        cx.notify();
+                    }
+                    if inside
+                        && s.dragging
+                        && event.pressed_button == Some(MouseButton::Left)
+                        && s.anchor.is_some_and(|(key, _)| key.0 == moved.key.0)
+                    {
+                        let end = (moved.key, move_index(event.position));
+                        if s.end != Some(end) {
+                            s.end = Some(end);
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if !phase.bubble()
+                    || event.button != MouseButton::Left
+                    || !bounds.contains(&event.position)
+                {
+                    return;
+                }
+                binding.state.update(cx, |s, cx| {
+                    if s.dragging && bounds.contains(&event.position) {
+                        let i = index(event.position);
+                        if s.anchor == Some((binding.key, i)) && s.end == s.anchor {
+                            if let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i)) {
+                                if url.starts_with("https://")
+                                    || url.starts_with("http://")
+                                    || url.starts_with("mailto:")
+                                {
+                                    cx.open_url(url);
+                                }
+                            }
+                        }
+                    }
+                    s.dragging = false;
+                });
+            });
         }
         if let Some((probe, key)) = &self.observe {
             let mut y = bounds.top();
@@ -328,6 +535,14 @@ impl Element for TranscriptText {
                     _ => BTreeSet::new(),
                 };
                 text["syntaxColors"] = serde_json::json!(colors);
+            }
+            if let Some(binding) = &self.selection {
+                probe.record(
+                    format!("transcript-text/{}-{}", binding.key.0, binding.key.1),
+                    bounds,
+                    None,
+                    text.clone(),
+                );
             }
             probe.record(key.clone(), bounds, None, text);
         }
