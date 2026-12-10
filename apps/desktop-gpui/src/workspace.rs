@@ -12,6 +12,8 @@ mod dictation;
 mod machines;
 #[path = "management_ui.rs"]
 mod management;
+#[path = "message_actions.rs"]
+mod message_actions;
 #[path = "model_picker.rs"]
 mod model_picker;
 #[path = "workspace_outbox.rs"]
@@ -164,6 +166,8 @@ pub struct Tile {
     pub send_focus: FocusHandle,
     pub clarify: Entity<Editor>,
     pub list: ListState,
+    pub(crate) selection: Entity<crate::transcript_selection::Selection>,
+    pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
     list_stream_dirty: bool,
@@ -249,6 +253,8 @@ impl Tile {
             staging: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
+            selection: cx.new(crate::transcript_selection::Selection::new),
+            editing_message: None,
             pane_focus: cx.focus_handle(),
             pane_focused: false,
             effort_focus: cx.focus_handle(),
@@ -298,6 +304,8 @@ impl Tile {
 
     fn install(&mut self, mut snapshot: Snapshot) {
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
+        let scroll_position =
+            (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
             .info
@@ -338,6 +346,11 @@ impl Tile {
         self.draft_effort = None;
         self.refreshing = false;
         self.reset_list();
+        // Settling a streamed turn hydrates durable row IDs. Keep the reader's
+        // position rather than letting ListState::reset silently resume follow.
+        if let Some(position) = scroll_position {
+            self.list.scroll_to(position);
+        }
     }
 
     pub fn submission_completed(&self) -> bool {
@@ -612,6 +625,8 @@ enum Operation {
     },
     StageImage(u64, u64, Option<(String, bool)>),
     StageFile(u64, u64, Option<(String, bool)>),
+    MessageAction(message_actions::Pending),
+    MessageRewound(u64, String, bool),
     DeliverOutbox(u64, String),
     Interrupt(u64),
     Answer(u64, PromptKind),
@@ -738,8 +753,8 @@ impl Workspace {
         highlight_worker: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let highlighting = highlight_worker.map(|worker| {
-            let model = cx.new(|cx| crate::highlighting::Highlighting::new(worker, cx));
+        let highlighting = Some({
+            let model = cx.new(|cx| crate::highlighting::Highlighting::new(highlight_worker, cx));
             cx.observe(&model, |_, _, cx| cx.notify()).detach();
             model
         });
@@ -1450,6 +1465,10 @@ impl Workspace {
                 queued,
             } => self.busy_input_written(tile, &session, text, queued, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
+            Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
+            Operation::MessageRewound(key, text, typed) => {
+                self.message_rewound(key, text, typed, reply, cx)
+            }
             Operation::Submit(key) => self.submitted(key, reply, cx),
             Operation::StageImage(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, false, reply, cx)
@@ -1584,6 +1603,15 @@ impl Workspace {
         if let Some(tile) = self.tile_mut(key) {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
+            if tile.stored.as_deref() != Some(&snapshot.stored_session_id) {
+                tile.editing_message = None;
+                tile.selection.update(cx, |s, _| {
+                    s.anchor = None;
+                    s.end = None;
+                    s.menu = None;
+                    s.texts.clear();
+                });
+            }
             tile.install(snapshot);
             if let Some(text) = tile
                 .messages
@@ -2414,7 +2442,7 @@ impl Workspace {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
-        if self.can_queue_offline(tile) {
+        if self.can_queue_offline(tile) && tile.editing_message.is_none() {
             self.enqueue_offline(key, cx);
             return;
         }
@@ -2442,7 +2470,9 @@ impl Workspace {
             self.send_busy(key, false, cx);
             return;
         }
-        if tile.session.is_some() {
+        if let Some(row) = tile.editing_message {
+            self.rewind_message(key, row, text, typed, cx);
+        } else if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
         } else if tile.stored.is_none() {
             self.create_tile(key, Some((text, typed)), cx);

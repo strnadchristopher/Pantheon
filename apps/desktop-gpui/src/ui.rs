@@ -1267,10 +1267,37 @@ impl Workspace {
         key: u64,
         list_state: ListState,
         pane_focus: FocusHandle,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let selection = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .unwrap()
+            .selection
+            .clone();
+        let focus = selection.read(cx).focus.clone();
+        let offset = list_state.logical_scroll_top();
+        let faded = list_state.max_offset_for_scrollbar().height > px(0.)
+            && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
+        let palette = self.palette_for(window.appearance());
+        let fade_color = self
+            .archie
+            .map_or(palette.stage, |colors| colors.backdrop());
         div()
             .id(("thread", key as usize))
+            .relative()
+            .overflow_hidden()
+            .track_focus(&focus)
+            .on_key_down(move |event, _, cx| {
+                if (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    && event.keystroke.key == "c"
+                {
+                    selection.update(cx, |s, cx| s.copy(cx));
+                    cx.stop_propagation();
+                }
+            })
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1286,6 +1313,22 @@ impl Workspace {
                 )
                 .size_full(),
             )
+            .when(faded, |thread| {
+                thread.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(40.))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(fade_color, 0.),
+                            linear_color_stop(fade_color.opacity(0.), 1.),
+                        ))
+                        .children(probe::region(&self.probe, "transcript-top-fade", None)),
+                )
+            })
     }
 
     fn render_thread_item(
@@ -1311,6 +1354,17 @@ impl Workspace {
                 let item = &tile.messages[msg_ix];
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
+                if transcript::is_machine_notice(item) {
+                    return column()
+                        .w_full()
+                        .px(px(36.))
+                        .py(px(8.))
+                        .children(probe.map(|p| p.region("transcript-background-result", None)))
+                        .child(crate::activity_rows::render_background_result(
+                            item, &palette, cx,
+                        ))
+                        .into_any_element();
+                }
                 let rendered = self
                     .native_directive(item, key, palette, cx)
                     .unwrap_or_else(|| {
@@ -1323,15 +1377,116 @@ impl Workspace {
                             probe,
                             self.highlighting.as_ref().map(|model| (model, &**cx)),
                             tile.running,
+                            Some((&tile.selection, msg_ix, &**cx)),
                         )
                     });
+                let actions = matches!(item.role.as_str(), "user" | "assistant").then(|| {
+                    let user = item.role == "user";
+                    let source = item.text();
+                    let enabled = !tile.running
+                        && !tile.refreshing
+                        && !item.archived
+                        && item.row_id.is_some();
+                    let mut actions = row()
+                        .gap(px(2.))
+                        .h(px(28.))
+                        .items_center()
+                        .when(user, |row| row.justify_end())
+                        .opacity(0.)
+                        .group_hover("message", |s| s.opacity(1.))
+                        .children(
+                            probe.map(|p| p.region(format!("message-actions/{msg_ix}"), None)),
+                        )
+                        .child(
+                            message_action_button(("message-copy", msg_ix), "⧉", "Copy", palette)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        source.clone(),
+                                    ));
+                                    cx.stop_propagation();
+                                }),
+                        );
+                    if enabled {
+                        if user {
+                            actions =
+                                actions
+                                    .child(
+                                        message_action_button(
+                                            ("message-edit", msg_ix),
+                                            "✎",
+                                            "Edit",
+                                            palette,
+                                        )
+                                        .children(probe.map(|p| {
+                                            p.region(format!("message-edit/{msg_ix}"), None)
+                                        }))
+                                        .on_click(
+                                            cx.listener(move |app, _, window, cx| {
+                                                app.edit_message(key, msg_ix, window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        message_action_button(
+                                            ("message-fork", msg_ix),
+                                            "⑂",
+                                            "Fork into a new chat",
+                                            palette,
+                                        )
+                                        .children(probe.map(|p| {
+                                            p.region(format!("message-fork/{msg_ix}"), None)
+                                        }))
+                                        .on_click(
+                                            cx.listener(move |app, _, _, cx| {
+                                                app.fork_message(key, msg_ix, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        ),
+                                    );
+                        } else {
+                            actions = actions.child(
+                                message_action_button(
+                                    ("message-retry", msg_ix),
+                                    "↻",
+                                    "Retry",
+                                    palette,
+                                )
+                                .children(
+                                    probe
+                                        .map(|p| p.region(format!("message-retry/{msg_ix}"), None)),
+                                )
+                                .on_click(cx.listener(
+                                    move |app, _, _, cx| {
+                                        app.retry_message(key, msg_ix, cx);
+                                        cx.stop_propagation();
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    actions
+                });
+                let rendered = div().child(
+                    div()
+                        .id(("message", msg_ix))
+                        .group("message")
+                        .w_full()
+                        .children(
+                            probe.map(|p| p.region(format!("transcript-message/{msg_ix}"), None)),
+                        )
+                        .child(rendered)
+                        .children(actions),
+                );
                 if animate {
-                    div().w_full().child(rendered.with_animation(
-                        ("msg-in", msg_ix),
-                        Animation::new(std::time::Duration::from_millis(180))
-                            .with_easing(ease_out_quint()),
-                        |el, t| el.opacity(t).mt(px(6. * (1. - t))),
-                    ))
+                    div().w_full().child(
+                        rendered.with_animation(
+                            ("msg-in", msg_ix),
+                            Animation::new(std::time::Duration::from_millis(180))
+                                .with_easing(ease_out_quint()),
+                            |el, t| el.opacity(t).mt(px(6. * (1. - t))),
+                        ),
+                    )
                 } else {
                     rendered
                 }
@@ -1347,6 +1502,7 @@ impl Workspace {
                     None,
                     None,
                     tile.running,
+                    None,
                 )
             }
             crate::workspace::ThreadItem::Stream => {
@@ -1358,6 +1514,7 @@ impl Workspace {
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
+                    Some((&tile.selection, tile.messages.len(), &**cx)),
                 )
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -1380,6 +1537,7 @@ impl Workspace {
                         None,
                         None,
                         false,
+                        None,
                     ))
                     .child(
                         row()
@@ -1391,19 +1549,21 @@ impl Workspace {
                                     && self.boot == Boot::Ready,
                                 |actions| {
                                     actions.child(
-                                        button(("outbox-retry", index), "Retry", palette)
-                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                        button(("outbox-retry", index), "Retry", palette).on_click(
+                                            cx.listener(move |app, _, _, cx| {
                                                 app.drain_outbox(key, true, cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 },
                             )
                             .when(entry.delivery != OutboxDelivery::Sending, |actions| {
                                 actions.child(
-                                    button(("outbox-cancel", index), "Cancel", palette)
-                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                    button(("outbox-cancel", index), "Cancel", palette).on_click(
+                                        cx.listener(move |app, _, _, cx| {
                                             app.cancel_outbox(key, index, cx)
-                                        })),
+                                        }),
+                                    ),
                                 )
                             }),
                     )
@@ -1421,11 +1581,7 @@ impl Workspace {
             .w_full()
             .items_center()
             .px(px(if self.classic { 4. } else { 16. }))
-            .pb(px(if self.classic {
-                12.
-            } else {
-                landing::TURN_GAP
-            }))
+            .pb(px(if self.classic { 12. } else { landing::TURN_GAP }))
             .child(
                 column()
                     .w_full()
@@ -1440,11 +1596,25 @@ impl Workspace {
         tile.thread
             .get_or_init(|| {
                 let workspace = cx.entity();
+                let selection = tile.selection.clone();
+                let list = tile.list.clone();
                 cx.new(|cx| {
+                    cx.observe(&selection, |_: &mut ThreadView, _, cx| cx.notify())
+                        .detach();
+                    let thread = cx.entity().downgrade();
+                    list.set_scroll_handler(move |_, _, cx| {
+                        let _ = thread.update(cx, |this, cx| {
+                            this.return_started = None;
+                            cx.notify();
+                        });
+                    });
                     cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
                     ThreadView {
                         workspace,
                         key: tile.key,
+                        return_started: None,
+                        unseen: false,
+                        last_content: (0, 0),
                     }
                 })
             })
@@ -1466,7 +1636,12 @@ impl Workspace {
                 let view = AnyView::from(self.thread_view(tile, cx));
                 // The acceptance probe re-collects regions every frame, so it needs a live render.
                 if self.probe.is_some() {
-                    div().w_full().flex_1().min_h_0().child(view).into_any_element()
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .child(view)
+                        .into_any_element()
                 } else {
                     view.cached(StyleRefinement::default().w_full().flex_1().min_h_0())
                         .into_any_element()
@@ -1500,6 +1675,28 @@ impl Workspace {
                             .when(tile.key == self.active, |dock| {
                                 dock.children(probe::region(&self.probe, "composer", None))
                             })
+                            .when(tile.editing_message.is_some(), |dock| {
+                                let key = tile.key;
+                                dock.child(
+                                    row()
+                                        .w_full()
+                                        .px(px(24.))
+                                        .pb(px(8.))
+                                        .justify_between()
+                                        .text_size(px(12.))
+                                        .text_color(palette.muted)
+                                        .child("Editing message · sending replaces later replies")
+                                        .child(
+                                            div()
+                                                .id("cancel-message-edit")
+                                                .cursor_pointer()
+                                                .child("Cancel")
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.cancel_message_edit(key, cx)
+                                                })),
+                                        ),
+                                )
+                            })
                             .child(if self.classic {
                                 self.classic_composer(tile, palette, cx)
                             } else {
@@ -1513,7 +1710,10 @@ impl Workspace {
         let tile = self.tile();
         let editor = tile.draft.read(cx);
         let selection = editor.selection();
-        json!({"boot": match self.boot {
+        let transcript_selection = tile.selection.read(cx);
+        json!({"transcriptSelection": {"anchor": transcript_selection.anchor, "end": transcript_selection.end},
+            "refreshing": tile.refreshing, "generation": tile.generation,
+            "boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
             Boot::Ready => "ready", Boot::Reconnecting => "reconnecting", Boot::Offline => "offline",
         }, "overlay": self.current_overlay().map(|overlay| match overlay {
@@ -1634,6 +1834,8 @@ impl Workspace {
         };
         let text = |key: String, value: String| transcript_text::TranscriptText {
             value,
+            selection: None,
+            links: Vec::new(),
             code: false,
             highlighting: None,
             paint: None,
@@ -1997,7 +2199,7 @@ pub(crate) fn render_transcript_block(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
 ) -> Div {
-    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new())
+    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new(), None)
 }
 
 fn render_transcript_block_with_fade(
@@ -2007,6 +2209,7 @@ fn render_transcript_block_with_fade(
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     fade_tail: usize,
     fade_alphas: Vec<f32>,
+    selection: Option<crate::transcript_selection::Binding>,
 ) -> Div {
     let (value, language) = match block {
         Block::Paragraph(value) => (value, None),
@@ -2033,27 +2236,151 @@ fn render_transcript_block_with_fade(
         .when(code, |element| {
             element
                 .font_family("JetBrains Mono")
-                .bg(palette.bubble)
-                .rounded(px(0.))
+                .bg(palette
+                    .ink
+                    .opacity(if palette.dark { 0.025 } else { 0.018 }))
+                .border_1()
+                .border_color(palette.ink.opacity(0.08))
+                .rounded(px(7.))
                 .px(px(12.))
                 .py(px(10.))
                 .text_color(palette.ink.opacity(0.9))
         })
+        .relative()
+        .when(language.is_some(), |body| {
+            body.child(
+                row()
+                    .w_full()
+                    .h(px(24.))
+                    .mb(px(8.))
+                    .pr(px(30.))
+                    .text_size(px(11.))
+                    .text_color(palette.muted)
+                    .child(
+                        language
+                            .filter(|l| !l.is_empty())
+                            .unwrap_or("Code")
+                            .to_owned(),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(10.))
+                    .top(px(8.))
+                    .child(code_copy_button(
+                        selection.clone(),
+                        value.to_owned(),
+                        palette,
+                        probe,
+                    )),
+            )
+        })
         .child(transcript_text::TranscriptText {
             value: value.into(),
+            selection: selection.clone(),
+            links: Vec::new(),
             code,
             highlighting: request.map(|(model, _, key)| (model.clone(), key)),
             paint,
             observe: probe.cloned().zip(target.map(str::to_owned)),
             spans: Vec::new(),
             size: None,
-            accent: None,
+            accent: Some(palette.brand_ink),
             fade_tail,
             fade_alphas,
         })
 }
 
-fn bold_spans(inline: &crate::markdown::Inline) -> Vec<(std::ops::Range<usize>, crate::markdown::Style)> {
+fn message_action_button(
+    id: (&'static str, usize),
+    glyph: &'static str,
+    label: &'static str,
+    palette: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_size(px(14.))
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(palette.hover).text_color(palette.ink))
+        .tooltip(move |_, cx| crate::transcript_selection::tooltip(label, cx))
+        .child(crate::theme::icon(
+            match glyph {
+                "⧉" => "transcript-copy",
+                "↻" => "transcript-retry",
+                "✎" => "transcript-edit",
+                _ => "transcript-fork",
+            },
+            glyph,
+            palette.muted,
+            14.,
+            true,
+        ))
+}
+
+fn code_copy_button(
+    binding: Option<crate::transcript_selection::Binding>,
+    text: String,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+) -> Stateful<Div> {
+    let key = binding.as_ref().map_or((0, 0), |b| b.key);
+    let copied = binding.as_ref().is_some_and(|b| b.copied);
+    div()
+        .id(("code-copy", key.1))
+        .relative()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_size(px(15.))
+        .text_color(palette.muted)
+        .hover(|s| s.bg(palette.hover).text_color(palette.ink))
+        .tooltip(|_, cx| crate::transcript_selection::tooltip("Copy", cx))
+        .children(probe.map(|p| p.region(format!("code-copy/{}-{}", key.0, key.1), None)))
+        .when(copied, |button| {
+            button.children(probe.map(|p| p.region("code-copied", None)))
+        })
+        .flex_none()
+        .child(crate::theme::icon(
+            if copied {
+                "transcript-check"
+            } else {
+                "transcript-copy"
+            },
+            "⧉",
+            palette.muted,
+            14.,
+            true,
+        ))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            if let Some(b) = &binding {
+                b.state.update(cx, |s, cx| {
+                    s.copied = Some((key, std::time::Instant::now()));
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        Timer::after(std::time::Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                });
+            }
+            cx.stop_propagation();
+        })
+}
+
+fn bold_spans(
+    inline: &crate::markdown::Inline,
+) -> Vec<(std::ops::Range<usize>, crate::markdown::Style)> {
     let mut out = Vec::with_capacity(inline.spans.len() * 2 + 1);
     let mut cursor = 0;
     let len = inline.text.len();
@@ -2084,17 +2411,53 @@ fn bold_spans(inline: &crate::markdown::Inline) -> Vec<(std::ops::Range<usize>, 
     out
 }
 
+fn text_binding(
+    selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    block: usize,
+    palette: Palette,
+) -> Option<crate::transcript_selection::Binding> {
+    selection.map(|(state, message, cx)| {
+        let key = (message, block * 1024);
+        let s = state.read(cx);
+        crate::transcript_selection::Binding {
+            state: state.clone(),
+            key,
+            accent: palette.brand_ink,
+            copied: s
+                .copied
+                .is_some_and(|(k, at)| k == key && at.elapsed().as_millis() < 1500),
+            menu: s.menu == Some(key),
+            hovered_link: s
+                .hovered_link
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, range)| range.clone()),
+        }
+    })
+}
+
 fn render_md_block(
     block: &crate::markdown::MdBlock,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     fade_tail: bool,
+    selection: Option<crate::transcript_selection::Binding>,
 ) -> Div {
     let observe_inline = |text: &str| {
         probe
-            .filter(|probe| probe.reply_target(text))
-            .map(|probe| (probe.clone(), "reply".to_owned()))
+            .filter(|probe| selection.is_some() || probe.reply_target(text))
+            .map(|probe| {
+                (
+                    probe.clone(),
+                    if probe.reply_target(text) {
+                        "reply".to_owned()
+                    } else {
+                        let b = selection.as_ref().unwrap();
+                        format!("transcript-text/{}-{}", b.key.0, b.key.1)
+                    },
+                )
+            })
     };
     let fade_for = |text: &str| {
         if fade_tail {
@@ -2103,6 +2466,7 @@ fn render_md_block(
             (0, Vec::new())
         }
     };
+    let menu = selection.clone().filter(|b| b.menu);
     match block {
         crate::markdown::MdBlock::Heading(level, inline) => {
             let size = match level {
@@ -2117,6 +2481,8 @@ fn render_md_block(
                 .mt(px(14.))
                 .child(transcript_text::TranscriptText {
                     value: inline.text.clone(),
+                    selection: selection.clone(),
+                    links: inline.links.clone(),
                     code: false,
                     highlighting: None,
                     paint: None,
@@ -2132,6 +2498,8 @@ fn render_md_block(
             let (fade_tail, fade_alphas) = fade_for(&inline.text);
             div().w_full().child(transcript_text::TranscriptText {
                 value: inline.text.clone(),
+                selection: selection.clone(),
+                links: inline.links.clone(),
                 code: false,
                 highlighting: None,
                 paint: None,
@@ -2169,6 +2537,8 @@ fn render_md_block(
                         .min_w_0()
                         .child(transcript_text::TranscriptText {
                             value: body.text.clone(),
+                            selection: selection.clone(),
+                            links: body.links.clone(),
                             code: false,
                             highlighting: None,
                             paint: None,
@@ -2185,12 +2555,14 @@ fn render_md_block(
             let (fade_tail, fade_alphas) = fade_for(&inline.text);
             div()
                 .w_full()
-                .border_l_2()
+                .border_l_1()
                 .border_color(palette.line)
                 .pl(px(12.))
                 .text_color(palette.ink.opacity(0.8))
                 .child(transcript_text::TranscriptText {
                     value: inline.text.clone(),
+                    selection: selection.clone(),
+                    links: inline.links.clone(),
                     code: false,
                     highlighting: None,
                     paint: None,
@@ -2214,10 +2586,78 @@ fn render_md_block(
                 highlighting,
                 fade_tail,
                 fade_alphas,
+                selection.clone(),
             )
         }
+        crate::markdown::MdBlock::TableRow { cells, header } => div()
+            .w_full()
+            .flex()
+            .items_start()
+            .border_b_1()
+            .border_color(palette.line)
+            .children(cells.iter().enumerate().map(|(cell, body)| {
+                let binding = selection.clone().map(|mut b| {
+                    b.key.1 += cell;
+                    b
+                });
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .py(px(7.))
+                    .when(cell > 0, |cell| {
+                        cell.border_l_1().border_color(palette.line.opacity(0.5))
+                    })
+                    .child(transcript_text::TranscriptText {
+                        value: body.text.clone(),
+                        selection: binding,
+                        links: body.links.clone(),
+                        code: false,
+                        highlighting: None,
+                        paint: None,
+                        observe: observe_inline(&body.text),
+                        spans: if *header {
+                            bold_spans(body)
+                        } else {
+                            body.spans.clone()
+                        },
+                        size: None,
+                        accent: Some(palette.brand_ink),
+                        fade_tail: 0,
+                        fade_alphas: Vec::new(),
+                    })
+            })),
         crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
     }
+    .when_some(menu, |body, binding| {
+        body.child(
+            div()
+                .id(("selection-menu", binding.key.1))
+                .absolute()
+                .right(px(4.))
+                .top(px(2.))
+                .px(px(14.))
+                .py(px(7.))
+                .rounded(px(6.))
+                .bg(palette.elevated)
+                .border_1()
+                .border_color(palette.line)
+                .text_size(px(12.))
+                .text_color(palette.ink)
+                .cursor_pointer()
+                .children(probe.map(|p| p.region("selection-copy", None)))
+                .child("Copy")
+                .on_click(move |_, _, cx| {
+                    binding.state.update(cx, |s, cx| {
+                        s.copy(cx);
+                        s.menu = None;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }),
+        )
+    })
+    .relative()
 }
 
 fn render_stream_message(
@@ -2226,6 +2666,7 @@ fn render_stream_message(
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
 ) -> Div {
     if visible.is_empty() {
         return div();
@@ -2234,16 +2675,25 @@ fn render_stream_message(
     if blocks.is_empty() {
         return div();
     }
-    let last_text = fade.then(|| {
-        blocks
-            .iter()
-            .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule))
-    }).flatten();
+    let last_text = fade
+        .then(|| {
+            blocks
+                .iter()
+                .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule))
+        })
+        .flatten();
     column()
         .w_full()
         .gap(px(10.))
         .children(blocks.iter().enumerate().map(|(ix, block)| {
-            render_md_block(block, palette, probe, highlighting, last_text == Some(ix))
+            render_md_block(
+                block,
+                palette,
+                probe,
+                highlighting,
+                last_text == Some(ix),
+                text_binding(selection, ix, palette),
+            )
         }))
 }
 
@@ -2254,6 +2704,7 @@ fn render_message(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     running: bool,
+    selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
 ) -> Div {
     let text = if cached_blocks.is_some() {
         String::new()
@@ -2311,8 +2762,15 @@ fn render_message(
                                 bubble.child(muted(status, palette).text_size(px(12.)))
                             },
                         )
-                        .children(blocks.iter().map(|block| {
-                            render_md_block(block, palette, None, highlighting, false)
+                        .children(blocks.iter().enumerate().map(|(ix, block)| {
+                            render_md_block(
+                                block,
+                                palette,
+                                probe,
+                                highlighting,
+                                false,
+                                text_binding(selection, ix, palette),
+                            )
                         })),
                 )
         }
@@ -2328,11 +2786,19 @@ fn render_message(
             if blocks.is_empty() {
                 return div();
             }
-            let body = column().w_full().gap(px(10.)).children(
-                blocks
-                    .iter()
-                    .map(|block| render_md_block(block, palette, probe, highlighting, false)),
-            );
+            let body = column()
+                .w_full()
+                .gap(px(10.))
+                .children(blocks.iter().enumerate().map(|(ix, block)| {
+                    render_md_block(
+                        block,
+                        palette,
+                        probe,
+                        highlighting,
+                        false,
+                        text_binding(selection, ix, palette),
+                    )
+                }));
             column()
                 .w_full()
                 .child(body)
@@ -2794,6 +3260,9 @@ impl Render for Workspace {
 pub(crate) struct ThreadView {
     workspace: Entity<Workspace>,
     key: u64,
+    return_started: Option<std::time::Instant>,
+    unseen: bool,
+    last_content: (usize, usize),
 }
 
 impl Render for ThreadView {
@@ -2801,16 +3270,34 @@ impl Render for ThreadView {
         let _frame = crate::frame_stats::Frame::begin_named("thread");
         let key = self.key;
         let mut need_frame = false;
+        let mut scroll_up = false;
+        let mut palette = Palette::new(crate::workspace::Theme::Dark, window.appearance());
+        let mut probe = None;
+        let returning = self.return_started;
+        let mut content = (0, 0);
         let element = self.workspace.clone().update(cx, |app, cx| {
             let mut deferred_resume = false;
             let element = match app.tabs.iter_mut().find(|tile| tile.key == key) {
                 Some(tile) => {
+                    if let Some(start) = returning {
+                        let remaining = tile.list.max_offset_for_scrollbar().height
+                            + tile.list.scroll_px_offset_for_scrollbar().y;
+                        if start.elapsed().as_millis() >= 180 || remaining < px(1.) {
+                            tile.scroll_to_bottom();
+                        } else {
+                            tile.list.scroll_by(remaining * 0.38);
+                        }
+                    }
+                    scroll_up = tile.is_scrolled_up();
+                    content = (tile.messages.len(), tile.stream.len());
                     need_frame = tile.advance_reveal(std::time::Instant::now());
                     deferred_resume = tile.take_deferred_resume();
                     tile.sync_list_tail();
                     let list_state = tile.list.clone();
                     let pane_focus = tile.pane_focus.clone();
-                    app.thread_column(key, list_state, pane_focus, cx)
+                    palette = app.palette_for(window.appearance());
+                    probe = app.probe.clone();
+                    app.thread_column(key, list_state, pane_focus, window, cx)
                         .size_full()
                         .into_any_element()
                 }
@@ -2821,9 +3308,61 @@ impl Render for ThreadView {
             }
             element
         });
-        if need_frame {
+        if scroll_up && content != self.last_content && self.last_content != (0, 0) {
+            self.unseen = true;
+        }
+        if !scroll_up {
+            self.unseen = false;
+            self.return_started = None;
+        }
+        self.last_content = content;
+        if need_frame || self.return_started.is_some() {
             window.request_animation_frame();
         }
-        element
+        div()
+            .relative()
+            .size_full()
+            .child(element)
+            .when(scroll_up, |thread| {
+                thread.child(
+                    div().absolute().bottom(px(12.)).left(relative(0.5)).child(
+                        div()
+                            .id("transcript-bottom")
+                            .relative()
+                            .size(px(32.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(palette.line)
+                            .bg(palette.elevated)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(18.))
+                            .text_color(palette.ink)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.hover))
+                            .tooltip(|_, cx| {
+                                crate::transcript_selection::tooltip("Scroll to bottom", cx)
+                            })
+                            .children(probe.as_ref().map(|p| p.region("transcript-bottom", None)))
+                            .child("↓")
+                            .when(self.unseen, |button| {
+                                button.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(2.))
+                                        .top(px(2.))
+                                        .size(px(5.))
+                                        .rounded_full()
+                                        .bg(palette.brand_ink),
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.return_started = Some(std::time::Instant::now());
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
     }
 }
