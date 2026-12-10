@@ -36,6 +36,7 @@ use hermes_desktop_gpui::workspace_lifecycle::{
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
     transcript::{TurnClock, retain_elapsed},
+    ui_settings::UiSettings,
     wire::*,
 };
 use std::{
@@ -279,6 +280,8 @@ enum Operation {
     ReadEffort,
     WriteEffort { tile: u64, session: String },
     Cleanup(cleanup::Action),
+    ReadUiSettings,
+    WriteUiSettings,
     ReadWritingStyle,
     ReadUpstream,
     DecideUpstream,
@@ -385,6 +388,11 @@ pub struct Workspace {
     pub landing_model: Option<String>,
     pub stage_height: Pixels,
     pub status_open: bool,
+    pub status_menu: Option<Point<Pixels>>,
+    pub ui_settings: UiSettings,
+    ui_settings_revision: Option<u64>,
+    ui_settings_save: Option<Task<()>>,
+    pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
@@ -513,6 +521,11 @@ impl Workspace {
             landing_model: None,
             stage_height: px(0.),
             status_open: true,
+            status_menu: None,
+            ui_settings: UiSettings::default(),
+            ui_settings_revision: None,
+            ui_settings_save: None,
+            sidebar_width_dirty: false,
             release_available: None,
             native_update: crate::release_status::NativeUpdate::default(),
             landing_focus: false,
@@ -838,6 +851,8 @@ impl Workspace {
                         | Operation::Activity(_)
                         | Operation::ActiveList
                         | Operation::Cleanup(..)
+                        | Operation::ReadUiSettings
+                        | Operation::WriteUiSettings
                         | Operation::ReadUpstream
                 ) {
                     self.banner = Some(reason);
@@ -867,6 +882,7 @@ impl Workspace {
                     },
                     cx,
                 );
+                self.call(Operation::ReadUiSettings, ReadUiSettings {}, cx);
             }
             Incoming::Reply { id, reply } => {
                 if let Some(operation) = self.requests.remove(&id) {
@@ -915,6 +931,18 @@ impl Workspace {
                     return;
                 }
                 self.call(Operation::Describe, Describe {}, cx);
+            }
+            Operation::ReadUiSettings | Operation::WriteUiSettings => {
+                if let Ok(doc) = reply.decode::<ReadUiSettings>() {
+                    self.ui_settings = UiSettings::from_value(doc.settings);
+                    self.ui_settings_revision = Some(doc.revision);
+                    self.status_open = self.ui_settings.status_open;
+                    if let Some(width) = self.ui_settings.sidebar_width.filter(|w| w.is_finite()) {
+                        self.sidebar_width =
+                            width.clamp(crate::theme::SIDEBAR_MIN, crate::theme::SIDEBAR_MAX);
+                    }
+                    cx.notify();
+                }
             }
             Operation::Manage(revision, request) => {
                 self.finish_management(revision, request, reply, cx)
@@ -2340,11 +2368,36 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn save_ui_settings(&mut self, cx: &mut Context<Self>) {
+        self.ui_settings.status_open = self.status_open;
+        self.ui_settings.sidebar_width = Some(self.sidebar_width);
+        let timer = cx.background_executor().timer(Duration::from_millis(400));
+        self.ui_settings_save = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |app, cx| {
+                let settings = serde_json::to_value(&app.ui_settings).unwrap_or_default();
+                let base_revision = app.ui_settings_revision;
+                app.call(
+                    Operation::WriteUiSettings,
+                    WriteUiSettings {
+                        settings,
+                        base_revision,
+                    },
+                    cx,
+                );
+            });
+        }));
+    }
+
     pub fn set_notification_return_focus(&mut self) {
         self.return_focus = Some(self.notifications_focus.clone());
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.activity_open.take().is_some() {
             cx.notify();
             return;
