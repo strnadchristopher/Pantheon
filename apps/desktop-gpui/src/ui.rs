@@ -2776,6 +2776,7 @@ pub(crate) struct ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::frame_stats::Frame::begin_named("thread");
         let key = self.key;
         let mut need_frame = false;
         let element = self.workspace.clone().update(cx, |app, cx| {
