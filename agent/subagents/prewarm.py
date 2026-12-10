@@ -25,6 +25,7 @@ import os
 import threading
 import time
 import uuid
+from concurrent.futures import CancelledError, TimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -81,7 +82,7 @@ def _config_file_signature(profile_home_key: str) -> Any:
     try:
         from hermes_cli.config_backend import config_version
         return config_version(Path(profile_home_key) / "config.yaml")
-    except Exception:
+    except OSError:
         return None
 
 
@@ -91,7 +92,7 @@ def _delegation_cfg_digest(cfg: Any) -> str:
     scrubbed = _scrub_nonsecret_cfg(cfg)
     try:
         return json.dumps(scrubbed, sort_keys=True, default=str)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return repr(sorted((str(k), str(v)) for k, v in scrubbed.items()))
 
 
@@ -238,7 +239,7 @@ def build_prewarm_spec(
         reg_gen = int(registry._generation)
         reg_scope = registry.current_scope_key()
         fn_epoch = check_fn_cache_epoch()
-        kanban = bool(os.environ.get("HERMES_KANBAN_TASK"))
+        kanban = os.environ.get("HERMES_KANBAN_TASK", "") != ""
         hosted = hosted_scope() is not None
         deleg_digest = _delegation_cfg_digest(cfg)
 
@@ -298,7 +299,8 @@ def _is_slot_valid(slot: PrewarmedChildSlot, current_epoch: int) -> bool:
             return False
         if slot.config_sig != _config_file_signature(slot.profile_home_key):
             return False
-    except Exception:
+    except (ImportError, OSError, TypeError, ValueError):
+        logger.debug("Prewarm slot validation failed", exc_info=True)
         return False
     return True
 
@@ -556,7 +558,8 @@ def _schedule_fill(
             with _POOL_LOCK:
                 _ACTIVE_FUTURES[fut] = epoch
             fut.add_done_callback(_on_future_done)
-        except Exception:
+        except RuntimeError:
+            logger.debug("Prewarm task submission failed", exc_info=True)
             with _POOL_LOCK:
                 cur = _INFLIGHT.get(inflight_key, 0)
                 if cur <= 1:
@@ -704,8 +707,10 @@ def wait_for_idle_prewarm(timeout: float = 5.0) -> bool:
         for fut in futures:
             try:
                 fut.result(timeout=min(0.1, max(0.001, remaining)))
-            except Exception:
-                pass
+            except TimeoutError:
+                continue  # Still building; check the deadline on the next iteration.
+            except (CancelledError, RuntimeError):
+                logger.debug("Prewarm task did not complete", exc_info=True)
         if not futures:
             time.sleep(min(0.01, max(0.001, remaining)))
 
@@ -738,8 +743,8 @@ def shutdown_prewarm_pool() -> None:
     if ex is not None:
         try:
             ex.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
+        except RuntimeError:
+            logger.debug("Prewarm executor shutdown failed", exc_info=True)
 
 
 def prewarm_for_parent(parent_agent: Any) -> int:

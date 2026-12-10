@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
@@ -233,10 +232,8 @@ def _get_prewarm_count() -> int:
 
 
 def _is_phase_timing_enabled(parent_agent: Any = None) -> bool:
-    """Opt-in phase timing via parent_agent._subagent_timing_enabled, HERMES_SUBAGENT_TIMING, or delegation.phase_timing."""
+    """Opt-in phase timing via parent_agent._subagent_timing_enabled or delegation.phase_timing."""
     if getattr(parent_agent, "_subagent_timing_enabled", False) is True:
-        return True
-    if is_truthy_value(os.environ.get("HERMES_SUBAGENT_TIMING"), default=False):
         return True
     return is_truthy_value(_load_config().get("phase_timing", False), default=False)
 

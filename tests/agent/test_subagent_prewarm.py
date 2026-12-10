@@ -155,8 +155,9 @@ def test_prewarm_invalidates_on_registry_check_fn_config_and_profile(tmp_path):
         # Edit config.yaml (bump mtime/content) -> old spec_a invalidates on acquire.
         ensure_prewarmed(spec_a)
         assert wait_for_idle_prewarm(timeout=5.0)
-        time.sleep(0.01)
+        previous_mtime = cfg_a.stat().st_mtime_ns
         cfg_a.write_text("model:\n  default: m2\n  temperature: 0.2\n", encoding="utf-8")
+        os.utime(cfg_a, ns=(previous_mtime + 1_000_000_000, previous_mtime + 1_000_000_000))
         assert acquire_prewarmed_slot(spec_a) is None
 
 
@@ -225,8 +226,9 @@ def test_context_file_cache_invalidates_on_mtime_and_max_chars_change(tmp_path):
     second = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
     assert second == first
 
-    time.sleep(0.01)
+    previous_mtime = agents_md.stat().st_mtime_ns
     agents_md.write_text("# Rule v2\nDo beta carefully now.\n", encoding="utf-8")
+    os.utime(agents_md, ns=(previous_mtime + 1_000_000_000, previous_mtime + 1_000_000_000))
     third = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
     assert "Do beta carefully now." in third
 

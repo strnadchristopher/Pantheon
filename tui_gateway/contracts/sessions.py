@@ -229,7 +229,7 @@ class SessionListParams(ProfileParams):
 
 
 class SessionListRow(Result):
-    """``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a
+    """``methods_session_listing._session_row_summary``; ``resolved_id`` only on a title lookup that followed a
     compression lineage to its tip."""
 
     id: str
