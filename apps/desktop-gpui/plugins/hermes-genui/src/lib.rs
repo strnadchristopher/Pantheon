@@ -122,6 +122,12 @@ impl Plugin for GenUi {
                 "refresh",
                 Value::Null,
             )])
+            .children((blocks.is_empty() && !view.data.is_null()).then(|| {
+                Node::new("empty-board", Kind::Column, "").children([
+                    Node::new("empty-title", Kind::Heading, if view.surface == "today" { "Nothing on Today yet" } else { "This board is empty" }),
+                    Node::new("empty-hint", Kind::Muted, if view.surface == "today" { "Ask the agent to prepare your Today page." } else { "Ask the agent to add content to this board." }),
+                ])
+            }))
             .children(draw_all(blocks, "", view, 0))
     }
     fn act(&self, view: &View, action: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {

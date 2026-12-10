@@ -1056,3 +1056,74 @@ fn python_optimistic_increments_use_current_state_before_any_network_reply() {
             .any(|n| n.key == "count" && n.text == "0")
     );
 }
+
+#[test]
+fn known_genui_directive_names_missing_and_disabled_backends_without_a_retry() {
+    let mut waiting = Host::default();
+    waiting.bind(scope());
+    assert!(
+        waiting
+            .unavailable_directive("blocks")
+            .unwrap()
+            .contains("Loading")
+    );
+    let mut h = host();
+    assert!(h.unavailable_directive("blocks").is_none());
+    h.inventory(Inventory::default());
+    assert!(
+        h.unavailable_directive("blocks")
+            .unwrap()
+            .contains("Install or enable")
+    );
+    h.inventory(
+        serde_json::from_value(json!({"plugins":[{"name":"hermes-genui","status":"disabled"}]}))
+            .unwrap(),
+    );
+    assert!(
+        h.unavailable_directive("blocks")
+            .unwrap()
+            .contains("disabled")
+    );
+    assert!(h.unavailable_directive("unknown-plugin").is_none());
+}
+
+#[test]
+fn empty_genui_today_explains_how_to_add_content_without_inventing_an_error() {
+    let h = host();
+    let plugin = h.plugin("hermes-genui").unwrap();
+    let tree = plugin.render(&View {
+        surface: "today".into(),
+        data: json!({"blocks":[]}),
+        ..View::default()
+    });
+    assert!(tree.walk().any(|n| n.text == "Nothing on Today yet"));
+    assert!(
+        !tree
+            .walk()
+            .any(|n| n.kind == Kind::Error || n.key == "retry-plugin")
+    );
+}
+
+#[test]
+fn native_error_messages_survive_the_real_gateway_wire_decoder() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", None);
+    h.open(key.clone()).unwrap();
+    for (code, expected, retry) in [
+        ("plugin_load_failed", "Could not load board", true),
+        ("plugin_unavailable", "does not have this plugin", false),
+    ] {
+        let frame = json!({"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":code}});
+        let Some(crate::gateway::Incoming::Reply { reply, .. }) =
+            crate::gateway::decode(frame.to_string().as_bytes(), false).unwrap()
+        else {
+            panic!("expected a wire reply")
+        };
+        h.finish(&key, &scope(), "data", reply.decode::<Call>());
+        assert!(h.views[&key].error.as_ref().unwrap().contains(expected));
+        assert_eq!(
+            h.render(&key).walk().any(|n| n.key == "retry-plugin"),
+            retry
+        );
+    }
+}

@@ -1,21 +1,31 @@
 """Plugins lane acceptance: native controls, synthetic content, private display only."""
 import time
 from pathlib import Path
-from parity_driver import require
+from parity_driver import require, apply_rect
 
 
 def command(window, title, anchor):
     window.ids.key("k", "Control_L")
     window.state(overlay="palette")
+    window.wait(lambda f: f["anchors"].get("paletteInput", {}).get("ax", {}).get("focused"), "palette did not focus")
+    window.ids.key("a", "Control_L")
     window.ids.type_ascii(title)
-    window.wait(lambda f: anchor in f["anchors"], "plugin command missing: " + title)
+    window.wait(lambda f: anchor in f["anchors"]
+                and f["anchors"].get("paletteInput", {}).get("text", {}).get("value") == title
+                and 0 < apply_rect(f["anchors"][anchor])[1] < f["viewport"][1] - 40,
+                "plugin command missing: " + title)
+    time.sleep(.1)
     window.click(anchor)
+    window.wait(lambda f: f["state"]["overlay"] != "palette", "plugin command did not open")
+    time.sleep(.15)
 
 
 def loaded(window, surface):
-    return window.wait(lambda f: any(v["plugin"] == "hermes-genui" and v["surface"] == surface
+    frame = window.wait(lambda f: any(v["plugin"] == "hermes-genui" and v["surface"] == surface
                                     and not v["loading"] and not v["error"] for v in f["state"]["nativePlugins"]),
                        "GenUI did not load " + surface)
+    time.sleep(.15)
+    return frame
 
 
 def plugins_journey(window, out, log):
@@ -27,6 +37,7 @@ def plugins_journey(window, out, log):
     window.ids.key("h", "Control_L", "Shift_L")
     window.state(overlay="history")
     time.sleep(.1)
+    window.ids.key("a", "Control_L")
     window.ids.type_ascii("Native plugin fixture")
     window.ids.key("Return")
     window.click("stored:fixture-seed", from_edge=(18, 20))
@@ -37,13 +48,17 @@ def plugins_journey(window, out, log):
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
     # A three-tile layout also keeps the native block controls usable.
-    for _ in range(2):
+    for _ in range(1):
         window.ids.key("Return", "Control_L", "Alt_L")
+    window.click("layout-columns")
+    window.wait(lambda f: f["state"]["layout"] == "columns", "column layout did not apply")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks-three-tiles.png")
-    for _ in range(2):
+    for _ in range(1):
         window.ids.key("w", "Control_L", "Alt_L")
     window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
+    window.click("layout-grid")
+    window.wait(lambda f: f["state"]["layout"] == "grid", "grid layout did not restore")
 
     command(window, "Open Today", "native-nav/hermes-genui/open-today")
     loaded(window, "today")
@@ -53,6 +68,10 @@ def plugins_journey(window, out, log):
     command(window, "Open board pane", "native-nav/hermes-genui/open-pane")
     loaded(window, "board")
     window.wait(lambda f: "native-pane/hermes-genui/board" in f["anchors"], "board pane absent")
+    frame = window.read()
+    if "chat" in frame["anchors"]:
+        require(apply_rect(frame["anchors"]["chat"])[2] <= apply_rect(frame["anchors"]["native-pane/hermes-genui/board"])[0] + 1,
+                "native pane overlaps the chat")
     window.png(out / "plugins-genui-board.png")
     stage.write_text("fail")
     window.click("plugin-control/refresh-board")
@@ -63,7 +82,8 @@ def plugins_journey(window, out, log):
     loaded(window, "board")
     window.png(out / "plugins-genui-recovered.png")
     window.click("native-pane-close")
-    set_appearance(window, "Walglass", True)
+    from shell_acceptance import rightbar_theme
+    rightbar_theme(window, out, True)
     command(window, "Open Today", "native-nav/hermes-genui/open-today")
     loaded(window, "today")
     window.png(out / "plugins-genui-today-glass.png")

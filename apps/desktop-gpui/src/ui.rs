@@ -226,6 +226,7 @@ impl Workspace {
             shell.stage_width =
                 (shell.stage_width - self.right_sidebar.width(shell.stage_width)).max(1.);
         }
+        shell.stage_width = (shell.stage_width - self.native_pane_width()).max(1.);
         shell
     }
 

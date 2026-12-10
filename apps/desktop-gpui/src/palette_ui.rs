@@ -318,6 +318,14 @@ impl Workspace {
 
     pub(super) fn select_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
+        if let Some(command) = groups()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
+        {
+            self.run_palette(command, window, cx);
+            return;
+        }
         if let Some((id, contribution)) = self
             .native
             .host
@@ -334,14 +342,6 @@ impl Workspace {
                 window,
                 cx,
             );
-            return;
-        }
-        if let Some(command) = groups()
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
-        {
-            self.run_palette(command, window, cx);
             return;
         }
         if let Some((sid, title)) = self.rows.iter().find_map(|session| {
