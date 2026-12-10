@@ -17,34 +17,6 @@ pub enum Block<'a> {
     Code { language: &'a str, text: &'a str },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OwnedBlock {
-    Paragraph(String),
-    Code { language: String, text: String },
-}
-
-impl OwnedBlock {
-    pub fn as_block(&self) -> Block<'_> {
-        match self {
-            Self::Paragraph(text) => Block::Paragraph(text),
-            Self::Code { language, text } => Block::Code { language, text },
-        }
-    }
-}
-
-pub fn parse_owned_blocks(text: &str) -> Vec<OwnedBlock> {
-    blocks(text)
-        .into_iter()
-        .map(|block| match block {
-            Block::Paragraph(text) => OwnedBlock::Paragraph(text.to_owned()),
-            Block::Code { language, text } => OwnedBlock::Code {
-                language: language.to_owned(),
-                text: text.to_owned(),
-            },
-        })
-        .collect()
-}
-
 pub fn blocks(text: &str) -> Vec<Block<'_>> {
     let mut blocks = Vec::new();
     let mut fence: Option<(char, usize, &str)> = None;
