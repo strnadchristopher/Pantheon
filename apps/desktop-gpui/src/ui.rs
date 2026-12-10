@@ -1315,13 +1315,13 @@ impl Workspace {
             }
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
-                render_message(
-                    &Message::plain("assistant", visible),
-                    None,
+                let fade = tile.running || !tile.reveal.done(&tile.stream);
+                render_stream_message(
+                    &visible,
+                    fade,
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
-                    true,
                 )
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -1602,6 +1602,7 @@ impl Workspace {
             size: None,
             accent: None,
             fade_tail: 0,
+            fade_alphas: Vec::new(),
         };
         match self.page_data.0.get(&page) {
             None => column().child(text("page-status".into(), "Loading…".into())),
@@ -1954,6 +1955,17 @@ pub(crate) fn render_transcript_block(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
 ) -> Div {
+    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new())
+}
+
+fn render_transcript_block_with_fade(
+    block: Block<'_>,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    fade_tail: usize,
+    fade_alphas: Vec<f32>,
+) -> Div {
     let (value, language) = match block {
         Block::Paragraph(value) => (value, None),
         Block::Code { text, language } => (text, Some(language)),
@@ -1994,7 +2006,8 @@ pub(crate) fn render_transcript_block(
             spans: Vec::new(),
             size: None,
             accent: None,
-            fade_tail: 0,
+            fade_tail,
+            fade_alphas,
         })
 }
 
@@ -2034,11 +2047,19 @@ fn render_md_block(
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    fade_tail: bool,
 ) -> Div {
     let observe_inline = |text: &str| {
         probe
             .filter(|probe| probe.reply_target(text))
             .map(|probe| (probe.clone(), "reply".to_owned()))
+    };
+    let fade_for = |text: &str| {
+        if fade_tail {
+            crate::reveal::Reveal::tail_fade(text)
+        } else {
+            (0, Vec::new())
+        }
     };
     match block {
         crate::markdown::MdBlock::Heading(level, inline) => {
@@ -2048,6 +2069,7 @@ fn render_md_block(
                 3 => 16.,
                 _ => 15.,
             };
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
             div()
                 .w_full()
                 .mt(px(14.))
@@ -2060,10 +2082,12 @@ fn render_md_block(
                     spans: bold_spans(inline),
                     size: Some(size),
                     accent: Some(palette.brand_ink),
-                    fade_tail: 0,
+                    fade_tail,
+                    fade_alphas,
                 })
         }
         crate::markdown::MdBlock::Paragraph(inline) => {
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
             div().w_full().child(transcript_text::TranscriptText {
                 value: inline.text.clone(),
                 code: false,
@@ -2073,71 +2097,112 @@ fn render_md_block(
                 spans: inline.spans.clone(),
                 size: None,
                 accent: Some(palette.brand_ink),
-                fade_tail: 0,
+                fade_tail,
+                fade_alphas,
             })
         }
         crate::markdown::MdBlock::Item {
             depth,
             marker,
             body,
-        } => row()
-            .w_full()
-            .items_start()
-            .pl(px(16. * *depth as f32))
-            .gap(px(8.))
-            .child(
-                div()
-                    .w(px(18.))
-                    .flex_none()
-                    .text_size(px(landing::CHAT_TEXT))
-                    .line_height(px(landing::CHAT_LINE))
-                    .text_color(palette.muted)
-                    .child(marker.clone()),
+        } => {
+            let (fade_tail, fade_alphas) = fade_for(&body.text);
+            row()
+                .w_full()
+                .items_start()
+                .pl(px(16. * *depth as f32))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(18.))
+                        .flex_none()
+                        .text_size(px(landing::CHAT_TEXT))
+                        .line_height(px(landing::CHAT_LINE))
+                        .text_color(palette.muted)
+                        .child(marker.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(transcript_text::TranscriptText {
+                            value: body.text.clone(),
+                            code: false,
+                            highlighting: None,
+                            paint: None,
+                            observe: observe_inline(&body.text),
+                            spans: body.spans.clone(),
+                            size: None,
+                            accent: Some(palette.brand_ink),
+                            fade_tail,
+                            fade_alphas,
+                        }),
+                )
+        }
+        crate::markdown::MdBlock::Quote(inline) => {
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
+            div()
+                .w_full()
+                .border_l_2()
+                .border_color(palette.line)
+                .pl(px(12.))
+                .text_color(palette.ink.opacity(0.8))
+                .child(transcript_text::TranscriptText {
+                    value: inline.text.clone(),
+                    code: false,
+                    highlighting: None,
+                    paint: None,
+                    observe: observe_inline(&inline.text),
+                    spans: inline.spans.clone(),
+                    size: None,
+                    accent: Some(palette.brand_ink),
+                    fade_tail,
+                    fade_alphas,
+                })
+        }
+        crate::markdown::MdBlock::Code { lang, text } => {
+            let (fade_tail, fade_alphas) = fade_for(text);
+            render_transcript_block_with_fade(
+                Block::Code {
+                    text,
+                    language: lang,
+                },
+                palette,
+                probe,
+                highlighting,
+                fade_tail,
+                fade_alphas,
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(transcript_text::TranscriptText {
-                        value: body.text.clone(),
-                        code: false,
-                        highlighting: None,
-                        paint: None,
-                        observe: observe_inline(&body.text),
-                        spans: body.spans.clone(),
-                        size: None,
-                        accent: Some(palette.brand_ink),
-                        fade_tail: 0,
-                    }),
-            ),
-        crate::markdown::MdBlock::Quote(inline) => div()
-            .w_full()
-            .border_l_2()
-            .border_color(palette.line)
-            .pl(px(12.))
-            .text_color(palette.ink.opacity(0.8))
-            .child(transcript_text::TranscriptText {
-                value: inline.text.clone(),
-                code: false,
-                highlighting: None,
-                paint: None,
-                observe: observe_inline(&inline.text),
-                spans: inline.spans.clone(),
-                size: None,
-                accent: Some(palette.brand_ink),
-                fade_tail: 0,
-            }),
-        crate::markdown::MdBlock::Code { lang, text } => render_transcript_block(
-            Block::Code {
-                text,
-                language: lang,
-            },
-            palette,
-            probe,
-            highlighting,
-        ),
+        }
         crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
     }
+}
+
+fn render_stream_message(
+    visible: &str,
+    fade: bool,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+) -> Div {
+    if visible.is_empty() {
+        return div();
+    }
+    let blocks = crate::markdown::parse(visible);
+    if blocks.is_empty() {
+        return div();
+    }
+    let last_text = fade.then(|| {
+        blocks
+            .iter()
+            .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule))
+    }).flatten();
+    column()
+        .w_full()
+        .gap(px(10.))
+        .children(blocks.iter().enumerate().map(|(ix, block)| {
+            render_md_block(block, palette, probe, highlighting, last_text == Some(ix))
+        }))
 }
 
 fn render_message(
@@ -2194,7 +2259,7 @@ fn render_message(
                         .text_size(px(landing::CHAT_TEXT))
                         .line_height(px(landing::CHAT_LINE))
                         .children(blocks.iter().map(|block| {
-                            render_md_block(block, palette, None, highlighting)
+                            render_md_block(block, palette, None, highlighting, false)
                         })),
                 )
         }
@@ -2213,7 +2278,7 @@ fn render_message(
             let body = column().w_full().gap(px(10.)).children(
                 blocks
                     .iter()
-                    .map(|block| render_md_block(block, palette, probe, highlighting)),
+                    .map(|block| render_md_block(block, palette, probe, highlighting, false)),
             );
             column()
                 .w_full()

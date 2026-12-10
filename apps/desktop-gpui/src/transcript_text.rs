@@ -20,6 +20,7 @@ pub struct TranscriptText {
     pub size: Option<f32>,
     pub accent: Option<Hsla>,
     pub fade_tail: usize,
+    pub fade_alphas: Vec<f32>,
 }
 
 struct Lines {
@@ -88,6 +89,55 @@ fn build_styled_runs(
     runs
 }
 
+fn apply_fade_tail(
+    text: &str,
+    runs: Vec<TextRun>,
+    fade_tail: usize,
+    fade_alphas: &[f32],
+) -> Vec<TextRun> {
+    if fade_tail == 0 || fade_alphas.is_empty() || text.is_empty() {
+        return runs;
+    }
+    let mut tail_start = text.len().saturating_sub(fade_tail);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if tail_start >= text.len() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + fade_alphas.len());
+    let mut pos = 0;
+    let mut alpha_ix = 0;
+    for run in runs {
+        let run_end = pos + run.len;
+        if run_end <= tail_start {
+            out.push(run);
+        } else {
+            if pos < tail_start {
+                out.push(TextRun {
+                    len: tail_start - pos,
+                    ..run.clone()
+                });
+            }
+            let slice_start = pos.max(tail_start);
+            for ch in text[slice_start..run_end].chars() {
+                let alpha = fade_alphas.get(alpha_ix).copied().unwrap_or(1.);
+                alpha_ix += 1;
+                let mut faded = run.clone();
+                faded.len = ch.len_utf8();
+                faded.color.a *= alpha;
+                if let Some(bg) = &mut faded.background_color {
+                    bg.a *= alpha;
+                }
+                out.push(faded);
+            }
+        }
+        pos = run_end;
+    }
+    debug_assert_eq!(out.iter().map(|r| r.len).sum::<usize>(), text.len());
+    out
+}
+
 impl TranscriptText {
     fn shape(&self, width: Pixels, window: &Window) -> Lines {
         let style = window.text_style();
@@ -112,6 +162,7 @@ impl TranscriptText {
                 build_styled_runs(self.value.len(), &self.spans, &base_font, style.color, accent)
             }
         };
+        let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);
         let fragments: Vec<_> = window
             .text_system()
             .shape_text(
@@ -192,6 +243,7 @@ impl Element for TranscriptText {
             size: self.size,
             accent: self.accent,
             fade_tail: self.fade_tail,
+            fade_alphas: self.fade_alphas.clone(),
         };
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -278,9 +330,23 @@ impl Element for TranscriptText {
 
 #[cfg(test)]
 mod tests {
-    use super::build_styled_runs;
+    use super::{apply_fade_tail, build_styled_runs};
     use gpui::{FontStyle, FontWeight, Hsla, font, rgb};
     use hermes_desktop_gpui::markdown::Style as MdStyle;
+    use hermes_desktop_gpui::reveal::Reveal;
+
+    #[test]
+    fn fade_tail_splits_multibyte_tail_runs_and_scales_alpha() {
+        let text = "hello café🎉";
+        let (fade_tail, alphas) = Reveal::tail_fade(text);
+        let base_font = font("Mona Sans");
+        let base_color: Hsla = rgb(0xffffff).into();
+        let runs = build_styled_runs(text.len(), &[], &base_font, base_color, base_color);
+        let faded = apply_fade_tail(text, runs, fade_tail, &alphas);
+        assert_eq!(faded.iter().map(|r| r.len).sum::<usize>(), text.len());
+        assert_eq!(faded.len(), text.chars().count());
+        assert!(faded.last().unwrap().color.a < faded.first().unwrap().color.a);
+    }
 
     #[test]
     fn styled_runs_fill_gaps_and_apply_attributes() {
