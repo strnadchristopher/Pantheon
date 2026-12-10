@@ -28,7 +28,9 @@ impl Workspace {
         } else {
             identity.profile_id.clone()
         };
-        let mut store = Store::new(directory, &scope);
+        let directory = directory.clone();
+        self.restore_right_sidebar_prefs(&directory, &scope);
+        let mut store = Store::new(&directory, &scope);
         let state = match store.load() {
             Ok(state) => state,
             Err(_) => {

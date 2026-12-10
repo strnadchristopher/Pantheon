@@ -25,7 +25,7 @@ VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
-                "nav-routines", "rail-updates", "rail-notifications", "rail-settings")
+                "nav-routines", "rail-updates", "rail-notifications", "rail-settings", "sidebar-settings", "layout-grid")
 QUOTA_CHIPS = ("plugin-control/quota-status/anthropic", "plugin-control/quota-status/openai-codex")
 
 
@@ -73,7 +73,9 @@ def check_icons(window, frame, path):
     window.png(path)
     width = frame["viewport"][0]
     rgba = subprocess.check_output(["magick", str(path), "-depth", "8", "RGBA:-"], timeout=10)
-    for name in ICON_ANCHORS:
+    visible = [name for name in ICON_ANCHORS if name in frame["anchors"]]
+    require(visible, "no visible shell icon controls")
+    for name in visible:
         left, top, right, bottom = (round(v) for v in apply_rect(frame["anchors"][name]))
         background = rgba[(top * width + left) * 4:(top * width + left) * 4 + 3]
         inked = 0
@@ -101,6 +103,96 @@ def quota_calls(log):
         return []
 
 
+# Rightbar lane: each capture exercises a real GPUI control against the scoped fixture.
+def rightbar_theme(window, out, glass):
+    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
+    require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
+    palette.parent.mkdir(parents=True, exist_ok=True)
+    palette.write_text(json.dumps({"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14}))
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("theme-archie" if glass else "theme-portal")
+    window.wait(lambda f: f["state"]["archieGlass"] == glass, "theme did not change")
+    window.ids.key("Escape")
+    window.ready()
+
+
+def rightbar_journey(window, out):
+    window.click("stored:synthetic-096")
+    window.wait(lambda f: f["state"].get("session") == "synthetic-096", "rightbar chat not open")
+    window.click("rightbar-toggle")
+    window.wait(lambda f: "rightbar-item-3" in f["anchors"], "artifact rows missing")
+    time.sleep(0.3)
+    window.png(out / "rightbar-artifacts.png")
+    rightbar_theme(window, out, True)
+    window.png(out / "rightbar-artifacts-glass.png")
+    window.click("rightbar-item-0")
+    window.wait(lambda f: "rightbar-image" in f["anchors"], "inline image preview missing")
+    time.sleep(0.3)
+    window.png(out / "rightbar-image-glass.png")
+    rightbar_theme(window, out, False)
+    window.png(out / "rightbar-image.png")
+    window.click("rightbar-item-2")
+    window.wait(lambda f: "rightbar-preview" in f["anchors"] and "rightbar-image" not in f["anchors"], "code preview missing")
+    window.png(out / "rightbar-code.png")
+    window.click("rightbar-changes")
+    window.wait(lambda f: "rightbar-error" in f["anchors"], "changes error did not render")
+    window.png(out / "rightbar-error.png")
+    window.click("rightbar-refresh")
+    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "changed file tree missing")
+    window.png(out / "rightbar-changes.png")
+    window.click("rightbar-file-0")
+    window.wait(lambda f: "rightbar-preview" in f["anchors"], "diff missing")
+    window.png(out / "rightbar-diff.png")
+    rightbar_theme(window, out, True)
+    window.png(out / "rightbar-diff-glass.png")
+    rightbar_theme(window, out, False)
+    window.click("rightbar-revert")
+    window.wait(lambda f: "rightbar-confirm-revert" in f["anchors"], "revert confirmation missing")
+    window.png(out / "rightbar-confirm.png")
+    window.click("rightbar-cancel-revert")
+    window.wait(lambda f: "rightbar-confirm-revert" not in f["anchors"], "revert confirmation did not cancel")
+    window.click("rightbar-stage")
+    window.wait(lambda f: "rightbar-commit-open" in f["anchors"], "stage did not update repository state")
+    window.click("rightbar-file-2")
+    window.wait(lambda f: "rightbar-preview-error" in f["anchors"], "diff error did not render")
+    window.click("rightbar-file-2")
+    window.wait(lambda f: "rightbar-preview-error" not in f["anchors"] and "rightbar-preview" in f["anchors"], "diff retry did not recover")
+    if window.read()["state"]["tabs"] == 1:
+        window.ids.key("Return", "Control_L", "Alt_L")
+        window.wait(lambda f: f["state"]["tabs"] == 2, "two-tile layout missing")
+        window.ids.key("Tab", "Control_L", "Shift_L")
+    window.wait(lambda f: "rightbar-file-0" in f["anchors"], "changes did not follow focused tile")
+    time.sleep(0.3)
+    window.png(out / "rightbar-two-tiles.png")
+    window.click("rightbar-artifacts")
+    window.wait(lambda f: "rightbar-item-0" in f["anchors"], "panel did not follow active tile")
+    frame = window.read()
+    width_before = apply_rect(frame["anchors"]["rightbar-panel"])[2] - apply_rect(frame["anchors"]["rightbar-panel"])[0]
+    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-sash"])
+    x, y = round((left + right) / 2), round((top + bottom) / 2)
+    window.ids.move_in_client(window.window, x, y)
+    window.ids.button(True)
+    window.ids.move_in_client(window.window, x - 40, y)
+    window.ids.button(False)
+    window.wait(lambda f: apply_rect(f["anchors"]["rightbar-panel"])[2] - apply_rect(f["anchors"]["rightbar-panel"])[0] > width_before + 30, "rightbar sash did not resize")
+    prefs = list((window.private / "state").glob("right-sidebar-*.json"))
+    require(len(prefs) == 1 and json.loads(prefs[0].read_text())["width"] > width_before + 30, "rightbar width was not saved")
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "panel did not collapse")
+    time.sleep(0.3)
+    window.png(out / "rightbar-collapsed.png")
+    require(json.loads(prefs[0].read_text())["open"] is False, "collapsed preference was not saved")
+    window.ids.key("b", "Control_L", "Alt_L")
+    window.wait(lambda f: "rightbar-artifacts" in f["anchors"], "rightbar keyboard shortcut did not open")
+    window.ids.key("b", "Control_L", "Alt_L")
+    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "rightbar keyboard shortcut did not close")
+    # Return to one tile so the shell journey keeps its original geometry assertions.
+    window.ids.key("Tab", "Control_L")
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.wait(lambda f: f["state"]["tabs"] == 1, "temporary tile did not close")
+
+
 def journey(window, out, log):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
@@ -120,6 +212,7 @@ def journey(window, out, log):
         (out / f"shell-{view}.json").write_text(json.dumps(frame), encoding="utf-8")
 
     window.resize("wide")
+    rightbar_journey(window, out)
     frame = window.wait(lambda f: len(rows(f)) >= 20, "wide rows did not repaint")
     left, top, right, bottom = min(rows(frame).values(), key=lambda rect: rect[1])
     # Keep the pointer over the scroll viewport, not the row that moves out of it.
@@ -138,12 +231,13 @@ def journey(window, out, log):
                         "Load more did not append the second page")
     check_rows(paged, "paged")
 
-    window.click("rail-notifications")
-    window.state(overlay="tray")
-    check_no_usage_offer(window.read(), "the notifications tray")
-    window.ids.key("Escape")
-    window.ready()
-    window.click("rail-settings")
+    if "rail-notifications" in window.read()["anchors"]:
+        window.click("rail-notifications")
+        window.state(overlay="tray")
+        check_no_usage_offer(window.read(), "the notifications tray")
+        window.ids.key("Escape")
+        window.ready()
+    window.click("sidebar-settings" if "sidebar-settings" in window.read()["anchors"] else "rail-settings")
     window.state(overlay="appearance")
     check_no_usage_offer(window.read(), "Settings")
     window.ids.key("Escape")

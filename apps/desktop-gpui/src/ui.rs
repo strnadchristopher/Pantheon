@@ -36,6 +36,7 @@ actions!(
         CycleLayout,
         CloseChat,
         Sidebar,
+        RightSidebar,
         PaletteOpen,
         HistoryOpen,
         AppearanceOpen,
@@ -63,6 +64,7 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-f", FullscreenTile, Some("Workspace")),
         KeyBinding::new("ctrl-alt-o", WorkspacePicker, Some("Workspace")),
         KeyBinding::new("ctrl-alt-s", SaveWorkspace, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-b", RightSidebar, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
@@ -196,6 +198,9 @@ impl Workspace {
             shell.stage_width += shell.rail - ARCHIE_RAIL;
             shell.rail = ARCHIE_RAIL;
         }
+        if !self.classic {
+            shell.stage_width = (shell.stage_width - self.right_sidebar.width(shell.stage_width)).max(1.);
+        }
         shell
     }
 
@@ -225,6 +230,8 @@ impl Workspace {
         let width = size.width;
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
+        let right_available = f32::from(width) - shell.rail - shell.inset - 2. * shell.border
+            - if docked { self.sidebar_width } else { 0. };
         let sheet_panel = px(SIDEBAR).min(width - px(RAIL + 56.));
         // row() centers controls on the cross axis. The shell and the frame
         // are flex containers whose panels must stretch in the block axis.
@@ -271,6 +278,7 @@ impl Workspace {
                         frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
                     })
                     .child(self.stage(palette, size, cx))
+                    .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
                     .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
                     .when(self.sidebar_sheet_open() && !docked, |frame| {
@@ -2363,6 +2371,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        self.sync_right_sidebar(cx);
         let palette = self.palette_for(window.appearance());
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
@@ -2504,6 +2513,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Sidebar, w, cx| a.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))
             .on_action(cx.listener(|a, _: &HistoryOpen, w, cx| a.show(Overlay::History, w, cx)))
             .on_action(
@@ -2583,6 +2593,7 @@ impl Render for Workspace {
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
                 app.drag_sidebar(event.position.x, cx);
+                app.drag_right_sidebar(event.position.x, cx);
                 if let Some((axis, start, ratio, dimension)) = app.master_drag {
                     let position = match axis {
                         tiling::Axis::Row => event.position.x,
@@ -2596,6 +2607,7 @@ impl Render for Workspace {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|app, _, _, cx| {
+                    app.finish_right_sidebar_drag();
                     if app.sash.take().is_some() | app.master_drag.take().is_some() {
                         app.schedule_save(cx);
                         cx.notify();
