@@ -1,6 +1,8 @@
 use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
+#[path = "settings_ui.rs"]
+mod settings_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
@@ -8,7 +10,7 @@ use crate::discovery;
 use crate::{
     editor::Editor,
     theme::*,
-    workspace::{Boot, Overlay, Theme, Workspace},
+    workspace::{Boot, Overlay, Workspace},
 };
 use crate::{
     pages::Page,
@@ -777,6 +779,7 @@ impl Workspace {
             .bg(
                 if !self.classic
                     && self.archie.is_none()
+                    && !palette.glass
                     && (self.boot == Boot::Welcome || tile.messages.is_empty())
                 {
                     crate::theme::portal_paint(landing::stage_veil(palette.dark))
@@ -1521,6 +1524,7 @@ impl Workspace {
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
+            "shell": self.shell_observation(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
             "nativePlugins": self.native_observation(),
@@ -1579,7 +1583,7 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(if self.archie.is_some() {
+            .bg(if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
                 palette.stage
@@ -1682,8 +1686,8 @@ impl Workspace {
             Overlay::NativePlugin => "Plugin",
             Overlay::Palette => "Command palette",
             Overlay::History => "History",
-            Overlay::Appearance => "Settings / Appearance",
-            Overlay::Cleanup => "Settings / Disk cleanup",
+            Overlay::Appearance => "Settings",
+            Overlay::Cleanup => "Disk cleanup",
             Overlay::Updates => "Updates",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
@@ -1857,81 +1861,7 @@ impl Workspace {
     }
 
     fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut options = vec![div().p(px(8.)).child("Theme").into_any_element()];
-        for (label, mode) in [
-            ("System", Theme::System),
-            ("Light", Theme::Light),
-            ("Dark", Theme::Dark),
-        ] {
-            options.push(
-                button(label, label, palette)
-                    .relative()
-                    .children(probe::region(
-                        &self.probe,
-                        format!("theme-{}", label.to_lowercase()),
-                        None,
-                    ))
-                    .when(self.theme == mode, |button| {
-                        button.bg(palette.selected).border_color(palette.brand_ink)
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.theme = mode;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        options.extend(self.archie_theme_rows(palette, cx));
-        options.push(self.classic_setting(palette, cx));
-        if !crate::mvp::MVP {
-            options.extend(self.native_nav(
-                hermes_desktop_gpui::native_plugins::Area::Settings,
-                palette,
-                cx,
-            ));
-        }
-        options.push(self.writing_style_rows(palette, cx));
-        options.push(
-            div()
-                .p(px(8.))
-                .pt(px(14.))
-                .child("Connection")
-                .into_any_element(),
-        );
-        options.push(
-            button("settings-machines", "Machines", palette)
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.show(Overlay::Page(Page::Machines), window, cx)
-                }))
-                .into_any_element(),
-        );
-        options.push(
-            button("use-electron", "Use Electron app instead", palette)
-                .relative()
-                .children(probe::region(&self.probe, "use-electron", None))
-                .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
-                .into_any_element(),
-        );
-        options.push(
-            button("open-cleanup-settings", "Disk cleanup", palette)
-                .relative()
-                .children(probe::region(&self.probe, "cleanup-settings", None))
-                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Cleanup, window, cx)))
-                .into_any_element(),
-        );
-        options.push(
-            row()
-                .gap(px(10.))
-                .p(px(8.))
-                .child(crate::brand::mark(palette.dark, 32.))
-                .child(
-                    column()
-                        .child("About Pantheon")
-                        .child(muted(env!("CARGO_PKG_VERSION"), palette)),
-                )
-                .into_any_element(),
-        );
-        options
+        self.settings_rows(palette, cx)
     }
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2356,13 +2286,19 @@ impl Workspace {
         } else {
             palette
         };
-        self.archie.map_or(palette, |colors| colors.apply(palette))
+        let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
+        if self.ui_settings.window_transparent && !self.classic {
+            palette.glass()
+        } else {
+            palette
+        }
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
@@ -2480,7 +2416,7 @@ impl Render for Workspace {
         if self.current_overlay() == Some(Overlay::History) {
             tint_editor(&self.search.clone(), palette, cx);
         }
-        let backdrop = self.archie.map_or(palette.canvas, |theme| theme.backdrop());
+        let backdrop = palette.backdrop;
         let canvas = div()
             .id("workspace")
             .size_full()
@@ -2755,7 +2691,7 @@ impl Render for Workspace {
                     .inset_0(),
                 )
             });
-        if top_inset > px(0.) {
+        let view = if top_inset > px(0.) {
             div()
                 .size_full()
                 .pt(top_inset)
@@ -2764,6 +2700,21 @@ impl Render for Workspace {
                 .into_any_element()
         } else {
             canvas.into_any_element()
+        };
+        if palette.glass
+            && matches!(
+                self.launch.mode,
+                hermes_desktop_gpui::gateway::Mode::Fixture { .. }
+            )
+        {
+            div()
+                .size_full()
+                .relative()
+                .child(crate::shell_widgets::fixture_wallpaper())
+                .child(view)
+                .into_any_element()
+        } else {
+            view
         }
     }
 }

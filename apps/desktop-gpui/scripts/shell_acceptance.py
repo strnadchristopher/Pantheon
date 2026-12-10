@@ -26,6 +26,9 @@ SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
                 "nav-routines", "rail-updates", "rail-notifications", "rail-settings")
+# The MVP shell hides the rail; its icons live in the sidebar.
+MVP_ICON_ANCHORS = ("sidebar-settings", "sidebar-update", "layout-grid", "layout-master",
+                    "layout-dwindle", "layout-columns", "flip")
 QUOTA_CHIPS = ("plugin-control/quota-status/anthropic", "plugin-control/quota-status/openai-codex")
 
 
@@ -73,7 +76,7 @@ def check_icons(window, frame, path):
     window.png(path)
     width = frame["viewport"][0]
     rgba = subprocess.check_output(["magick", str(path), "-depth", "8", "RGBA:-"], timeout=10)
-    for name in ICON_ANCHORS:
+    for name in ICON_ANCHORS if "rail-chat" in frame["anchors"] else MVP_ICON_ANCHORS:
         left, top, right, bottom = (round(v) for v in apply_rect(frame["anchors"][name]))
         background = rgba[(top * width + left) * 4:(top * width + left) * 4 + 3]
         inked = 0
@@ -99,6 +102,68 @@ def quota_calls(log):
         return json.loads(log.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+
+
+# --- shell lane ---------------------------------------------------------------
+# A valid Walglass palette (contrast fields as wal-glass writes them).
+SHELL_WALGLASS = {"background": "#1b1f2a", "surface": "#262b38", "foreground": "#e8e6e3",
+                  "accent": "#7aa2f7", "selection_text": "#10131a",
+                  "selection_contrast": 7.2, "worst_case_body_contrast": 9.0}
+
+
+def shell_shot(window, out, name, settle=0.35):
+    window.ids.move(0, 0)
+    time.sleep(settle)
+    window.png(out / f"shell-{name}.png")
+    (out / f"shell-{name}.json").write_text(json.dumps(window.read()), encoding="utf-8")
+
+
+def shell_look(window, **expected):
+    return window.wait(lambda f: all(f["state"]["shell"].get(k) == v for k, v in expected.items()),
+                       f"shell look did not reach {expected}")
+
+
+def shell_lane(window, out):
+    """Archie Glass by default, the Appearance page and every look combination."""
+    first = window.read()["state"]["shell"]
+    require(first["appearance"] == "Walglass" and first["transparent"] and first["blur"],
+            f"first launch is not Archie Glass: {first}")
+    require(first["background"] == "Blurred", f"window background is {first['background']}")
+    # No wal-glass palette in the fixture home yet: Dark colors, still glass.
+    require(first["walglassMissing"], "the fixture unexpectedly found a Walglass palette")
+    require(first["blankRowsHidden"] == 0 or first["sidebarRows"] > 0, "sidebar observation missing")
+    shell_shot(window, out, "first-launch-glass")
+
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    shell_shot(window, out, "settings-appearance")
+    window.click("appearance-light")
+    shell_look(window, appearance="Light", transparent=True)
+    shell_shot(window, out, "settings-light-glass")
+    window.click("setting-transparent")
+    shell_look(window, appearance="Light", transparent=False, background="Opaque")
+    shell_shot(window, out, "settings-light-opaque")
+    window.click("appearance-dark")
+    shell_look(window, appearance="Dark", transparent=False)
+    shell_shot(window, out, "settings-dark-opaque")
+    window.click("setting-transparent")
+    shell_look(window, appearance="Dark", transparent=True, background="Blurred")
+    window.click("setting-blur")
+    shell_look(window, transparent=True, blur=False, background="Transparent")
+    window.click("setting-blur")
+    shell_look(window, blur=True, background="Blurred")
+    # A real wallpaper palette appears: choosing Walglass re-reads it.
+    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
+    palette.parent.mkdir(parents=True, exist_ok=True)
+    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    window.click("appearance-walglass")
+    shell_look(window, appearance="Walglass", walglassMissing=False, transparent=True)
+    require(window.read()["state"]["archieGlass"], "Walglass palette did not load")
+    shell_shot(window, out, "settings-walglass")
+    window.ids.key("Escape")
+    window.ready()
+    shell_shot(window, out, "walglass-glass")
+# --- end shell lane -----------------------------------------------------------
 
 
 def journey(window, out, log):
@@ -138,16 +203,19 @@ def journey(window, out, log):
                         "Load more did not append the second page")
     check_rows(paged, "paged")
 
-    window.click("rail-notifications")
-    window.state(overlay="tray")
-    check_no_usage_offer(window.read(), "the notifications tray")
-    window.ids.key("Escape")
-    window.ready()
-    window.click("rail-settings")
+    if "rail-notifications" in window.read()["anchors"]:
+        window.click("rail-notifications")
+        window.state(overlay="tray")
+        check_no_usage_offer(window.read(), "the notifications tray")
+        window.ids.key("Escape")
+        window.ready()
+    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
     window.state(overlay="appearance")
     check_no_usage_offer(window.read(), "Settings")
     window.ids.key("Escape")
     window.ready()
+
+    shell_lane(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")

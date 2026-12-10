@@ -1,0 +1,339 @@
+//! Shell-owned workspace state: the window look (appearance, transparency,
+//! blur) and the archived-chats list. Lives under `workspace` so it can use
+//! the workspace's request plumbing without widening it.
+use super::{Operation, Workspace};
+use crate::{theme::ArchieColors, workspace::Theme};
+use gpui::{Context, Window, WindowBackgroundAppearance};
+use hermes_desktop_gpui::{
+    gateway::Reply,
+    ui_settings::{Appearance, WindowLook},
+    wire::{Method, SessionPage, SessionRow},
+};
+use serde::Serialize;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(crate) struct Shell {
+    applied_background: Option<WindowBackgroundAppearance>,
+    /// Walglass was chosen but its palette file is missing or invalid, so
+    /// the dark palette stands in.
+    pub(crate) walglass_missing: bool,
+    pub(crate) archived: Archived,
+}
+
+#[derive(Default)]
+pub(crate) struct Archived {
+    /// `None` until the gateway has answered an `archived:"only"` list. An
+    /// older gateway that rejects the parameter hides the entry for good.
+    pub(crate) supported: Option<bool>,
+    pub(crate) open: bool,
+    pub(crate) rows: Vec<SessionRow>,
+    pub(crate) cursor: Option<String>,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<String>,
+    /// Session ids with an archive/unarchive request in flight.
+    pub(crate) busy: BTreeSet<String>,
+}
+
+pub(crate) enum ShellOp {
+    ListArchived { append: bool },
+    Archive { session_id: String, archived: bool },
+}
+
+#[derive(Debug, Serialize)]
+struct ListArchived {
+    scope: &'static str,
+    picker: bool,
+    chats_only: bool,
+    archived: &'static str,
+    limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
+impl Method for ListArchived {
+    const NAME: &'static str = "session.list";
+    type Reply = SessionPage;
+}
+
+#[derive(Debug, Serialize)]
+struct ArchiveSession {
+    session_id: String,
+    archived: bool,
+}
+
+impl Method for ArchiveSession {
+    const NAME: &'static str = "session.archive";
+    type Reply = serde_json::Value;
+}
+
+/// A stored chat with neither a title nor any preview text: nothing a person
+/// could recognise. The backend stops creating these; this hides old ones.
+pub(crate) fn is_blank(row: &SessionRow) -> bool {
+    let title = row.title.trim();
+    (title.is_empty() || title.eq_ignore_ascii_case("untitled")) && row.preview.trim().is_empty()
+}
+
+pub(crate) fn session_id(row: &SessionRow) -> String {
+    row.resolved_id
+        .clone()
+        .unwrap_or_else(|| row.session_id.clone())
+}
+
+impl Workspace {
+    /// Fixture observation of the shell's own state.
+    pub(crate) fn shell_observation(&self) -> serde_json::Value {
+        let look = self.ui_settings.look();
+        let archived = &self.shell.archived;
+        serde_json::json!({
+            "appearance": look.appearance.label(),
+            "transparent": look.transparent,
+            "blur": look.blur,
+            "background": format!("{:?}", self.window_background()),
+            "walglassMissing": self.shell.walglass_missing,
+            "autoArchive": self.ui_settings.auto_archive_inactive,
+            "archivedSupported": archived.supported,
+            "archivedOpen": archived.open,
+            "archivedRows": archived.rows.iter().map(session_id).collect::<Vec<_>>(),
+            "archivedLoading": archived.loading,
+            "sidebarRows": self.rows.iter().filter(|row| !is_blank(row)).count(),
+            "blankRowsHidden": self.rows.iter().filter(|row| is_blank(row)).count(),
+        })
+    }
+
+    /// The cached look for the first frame, before the gateway answers.
+    pub(crate) fn adopt_cached_look(&mut self) {
+        let look = WindowLook::load(self.state_dir.as_deref());
+        self.ui_settings.set_look(look);
+        self.apply_look();
+    }
+
+    /// The profile's saved look arrived (or a write echoed it back).
+    pub(crate) fn adopt_saved_look(&mut self) {
+        self.apply_look();
+        self.ui_settings.look().store(self.state_dir.as_deref());
+    }
+
+    fn apply_look(&mut self) {
+        let look = self.ui_settings.look();
+        self.theme = match look.appearance {
+            Appearance::Light => Theme::Light,
+            Appearance::Dark | Appearance::Walglass => Theme::Dark,
+        };
+        let walglass = look.appearance == Appearance::Walglass;
+        // Re-read on every selection so a regenerated wallpaper palette applies.
+        self.archie = walglass.then(ArchieColors::load).flatten();
+        self.shell.walglass_missing = walglass && self.archie.is_none();
+    }
+
+    pub(crate) fn set_look(&mut self, look: WindowLook, cx: &mut Context<Self>) {
+        self.ui_settings.set_look(look);
+        self.apply_look();
+        look.store(self.state_dir.as_deref());
+        self.save_ui_settings(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_auto_archive(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.ui_settings.auto_archive_inactive = on;
+        self.save_ui_settings(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn window_background(&self) -> WindowBackgroundAppearance {
+        let look = self.ui_settings.look();
+        match (look.transparent, look.blur) {
+            (false, _) => WindowBackgroundAppearance::Opaque,
+            (true, false) => WindowBackgroundAppearance::Transparent,
+            (true, true) => WindowBackgroundAppearance::Blurred,
+        }
+    }
+
+    /// Called every frame; only talks to the platform when the look changed.
+    pub(crate) fn sync_window_background(&mut self, window: &mut Window) {
+        let wanted = self.window_background();
+        if self.shell.applied_background != Some(wanted) {
+            window.set_background_appearance(wanted);
+            self.shell.applied_background = Some(wanted);
+        }
+    }
+
+    /// After the first page of the sidebar list: learn whether this gateway
+    /// can list archived chats, without showing anything if it can't.
+    pub(crate) fn probe_archived(&mut self, cx: &mut Context<Self>) {
+        if self.shell.archived.supported.is_none() && !self.shell.archived.loading {
+            self.list_archived(false, cx);
+        }
+    }
+
+    pub(crate) fn list_archived(&mut self, append: bool, cx: &mut Context<Self>) {
+        if self.shell.archived.loading || self.shell.archived.supported == Some(false) {
+            return;
+        }
+        let cursor = if append {
+            self.shell.archived.cursor.clone()
+        } else {
+            None
+        };
+        self.shell.archived.error = None;
+        self.shell.archived.loading = self.call(
+            Operation::Shell(ShellOp::ListArchived { append }),
+            ListArchived {
+                scope: "stored",
+                picker: true,
+                chats_only: true,
+                archived: "only",
+                limit: 80,
+                cursor,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn open_archived(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.shell.archived.open = open;
+        if open {
+            self.list_archived(false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn archive_session(
+        &mut self,
+        session_id: String,
+        archived: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shell.archived.busy.insert(session_id.clone()) {
+            return;
+        }
+        let sent = self.call(
+            Operation::Shell(ShellOp::Archive {
+                session_id: session_id.clone(),
+                archived,
+            }),
+            ArchiveSession {
+                session_id: session_id.clone(),
+                archived,
+            },
+            cx,
+        );
+        if !sent {
+            self.shell.archived.busy.remove(&session_id);
+            self.banner = Some("Gateway disconnected".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_shell(&mut self, op: ShellOp, reply: Reply, cx: &mut Context<Self>) {
+        match op {
+            ShellOp::ListArchived { append } => {
+                let archived = &mut self.shell.archived;
+                archived.loading = false;
+                match reply.decode::<ListArchived>() {
+                    Ok(mut page) => {
+                        archived.supported = Some(true);
+                        if !append {
+                            archived.rows.clear();
+                        }
+                        page.sessions.retain(|row| {
+                            !is_blank(row)
+                                && !archived
+                                    .rows
+                                    .iter()
+                                    .any(|existing| existing.session_id == row.session_id)
+                        });
+                        archived.rows.extend(page.sessions);
+                        archived.cursor = page.next_cursor;
+                    }
+                    // A gateway that doesn't know `archived` refuses the
+                    // first probe: hide the entry instead of showing an error.
+                    Err(_) if archived.supported.is_none() => {
+                        archived.supported = Some(false);
+                        archived.open = false;
+                    }
+                    Err(reason) => archived.error = Some(reason),
+                }
+            }
+            ShellOp::Archive {
+                session_id,
+                archived,
+            } => {
+                self.shell.archived.busy.remove(&session_id);
+                match reply.decode::<ArchiveSession>() {
+                    Ok(_) => {
+                        let same = |row: &SessionRow| {
+                            row.session_id == session_id
+                                || row.resolved_id.as_deref() == Some(session_id.as_str())
+                        };
+                        if archived {
+                            if let Some(index) = self.rows.iter().position(same) {
+                                let row = self.rows.remove(index);
+                                self.shell.archived.rows.insert(0, row);
+                            }
+                            self.shell.archived.supported.get_or_insert(true);
+                        } else if let Some(index) = self.shell.archived.rows.iter().position(same) {
+                            self.shell.archived.rows.remove(index);
+                        }
+                        self.refresh_list(false, cx);
+                    }
+                    Err(reason) => {
+                        self.banner = Some(format!(
+                            "Could not {} the chat: {reason}",
+                            if archived { "archive" } else { "restore" }
+                        ));
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(title: &str, preview: &str) -> SessionRow {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "s", "title": title, "preview": preview,
+            "running": false, "resolved_id": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn blank_rows_have_no_title_and_no_preview() {
+        assert!(is_blank(&row("", "")));
+        assert!(is_blank(&row("  ", "\n ")));
+        assert!(is_blank(&row("Untitled", "")));
+        assert!(!is_blank(&row("", "Fix the launcher")));
+        assert!(!is_blank(&row("Plan Q1", "")));
+        assert!(!is_blank(&row("Untitled", "a real first prompt")));
+    }
+
+    #[test]
+    fn archived_list_asks_only_for_archived_chats() {
+        let params = serde_json::to_value(ListArchived {
+            scope: "stored",
+            picker: true,
+            chats_only: true,
+            archived: "only",
+            limit: 80,
+            cursor: None,
+        })
+        .unwrap();
+        assert_eq!(params["archived"], "only");
+        assert!(params.get("cursor").is_none());
+        let archive = serde_json::to_value(ArchiveSession {
+            session_id: "s1".into(),
+            archived: false,
+        })
+        .unwrap();
+        assert_eq!(
+            archive,
+            serde_json::json!({"session_id": "s1", "archived": false})
+        );
+    }
+}

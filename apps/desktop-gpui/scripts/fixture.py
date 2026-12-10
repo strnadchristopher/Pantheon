@@ -51,6 +51,8 @@ class Fixture:
         }}
         if self.native_fixtures:
             self.seed_native_session()
+        self.shell_ui_settings = None
+        self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
@@ -83,6 +85,47 @@ class Fixture:
     # key and the install folder. The quota package is a hand-installed clone
     # whose manifest name differs from its folder, as Electron's join allows.
     PACKAGE_NAMES = {"quota": "hermes-quota-plugin"}
+
+    # --- shell lane: archived chats, blank "Untitled" rows, UI settings -------
+    SHELL_ARCHIVED = ("Archived trip planning notes", "Archived: compare laptop batteries",
+                      "Archived grocery list for the week")
+
+    def seed_shell_lane(self, count):
+        """With synthetic history only: two blank stored chats (no title, no preview)
+        that the sidebar must hide, and three archived chats for the Archived list."""
+        if not count:
+            return
+        for index in (1, 2):
+            self.sessions[f"blank-{index:03d}"] = {"title": "", "messages": [
+                {"role": "user", "content": ""}], "running": False, "seq": 0, "generation": 0, "prompts": []}
+        for index, title in enumerate(self.SHELL_ARCHIVED, 1):
+            self.sessions[f"archived-{index:03d}"] = {"title": title, "archived": True, "messages": [
+                {"role": "user", "content": title}, {"role": "assistant", "content": "Done."}],
+                "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    def shell_request(self, method, p):
+        """Shell-lane RPCs. Returns None for anything else."""
+        if method == "desktop.ui_settings.get":
+            return self.shell_ui_settings or {"settings": {}, "revision": 0}
+        if method == "desktop.ui_settings.set" and isinstance(p.get("settings"), dict):
+            current = self.shell_ui_settings or {"settings": {}, "revision": 0}
+            if p.get("base_revision") not in (None, current["revision"]):
+                return current
+            self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
+            return self.shell_ui_settings
+        if method == "session.archive":
+            row = self.sessions.get(p.get("session_id"))
+            if row is None:
+                raise ValueError("session not found")
+            row["archived"] = p.get("archived", True) is not False
+            return {"archived": row["archived"], "session_key": p["session_id"]}
+        if method == "session.list" and p.get("scope") == "stored" and p.get("archived") == "only":
+            rows = [{"session_id": key, "title": row["title"], "running": row["running"],
+                     "last_active_at": time.time() - 9 * 86400}
+                    for key, row in reversed(self.sessions.items()) if row.get("archived")]
+            return {"sessions": rows, "scope": "stored", "next_cursor": None}
+        return None
+    # --- end shell lane ------------------------------------------------------
 
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
@@ -285,6 +328,9 @@ class Fixture:
 
     def request(self, method, p):
         sid = p.get("session_id")
+        shell = self.shell_request(method, p)
+        if shell is not None:
+            return shell
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
             return {}
@@ -359,7 +405,8 @@ class Fixture:
             rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                      "last_active_at": now - index * 21600, "pinned": index < 2}
                     for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                    if row["messages"] and (query in key.casefold() or query in row["title"].casefold())]
+                    if row["messages"] and not row.get("archived")
+                    and (query in key.casefold() or query in row["title"].casefold())]
             start = int(p.get("cursor") or 0)
             limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
             end = start + limit
