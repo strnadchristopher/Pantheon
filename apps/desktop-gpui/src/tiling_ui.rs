@@ -282,6 +282,22 @@ impl Workspace {
                     .text_color(if active { palette.ink } else { palette.muted })
                     .child(tile.title.clone()),
             )
+            // The right sidebar has no closed rail; the top-right header opens it.
+            .when(
+                caption_edge && !self.classic && !self.right_sidebar.prefs.open,
+                |header| {
+                    header.child(
+                        icon_button("rightbar-toggle".into(), "layout-sidebar-right")
+                            .children(probe::region(&self.probe, "rightbar-toggle", None))
+                            .tooltip(tooltip_with(
+                                "Artifacts and changes",
+                                Some("Ctrl Alt B"),
+                                palette,
+                            ))
+                            .on_click(cx.listener(|app, _, _, cx| app.toggle_right_sidebar(cx))),
+                    )
+                },
+            )
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .children(probe::region(

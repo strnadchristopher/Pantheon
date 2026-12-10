@@ -6,4 +6,5 @@ apps/desktop/package.json and drawn by the Electron desktop's tiling controls
 Codicons icons: Copyright (c) Microsoft Corporation.
 Licensed under the Creative Commons Attribution 4.0 International License
 (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/legalcode
-No changes were made to the icon artwork.
+No changes were made to the icon artwork, except layout-sidebar-right.svg,
+which is layout-sidebar-left.svg mirrored horizontally.

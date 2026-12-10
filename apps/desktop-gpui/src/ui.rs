@@ -119,6 +119,7 @@ pub(crate) fn button(
     label: impl Into<SharedString>,
     palette: Palette,
 ) -> Stateful<Div> {
+    let label = label.into();
     row()
         .id(id)
         .tab_index(0)
@@ -130,15 +131,13 @@ pub(crate) fn button(
         // GPUI accepts one hover refinement per element. Callers can set its base style.
         .hover(move |style| style.bg(palette.hover))
         // GPUI has no focus-visible, so a click leaves focus here too: keep the
-        // ring a neutral hairline rather than a bright brand outline.
-        .focus(move |style| {
-            style
-                .bg(palette.selected)
-                .border_color(palette.ink.opacity(0.28))
-        })
+        // ring a neutral hairline (no fill, so a clicked button doesn't look
+        // stuck on) rather than a bright brand outline.
+        .focus(move |style| style.border_color(palette.ink.opacity(0.24)))
         .border_1()
         .border_color(gpui::transparent_black())
-        .child(label.into())
+        // An empty label would still take a flex gap and push content right.
+        .when(!label.is_empty(), |button| button.child(label))
 }
 
 /// DESIGN.md: an agent's chats are 40px rows.
@@ -713,27 +712,24 @@ impl Workspace {
                 });
             let status = row()
                 .gap(px(8.))
-                .children(self.native_session_control(
-                    &sid,
-                    state == ActivityState::Idle,
-                    palette,
-                    cx,
-                ))
+                .children(self.native_session_tag(&sid))
                 // Idle is the norm; only a chat doing something gets a dot.
                 .when(state != ActivityState::Idle, |status| {
                     status.child(
                         div()
                             .flex_none()
-                            .size(px(5.))
+                            .size(px(7.))
                             .rounded_full()
                             .bg(crate::activity_ui::activity_color(state, palette)),
                     )
                 })
                 .into_any_element();
+            let control = self.native_session_control(&sid, palette, cx);
             rows.push(self.session_row(
                 sid,
                 title,
                 Some(status),
+                control,
                 sidebar_ui::RowAction::Archive,
                 palette,
                 cx,

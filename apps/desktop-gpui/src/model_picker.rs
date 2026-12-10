@@ -73,11 +73,11 @@ impl Workspace {
         let key = tile.key;
         button("model-pill", "", palette)
             .relative()
-            .h(px(24.))
+            .h(px(28.))
             .max_w(px(200.))
             .min_w_0()
-            .px(px(4.))
-            .gap(px(3.))
+            .px(px(8.))
+            .gap(px(4.))
             .text_size(px(12.))
             .child(div().min_w_0().truncate().child(label.clone()))
             .child(theme::icon(
