@@ -103,6 +103,8 @@ impl AssetSource for DesktopAssets {
             "pantheon-ink.png" => include_bytes!("../../desktop/public/pantheon-ink.png"),
             "pantheon-light.png" => include_bytes!("../../desktop/public/pantheon-light.png"),
             brand::MARK_ASSET => brand::MARK_BYTES,
+            brand::WORDMARK_ON_LIGHT => brand::WORDMARK_ON_LIGHT_BYTES,
+            brand::WORDMARK_ON_DARK => brand::WORDMARK_ON_DARK_BYTES,
             "hermes.png" => include_bytes!("../../desktop/public/hermes-frames/hermes-frame-0.png"),
             "sidebar-noise-dark.png" => {
                 include_bytes!("../../desktop/src/assets/portal-noise-dark.png")
@@ -132,6 +134,8 @@ impl AssetSource for DesktopAssets {
             "pantheon-ink.png",
             "pantheon-light.png",
             brand::MARK_ASSET,
+            brand::WORDMARK_ON_LIGHT,
+            brand::WORDMARK_ON_DARK,
             "hermes.png",
             "sidebar-noise-dark.png",
             "sidebar-noise-light.png",

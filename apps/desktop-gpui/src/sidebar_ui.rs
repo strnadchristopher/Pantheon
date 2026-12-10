@@ -154,13 +154,10 @@ impl Workspace {
                 .pr(px(12.))
                 .gap(px(10.))
                 .child(crate::brand::mark(palette.dark, 28.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink)
-                        .child(crate::brand::NAME),
-                )
+                .child(crate::brand::wordmark(
+                    palette.dark,
+                    crate::brand::WORDMARK_HEIGHT,
+                ))
                 .child(div().flex_1())
                 .child(
                     row()

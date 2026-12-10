@@ -12,6 +12,39 @@ pub const MARK_ASSET: &str = "pantheon-mark.png";
 pub const MARK_BYTES: &[u8] = include_bytes!("../assets/brand/pantheon-mark.png");
 /// Width over height of the mark's plate.
 const MARK_ASPECT: f32 = 6. / 7.;
+/// The wordmark: hand-drawn blade capitals with an eye for the O, one drawing
+/// in ink for light surfaces and one in bone for dark ones. Each asset is
+/// trimmed to its ink and stored at twice its 24px layout height.
+pub const WORDMARK_ON_LIGHT: &str = "pantheon-wordmark-on-light.png";
+pub const WORDMARK_ON_DARK: &str = "pantheon-wordmark-on-dark.png";
+pub const WORDMARK_ON_LIGHT_BYTES: &[u8] =
+    include_bytes!("../assets/brand/pantheon-wordmark-on-light.png");
+pub const WORDMARK_ON_DARK_BYTES: &[u8] =
+    include_bytes!("../assets/brand/pantheon-wordmark-on-dark.png");
+/// The wordmark's layout height beside the 28px mark.
+pub const WORDMARK_HEIGHT: f32 = 24.;
+
+/// The Pantheon wordmark for a `dark` or light surface. `height` is the whole
+/// drawing, needle descenders included; the top margin equals the descender
+/// depth so a centring row centres the capitals, not the needles.
+pub fn wordmark(dark: bool, height: f32) -> Div {
+    // (asset, width over height, share of the height above the baseline)
+    let (asset, aspect, capitals) = if dark {
+        (WORDMARK_ON_DARK, 3.8228, 0.7597)
+    } else {
+        (WORDMARK_ON_LIGHT, 4.0757, 0.7382)
+    };
+    div()
+        .flex_none()
+        .w(px((height * aspect).round()))
+        .h(px(height))
+        .mt(px((height * (1. - capitals)).round()))
+        .child(
+            img(ImageSource::Resource(Resource::Embedded(asset.into())))
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
+}
 
 /// The Pantheon mark: the light (ink on white) mascot on a small white
 /// plate, a little taller than wide so it stands like a cameo beside the

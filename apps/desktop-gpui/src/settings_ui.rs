@@ -201,12 +201,10 @@ impl Workspace {
                 .child(
                     column()
                         .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Pantheon"),
-                        )
+                        .child(crate::brand::wordmark(
+                            palette.dark,
+                            crate::brand::WORDMARK_HEIGHT,
+                        ))
                         .child(
                             muted(format!("Version {}", env!("CARGO_PKG_VERSION")), palette)
                                 .text_size(px(12.)),
