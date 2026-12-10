@@ -30,22 +30,38 @@ def draft(window, text):
     time.sleep(0.3)
 
 
-def editor_baseline(window, out):
+def editor_baseline(window, out, widths=(False,)):
     """Same real-input wheel regression on the unmodified release base."""
     results = []
-    for count in (1, 12, 40, 400):
-        text = '\n'.join(f'Line {n + 1}: A long draft at the editor wrapping boundary.' for n in range(count))
-        draft(window, text)
-        window.ids.type_ascii(' end')
-        time.sleep(0.3)
-        frames = []
-        for _ in range(8):
-            window.ids.key('Shift_L')
-            time.sleep(0.05)
+    for narrow in widths:
+        if narrow:
+            window.ids.key('Return', 'Control_L', 'Alt_L')
+            window.ids.key('Return', 'Control_L', 'Alt_L')
+            window.state(tabs=3)
+            window.click('layout-columns')
+            if window.read()['state']['flipped']:
+                window.click('flip')
+            window.state(layout='columns', flipped=False)
+            window.click('draft')
+            window.ids.key('b', 'Control_L')
+            window.wait(lambda f: 'show-sidebar' in f['anchors'], 'base sidebar did not hide')
+            window.resize('narrow')
+        for count in (1, 12, 40, 400):
+            text = '\n'.join(f'Line {n + 1}: A long draft at the editor wrapping boundary.' for n in range(count))
+            draft(window, text)
+            window.ids.type_ascii(' end')
+            time.sleep(0.3)
             anchor = window.read()['anchors']['draft']
-            frames.append({'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']})
-        results.append({'lines': count, 'frames': frames})
-    window.png(out / 'editor-baseline-long.png')
+            frames = [{'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']}]
+            for _ in range(8):
+                previous = window.observe.stat().st_mtime_ns
+                window.ids.key('End')  # Already at the end: notify without changing source/caret.
+                window.wait(lambda f: window.observe.stat().st_mtime_ns > previous, 'base did not paint a fresh frame')
+                anchor = window.read()['anchors']['draft']
+                frames.append({'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']})
+            results.append({'lines': count, 'narrow': narrow, 'frames': frames})
+            (out / 'editor-baseline.json').write_text(json.dumps(results))
+        window.png(out / ('editor-baseline-narrow.png' if narrow else 'editor-baseline-long.png'))
     (out / 'editor-baseline.json').write_text(json.dumps(results))
     before = window.read()['anchors']['draft']['text']['lineRects'][0][1]
     scroll_editor(window, True)
@@ -71,12 +87,13 @@ def scroll_editor(window, up, clicks=4):
 
 
 def stable_frames(window, count):
-    frames = []
+    initial = window.read()
+    frames = [(initial['anchors']['draft']['rect'], initial['anchors']['editor-state/draft']['text']['scroll'])]
     for _ in range(8):
-        # A harmless modifier forces an actual subsequent frame through GPUI.
-        window.ids.key('Shift_L')
-        time.sleep(0.04)
-        frame = window.read()
+        previous = editor_state(window)['frame']
+        window.ids.key('c', 'Control_L')
+        frame = window.wait(lambda f: f['anchors']['editor-state/draft']['text']['frame'] > previous,
+                            'copy did not produce a fresh non-mutating editor frame')
         state = frame['anchors']['editor-state/draft']['text']
         require(state['shapedLines'] == 0, 'idle frame restyled unchanged text')
         frames.append((frame['anchors']['draft']['rect'], state['scroll']))
@@ -199,6 +216,15 @@ def editor_journey(window, out):
         window.ids.key('Return', 'Control_L', 'Alt_L')
         window.state(tabs=3)
         window.click('layout-columns')
+        if window.read()['state']['flipped']:
+            window.click('flip')
+        window.state(layout='columns', flipped=False)
+        window.click('draft')
+        window.ids.key('b', 'Control_L')
+        window.wait(lambda f: 'show-sidebar' in f['anchors'], 'sidebar did not hide for three columns')
+        window.resize('narrow')
+        window.wait(lambda f: apply_rect(f['anchors']['draft'])[2] - apply_rect(f['anchors']['draft'])[0] < 340,
+                    'three side-by-side columns did not become narrow')
         for count in (1, 12, 40, 400):
             draft(window, '\n'.join(f'Narrow line {n + 1}: preserve the wrapping boundary.' for n in range(count)))
             window.ids.type_ascii(' end')
@@ -215,6 +241,9 @@ def editor_journey(window, out):
             window.ids.key('End', 'Control_L')
             window.ids.key('Return')
             window.wait(lambda f: any(role == 'user' and text == sample for role, text in f['state']['messages']), 'live preview changed the submitted raw markdown')
+        window.resize('wide')
+        window.click('show-sidebar')
+        window.wait(lambda f: 'sidebar' in f['anchors'], 'sidebar did not return')
         reset_journey_chat(window)
     (out / 'editor-measurements.json').write_text(json.dumps(measurements, indent=2))
 

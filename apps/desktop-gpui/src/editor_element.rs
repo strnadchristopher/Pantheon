@@ -143,6 +143,8 @@ impl Element for EditorElement {
         let muted = editor.muted;
         let observing = editor.observation.is_some();
         if let Some((probe, key, name)) = &editor.observation {
+            let frame = editor.probe_frame.get().wrapping_add(1);
+            editor.probe_frame.set(frame);
             let text = if editor.text.is_empty() {
                 None
             } else {
@@ -167,6 +169,7 @@ impl Element for EditorElement {
             };
             probe.record(key.clone(), bounds, Some(ax.report(window)), text);
             probe.record(format!("editor-state/{key}"), bounds, None, Some(serde_json::json!({
+                "frame": frame,
                 "scroll": crate::probe::units(bounds.origin.y - layout.origin.y),
                 "contentHeight": crate::probe::units(layout.height), "caret": caret,
                 "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
@@ -227,7 +230,7 @@ impl Element for EditorElement {
                     if hidden_prefix && matches!(line.block, markdown::Block::List) {
                         let bullet = Bounds::new(
                             point(
-                                bounds.left() + px(5.),
+                                bounds.left() + line.indentation() + px(5.),
                                 origin.y + line.line_height / 2. - px(2.),
                             ),
                             size(px(4.), px(4.)),
@@ -244,7 +247,7 @@ impl Element for EditorElement {
                     if hidden_prefix && let markdown::Block::Task { checked, .. } = line.block {
                         let box_bounds = Bounds::new(
                             point(
-                                bounds.left() + px(2.),
+                                bounds.left() + line.indentation() + px(2.),
                                 origin.y + (line.line_height - px(14.)) / 2.,
                             ),
                             size(px(14.), px(14.)),
