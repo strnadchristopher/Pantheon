@@ -83,6 +83,27 @@ impl Reveal {
         let behind = text[start..end].chars().count();
         ((behind as f32 + 1.) / FADE_CHARS as f32).min(1.)
     }
+
+    /// Precompute `(fade_tail_bytes, per_char_alphas)` for the newest `FADE_CHARS` chars
+    /// of a rendered block slice.
+    pub fn tail_fade(text: &str) -> (usize, Vec<f32>) {
+        if text.is_empty() {
+            return (0, Vec::new());
+        }
+        let tail_start = text
+            .char_indices()
+            .rev()
+            .nth(FADE_CHARS.saturating_sub(1))
+            .map_or(0, |(i, _)| i);
+        let tail = &text[tail_start..];
+        let mut r = Self::default();
+        r.skip_to_end(tail);
+        let alphas = tail
+            .char_indices()
+            .map(|(i, _)| r.alpha(tail, i))
+            .collect();
+        (tail.len(), alphas)
+    }
 }
 
 #[cfg(test)]
