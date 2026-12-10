@@ -380,6 +380,7 @@ impl Workspace {
             ToggleSidebar => self.toggle_sidebar(window, cx),
             ToggleStatus => {
                 self.status_open = !self.status_open;
+                self.save_ui_settings(cx);
                 cx.notify();
             }
             ResetLayout => {
