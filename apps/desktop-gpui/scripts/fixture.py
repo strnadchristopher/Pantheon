@@ -12,6 +12,11 @@ import sys
 import time
 from typing import Any, cast
 
+# The installed fixture is concatenated by gateway.rs; standalone Python tests
+# import the same helper module through their scripts directory.
+if "seed_transcript_details" not in globals():
+    from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
+
 PROFILE = "synthetic-profile"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 INSTANCE = "synthetic-owner"
@@ -60,6 +65,7 @@ class Fixture:
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
+            seed_transcript_details(self)
         self.seed_rightbar()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
@@ -756,6 +762,8 @@ class Fixture:
                       "execution_generation": row["generation"]}
             row["prompts"].append(prompt)
             self.event(sid, "clarify.request", prompt)
+        elif text.casefold() == "fixture transcript thinking":
+            stream_transcript_thinking(self, sid)
         elif text.casefold() == "fixture transcript stream":
             self.held_long = sid, self._long_stream_reply(text) * 3
         elif self.long_mode and text.casefold() != "fixture hold":
@@ -765,6 +773,8 @@ class Fixture:
         return receipt
 
     def release_stream(self):
+        if release_transcript_thinking(self):
+            return
         if self.held_long is not None:
             sid, text = self.held_long
             self.held_long = None

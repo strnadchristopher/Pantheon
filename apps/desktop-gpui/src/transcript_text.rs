@@ -309,6 +309,7 @@ impl Element for TranscriptText {
             fade_alphas: self.fade_alphas.clone(),
         };
         let mut style = Style::default();
+        style.flex_shrink = 0.;
         style.size.width = relative(1.).into();
         (
             window.request_measured_layout(style, move |known, available, window, _| {
@@ -386,26 +387,35 @@ impl Element for TranscriptText {
             hitbox,
         );
         let line_height = self.line_height();
-        let mut y = bounds.top();
-        for line in lines.iter() {
-            let _ = line.paint_background(
-                point(bounds.left(), y),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-            let _ = line.paint(
-                point(bounds.left(), y),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-            y += line.size(line_height).height;
-        }
+        crate::ui::transcript_edge::paint_ink(bounds, window, cx, |window, cx| {
+            let mut y = bounds.top();
+            for line in lines.iter() {
+                let height = line.size(line_height).height;
+                if !Bounds::new(point(bounds.left(), y), size(bounds.size.width, height))
+                    .intersects(&window.content_mask().bounds)
+                {
+                    y += height;
+                    continue;
+                }
+                let _ = line.paint_background(
+                    point(bounds.left(), y),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                let _ = line.paint(
+                    point(bounds.left(), y),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                y += line.size(line_height).height;
+            }
+        });
         if let Some(binding) = &self.selection {
             let binding = binding.clone();
             let source_lines = lines.clone();

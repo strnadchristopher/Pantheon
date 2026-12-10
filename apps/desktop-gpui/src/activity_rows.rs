@@ -1,4 +1,7 @@
-//! Compact, expandable transcript activity. Machine-authored notices never become user bubbles.
+#[path = "transcript_tool_ui.rs"]
+mod tool_ui;
+
+// Compact, expandable transcript activity. Machine-authored notices never become user bubbles.
 use crate::{
     theme::Palette,
     ui::{column, muted, row},
@@ -10,12 +13,18 @@ use hermes_desktop_gpui::{
     wire::Message,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
 };
 
+#[derive(Clone, Default)]
+pub(crate) struct Presentation {
+    pub probe: Option<crate::probe::Probe>,
+    pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
+}
+
 #[derive(Default)]
-struct ExpandedRows(BTreeSet<String>);
+struct ExpandedRows(BTreeSet<String>, BTreeMap<String, std::time::Instant>);
 impl Global for ExpandedRows {}
 
 pub(crate) fn toggle(id: &str, cx: &mut App) {
@@ -24,12 +33,33 @@ pub(crate) fn toggle(id: &str, cx: &mut App) {
         if !state.0.remove(id) {
             state.0.insert(id.into());
         }
+        state.1.insert(id.into(), std::time::Instant::now());
     });
 }
 
 fn expanded(id: &str, cx: &App) -> bool {
     cx.try_global::<ExpandedRows>()
         .is_some_and(|state| state.0.contains(id))
+}
+
+pub(super) fn reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| {
+        ["PANTHEON_REDUCED_MOTION", "HERMES_GPUI_REDUCED_MOTION"]
+            .iter()
+            .any(|name| {
+                std::env::var(name).is_ok_and(|value| matches!(value.as_str(), "1" | "true"))
+            })
+    })
+}
+
+fn transition(id: &str, cx: &App) -> Option<bool> {
+    let open = expanded(id, cx);
+    let closing = cx
+        .try_global::<ExpandedRows>()
+        .and_then(|s| s.1.get(id))
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(180));
+    (open || (closing && !reduced_motion())).then_some(open)
 }
 
 fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
@@ -163,25 +193,23 @@ pub(crate) fn duration(seconds: f64) -> String {
     }
 }
 
-fn args_summary(args: &str) -> String {
-    let value = serde_json::from_str::<serde_json::Value>(args).ok();
-    let text = value
-        .as_ref()
-        .and_then(|value| {
-            ["command", "path", "file_path", "query", "url", "pattern"]
-                .iter()
-                .find_map(|key| value[*key].as_str())
-        })
-        .unwrap_or(args);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> AnyElement {
-    let id = format!("tool-{:?}-{}", cx.entity_id(), call.id);
+fn tool_row(
+    scope: u64,
+    call: ToolCall,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let id = format!("tool-{scope}-{:?}-{}", cx.entity_id(), call.id);
     let open = expanded(&id, cx);
     let click_id = id.clone();
     let running = call.status == "running";
-    let failed = matches!(call.status.as_str(), "failed" | "interrupted");
+    let failed = matches!(call.status.as_str(), "failed" | "error");
+    let stopped = match call.status.as_str() {
+        "cancelled" | "canceled" => Some("Cancelled"),
+        "interrupted" => Some("Interrupted"),
+        _ => None,
+    };
     let status = if running {
         "◌"
     } else if failed {
@@ -190,11 +218,20 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
         "✓"
     };
     let status_ink = if failed { palette.error } else { palette.muted };
+    let probe = presentation.probe.clone();
+    let tool_id = call.id.clone();
     column()
         .w_full()
+        .min_w_0()
         .child(
             row()
                 .id(SharedString::from(id.clone()))
+                .relative()
+                .children(
+                    probe
+                        .as_ref()
+                        .map(|p| p.region(format!("transcript-tool/{tool_id}"), None)),
+                )
                 .gap(px(8.))
                 .w_full()
                 .min_h(px(32.))
@@ -211,7 +248,7 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                     div()
                         .text_size(px(13.))
                         .text_color(palette.ink)
-                        .child(call.name),
+                        .child(call.name.clone()),
                 )
                 .child(
                     div()
@@ -220,9 +257,12 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                         .truncate()
                         .text_size(px(12.))
                         .text_color(palette.muted)
-                        .child(args_summary(&call.args)),
+                        .child(hermes_desktop_gpui::transcript::tool::summary(
+                            &call.args,
+                            &call.result,
+                        )),
                 )
-                .child(if running {
+                .child(if running && !reduced_motion() {
                     div()
                         .text_size(px(13.))
                         .text_color(status_ink)
@@ -240,41 +280,52 @@ fn tool_row(call: ToolCall, palette: Palette, cx: &mut Context<Workspace>) -> An
                         .child(status)
                         .into_any_element()
                 })
+                .when_some(stopped, |view, label| {
+                    view.child(muted(label, palette).text_size(px(11.)))
+                })
                 .when_some(call.duration_s, |view, seconds| {
                     view.child(muted(duration(seconds), palette).text_size(px(12.)))
                 })
                 .child(disclosure(open, palette))
-                .on_click(
-                    cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
-                ),
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.toggle_transcript_row(click_id.clone(), cx)
+                })),
         )
-        .when(open, |view| {
+        .when(failed && !open, |view| {
             view.child(
-                column()
-                    .id(SharedString::from(format!("{id}-details")))
-                    .max_h(px(250.))
-                    .overflow_y_scroll()
+                div()
+                    .pl(px(24.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .text_color(palette.error)
+                    .child(hermes_desktop_gpui::transcript::tool::error(&call.result)),
+            )
+        })
+        .when_some(transition(&id, cx), |view, opening| {
+            let details = tool_ui::details(
+                &id,
+                &call.args,
+                &call.result,
+                running,
+                palette,
+                presentation,
+                cx,
+            );
+            if reduced_motion() {
+                return view.child(details);
+            }
+            view.child(
+                div()
                     .w_full()
-                    .px(px(24.))
-                    .py(px(8.))
-                    .gap(px(8.))
-                    .when(!call.args.is_empty(), |view| {
-                        view.child(muted("Arguments", palette))
-                            .child(mono_tail(&call.args, palette))
-                    })
-                    .child(muted(
-                        if running {
-                            "Running"
-                        } else if failed {
-                            "Failed / interrupted"
-                        } else {
-                            "Result"
-                        },
-                        palette,
-                    ))
-                    .when(!call.result.is_empty(), |view| {
-                        view.child(mono_tail(&call.result, palette))
-                    }),
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(details)
+                    .with_animation(
+                        SharedString::from(format!("{id}-expand-{opening}")),
+                        Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(ease_out_quint()),
+                        move |v, t| v.max_h(px(600. * if opening { t } else { 1. - t })),
+                    ),
             )
         })
         .into_any_element()
@@ -297,10 +348,12 @@ pub(crate) fn mono_tail(text: &str, palette: Palette) -> Div {
 }
 
 pub(crate) fn render_tool_rows(
+    scope: u64,
     messages: &[Message],
     index: usize,
     running: bool,
     palette: Palette,
+    presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let indices = if !group_tools(messages, index, running) {
@@ -309,10 +362,10 @@ pub(crate) fn render_tool_rows(
         tool_group_indices(messages, index)
     };
     if indices.len() == 1 {
-        return tool_row(tool_call(messages, index), palette, cx);
+        return tool_row(scope, tool_call(messages, index), palette, presentation, cx);
     }
     let id = format!(
-        "tool-group-{:?}-{}",
+        "tool-group-{scope}-{:?}-{}",
         cx.entity_id(),
         messages[index]
             .tool_call_id
@@ -341,16 +394,24 @@ pub(crate) fn render_tool_rows(
                 .child(muted(if failed { "✗" } else { "✓" }, palette))
                 .child(muted(format!("{} tool calls", indices.len()), palette).flex_1())
                 .child(disclosure(open, palette))
-                .on_click(
-                    cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
-                ),
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.toggle_transcript_row(click_id.clone(), cx)
+                })),
         )
         .when(open, |view| {
-            view.children(
-                indices
-                    .into_iter()
-                    .map(|index| tool_row(tool_call(messages, index), palette, cx)),
-            )
+            view.children(indices.into_iter().map(|index| {
+                tool_row(scope, tool_call(messages, index), palette, presentation, cx)
+            }))
         })
         .into_any_element()
+}
+
+pub(crate) fn render_thinking(
+    message: &Message,
+    id: &str,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    tool_ui::thinking(message, id, palette, presentation, cx)
 }

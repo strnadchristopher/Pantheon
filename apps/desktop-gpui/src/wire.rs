@@ -654,6 +654,14 @@ pub struct Message {
     pub tool_duration_s: Option<f64>,
     #[serde(skip)]
     pub tool_started_at: Option<std::time::Instant>,
+    /// Provider-authored visible reasoning. Opaque replay metadata stays separate.
+    pub reasoning: Option<String>,
+    pub reasoning_content: Option<String>,
+    pub reasoning_details: Option<Value>,
+    #[serde(default, alias = "reasoning_duration_s")]
+    pub thinking_duration_s: Option<u64>,
+    #[serde(skip)]
+    pub thinking_started_at: Option<std::time::Instant>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -661,6 +669,27 @@ fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Va
 }
 
 impl Message {
+    pub fn reasoning_text(&self) -> String {
+        self.reasoning
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.reasoning_content
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let details =
+                    crate::transcript::thinking::details_text(self.reasoning_details.as_ref());
+                if details.is_empty() {
+                    crate::transcript::thinking::content_text(self.content.as_ref())
+                } else {
+                    details
+                }
+            })
+    }
+
     pub fn text(&self) -> String {
         if let Some(text) = &self.text {
             return text.clone();
@@ -670,6 +699,9 @@ impl Message {
             Some(Value::Array(parts)) => parts
                 .iter()
                 .filter_map(|part| {
+                    if matches!(part["type"].as_str(), Some("thinking" | "reasoning")) {
+                        return None;
+                    }
                     part.as_str()
                         .or_else(|| part.get("text")?.as_str())
                         .or_else(|| {
@@ -702,6 +734,11 @@ impl Message {
             tool_status: None,
             tool_duration_s: None,
             tool_started_at: None,
+            reasoning: None,
+            reasoning_content: None,
+            reasoning_details: None,
+            thinking_duration_s: None,
+            thinking_started_at: None,
         }
     }
 }

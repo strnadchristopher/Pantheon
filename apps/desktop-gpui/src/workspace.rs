@@ -1,3 +1,6 @@
+#[path = "transcript_live.rs"]
+mod transcript_live;
+
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "workspace_busy_input.rs"]
@@ -441,7 +444,8 @@ impl Tile {
 
     fn push_message(&mut self, message: Message) {
         let msg_ix = self.messages.len();
-        let visible = message.display_kind.as_deref() != Some("hidden");
+        let visible = message.display_kind.as_deref() != Some("hidden")
+            || transcript_live::has_reasoning(&message);
         for mut artifact in
             hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message))
         {
@@ -1791,7 +1795,7 @@ impl Workspace {
                 // The terminal event can beat its admission receipt.
                 if !completed {
                     tile.push_message(Message::plain("user", sent.text));
-                    tile.flush_activity_tools();
+                    tile.flush_transcript_activity();
                 }
                 if tile.sequence <= sent.sequence {
                     tile.running = ack.status == "started";
@@ -1901,6 +1905,7 @@ impl Workspace {
                 return;
             }
             if generation > tile.generation {
+                tile.finish_reasoning();
                 tile.generation = generation;
                 tile.turn_clock = TurnClock::default();
                 tile.flush_completing();
@@ -1911,7 +1916,22 @@ impl Workspace {
         }
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
+        if matches!(event.kind.as_str(), "tool.start" | "tool.generating") {
+            tile.finish_reasoning();
+        }
         tile.activity_event(&event.kind, &event.payload);
+        if matches!(
+            event.kind.as_str(),
+            "tool.progress" | "tool.output" | "tool.delta"
+        ) {
+            if tile.submission.pending().is_some() {
+                tile.live_activity
+                    .deferred_tools
+                    .push((event.kind.clone(), event.payload.clone()));
+            } else {
+                tile.tool_output(&event.payload);
+            }
+        }
         match event.kind.as_str() {
             "message.start" => {
                 tile.flush_completing();
@@ -1936,7 +1956,23 @@ impl Workspace {
                 tile.sync_activity_projection();
                 tile.turn_clock.start(observation);
             }
+            "reasoning.delta" | "reasoning.available" => {
+                if let Some(text) = event
+                    .text("text")
+                    .or_else(|| event.text("thinking"))
+                    .or_else(|| event.text("reasoning"))
+                {
+                    if tile.submission.pending().is_some() {
+                        tile.live_activity
+                            .deferred_tools
+                            .push((event.kind.clone(), event.payload.clone()));
+                    } else {
+                        tile.reasoning_delta(text, event.kind == "reasoning.available");
+                    }
+                }
+            }
             "message.delta" => {
+                tile.finish_reasoning();
                 if let Some(text) = event.text("text") {
                     if push_stream_delta(
                         &mut tile.stream,
@@ -1958,6 +1994,7 @@ impl Workspace {
                 }
             }
             "message.interim" => {
+                tile.finish_reasoning();
                 tile.flush_completing();
                 if let Some(text) = event.text("text") {
                     tile.push_message(Message::plain("assistant", text.to_owned()));
@@ -1965,6 +2002,7 @@ impl Workspace {
                 tile.clear_stream();
             }
             "message.complete" => {
+                tile.finish_reasoning();
                 let completed = event.text("status") == Some("complete")
                     && event.payload["paused"].as_bool() != Some(true)
                     && !tile.interrupting;
@@ -1979,7 +2017,7 @@ impl Workspace {
                     let sent = sent.clone();
                     tile.push_message(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
-                    tile.flush_activity_tools();
+                    tile.flush_transcript_activity();
                 }
                 let detached_stream = tile
                     .is_scrolled_up()
@@ -1995,12 +2033,21 @@ impl Workspace {
                     .filter(|text| !text.is_empty())
                     .unwrap_or(&tile.stream)
                     .to_owned();
+                let thinking_duration_s = tile
+                    .messages
+                    .iter()
+                    .rev()
+                    .take_while(|message| message.role != "user")
+                    .filter_map(|message| message.thinking_duration_s)
+                    .sum::<u64>();
                 let final_message = (!text.is_empty()).then(|| {
                     let mut message = Message::plain("assistant", text.clone());
                     message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
                         .as_u64()
                         .filter(|&id| id > 0);
                     message.duration_s = duration;
+                    message.thinking_duration_s =
+                        (thinking_duration_s > 0).then_some(thinking_duration_s);
                     message
                 });
                 let should_drain = !tile_hidden
