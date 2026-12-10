@@ -39,6 +39,27 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub expected_generation: u64,
     pub payload: ReasoningChange,
 });
+method!(SetModel, "session.mutate", ModelReceipt, {
+    pub session_id: String,
+    pub request_id: String,
+    pub operation: &'static str,
+    pub expected_revision: u64,
+    pub expected_generation: u64,
+    pub payload: ModelChange,
+});
+#[derive(Debug, Serialize)]
+pub struct ModelChange {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+pub struct ModelReceipt {
+    pub session_id: String,
+    pub revision: u64,
+    pub execution_generation: u64,
+    pub model: String,
+}
 /// The connected backend's own update state; the same routes Electron's updates store calls.
 #[derive(Debug, Serialize)]
 pub struct BackendUpdateCheck {

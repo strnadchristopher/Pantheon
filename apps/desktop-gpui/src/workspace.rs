@@ -278,7 +278,6 @@ impl Tile {
     }
 
     fn install(&mut self, mut snapshot: Snapshot) {
-        self.draft_model = None;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
@@ -569,6 +568,7 @@ enum Operation {
     PluginInstallSubmit(String),
     WriteWritingStyle,
     ReadModelCatalog,
+    WriteModel { tile: u64, session: String, choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice> },
     ReadForkQuotas,
     List(bool),
     Activity(String),
@@ -1311,6 +1311,7 @@ impl Workspace {
                     Err(reason) => self.banner = Some(reason),
                 }
             }
+            Operation::WriteModel { tile, session, choice } => self.model_written(tile, &session, choice, reply, cx),
             Operation::ReadModelCatalog => {
                 self.models.catalog =
                     Some(reply.decode::<hermes_desktop_gpui::model_catalog::ReadModelCatalog>())
