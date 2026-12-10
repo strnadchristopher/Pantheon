@@ -8,6 +8,7 @@ visits the repos the ACTIVE profile registered (I7); a non-interactive exit neve
 
 import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import worktree_ops
+from hermes_cli import worktree_ops, worktree_sweep
 
 
 def _git(args, cwd):
@@ -55,6 +56,54 @@ def _tree(repo, name, *, dirty=False, unpushed=False):
     if dirty:
         (path / "notes.md").write_text("uncommitted\n", encoding="utf-8")
     return path
+
+
+@pytest.mark.platforms("linux")
+def test_live_process_matches_executable_in_worktree(repo):
+    tree = _tree(repo, "running-executable")
+    executable = shutil.copy2(shutil.which("bash"), tree / "fixture-shell")
+    with subprocess.Popen(["fixture-shell", "-c", 'printf "ready\\n"; read -r line'],
+                          executable=executable, cwd=repo, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout.readline().strip() == "ready"
+            assert process.pid in worktree_sweep.live_process_pids([str(tree)]).get(str(tree), [])
+        finally:
+            process.terminate()
+
+
+@pytest.mark.platforms("linux")
+def test_live_process_matches_shell_command_after_long_option(repo):
+    tree = _tree(repo, "shell-argument")
+    command = f'printf "ready\\n"; read -r line; cd {shlex.quote(str(tree))} && pwd'
+    with subprocess.Popen(["bash", "--norc", "-c", command], cwd=repo, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout.readline().strip() == "ready"
+            hits = worktree_sweep.live_process_pids([str(tree)], command_line=True)
+            assert process.pid in hits.get(str(tree), [])
+        finally:
+            process.terminate()
+
+
+@pytest.mark.require_symlinks
+def test_psutil_live_process_normalizes_cwd_alias(repo, monkeypatch):
+    psutil = pytest.importorskip("psutil")
+    tree = _tree(repo, "aliased-cwd")
+    alias = repo / "alias"
+    alias.symlink_to(tree, target_is_directory=True)
+    with subprocess.Popen([sys.executable, "-c", "print('ready', flush=True); input()"], cwd=alias,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout.readline().strip() == "ready"
+            observed = psutil.Process(process.pid)
+            assert Path(observed.cwd()).resolve() == tree
+            monkeypatch.setattr(observed, "cwd", lambda: str(alias))
+            monkeypatch.setattr(psutil, "process_iter", lambda attrs: [observed])
+            hits = worktree_sweep._psutil_live_pids([str(tree)], frozenset(), True)
+            assert hits == {str(tree): [process.pid]}
+        finally:
+            process.terminate()
 
 
 def _idle(path, hours=100):
@@ -172,7 +221,7 @@ def test_a_tree_resumed_mid_sweep_is_never_removed(repo, monkeypatch, capsys):
     archived, an edit made while a tree's own snapshot ran, or an index-only edit (``git apply
     --cached``: no file, HEAD or reflog mtime moves) made right after capture keeps that tree, and
     the sweep reports it as archived-but-kept, not removed."""
-    from hermes_cli import worktree_archive, worktree_cmd, worktree_sweep
+    from hermes_cli import worktree_archive, worktree_cmd
 
     first, second = _tree(repo, "lane-a", dirty=True), _tree(repo, "lane-b", dirty=True)
     staged = _tree(repo, "lane-staged", dirty=True)
@@ -213,7 +262,7 @@ def test_dirty_submodule_work_is_never_archived_away(repo, tmp_path, monkeypatch
     submodule; a deinitialized one whose retained module repository holds an unpushed private
     commit; and one whose submodule file is edited right after the snapshot step. The shared
     snapshot entry point (exit-time Archive, subagent finalization) refuses them too."""
-    from hermes_cli import worktree_archive, worktree_sweep
+    from hermes_cli import worktree_archive
     from hermes_cli.worktree_archive import ArchiveError, snapshot_worktree
 
     sub_origin, sub_work = tmp_path / "sub.git", tmp_path / "subwork"
