@@ -1141,14 +1141,19 @@ impl Workspace {
     ) -> Div {
         let first = self.newcomer && self.rows.is_empty();
         let tiled = tile_index.is_some();
-        let docked = tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
-        let floor = if tiled {
+        let docked =
+            crate::mvp::MVP || tiled || f32::from(self.stage_height) < landing::LANDING_TALL;
+        let floor = if crate::mvp::MVP {
+            0.
+        } else if tiled {
             landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer)
                 .1
         } else {
             COMPOSER_FLOOR
         };
-        let (gutter, width) = if tiled {
+        let (gutter, width) = if crate::mvp::MVP {
+            (0., f32::MAX)
+        } else if tiled {
             (
                 landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN,
                 landing::conversation_dock_width(f32::MAX),
@@ -1170,7 +1175,7 @@ impl Workspace {
                 column()
                     .relative()
                     .w_full()
-                    .max_w(px(width))
+                    .when(!crate::mvp::MVP, |dock| dock.max_w(px(width)))
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
@@ -1229,7 +1234,11 @@ impl Workspace {
                     })
                     .child(
                         div()
-                            .px(px(landing::DOCK_GRAB_MARGIN))
+                            .px(px(if crate::mvp::MVP {
+                                0.
+                            } else {
+                                landing::DOCK_GRAB_MARGIN
+                            }))
                             .child(self.composer(tile, palette, true, cx)),
                     ),
             )
@@ -1438,7 +1447,9 @@ impl Workspace {
                 column()
                     .w_full()
                     .items_center()
-                    .px(px(if self.classic {
+                    .px(px(if crate::mvp::MVP {
+                        0.
+                    } else if self.classic {
                         6.
                     } else {
                         landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN
@@ -1447,10 +1458,14 @@ impl Workspace {
                         column()
                             .relative()
                             .w_full()
-                            .when(!self.classic, |dock| {
+                            .when(!self.classic && !crate::mvp::MVP, |dock| {
                                 dock.max_w(px(landing::conversation_dock_width(f32::MAX)))
                             })
-                            .px(px(landing::DOCK_GRAB_MARGIN))
+                            .px(px(if crate::mvp::MVP {
+                                0.
+                            } else {
+                                landing::DOCK_GRAB_MARGIN
+                            }))
                             .pt(px(fade))
                             .pb(px(floor))
                             .when(tile.key == self.active, |dock| {
