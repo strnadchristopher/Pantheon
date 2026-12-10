@@ -13,9 +13,11 @@ import sqlite3
 import sys
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
+from persistence.core.backend import PersistenceStore
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 
@@ -930,6 +932,8 @@ def _cmd_prune_empty(args, *, persistence=None):
 
     dry_run = bool(getattr(args, "dry_run", False)) or not bool(getattr(args, "yes", False))
     as_json = bool(getattr(args, "json", False))
+    # cmd_sessions opens the store before dispatching any _DB_HANDLERS entry.
+    persistence = cast(PersistenceStore, persistence)
     candidates = persistence.maintenance.list_empty_untitled_sessions()
     if not candidates:
         if as_json:

@@ -417,7 +417,7 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
         # Real compression continuation only: the resolver's unmarked-child fallback could redirect Bot Chat.
         tip = persistence.lineage.tip(row["id"]) or row["id"]
     tip_row = (_row_of(persistence.sessions.get(tip)) or row) if tip != row["id"] else row
-    return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,
+    return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                                                        persistence=persistence)]})
 
 
@@ -430,7 +430,7 @@ def _(rid, params: dict, persistence) -> dict:
         limit = int(params.get("limit", 200) or 200)
         archived = params.get("archived", "exclude")
         if archived not in ("exclude", "only", "include"):
-            return _err(rid, 4002, "archived must be one of: exclude, only, include")
+            return _err(rid, 4002, "archived must be one of: exclude, only, include")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         picker = _flag(params, "picker")
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
@@ -449,7 +449,7 @@ def _(rid, params: dict, persistence) -> dict:
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.
-        return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
+        return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except Exception as e:
         return _err(rid, 5006, str(e))
 
