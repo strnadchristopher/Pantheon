@@ -11,7 +11,7 @@ def workflow_path(frame, profile):
         route = f"/api/sessions/{quote(session_id, safe='')}/messages"
     elif route not in ("/api/profiles/sessions", "/api/cron/jobs", "/api/hermes/update/check",
                        "/api/actions/hermes-update/status",
-                       "/api/git/status", "/api/git/review/list", "/api/git/review/diff",
+                       "/api/git/status", "/api/git/review/list", "/api/git/file-diff",
                        "/api/fs/read-text", "/api/fs/read-data-url"):
         raise ValueError("unsupported_request")
     return f"{route}?{urlencode({**params, 'profile': profile})}"

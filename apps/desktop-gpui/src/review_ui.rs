@@ -30,7 +30,6 @@ impl Workspace {
             .review
             .as_ref()
             .and_then(|r| r.base.as_deref())
-            .or_else(|| data.repo.as_ref().and_then(|r| r.default_branch.as_deref()))
             .unwrap_or("HEAD");
         content = content.child(
             column()
@@ -209,7 +208,7 @@ impl Workspace {
                     .pb(px(12.))
                     .gap(px(8.))
                     .child(
-                        muted("Discard this file’s uncommitted changes?", palette)
+                        muted(format!("Discard uncommitted changes to {path}?"), palette)
                             .text_color(palette.error)
                             .text_size(px(12.)),
                     )
@@ -256,6 +255,7 @@ impl Workspace {
                     .gap(px(8.))
                     .child(if let Some(editor) = &data.commit {
                         div()
+                            .children(probe::region(&self.probe, "rightbar-commit-editor", None))
                             .on_action(cx.listener(|app, _: &crate::ui::Send, _, cx| {
                                 app.right_mutation("commit", String::new(), cx);
                                 cx.stop_propagation();

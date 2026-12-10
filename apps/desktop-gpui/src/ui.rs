@@ -199,7 +199,8 @@ impl Workspace {
             shell.rail = ARCHIE_RAIL;
         }
         if !self.classic {
-            shell.stage_width = (shell.stage_width - self.right_sidebar.width(shell.stage_width)).max(1.);
+            shell.stage_width =
+                (shell.stage_width - self.right_sidebar.width(shell.stage_width)).max(1.);
         }
         shell
     }
@@ -230,7 +231,10 @@ impl Workspace {
         let width = size.width;
         let docked = self.sidebar_docked(width);
         let shell = self.shell_geometry(size);
-        let right_available = f32::from(width) - shell.rail - shell.inset - 2. * shell.border
+        let right_available = f32::from(width)
+            - shell.rail
+            - shell.inset
+            - 2. * shell.border
             - if docked { self.sidebar_width } else { 0. };
         let sheet_panel = px(SIDEBAR).min(width - px(RAIL + 56.));
         // row() centers controls on the cross axis. The shell and the frame

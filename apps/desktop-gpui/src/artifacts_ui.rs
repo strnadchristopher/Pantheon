@@ -1,5 +1,6 @@
 //! Compact chat output rows and read-only previews.
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 impl Workspace {
     pub(super) fn right_artifacts(
@@ -275,16 +276,25 @@ impl Workspace {
             Preview::File { path, .. } => {
                 let path = path.clone();
                 let reveal_path = path.clone();
+                let remote = self.launch.remote.is_some() && !path.starts_with("http");
                 row()
                     .px(px(20.))
                     .pb(px(16.))
                     .gap(px(8.))
                     .child(
-                        button("rightbar-open-file", "Open file", palette)
-                            .text_size(px(12.))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.open_right_file(&path, false, cx)
-                            })),
+                        button(
+                            "rightbar-open-file",
+                            if remote { "Copy path" } else { "Open file" },
+                            palette,
+                        )
+                        .text_size(px(12.))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if remote {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                            } else {
+                                app.open_right_file(&path, false, cx);
+                            }
+                        })),
                     )
                     .when(
                         self.launch.remote.is_none() && !reveal_path.starts_with("http"),
@@ -314,7 +324,7 @@ impl Workspace {
 pub(super) fn text_preview(
     title: String,
     language: String,
-    mut text: String,
+    text: String,
     diff: bool,
     note: Option<String>,
 ) -> Preview {
@@ -322,8 +332,12 @@ pub(super) fn text_preview(
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    text.truncate(end);
-    let lines = Arc::new(text.lines().map(str::to_owned).collect());
+    let note = if end < text.len() {
+        Some("Showing first 512 KB · Copy includes the full text".into())
+    } else {
+        note
+    };
+    let lines = Arc::new(text[..end].lines().map(str::to_owned).collect());
     Preview::Text {
         title,
         language,
@@ -331,17 +345,6 @@ pub(super) fn text_preview(
         lines,
         diff,
         note,
-    }
-}
-pub(super) fn file_kind(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
-    if [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp"]
-        .iter()
-        .any(|s| lower.ends_with(s))
-    {
-        "Image"
-    } else {
-        "File"
     }
 }
 pub(super) fn shortened(path: &str) -> String {
@@ -395,7 +398,6 @@ fn highlight_line(line: &str, language: &str, palette: Palette) -> StyledText {
                 },
             ));
         } else {
-            use unicode_segmentation::UnicodeSegmentation;
             for (start, word) in line.unicode_word_indices() {
                 if [
                     "fn", "let", "pub", "use", "const", "struct", "impl", "return", "def",
@@ -415,4 +417,32 @@ fn highlight_line(line: &str, language: &str, palette: Palette) -> StyledText {
         }
     }
     StyledText::new(line.to_owned()).with_highlights(highlights)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Preview, text_preview};
+
+    #[test]
+    fn bounded_unicode_preview_keeps_the_full_clipboard_text() {
+        let text = "é".repeat(300_000);
+        let Preview::Text {
+            text: copy,
+            lines,
+            note,
+            ..
+        } = text_preview(
+            "Large text".into(),
+            "text".into(),
+            text.clone(),
+            false,
+            None,
+        )
+        else {
+            panic!("expected text preview")
+        };
+        assert_eq!(copy.as_str(), text);
+        assert!(lines.iter().map(String::len).sum::<usize>() <= 512 * 1024);
+        assert!(note.unwrap().contains("full text"));
+    }
 }
