@@ -1725,7 +1725,7 @@ impl Workspace {
         let editor = tile.draft.read(cx);
         let selection = editor.selection();
         let transcript_selection = tile.selection.read(cx);
-        json!({"transcriptSelection": {"anchor": transcript_selection.anchor, "end": transcript_selection.end},
+        let mut state = json!({"transcriptSelection": {"anchor": transcript_selection.anchor, "end": transcript_selection.end},
             "refreshing": tile.refreshing, "generation": tile.generation,
             "boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
@@ -1780,7 +1780,15 @@ impl Workspace {
                 }),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
-            }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()})
+            }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["transcriptScrollItem"] = json!(match tile
+            .thread_item_at(tile.list.logical_scroll_top().item_ix)
+        {
+            Some(crate::workspace::ThreadItem::Stream) => "stream",
+            Some(crate::workspace::ThreadItem::Message(_)) => "message",
+            _ => "tail",
+        });
+        state
     }
 
     pub(crate) fn page_overlay(

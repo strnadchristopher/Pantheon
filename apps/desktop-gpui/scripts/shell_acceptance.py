@@ -150,9 +150,19 @@ def activity_journey(window, out, log):
     capture("activity-two-subagents.png")
     capture("activity-tools-running.png")
     require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
+    window.click("draft")
+    window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
+    window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
+    time.sleep(0.2)
+    capture("integration-combined-dark.png")
     theme(True)
     capture("activity-glass-two-subagents.png")
+    capture("integration-combined-glass.png")
     theme(False)
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
 
     stack_toggle("activity-subagent-reader", "child:reader", True)
     window.wait(lambda f: "activity-subagent-detail" in f["anchors"], "subagent detail did not expand")
@@ -235,6 +245,17 @@ def activity_journey(window, out, log):
     stage.unlink(missing_ok=True)
 
 
+def reset_journey_chat(window):
+    """Each lane starts with its original single empty tile; stored fixture chats survive."""
+    window.ready()
+    while window.read()["state"]["tabs"] > 1:
+        count = window.read()["state"]["tabs"]
+        window.ids.key("w", "Control_L", "Alt_L")
+        window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.state(session=None, draft="", fullscreen=None)
+
+
 def journey(window, out, log):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
@@ -287,7 +308,9 @@ def journey(window, out, log):
 
     composer_journey(window, out, log)
     from transcript_acceptance import transcript_journey
+    reset_journey_chat(window)
     transcript_journey(window, out)
+    reset_journey_chat(window)
     activity_journey(window, out, log)
 
     before = quota_calls(log)
