@@ -146,18 +146,13 @@ pub fn render_background_result(
 /// icon, not a "⌄" glyph, so it keeps one size and weight in every font.
 pub(crate) fn disclosure(open: bool, palette: Palette) -> Div {
     let turn = if open { std::f32::consts::PI } else { 0. };
-    div()
-        .w(px(16.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .child(
-            svg()
-                .path("chevron-down.svg")
-                .size(px(12.))
-                .text_color(palette.muted)
-                .with_transformation(Transformation::rotate(radians(turn))),
-        )
+    div().w(px(16.)).flex_none().flex().justify_center().child(
+        svg()
+            .path("chevron-down.svg")
+            .size(px(12.))
+            .text_color(palette.muted)
+            .with_transformation(Transformation::rotate(radians(turn))),
+    )
 }
 
 pub(crate) fn duration(seconds: f64) -> String {

@@ -322,9 +322,11 @@ impl Workspace {
                             .justify_between()
                             .child("Auto")
                             .child(check(current.is_none()))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.choose_model(None, window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|app, _, window, cx| {
+                                    app.choose_model(None, window, cx)
+                                }),
+                            ),
                     )
                 },
             )

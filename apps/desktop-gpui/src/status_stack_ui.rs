@@ -372,11 +372,13 @@ impl Workspace {
                                             None,
                                         ))
                                     })
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.stop_stack_work(key, stop_id.clone(), true, cx);
-                                        // The button leaves with the process; keep keys live.
-                                        app.focus_draft(window, cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |app, _, window, cx| {
+                                            app.stop_stack_work(key, stop_id.clone(), true, cx);
+                                            // The button leaves with the process; keep keys live.
+                                            app.focus_draft(window, cx);
+                                        },
+                                    )),
                                 )
                             })),
                     )
@@ -423,7 +425,9 @@ impl Workspace {
                 view.child(
                     column()
                         .w_full()
-                        .when(above_git, |view| view.border_t_1().border_color(palette.hairline))
+                        .when(above_git, |view| {
+                            view.border_t_1().border_color(palette.hairline)
+                        })
                         .child(
                             row()
                                 .w_full()
@@ -604,7 +608,9 @@ impl Workspace {
         .join(" · ");
         let bar = column()
             .w_full()
-            .when(!first, |bar| bar.border_t_1().border_color(palette.hairline))
+            .when(!first, |bar| {
+                bar.border_t_1().border_color(palette.hairline)
+            })
             .child(
                 row()
                     .w_full()
@@ -627,7 +633,11 @@ impl Workspace {
                                 ))
                             })
                             .hover(|style| style.bg(palette.hover))
-                            .child(dot(if queued { palette.muted } else { palette.online }))
+                            .child(dot(if queued {
+                                palette.muted
+                            } else {
+                                palette.online
+                            }))
                             .child(
                                 column()
                                     .min_w_0()
@@ -667,11 +677,13 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.stop_stack_work(key, stop_id.clone(), false, cx);
-                                // The bar leaves with the worker; keep keys live.
-                                app.focus_draft(window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| {
+                                    app.stop_stack_work(key, stop_id.clone(), false, cx);
+                                    // The bar leaves with the worker; keep keys live.
+                                    app.focus_draft(window, cx);
+                                },
+                            )),
                         ),
                     ),
             )
