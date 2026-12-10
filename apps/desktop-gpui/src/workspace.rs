@@ -114,6 +114,7 @@ pub struct Tile {
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
     pub stream: String,
+    pub stream_utf16: usize,
     pub running: bool,
     turn_clock: TurnClock,
     pub refreshing: bool,
@@ -192,6 +193,7 @@ impl Tile {
             cwd: None,
             messages: Vec::new(),
             stream: String::new(),
+            stream_utf16: 0,
             running: false,
             turn_clock: TurnClock::default(),
             refreshing: false,
@@ -234,12 +236,12 @@ impl Tile {
         self.messages = messages;
         self.turn_clock = TurnClock::default();
         if let Some(text) = snapshot.stream_text.take() {
-            self.stream = text;
+            self.set_stream(text);
         } else if !same_session
             || !snapshot.running
             || self.generation != snapshot.execution_generation
         {
-            self.stream.clear();
+            self.clear_stream();
         }
         self.tool = None;
         self.running = snapshot.running;
@@ -255,6 +257,16 @@ impl Tile {
 
     pub fn submission_completed(&self) -> bool {
         matches!(self.submission, Submission::CompletedBeforeReceipt(_))
+    }
+
+    fn clear_stream(&mut self) {
+        self.stream.clear();
+        self.stream_utf16 = 0;
+    }
+
+    fn set_stream(&mut self, text: String) {
+        self.stream_utf16 = text.encode_utf16().count();
+        self.stream = text;
     }
 
     fn follow(&self) {
@@ -1402,7 +1414,7 @@ impl Workspace {
             if generation > tile.generation {
                 tile.generation = generation;
                 tile.turn_clock = TurnClock::default();
-                tile.stream.clear();
+                tile.clear_stream();
                 tile.prompts.clear();
                 tile.tool = None;
             }
@@ -1416,19 +1428,19 @@ impl Workspace {
             }
             "message.delta" => {
                 if let Some(text) = event.text("text") {
-                    if event.payload["offset"]
-                        .as_u64()
-                        .is_none_or(|offset| offset == tile.stream.encode_utf16().count() as u64)
-                    {
-                        tile.stream.push_str(text);
-                    }
+                    push_stream_delta(
+                        &mut tile.stream,
+                        &mut tile.stream_utf16,
+                        event.payload["offset"].as_u64(),
+                        text,
+                    );
                     tile.follow();
                 } else if event
                     .payload
                     .get("text")
                     .is_some_and(serde_json::Value::is_null)
                 {
-                    tile.stream.clear();
+                    tile.clear_stream();
                 }
             }
             "message.interim" => {
@@ -1436,7 +1448,7 @@ impl Workspace {
                     tile.messages
                         .push(Message::plain("assistant", text.to_owned()));
                 }
-                tile.stream.clear();
+                tile.clear_stream();
             }
             "message.complete" => {
                 let completed = event.text("status") == Some("complete")
@@ -1466,7 +1478,7 @@ impl Workspace {
                     message.duration_s = duration;
                     tile.messages.push(message);
                 }
-                tile.stream.clear();
+                tile.clear_stream();
                 if event.text("status") == Some("error") {
                     tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
@@ -2380,5 +2392,40 @@ impl Workspace {
             self.toggle_expanded(window, cx);
         }
         cx.notify();
+    }
+}
+
+fn push_stream_delta(
+    stream: &mut String,
+    stream_utf16: &mut usize,
+    offset: Option<u64>,
+    text: &str,
+) -> bool {
+    if offset.is_none_or(|offset| offset == *stream_utf16 as u64) {
+        stream.push_str(text);
+        *stream_utf16 += text.encode_utf16().count();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_stream_delta;
+
+    #[test]
+    fn stream_delta_tracks_utf16_length() {
+        let mut stream = String::new();
+        let mut stream_utf16 = 0;
+        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "héllo"));
+        assert_eq!(stream_utf16, 5);
+        // Stale offset is ignored.
+        assert!(!push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "ignored"));
+        assert_eq!(stream_utf16, 5);
+        // Surrogate-pair emoji counts as 2 UTF-16 code units: 5 + 2 = 7.
+        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(5), "🎉"));
+        assert_eq!(stream_utf16, 7);
+        assert_eq!(stream, "héllo🎉");
     }
 }
