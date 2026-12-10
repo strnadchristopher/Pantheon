@@ -323,8 +323,16 @@ impl Workspace {
             )
             .on_click(cx.listener(|app, _, _, cx| {
                 app.status_open = !app.status_open;
+                app.save_ui_settings(cx);
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                    app.status_menu = Some(event.position);
+                    cx.notify();
+                }),
+            )
     }
 
     fn rail(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
@@ -561,6 +569,7 @@ impl Workspace {
                     .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
+                        app.save_ui_settings(cx);
                         cx.notify();
                     })),
             )
@@ -2343,36 +2352,110 @@ impl Render for Workspace {
                 )
             })
             .when(status_available && !self.boot_recovery.visible, |root| {
+                use hermes_desktop_gpui::ui_settings::StatusItem;
                 root.child(self.status_bar_toggle(palette, cx))
                     .when(self.status_open, |view| {
                         view.child(
                             row()
+                                .id("status-bar")
                                 .absolute()
                                 .bottom(px(12.))
                                 .right(px(35.))
                                 .gap(px(9.))
-                                .children(self.session_cwd_chip(self.tile(), palette).map(|chip| {
-                                    chip.relative()
-                                        .h(px(20.))
-                                        .px(px(6.))
-                                        .rounded(px(6.))
+                                .children(probe::region(&self.probe, "status-bar", None))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                                        app.status_menu = Some(event.position);
+                                        cx.notify();
+                                    }),
+                                )
+                                .when(self.ui_settings.shows(StatusItem::Workspace), |bar| {
+                                    bar.children(self.session_cwd_chip(self.tile(), palette).map(
+                                        |chip| {
+                                            chip.relative()
+                                                .h(px(20.))
+                                                .px(px(6.))
+                                                .rounded(px(6.))
+                                                .bg(palette.elevated)
+                                                .font_family("JetBrains Mono")
+                                                .children(probe::region(
+                                                    &self.probe,
+                                                    "statusWorkspace",
+                                                    None,
+                                                ))
+                                        },
+                                    ))
+                                })
+                                .when(self.ui_settings.shows(StatusItem::Approval), |bar| {
+                                    bar.children(self.approval_chip(true, palette, cx))
+                                })
+                                .when(self.ui_settings.shows(StatusItem::Quota), |bar| {
+                                    bar.children(self.fork_quota_row(palette, cx))
+                                })
+                                .when(self.ui_settings.shows(StatusItem::Plugins), |bar| {
+                                    bar.children(
+                                        // The plugin chips duplicate the subscription chips.
+                                        if self.models.quotas.iter().any(|q| q.has_data()) {
+                                            None
+                                        } else {
+                                            self.native_status(palette, cx)
+                                        },
+                                    )
+                                }),
+                        )
+                    })
+                    .when_some(self.status_menu, |view, pos| {
+                        view.child(
+                            anchored()
+                                .position(pos)
+                                .anchor(Corner::BottomRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(
+                                    column()
+                                        .id("status-menu")
+                                        .relative()
+                                        .occlude()
+                                        .min_w(px(200.))
+                                        .py(px(4.))
                                         .bg(palette.elevated)
-                                        .font_family("JetBrains Mono")
-                                        .children(probe::region(
-                                            &self.probe,
-                                            "statusWorkspace",
-                                            None,
-                                        ))
-                                }))
-                                .children(self.approval_chip(true, palette, cx))
-                                .children(self.fork_quota_row(palette, cx))
-                                .children(
-                                    // The plugin chips duplicate the subscription chips.
-                                    if self.models.quotas.iter().any(|q| q.has_data()) {
-                                        None
-                                    } else {
-                                        self.native_status(palette, cx)
-                                    },
+                                        .border_1()
+                                        .border_color(palette.line)
+                                        .text_size(px(12.))
+                                        .text_color(palette.ink)
+                                        .children(probe::region(&self.probe, "status-menu", None))
+                                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                                            app.status_menu = None;
+                                            cx.notify();
+                                        }))
+                                        .children(StatusItem::ALL.into_iter().map(|item| {
+                                            row()
+                                                .id(item.label())
+                                                .relative()
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .gap(px(8.))
+                                                .cursor_pointer()
+                                                .hover(move |r| r.bg(palette.hover))
+                                                .children(probe::region(
+                                                    &self.probe,
+                                                    item.label(),
+                                                    None,
+                                                ))
+                                                .child(div().w(px(14.)).child(
+                                                    if self.ui_settings.shows(item) {
+                                                        "✓"
+                                                    } else {
+                                                        ""
+                                                    },
+                                                ))
+                                                .child(item.label())
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.ui_settings.toggle(item);
+                                                    app.save_ui_settings(cx);
+                                                    cx.notify();
+                                                }))
+                                        })),
                                 ),
                         )
                     })
