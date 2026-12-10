@@ -98,7 +98,8 @@ impl Workspace {
                         continue;
                     };
                     let interval = interval.clamp(1, 3600);
-                    if !surface.loading.is_empty()
+                    if surface.error.as_ref().is_some_and(|e| e.starts_with("This gateway does not have") || e.starts_with("This plugin is disabled") || e.starts_with("This plugin route is unavailable"))
+                        || !surface.loading.is_empty()
                         || app
                             .native
                             .polled

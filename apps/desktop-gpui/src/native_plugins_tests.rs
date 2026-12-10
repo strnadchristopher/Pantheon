@@ -845,3 +845,20 @@ fn quota_pane_has_single_headings_deduped_rows_and_humane_resets() {
     });
     assert_eq!(status.children.len(), 1);
 }
+
+#[test]
+fn genui_retry_reissues_requests_keeps_content_and_reports_missing_backend_honestly() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "board", "7f3a09bc", None);
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "data", Ok(json!({"blocks":[{"type":"heading","text":"Observatory"}]})));
+    h.finish(&key, &scope(), "data", Err("plugin_load_failed".into()));
+    assert!(h.render(&key).walk().any(|n| n.key == "retry-plugin"));
+    let effects = h.act(&key, &Action::new("refresh", Value::Null)).unwrap();
+    assert_eq!(effects.len(), 2);
+    for e in effects { if let Effect::Request { slot, request } = e { h.start(&key, &slot, &request); } }
+    assert!(h.render(&key).walk().any(|n| n.text == "Refreshing…"));
+    assert!(h.render(&key).walk().any(|n| n.text == "Observatory"));
+    h.finish(&key, &scope(), "data", Err("plugin_unavailable".into()));
+    assert!(!h.render(&key).walk().any(|n| n.key == "retry-plugin" || n.key == "refresh-board"));
+}

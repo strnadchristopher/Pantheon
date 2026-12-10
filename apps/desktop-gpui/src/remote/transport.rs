@@ -278,9 +278,17 @@ async fn run(
                     let frame = frame.map_err(|_| Failure::Network)?;
                     let value: Value = serde_json::from_str(&frame).map_err(|_| Failure::InvalidResponse)?;
                     if value.get("native_plugin").is_some() {
-                        // Same narrow translation as the local bridge: quota only, fixed argv.
+                        // Quota remains a fixed CLI capability; REST stays in its plugin namespace.
                         match plugin_frame(&value, &profile_name, &profile_id) {
-                            Ok(frame) => socket.send(Message::Text(frame.to_string().into())).await.map_err(|_| Failure::Network)?,
+                            Ok(Some(frame)) => socket.send(Message::Text(frame.to_string().into())).await.map_err(|_| Failure::Network)?,
+                            Ok(None) if reads.len() < 4 => {
+                                let session = remote.session.clone();
+                                let profile = profile_name.clone();
+                                let owner = profile_id.clone();
+                                reads.spawn(async move { plugin_http(session, value, &profile, &owner).await });
+                            }
+                            Ok(None) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
+                                reply: crate::gateway::Reply::Refused("gateway_busy".into()) }, 64)?,
                             Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
                         }
@@ -318,26 +326,106 @@ async fn run(
     result
 }
 
-/// Translate a native plugin frame into the one backend call a remote client may make for it.
-/// Only the quota plugin's quota route is served, with a fixed argv pinned to the connection's
-/// profile; plugins cannot choose argv, methods or profiles.
-fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Value, Failure> {
+/// REST requests use the same namespace boundary as Electron's pluginRest.
+/// No plugin-supplied origin, profile or arbitrary RPC/CLI method is accepted.
+fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
     let request = &frame["native_plugin"];
     let route = &request["route"];
-    let timeout = request["timeout_secs"].as_u64().unwrap_or(30);
-    if request["scope"]["profile"] != profile_id
-        || request["plugin"] != "quota"
-        || route["kind"] != "quota"
-        || !(1..=180).contains(&timeout)
-    {
+    let timeout = request
+        .get("timeout_secs")
+        .map_or(Some(30), Value::as_u64)
+        .ok_or(Failure::InvalidResponse)?;
+    if request["scope"]["profile"] != profile_id || !(1..=180).contains(&timeout) {
+        return Err(Failure::InvalidResponse);
+    }
+    if route["kind"] == "rest" {
+        plugin_route(frame, profile)?;
+        return Ok(None);
+    }
+    if request["plugin"] != "quota" || route["kind"] != "quota" {
         return Err(Failure::InvalidResponse);
     }
     let argv = if route["refresh"].as_bool().ok_or(Failure::InvalidResponse)? {
         json!(["--profile", profile, "quota", "refresh"])
     } else {
-        json!(["--profile", profile, "quota", "status", "--json", "--cached"])
+        json!([
+            "--profile",
+            profile,
+            "quota",
+            "status",
+            "--json",
+            "--cached"
+        ])
     };
-    Ok(json!({"jsonrpc":"2.0","id":frame["id"],"method":"cli.exec","params":{"argv":argv,"timeout":timeout}}))
+    Ok(Some(
+        json!({"jsonrpc":"2.0","id":frame["id"],"method":"cli.exec","params":{"argv":argv,"timeout":timeout}}),
+    ))
+}
+
+fn plugin_route(
+    frame: &Value,
+    profile: &str,
+) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
+    let request = &frame["native_plugin"];
+    let plugin = request["plugin"].as_str().ok_or(Failure::InvalidResponse)?;
+    let route = &request["route"];
+    let path = route["path"].as_str().ok_or(Failure::InvalidResponse)?;
+    if !hermes_native_plugin::valid_id(plugin) || route["kind"] != "rest" {
+        return Err(Failure::InvalidResponse);
+    }
+    hermes_native_plugin::validate_path(path).map_err(|_| Failure::InvalidResponse)?;
+    let verb = route["verb"].as_str().ok_or(Failure::InvalidResponse)?;
+    if !matches!(verb, "GET" | "PUT" | "POST" | "DELETE") {
+        return Err(Failure::InvalidResponse);
+    }
+    let (pathname, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        params.append_pair(&key, &value);
+    }
+    params.append_pair("profile", profile);
+    let body = (verb != "GET").then(|| route["body"].clone());
+    if body
+        .as_ref()
+        .is_some_and(|b| b.to_string().len() > 32 * 1024)
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    Ok((
+        reqwest::Method::from_bytes(verb.as_bytes()).map_err(|_| Failure::InvalidResponse)?,
+        format!("/api/plugins/{plugin}{pathname}?{}", params.finish()),
+        body,
+    ))
+}
+
+async fn plugin_http(
+    session: SharedSession,
+    frame: Value,
+    profile: &str,
+    owner: &str,
+) -> Result<(u64, Value), Failure> {
+    let id = frame["id"].as_u64().ok_or(Failure::InvalidResponse)?;
+    plugin_frame(&frame, profile, owner)?;
+    let (method, path, body) = plugin_route(&frame, profile)?;
+    let seconds = frame["native_plugin"]["timeout_secs"]
+        .as_u64()
+        .unwrap_or(30);
+    let result = timeout(Duration::from_secs(seconds), async {
+        super::auth::Session::plugin_request(session, method, &path, body.as_ref()).await
+    })
+    .await
+    .unwrap_or(Err(Failure::Network));
+    let reply = match result {
+        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+        Err(Failure::SignInRequired) => return Err(Failure::SignInRequired),
+        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":match error {
+            Failure::Http(403) => "plugin_disabled",
+                    Failure::Http(404) => "plugin_unavailable",
+            Failure::Http(405) => "plugin_route_unavailable",
+            _ => "plugin_load_failed",
+        }}}),
+    };
+    Ok((id, reply))
 }
 
 fn workflow_route(
@@ -462,21 +550,64 @@ mod tests {
     }
     #[test]
     fn quota_plugin_frames_become_the_fixed_cli_exec_and_nothing_else_is_served() {
-        let frame = |plugin: &str, route: Value, profile: &str| json!({"id":7,"native_plugin":{
-            "plugin":plugin,"scope":{"connection":"c","profile":profile,"epoch":1},"timeout_secs":30,"route":route}});
-        let read = plugin_frame(&frame("quota", json!({"kind":"quota","refresh":false}), "/p"), "noah", "/p").unwrap();
+        let frame = |plugin: &str, route: Value, profile: &str| {
+            json!({"id":7,"native_plugin":{
+            "plugin":plugin,"scope":{"connection":"c","profile":profile,"epoch":1},"timeout_secs":30,"route":route}})
+        };
+        let read = plugin_frame(
+            &frame("quota", json!({"kind":"quota","refresh":false}), "/p"),
+            "noah",
+            "/p",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(read["method"], "cli.exec");
         assert_eq!(read["id"], 7);
-        assert_eq!(read["params"]["argv"], json!(["--profile", "noah", "quota", "status", "--json", "--cached"]));
-        let refresh = plugin_frame(&frame("quota", json!({"kind":"quota","refresh":true}), "/p"), "noah", "/p").unwrap();
-        assert_eq!(refresh["params"]["argv"], json!(["--profile", "noah", "quota", "refresh"]));
+        assert_eq!(
+            read["params"]["argv"],
+            json!(["--profile", "noah", "quota", "status", "--json", "--cached"])
+        );
+        let refresh = plugin_frame(
+            &frame("quota", json!({"kind":"quota","refresh":true}), "/p"),
+            "noah",
+            "/p",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            refresh["params"]["argv"],
+            json!(["--profile", "noah", "quota", "refresh"])
+        );
         for refused in [
             frame("other", json!({"kind":"quota","refresh":false}), "/p"),
-            frame("quota", json!({"kind":"quota","refresh":false}), "/elsewhere"),
-            frame("quota", json!({"kind":"rest","verb":"GET","path":"/x","body":null}), "/p"),
+            frame(
+                "quota",
+                json!({"kind":"quota","refresh":false}),
+                "/elsewhere",
+            ),
+            frame(
+                "quota",
+                json!({"kind":"rest","verb":"GET","path":"/../x","body":null}),
+                "/p",
+            ),
         ] {
             assert!(plugin_frame(&refused, "noah", "/p").is_err());
         }
+    }
+
+    #[test]
+    fn genui_rest_is_admitted_without_allowing_namespace_or_profile_escape() {
+        let frame = |path: &str| json!({"id":7,"native_plugin":{"plugin":"hermes-genui",
+            "scope":{"profile":"/p"},"route":{"kind":"rest","verb":"GET","path":path}}});
+        for path in ["/blocks/7f3a09bc", "/blocks/7f3a09bc/state", "/dashboard"] {
+            assert!(plugin_frame(&frame(path), "work", "/p").unwrap().is_none());
+            let (_, url, _) = plugin_route(&frame(path), "work").unwrap();
+            assert_eq!(url, format!("/api/plugins/hermes-genui{path}?profile=work"));
+        }
+        for path in ["//evil", "/../config", "/%2e%2e/config", "/%252e", "/%2fconfig", "/x?profile=other", "/x?%70rofile=other", "/%xx"] {
+            assert!(plugin_frame(&frame(path), "work", "/p").is_err(), "{path}");
+        }
+        assert!(plugin_frame(&frame("/dashboard"), "work", "/foreign").is_err());
     }
 
     #[test]

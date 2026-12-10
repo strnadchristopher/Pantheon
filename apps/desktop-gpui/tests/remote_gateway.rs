@@ -356,3 +356,20 @@ fn remote_stored_listing_shows_the_chats_not_just_cron_runs() {
         assert!(titles.contains(&expected), "{expected} missing from {titles:?}");
     }
 }
+
+#[test]
+fn remote_genui_reads_today_board_and_persists_state_in_the_owning_profile() {
+    use hermes_desktop_gpui::native_plugins::{Call, Scope, ScopedRpc};
+    let (mut fixture, base) = Fixture::start();
+    let local = fixture.command("local-genui");
+    assert_eq!(local["local_genui"], true, "{local}");
+    let (mut gateway, inbox, identity) = remote(&fixture, base);
+    let handle = ScopedRpc::bind("hermes-genui", Scope { connection: "remote".into(), profile: identity.profile_id, epoch: 1 }).unwrap();
+    let board = rpc(&mut gateway, &inbox, Call(handle.get::<Value>("/blocks/7f3a09bc").unwrap().erase()));
+    assert_eq!(board["blocks"][0]["text"], "Remote observatory");
+    let today = rpc(&mut gateway, &inbox, Call(handle.get::<Value>("/dashboard").unwrap().erase()));
+    assert!(today["blocks"].is_array());
+    rpc(&mut gateway, &inbox, Call(handle.put::<Value>("/blocks/7f3a09bc/state", json!({"state":{"check":[0]}})).unwrap().erase()));
+    let state = rpc(&mut gateway, &inbox, Call(handle.get::<Value>("/blocks/7f3a09bc/state").unwrap().erase()));
+    assert_eq!(state["state"]["check"], json!([0]));
+}

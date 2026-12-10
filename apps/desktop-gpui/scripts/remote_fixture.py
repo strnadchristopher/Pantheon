@@ -149,6 +149,30 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 
+def local_genui_check(home):
+    """Exercise the installed pipe HTTP reader with real one-use native grants."""
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    sys.path.insert(0, str(Path(__file__).parent))
+    from gateway_bridge import read_workflow
+    token = set_hermes_home_override(str(home))
+    try:
+        endpoint = discover_gateway_endpoint(home).endpoint
+        def call(path, verb="GET", body=None):
+            return read_workflow({'id': 11, 'native_plugin': {'plugin': 'hermes-genui',
+                'scope': {'profile': str(home)}, 'route': {'kind': 'rest', 'verb': verb, 'path': path, 'body': body}}}, endpoint)
+        board = call('/blocks/7f3a09bc')
+        written = call('/blocks/7f3a09bc/state', 'PUT', {'state': {'local-check': [1]}})
+        state = call('/blocks/7f3a09bc/state')
+        today = call('/dashboard')
+        return {'errors': [v.get('error', {}).get('message') for v in [board, written, state, today]], 'local_genui': board.get('result', {}).get('blocks', [{}])[0].get('text') == 'Remote observatory'
+                and written.get('result', {}).get('ok') is True
+                and state.get('result', {}).get('state', {}).get('local-check') == [1]
+                and isinstance(today.get('result', {}).get('blocks'), list)}
+    finally:
+        reset_hermes_home_override(token)
+
+
 def main():
     private = Path(sys.argv[1]).resolve()
     private.mkdir(parents=True, exist_ok=True)
@@ -178,7 +202,7 @@ def main():
     config = {'dashboard': {'public_url': base, 'oauth': {'self_hosted': {'issuer': oidc.issuer, 'client_id': 'room-fixture'}}},
               'model': {'provider': 'custom', 'default': 'remote-fixture', 'base_url': model_base},
               'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'gui': []},
-              'terminal': {'cwd': str(home)}}
+              'terminal': {'cwd': str(home)}, 'plugins': {'enabled': ['hermes-genui']}}
     (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
     env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                             PYTHONPATH=str(ROOT), OPENAI_API_KEY='owned-fixture-only',
@@ -192,6 +216,14 @@ def main():
             # Never print the callback URL, response or bearer/cookie material.
             (private / 'browser-error.txt').write_text(type(error).__name__, encoding='utf-8')
     seed_history(home)
+    # Public synthetic GenUI content, served by the real bundled plugin API.
+    boards = home / 'plugin-data/hermes-genui/blocks'
+    boards.mkdir(parents=True)
+    (boards / '7f3a09bc.json').write_text(json.dumps({'version': 2, 'blocks': [
+        {'type': 'heading', 'text': 'Remote observatory'},
+        {'type': 'checklist', 'items': ['Verify the native route', 'Keep state in this profile']}
+    ]}), encoding='utf-8')
+    (boards.parent / 'dashboard.json').write_text(json.dumps({'title': 'Today', 'sections': []}), encoding='utf-8')
     try:
         with daemon(ROOT, home, env, barrier=False) as (_, descriptor):
             target = urlsplit(descriptor['api_origin'])
@@ -209,6 +241,8 @@ def main():
                 elif command.get('command') == 'restore':
                     proxy.restore()
                     emit({'restored': True})
+                elif command.get('command') == 'local-genui':
+                    emit(local_genui_check(home))
                 elif command.get('command') == 'status':
                     emit({'model_calls': model.calls, 'turn_calls': model.turn_calls, 'logins': len(oidc.logins)})
                 elif command.get('command') == 'stop':
