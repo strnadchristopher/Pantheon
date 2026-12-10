@@ -73,7 +73,10 @@ def check_icons(window, frame, path):
     window.png(path)
     width = frame["viewport"][0]
     rgba = subprocess.check_output(["magick", str(path), "-depth", "8", "RGBA:-"], timeout=10)
-    for name in ICON_ANCHORS:
+    # Released MVP intentionally hides the full-shell rail. Check the icons it exposes.
+    visible_icons = [name for name in (*ICON_ANCHORS, "sidebar-settings", "sidebar-update") if name in frame["anchors"]]
+    require(len(visible_icons) >= 2, "shell exposed no settings/update icons")
+    for name in visible_icons:
         left, top, right, bottom = (round(v) for v in apply_rect(frame["anchors"][name]))
         background = rgba[(top * width + left) * 4:(top * width + left) * 4 + 3]
         inked = 0
@@ -99,6 +102,139 @@ def quota_calls(log):
         return json.loads(log.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+
+
+def activity_journey(window, out, log):
+    """Activity lane: deterministic event stages, no real backend or private content."""
+    # This is a disposable fixture HOME. Never read the desktop's wallpaper palette.
+    fixture_home = Path(os.environ["HOME"])
+    require(fixture_home.is_relative_to(out), "activity theme fixture escaped its private home")
+    palette_path = fixture_home / ".local/share/wal-glass/palette.json"
+    palette_path.parent.mkdir(parents=True, exist_ok=True)
+    palette_path.write_text(json.dumps({"background": "#151b1d", "surface": "#1d2528", "foreground": "#f3f4ef",
+        "accent": "#a9c8bb", "selection_text": "#101715", "selection_contrast": 9.0, "worst_case_body_contrast": 9.0}))
+
+    def capture(name):
+        window.ids.move(0, 0)
+        time.sleep(0.12)
+        window.png(out / name)
+
+    def height(frame, anchor):
+        rect = apply_rect(frame["anchors"][anchor])
+        return rect[3] - rect[1]
+
+    def stack_toggle(anchor, key, wanted):
+        window.click(anchor)
+        window.wait(lambda f: (key in f["state"]["activityStack"]["expanded"]) == wanted,
+                    f"activity toggle {key} did not reach {wanted}")
+        time.sleep(0.15)
+
+    def theme(glass):
+        window.click("sidebar-settings" if "sidebar-settings" in window.read()["anchors"] else "rail-settings")
+        window.state(overlay="appearance")
+        window.click("theme-archie" if glass else "theme-portal")
+        if not glass:
+            window.click("theme-dark")
+        window.ids.key("Escape")
+        window.state(overlay=None, archieGlass=glass)
+        time.sleep(0.2)
+
+    stage = log.with_name("activity-stage")
+    stage.write_text("two")
+    window.click("draft")
+    window.ids.type_ascii("fixture activity")
+    window.state(draft="fixture activity")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"].get("activityStack", {}).get("subagents") == 2
+                and "activity-made-changes" in f["anchors"]
+                and "activity-process-watch" in f["anchors"], "two subagents and supporting activity did not hydrate")
+    time.sleep(0.3)
+    capture("activity-two-subagents.png")
+    capture("activity-tools-running.png")
+    require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
+    theme(True)
+    capture("activity-glass-two-subagents.png")
+    theme(False)
+
+    stack_toggle("activity-subagent-reader", "child:reader", True)
+    window.wait(lambda f: "activity-subagent-detail" in f["anchors"], "subagent detail did not expand")
+    time.sleep(0.25)
+    capture("activity-expanded-subagent.png")
+    stack_toggle("activity-subagent-reader", "child:reader", False)
+    stack_toggle("activity-todos", "todos", True)
+    time.sleep(0.2)
+    capture("activity-todo-shelf.png")
+    stack_toggle("activity-todos", "todos", False)
+    stack_toggle("activity-process-watch", "process:watch", True)
+    time.sleep(0.2)
+    capture("activity-background-process.png")
+    stack_toggle("activity-process-watch", "process:watch", False)
+    stack_toggle("activity-made-changes", "review", True)
+    window.wait(lambda f: "activity-review" in f["anchors"], "review did not expand")
+    time.sleep(0.3)
+    capture("activity-made-changes.png")
+    stack_toggle("activity-made-changes", "review", False)
+
+    stage.write_text("three")
+    window.wait(lambda f: "activity-subagents-summary" in f["anchors"], "three workers did not collapse")
+    capture("activity-three-subagents.png")
+    window.click("activity-subagents-summary")
+    window.wait(lambda f: "activity-subagent-reviewer" in f["anchors"], "worker group did not expand")
+    capture("activity-three-expanded.png")
+    window.click("activity-stop-subagent-reader")
+    window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2, "subagent stop was not confirmed")
+    time.sleep(0.25)
+    capture("activity-subagent-stopped.png")
+
+    stage.write_text("tools-done")
+    window.wait(lambda f: sum(role == "tool" for role, _ in f["state"]["messages"]) == 2,
+                "completed tool rows did not arrive")
+    capture("activity-tools-done.png")
+    # A new tile must recover the live workers through subagent.list, with no replayed starts.
+    session = window.read()["state"]["session"]
+    window.click("chat", from_edge=(50, 50))
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.state(session=None)
+    window.ids.key("h", "Control_L", "Shift_L")
+    window.state(overlay="history")
+    window.click(f"stored:{session}")
+    window.state(session=session, overlay=None, running=True)
+    window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2
+                and f["state"]["activityStack"]["todos"] == 7
+                and f["state"]["activityStack"]["runningProcesses"] == 1, "reopened activity did not hydrate")
+    window.ids.key("f", "Control_L", "Alt_L")
+    window.wait(lambda f: f["state"]["fullscreen"] is not None, "reopened pane did not focus")
+    time.sleep(0.25)
+    capture("activity-reopened-subagents.png")
+    stage.write_text("finished")
+    window.wait(lambda f: not f["state"]["running"] and "activity-result" in f["anchors"], "finished report did not hydrate")
+    time.sleep(0.3)
+    capture("activity-result-collapsed.png")
+    window.click("activity-result")
+    window.wait(lambda f: height(f, "activity-result") > 100, "report did not expand")
+    time.sleep(0.2)
+    capture("activity-result-expanded.png")
+    theme(True)
+    capture("activity-glass-result-expanded.png")
+    theme(False)
+    # The report header remains at the top of its expanded region.
+    window.click("activity-result", from_edge=(100, 16))
+    window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
+    time.sleep(0.15)
+    window.click("activity-tools")
+    window.wait(lambda f: height(f, "activity-tools") > 65, "tool group did not expand")
+    time.sleep(0.2)
+    capture("activity-tools-grouped.png")
+    window.click("activity-tools", from_edge=(100, 48))
+    window.wait(lambda f: height(f, "activity-tools") > 140, "tool arguments did not expand")
+    time.sleep(0.2)
+    capture("activity-tools-expanded.png")
+    (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
+    # Exercise confirmed process stop; the exited row remains inspectable.
+    window.click("activity-stop-process-watch")
+    window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
+    capture("activity-process-stopped.png")
+    stage.unlink(missing_ok=True)
 
 
 def journey(window, out, log):
@@ -138,16 +274,19 @@ def journey(window, out, log):
                         "Load more did not append the second page")
     check_rows(paged, "paged")
 
-    window.click("rail-notifications")
-    window.state(overlay="tray")
-    check_no_usage_offer(window.read(), "the notifications tray")
-    window.ids.key("Escape")
-    window.ready()
-    window.click("rail-settings")
+    if "rail-notifications" in window.read()["anchors"]:
+        window.click("rail-notifications")
+        window.state(overlay="tray")
+        check_no_usage_offer(window.read(), "the notifications tray")
+        window.ids.key("Escape")
+        window.ready()
+    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
     window.state(overlay="appearance")
     check_no_usage_offer(window.read(), "Settings")
     window.ids.key("Escape")
     window.ready()
+
+    activity_journey(window, out, log)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
