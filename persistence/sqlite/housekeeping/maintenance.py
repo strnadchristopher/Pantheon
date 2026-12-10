@@ -17,7 +17,7 @@ import os
 import time
 from dataclasses import asdict
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
@@ -33,7 +33,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
-from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
+from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _cwd_prefix_clause, _set_lineage_column_in_transaction
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
@@ -236,6 +236,72 @@ _PRUNE_FILTERS = (
     ("max_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) <= ?")),
 )
 
+
+
+def _protected_lineage_ids(conn, seed_ids: Iterable[str]) -> set[str]:
+    """Expand *seed_ids* across both compression ancestors and compression descendants so
+    logical-conversation exclusions (open tabs, active turns, locks, admissions) cover tips
+    even when callers pass root or intermediate segment IDs."""
+    cleaned = [str(sid) for sid in seed_ids if sid]
+    if not cleaned:
+        return set()
+    payload = json.dumps(cleaned)
+    rows = conn.execute(
+        f"""
+        WITH RECURSIVE
+          ancestors(id) AS (
+            SELECT value FROM json_each(?1)
+            UNION
+            SELECT p.id
+            FROM ancestors a
+            JOIN sessions c ON c.id = a.id
+            JOIN sessions p ON p.id = c.parent_session_id
+            WHERE {_CONTINUATION_EDGE_SQL}
+          ),
+          descendants(id) AS (
+            SELECT value FROM json_each(?1)
+            UNION
+            SELECT c.id
+            FROM descendants d
+            JOIN sessions p ON p.id = d.id
+            JOIN sessions c ON c.parent_session_id = p.id
+            WHERE {_CONTINUATION_EDGE_SQL}
+          )
+        SELECT id FROM ancestors
+        UNION
+        SELECT id FROM descendants
+        """,
+        (payload,),
+    ).fetchall()
+    return {str(r[0]) for r in rows if r and r[0]}
+
+
+def _active_archive_guard_seed_ids(conn, current_time: float, extra_ids: Sequence[str] = ()) -> set[str]:
+    """Collect IDs with active turn leases, compression locks, or non-terminal admissions, plus *extra_ids*."""
+    seeds = {str(sid) for sid in extra_ids if sid}
+    for sql, params in (
+        ("SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?", (current_time,)),
+        (
+            "SELECT cl.session_id FROM compression_locks cl "
+            "JOIN sessions s ON s.id = cl.session_id "
+            "WHERE cl.expires_at > ? "
+            "AND NOT (s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') = 'compression')",
+            (current_time,),
+        ),
+    ):
+        for r in conn.execute(sql, params).fetchall():
+            if r and r[0]:
+                seeds.add(str(r[0]))
+    has_admissions = bool(
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'").fetchone()
+    )
+    if has_admissions:
+        for r in conn.execute(
+            "SELECT target_session_id FROM session_admissions WHERE status IN ('queued', 'started', 'unknown')"
+        ).fetchall():
+            if r and r[0]:
+                seeds.add(str(r[0]))
+    return seeds
 
 
 def _continued_ancestors_sql(candidates_where: str) -> str:
@@ -521,7 +587,15 @@ class SQLiteSessionMaintenance(SessionPortability):
         return tuple(SessionId(sid) for sid in removed_ids)
 
     @staticmethod
-    def _empty_untitled_where_sql() -> str:
+    def _empty_untitled_where_sql(*, has_admissions: bool = True, has_workers: bool = True) -> str:
+        admissions_clause = (
+            "AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = s.id) "
+            if has_admissions else ""
+        )
+        workers_clause = (
+            "AND NOT EXISTS (SELECT 1 FROM worker_executions w WHERE w.session_id = s.id) "
+            if has_workers else ""
+        )
         return (
             "COALESCE(s.message_count, 0) = 0 "
             "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id) "
@@ -531,25 +605,27 @@ class SQLiteSessionMaintenance(SessionPortability):
             "AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id = s.id) "
             "AND NOT EXISTS (SELECT 1 FROM sessions c WHERE COALESCE(json_extract("
             "    CASE WHEN json_valid(c.model_config) THEN c.model_config ELSE json_object() END, '$._delegate_from'), '') = s.id) "
+            f"{admissions_clause}{workers_clause}"
             f"AND {_not_pinned_sql('s')}"
         )
 
     def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
         now = time.time()
-        where = self._empty_untitled_where_sql()
         with translated():
             holder = self._store.holder()
-            has_admissions = bool(holder._read_all(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
-            ))
+            tables = {
+                r[0]
+                for r in holder._read_all(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_admissions', 'worker_executions')"
+                )
+            }
+            where = self._empty_untitled_where_sql(
+                has_admissions="session_admissions" in tables,
+                has_workers="worker_executions" in tables,
+            )
             guard_sql = (
                 "AND NOT EXISTS (SELECT 1 FROM session_turn_leases l WHERE l.conversation_id = s.id AND l.expires_at > ?) "
                 "AND NOT EXISTS (SELECT 1 FROM compression_locks cl WHERE cl.session_id = s.id AND cl.expires_at > ?) "
-                + (
-                    "AND NOT EXISTS (SELECT 1 FROM session_admissions a "
-                    "WHERE a.target_session_id = s.id AND a.status IN ('queued', 'started', 'unknown'))"
-                    if has_admissions else ""
-                )
             )
             rows = holder._read_all(
                 f"""
@@ -578,11 +654,20 @@ class SQLiteSessionMaintenance(SessionPortability):
         )
 
     def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
-        where = self._empty_untitled_where_sql()
         removed_ids: list[str] = []
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
+                tables = {
+                    r[0]
+                    for r in rconn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_admissions', 'worker_executions')"
+                    ).fetchall()
+                }
+                where = self._empty_untitled_where_sql(
+                    has_admissions="session_admissions" in tables,
+                    has_workers="worker_executions" in tables,
+                )
                 candidate_ids = [
                     r[0]
                     for r in rconn.execute(
@@ -754,82 +839,107 @@ class SQLiteSessionMaintenance(SessionPortability):
         return PruneReclaimEstimate(prunable=int(prunable), total=int(total), prunable_bytes=int(prunable_bytes),
                                     total_bytes=None if total_bytes is None else int(total_bytes))
 
-    def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
+    def list_idle_archive_candidates(
+        self,
+        idle_days: float,
+        *,
+        exclude_pinned: bool = True,
+        exclude_ids: Sequence[str] = (),
+    ) -> tuple[SessionId, ...]:
         if idle_days is None or idle_days < 0:
             return ()
-        cutoff = time.time() - float(idle_days) * 86400.0
+        current_time = time.time()
+        cutoff = current_time - float(idle_days) * 86400.0
         pin_clause = f"AND {_not_pinned_sql()}" if exclude_pinned else ""
         with translated():
-            rows = self._store.holder()._read_all(
-                f"""
-                SELECT s.id FROM sessions s
-                WHERE s.archived = 0
-                  AND COALESCE(s.end_reason, '') <> 'compression'
-                  {pin_clause}
-                  AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
-                  AND {_LAST_ACTIVE_SQL} < ?
-                ORDER BY s.started_at ASC
-                """, (CANONICAL_BOT_CHAT_TITLE, cutoff))
-        return tuple(SessionId(row[0]) for row in rows)
+            with self._store.holder()._read_ctx() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT s.id FROM sessions s
+                    WHERE s.archived = 0
+                      AND COALESCE(s.end_reason, '') <> 'compression'
+                      {pin_clause}
+                      AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
+                      AND {_LAST_ACTIVE_SQL} < ?
+                    ORDER BY s.started_at ASC
+                    """,
+                    (CANONICAL_BOT_CHAT_TITLE, cutoff),
+                ).fetchall()
+                seeds = _active_archive_guard_seed_ids(conn, current_time, exclude_ids)
+                protected = _protected_lineage_ids(conn, seeds) if seeds else set()
+        return tuple(SessionId(row[0]) for row in rows if str(row[0]) not in protected)
 
-    def list_inactive_chat_archive_candidates(
+    def auto_archive_lineage(
         self,
-        inactive_seconds: float,
+        session_id: SessionId,
         *,
-        now: Optional[float] = None,
-        exclude_ids: tuple[str, ...] = (),
-        exclude_pinned: bool = True,
-    ) -> tuple[SessionId, ...]:
-        if inactive_seconds is None or inactive_seconds < 0:
-            return ()
-        current_time = time.time() if now is None else float(now)
-        cutoff = current_time - float(inactive_seconds)
-        pin_clause = f"AND {_not_pinned_sql()}" if exclude_pinned else ""
-        excluded_sources = ("cron", "kanban", "tool", "oneshot", "subagent")
-        source_ph = _placeholders(excluded_sources)
-        excluded_set = {str(sid) for sid in exclude_ids if sid}
-        with translated():
-            holder = self._store.holder()
-            has_admissions = bool(holder._read_all(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
-            ))
-            admission_clause = (
-                "AND NOT EXISTS (SELECT 1 FROM session_admissions a "
-                "WHERE a.target_session_id = s.id AND a.status IN ('queued', 'started', 'unknown'))"
-                if has_admissions else ""
-            )
-            rows = holder._read_all(
-                f"""
-                SELECT s.id FROM sessions s
-                WHERE s.archived = 0
-                  AND COALESCE(s.end_reason, '') <> 'compression'
-                  {pin_clause}
-                  AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
-                  AND COALESCE(LOWER(s.source), '') NOT IN ({source_ph})
-                  AND COALESCE(LOWER(s.created_source), '') NOT IN ({source_ph})
-                  AND COALESCE(json_extract(
-                          CASE WHEN json_valid(s.model_config) THEN s.model_config ELSE '{{}}' END,
-                          '$._delegate_from'), '') = ''
-                  AND NOT EXISTS (SELECT 1 FROM session_turn_leases l WHERE l.conversation_id = s.id AND l.expires_at > ?)
-                  AND NOT EXISTS (SELECT 1 FROM compression_locks cl WHERE cl.session_id = s.id AND cl.expires_at > ?)
-                  {admission_clause}
-                  AND {_LAST_ACTIVE_SQL} < ?
-                ORDER BY s.started_at ASC
-                """,
-                (CANONICAL_BOT_CHAT_TITLE, *excluded_sources, *excluded_sources, current_time, current_time, cutoff),
-            )
-        return tuple(SessionId(str(row[0])) for row in rows if str(row[0]) not in excluded_set)
-
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
+        cutoff: Optional[float] = None,
+        exclude_pinned: Optional[bool] = None,
+        exclude_ids: Sequence[str] = (),
+    ) -> bool:
         # A row already archived keeps its provenance, so a deliberately archived ancestor is never relabelled
         # as sweep-owned (SQLite evaluates every SET expression against the pre-update row).
         with translated():
             holder = self._store.holder()
-            return bool(holder._execute_write(
-                lambda conn: _set_lineage_column_in_transaction(
+            if cutoff is None and not exclude_ids:
+                return bool(holder._execute_write(
+                    lambda conn: _set_lineage_column_in_transaction(
+                        holder, conn, "archived", session_id, 1,
+                        extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
+                ))
+
+            current_time = time.time()
+            check_pinned = True if exclude_pinned is None else bool(exclude_pinned)
+            excluded_set = {str(sid) for sid in exclude_ids if sid}
+
+            def _do_checked(conn):
+                pin_clause = f"AND {_not_pinned_sql('s')}" if check_pinned else ""
+                cutoff_clause = f"AND {_LAST_ACTIVE_SQL} < ?" if cutoff is not None else ""
+                params: list = [CANONICAL_BOT_CHAT_TITLE]
+                if cutoff is not None:
+                    params.append(float(cutoff))
+                params.append(str(session_id))
+                tip_ok = conn.execute(
+                    f"""
+                    SELECT 1 FROM sessions s
+                    WHERE s.archived = 0
+                      AND COALESCE(s.end_reason, '') <> 'compression'
+                      {pin_clause}
+                      AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
+                      {cutoff_clause}
+                      AND s.id = ?
+                    """,
+                    params,
+                ).fetchone()
+                if tip_ok is None:
+                    return False
+
+                lineage_ids = {
+                    str(r[0])
+                    for r in conn.execute(_LINEAGE_CTE_SQL + " SELECT id FROM lineage", (session_id, session_id)).fetchall()
+                    if r and r[0]
+                }
+                if not lineage_ids:
+                    return False
+                if excluded_set & lineage_ids:
+                    return False
+                if check_pinned:
+                    ph = _placeholders(lineage_ids)
+                    if conn.execute(
+                        f"SELECT 1 FROM sessions WHERE id IN ({ph}) AND COALESCE(pinned, 0) <> 0 LIMIT 1",
+                        tuple(lineage_ids),
+                    ).fetchone() is not None:
+                        return False
+                if _active_archive_guard_seed_ids(conn, current_time) & lineage_ids:
+                    return False
+
+                updated = _set_lineage_column_in_transaction(
                     holder, conn, "archived", session_id, 1,
-                    extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
-            ))
+                    extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END",
+                )
+                return bool(updated)
+
+            return bool(holder._execute_write(_do_checked))
 
     # ── backend heartbeats ────────────────────────────────────────────────
 

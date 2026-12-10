@@ -205,22 +205,23 @@ def test_prewarm_holds_no_phantom_sessions_and_scrubs_secrets(tmp_path, monkeypa
             assert list(rows) == []
             slot = acquire_prewarmed_slot(spec)
             assert slot is not None
-            assert "super-secret-inline-key" not in json.dumps(slot.agent_cfg)
+            assert not hasattr(slot, "agent_cfg")
+            assert not hasattr(slot, "tools")
             assert _scrub_nonsecret_cfg({"a": 1, "api_key": "secret", "nested": {"token": "t"}}) == {"a": 1, "nested": {}}
     finally:
         db.close()
 
 
-def test_context_file_cache_invalidates_on_mtime_change(tmp_path):
+def test_context_file_cache_invalidates_on_mtime_and_max_chars_change(tmp_path):
     home = tmp_path / "prof_ctx"
     work = tmp_path / "repo"
     home.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     agents_md = work / "AGENTS.md"
-    agents_md.write_text("# Rule v1\nDo alpha.\n", encoding="utf-8")
+    agents_md.write_text("# Rule v1\n" + ("alpha " * 80) + "\n", encoding="utf-8")
 
     first = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
-    assert "Do alpha." in first
+    assert "alpha" in first
     second = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
     assert second == first
 
@@ -228,6 +229,68 @@ def test_context_file_cache_invalidates_on_mtime_change(tmp_path):
     agents_md.write_text("# Rule v2\nDo beta carefully now.\n", encoding="utf-8")
     third = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
     assert "Do beta carefully now." in third
+
+    # Changing context_file_max_chars in config invalidates the cache without changing repo file mtimes.
+    agents_md.write_text("# Header\n" + ("Z" * 400) + "\n", encoding="utf-8")
+    untruncated = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
+    assert "Z" * 100 in untruncated
+    with patch("agent.prompt_builder._get_context_file_max_chars", return_value=40):
+        truncated = get_cached_context_files_prompt(cwd=str(work), skip_soul=True, profile_home=home)
+    assert len(truncated) < len(untruncated)
+
+
+def test_prewarm_respects_verdict_deadline_expiry(tmp_path):
+    home = tmp_path / "prof_expiry"
+    home.mkdir(parents=True, exist_ok=True)
+    with patch.object(subagent_config, "_load_config", return_value={"prewarm": True, "prewarm_count": 2}):
+        spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="m1")
+        ensure_prewarmed(spec)
+        assert wait_for_idle_prewarm(timeout=5.0)
+        slot = acquire_prewarmed_slot(spec)
+        assert slot is not None
+
+        # Force verdict_deadline into the past on remaining pooled slot -> acquire rejects expired slot.
+        from agent.subagents import prewarm as pw
+        with pw._POOL_LOCK:
+            for bucket in pw._POOLS.values():
+                for item in bucket:
+                    item.verdict_deadline = time.monotonic() - 10.0
+        assert acquire_prewarmed_slot(spec) is None
+
+
+def test_prewarm_deferred_refill_preserves_contextvars(tmp_path, monkeypatch):
+    from hermes_constants import get_hermes_home_override, reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "prof_ctxvar"
+    home.mkdir(parents=True, exist_ok=True)
+    observed_homes: list[str | None] = []
+
+    with patch.object(subagent_config, "_load_config", return_value={"prewarm": True, "prewarm_count": 2}):
+        spec = build_prewarm_spec(profile_home=home, enabled_toolsets=["file"], provider="openrouter", model="m1")
+        ensure_prewarmed(spec)
+        assert wait_for_idle_prewarm(timeout=5.0)
+
+        from agent.subagents import prewarm as pw
+        orig_run = pw._run_fill_task
+
+        def spy_run(s, k, ep):
+            observed_homes.append(get_hermes_home_override())
+            return orig_run(s, k, ep)
+
+        token = set_hermes_home_override(str(home))
+        try:
+            with patch.object(pw, "_run_fill_task", side_effect=spy_run):
+                slot = acquire_prewarmed_slot(spec)
+                assert slot is not None
+                # Wait >50ms without calling wait_for_idle_prewarm flush first so Timer fires naturally.
+                deadline = time.monotonic() + 2.0
+                while not observed_homes and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert wait_for_idle_prewarm(timeout=5.0)
+        finally:
+            reset_hermes_home_override(token)
+
+        assert observed_homes and all(v == str(home) for v in observed_homes)
 
 
 def test_delegate_task_opt_in_timing_and_prewarm_hit_e2e(tmp_path, monkeypatch, caplog):
@@ -297,6 +360,62 @@ def test_delegate_task_opt_in_timing_and_prewarm_hit_e2e(tmp_path, monkeypatch, 
                 assert isinstance(pt[k], (int, float))
                 assert pt[k] >= 0.0
             assert any("phase_timings" in rec.message for rec in caplog.records)
+            parent.close()
+    finally:
+        db.close()
+
+
+def test_warm_child_keeps_custom_authorization_header_and_device_surface(tmp_path, monkeypatch):
+    home = tmp_path / "auth_home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "model:\n  default: stub-model\n  provider: openrouter\n"
+        "custom_providers:\n  - name: private-gw\n    base_url: https://custom.invalid/v1\n"
+        "    api_key: cp-key\n    extra_headers:\n      Authorization: Bearer custom-secret-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    seen_client_headers: list[dict] = []
+
+    class _HeaderCaptureOpenAI(_StubOpenAI):
+        def __init__(self, **kwargs):
+            seen_client_headers.append(dict(kwargs.get("default_headers") or {}))
+            super().__init__(**kwargs)
+
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        from run_agent import AIAgent
+        from agent.subagents.spawn import delegate_task
+
+        with (
+            patch("agent.process_bootstrap.OpenAI", _HeaderCaptureOpenAI),
+            patch.object(subagent_config, "_load_config", return_value={
+                "prewarm": True, "prewarm_count": 2, "max_iterations": 2, "max_spawn_depth": 2,
+            }),
+        ):
+            parent = AIAgent(
+                api_key="stub-key",
+                base_url="https://custom.invalid/v1",
+                provider="custom",
+                model="stub-model",
+                quiet_mode=True,
+                skip_context_files=True,
+                skip_memory=True,
+                session_db=db,
+                persistence=db,
+                enabled_toolsets=["file", "delegation"],
+            )
+            db.sessions.create(NewSession(session_id=parent.session_id, source="cli", model=parent.model))
+            assert wait_for_idle_prewarm(timeout=5.0)
+            seen_client_headers.clear()
+
+            # Child builds its own tool surface (agent_tool_surface invoked per child) and keeps custom Authorization.
+            with patch("tools.toolsets.agent_tool_surface", side_effect=lambda ag, defs: list(defs)) as surf_spy:
+                parent._subagent_timing_enabled = True
+                res = json.loads(delegate_task(goal="Check headers", background=False, parent_agent=parent))
+            assert res["results"][0]["phase_timings"]["prewarm_hit"] is True
+            assert surf_spy.call_count == 1
+            assert any(h.get("Authorization") == "Bearer custom-secret-token" for h in seen_client_headers)
             parent.close()
     finally:
         db.close()

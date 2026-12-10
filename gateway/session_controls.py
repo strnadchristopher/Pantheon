@@ -717,6 +717,7 @@ class AuthorityConnection:
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
                                   'message_count': row.message_count if row is not None else 0,
+                                  'archived': bool(row.archived) if row is not None else False,
                                   'running': found.session_id in self.authority.sessions}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
@@ -748,12 +749,14 @@ class AuthorityConnection:
             if (not include_hidden
                     and row.get('source') == 'gui'
                     and not (row.get('title') or '').strip()
-                    and not row.get('has_user_message')
+                    and not row.get('has_any_message')
+                    and not row.get('has_admission')
                     and not entry.pending):
                 continue
             sessions.append({'session_id': entry.session_id, 'id': entry.session_id, 'title': row.get('title') or '',
                              'source': row.get('source'), 'started_at': row.get('started_at'),
                              'message_count': row.get('message_count', 0), 'model': row.get('model'),
+                             'archived': bool(row.get('archived')),
                              'running': entry.handle.execution_state == 'running'})
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page

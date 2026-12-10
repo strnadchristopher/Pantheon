@@ -1099,6 +1099,13 @@ class SQLiteSessionRepository:
         ids = json.dumps(list(session_ids))
         with refusals(holder), holder._read_ctx() as conn:
             target_expr = local_policy_target_expr('m.value')
+            has_admissions = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
+            ).fetchone())
+            admission_expr = (
+                "EXISTS (SELECT 1 FROM session_admissions adm WHERE adm.target_session_id IN (s.id, COALESCE(t.id, s.id)))"
+                if has_admissions else "0"
+            )
             rows = conn.execute(
                 "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
                 "s.archived, s.runtime_revision, s.runtime_generation, "
@@ -1106,7 +1113,11 @@ class SQLiteSessionRepository:
                 "EXISTS (SELECT 1 FROM messages msg "
                 "WHERE msg.session_id IN (s.id, COALESCE(t.id, s.id)) "
                 "AND msg.role = 'user' AND COALESCE(msg.display_kind, '') <> 'hidden' "
-                "AND (msg.active = 1 OR msg.compacted = 1)) AS has_user_message "
+                "AND (msg.active = 1 OR msg.compacted = 1)) AS has_user_message, "
+                "(COALESCE(s.message_count, 0) > 0 OR COALESCE(t.message_count, 0) > 0 "
+                "OR EXISTS (SELECT 1 FROM messages msg "
+                "WHERE msg.session_id IN (s.id, COALESCE(t.id, s.id)))) AS has_any_message, "
+                f"{admission_expr} AS has_admission "
                 "FROM sessions s "
                 "LEFT JOIN sessions t ON t.id = ("
                 f"SELECT {target_expr} FROM state_meta m "
@@ -1131,6 +1142,8 @@ class SQLiteSessionRepository:
                     archived=bool(row['archived']), runtime_revision=int(row['runtime_revision'] or 0),
                     runtime_generation=int(row['runtime_generation'] or 0), target_ended_at=row['target_ended_at'],
                     has_user_message=bool(row['has_user_message']),
+                    has_any_message=bool(row['has_any_message']),
+                    has_admission=bool(row['has_admission']),
                 )
                 for row in rows
             },

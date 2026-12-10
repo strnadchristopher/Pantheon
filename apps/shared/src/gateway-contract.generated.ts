@@ -527,7 +527,7 @@ export interface ConfigGetParams {
 }
 /** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``. */
 export interface ConfigGetResult {
-  value?: string | boolean | null
+  value?: string | boolean | number | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -561,7 +561,7 @@ export interface ConfigSetParams {
 /** ``{key, value}`` plus the setter's extras: model switches add ``warning`` / ``confirm_required`` / ``confirm_message`` / ``scope`` / ``deferred``; ``focus`` adds ``tool_progress``; ``cwd`` adds ``cwd`` / ``branch``; ``personality`` adds ``history_reset`` / ``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles. */
 export interface ConfigSetResult {
   key: string
-  value?: string | boolean | null
+  value?: string | boolean | number | null
   warning?: string | null
   confirm_required?: boolean | null
   confirm_message?: string | null
@@ -3621,6 +3621,7 @@ export interface SessionListRow {
   message_count?: number
   live_message_count?: number | null
   source?: string
+  archived?: boolean
   _lineage_root_id?: string | null
 }
 export interface SessionMostRecentParams {
@@ -5732,6 +5733,7 @@ export interface CanonicalSessionListRow {
   started_at: number | null
   message_count: number
   running: boolean
+  archived?: boolean
   model?: string | null
   resolved_id?: string | null
   root_title?: string | null
@@ -5912,7 +5914,7 @@ export interface SessionReplaySnapshot {
   error?: string | null
 }
 export interface CanonicalConfigGetResult {
-  value?: string | boolean | null
+  value?: string | boolean | number | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null

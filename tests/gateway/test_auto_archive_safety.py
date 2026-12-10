@@ -1,0 +1,156 @@
+"""Tests for existing sessions.auto_archive / sessions.auto_archive_days safety and GPUI config RPCs."""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
+from session_retention import run_auto_archive
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
+
+
+def test_config_rpc_reads_and_writes_sessions_auto_archive_and_fractional_days(tmp_path, monkeypatch):
+    from tui_gateway import server
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("model:\n  default: test-model\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+
+    # Defaults before setting
+    assert server.dispatch({"id": 1, "method": "config.get", "params": {"key": "sessions.auto_archive"}})["result"] == {"value": False}
+    assert server.dispatch({"id": 2, "method": "config.get", "params": {"key": "sessions.auto_archive_days"}})["result"] == {"value": 3.0}
+
+    # Enable + set 1 day (24h) and fractional days
+    r1 = server.dispatch({"id": 3, "method": "config.set", "params": {"key": "sessions.auto_archive", "value": True}})
+    assert r1["result"] == {"key": "sessions.auto_archive", "value": True}
+    r2 = server.dispatch({"id": 4, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 1}})
+    assert r2["result"] == {"key": "sessions.auto_archive_days", "value": 1}
+    r3 = server.dispatch({"id": 5, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 0.5}})
+    assert r3["result"] == {"key": "sessions.auto_archive_days", "value": 0.5}
+
+    assert server.dispatch({"id": 6, "method": "config.get", "params": {"key": "sessions.auto_archive"}})["result"] == {"value": True}
+    assert server.dispatch({"id": 7, "method": "config.get", "params": {"key": "sessions.auto_archive_days"}})["result"] == {"value": 0.5}
+
+    # Invalid values are rejected
+    bad = server.dispatch({"id": 8, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 0}})
+    assert bad["error"]["code"] == 4002
+    bad_bool = server.dispatch({"id": 9, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": True}})
+    assert bad_bool["error"]["code"] == 4002
+
+
+def _seed_old(db, sid: str, source: str, ts: float, cwd: str, parent: str | None = None) -> None:
+    kwargs: dict = {"cwd": cwd}
+    if parent is not None:
+        kwargs["parent_session_id"] = SessionId(parent)
+    seed_session(db, sid, source, **kwargs)
+    raw_holder(db)._write_sql("UPDATE sessions SET started_at = ? WHERE id = ?", (ts, sid))
+
+
+def test_auto_archive_protects_open_compressed_chat_across_logical_lineage(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    old = now - 5 * 86400
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        # Compressed lineage: root -> tip (tip is idle 5 days)
+        _seed_old(db, "comp-root", "gui", old - 100, str(tmp_path))
+        seed_messages(db, "comp-root", {"role": "user", "content": "start", "timestamp": old - 90})
+        db.sessions.end("comp-root", END_REASON_COMPRESSION)
+        _seed_old(db, "comp-tip", "gui", old, str(tmp_path), parent="comp-root")
+        seed_messages(db, "comp-tip", {"role": "user", "content": "continued", "timestamp": old + 1})
+
+        # Unrelated idle chat that SHOULD be archived
+        _seed_old(db, "plain-idle", "gui", old, str(tmp_path))
+        seed_messages(db, "plain-idle", {"role": "user", "content": "old", "timestamp": old + 1})
+
+        # Logical root is open in client -> neither comp-tip nor comp-root may be selected or archived.
+        res = run_auto_archive(db, idle_days=1, min_interval_hours=0, exclude_ids=("comp-root",))
+        assert res["archived"] == 1
+        assert db.sessions.get("plain-idle").archived is True
+        assert db.sessions.get("comp-tip").archived is False
+        assert db.sessions.get("comp-root").archived is False
+
+        # Turn lease on root also protects comp-tip even with empty exclude_ids.
+        raw_holder(db)._write_sql(
+            "INSERT INTO session_turn_leases (conversation_id, holder, acquired_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("comp-root", "worker-x", now, now + 300),
+        )
+        assert db.maintenance.list_idle_archive_candidates(1) == ()
+        assert db.maintenance.auto_archive_lineage(SessionId("comp-tip"), cutoff=now - 86400) is False
+        assert db.sessions.get("comp-tip").archived is False
+    finally:
+        db.close()
+
+
+def test_auto_archive_rechecks_eligibility_atomically_inside_write_txn(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    old = now - 5 * 86400
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        _seed_old(db, "race-pin", "gui", old, str(tmp_path))
+        _seed_old(db, "race-active", "gui", old, str(tmp_path))
+        _seed_old(db, "race-clean", "gui", old, str(tmp_path))
+        _seed_old(db, "race-fresh-1d", "gui", now - 12 * 3600, str(tmp_path))
+
+        # Candidates listed first:
+        candidates = db.maintenance.list_idle_archive_candidates(1)
+        assert set(candidates) == {"race-pin", "race-active", "race-clean"}
+
+        # Concurrent mutations happen AFTER listing and BEFORE write commits:
+        db.sessions.set_pinned("race-pin", True)
+        seed_messages(db, "race-active", {"role": "user", "content": "resumed!", "timestamp": now - 60})
+
+        res = run_auto_archive(db, idle_days=1, min_interval_hours=0)
+        # Only race-clean actually met eligibility in-transaction; concurrent pin & resumed chat were spared.
+        assert res["archived"] == 1
+        assert db.sessions.get("race-clean").archived is True
+        assert db.sessions.get("race-pin").archived is False
+        assert db.sessions.get("race-active").archived is False
+        assert db.sessions.get("race-fresh-1d").archived is False
+
+        # Re-checking already-archived race-clean in a second concurrent sweeper returns False (no double-count).
+        assert db.maintenance.auto_archive_lineage(SessionId("race-clean"), cutoff=now - 86400) is False
+    finally:
+        db.close()
+
+
+def test_gateway_housekeeping_state_db_excludes_live_authority_sessions(tmp_path, monkeypatch):
+    from gateway import run
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "sessions:\n  auto_archive: true\n  auto_archive_days: 1\n  min_interval_hours: 0\n",
+        encoding="utf-8",
+    )
+    now = time.time()
+    old = now - 2 * 86400
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        _seed_old(db, "open-root", "gui", old, str(tmp_path))
+        db.sessions.end("open-root", END_REASON_COMPRESSION)
+        _seed_old(db, "open-tip", "gui", old, str(tmp_path), parent="open-root")
+        _seed_old(db, "closed-old", "gui", old, str(tmp_path))
+    finally:
+        db.close()
+
+    authority = SimpleNamespace(
+        sessions={"open-root": SimpleNamespace(subscribers={"c1": object()}, task=None)},
+        executing={},
+    )
+    runner = SimpleNamespace()
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _r: authority)
+    run._housekeeping_state_db_maintenance(runner=runner)
+
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        assert db.sessions.get("open-root").archived is False
+        assert db.sessions.get("open-tip").archived is False
+        assert db.sessions.get("closed-old").archived is True
+    finally:
+        db.close()

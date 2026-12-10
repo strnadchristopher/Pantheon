@@ -459,10 +459,15 @@ class InMemoryMaintenance:
         }
         transcripts = self._backend.sessions._transcripts(self._backend.scope)
         snapshot = authority_state(self._backend, self._backend.scope).snapshot
-        busy_admissions = {
+        protected_admissions = {
             row.get("target_session_id")
             for row in snapshot["admissions"].values()
-            if row.get("status") in ("queued", "started", "unknown")
+            if row.get("target_session_id")
+        }
+        protected_workers = {
+            row.get("session_id")
+            for row in snapshot.get("workers", {}).values()
+            if row.get("session_id")
         }
         rows = [
             row
@@ -475,7 +480,8 @@ class InMemoryMaintenance:
             and sid not in has_children
             and sid not in tail
             and not row.get("pinned")
-            and sid not in busy_admissions
+            and sid not in protected_admissions
+            and sid not in protected_workers
         ]
         rows.sort(key=lambda row: row["started_at"])
         return rows
@@ -506,52 +512,40 @@ class InMemoryMaintenance:
 
     # ── idle archive ──────────────────────────────────────────────────────
 
-    def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
+    def _protected_archive_lineage_ids(self, table: dict, seed_ids: Sequence[str]) -> set[str]:
+        protected: set[str] = set()
+        for sid in seed_ids:
+            if sid and sid in table:
+                protected.update(self._backend.sessions._lineage_ids(table, SessionId(str(sid))))
+            elif sid:
+                protected.add(str(sid))
+        return protected
+
+    def list_idle_archive_candidates(
+        self,
+        idle_days: float,
+        *,
+        exclude_pinned: bool = True,
+        exclude_ids: Sequence[str] = (),
+    ) -> tuple[SessionId, ...]:
         if idle_days is None or idle_days < 0:
             return ()
         cutoff = time.time() - float(idle_days) * _DAY
+        table = self._rows()
         tail = self._pinned_tail() if exclude_pinned else set()
-        rows = [
-            row for sid, row in self._rows().items()
-            if not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
-            and not (exclude_pinned and (row.get("pinned") or sid in tail))
-            and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
-            and self._recency(row) < cutoff
-        ]
-        rows.sort(key=lambda row: row["started_at"])
-        return tuple(SessionId(row["session_id"]) for row in rows)
-
-    def list_inactive_chat_archive_candidates(
-        self,
-        inactive_seconds: float,
-        *,
-        now: Optional[float] = None,
-        exclude_ids: Sequence[str] = (),
-        exclude_pinned: bool = True,
-    ) -> tuple[SessionId, ...]:
-        if inactive_seconds is None or inactive_seconds < 0:
-            return ()
-        current_time = time.time() if now is None else float(now)
-        cutoff = current_time - float(inactive_seconds)
-        tail = self._pinned_tail() if exclude_pinned else set()
-        excluded_sources = {"cron", "kanban", "tool", "oneshot", "subagent"}
-        excluded_set = {str(sid) for sid in exclude_ids if sid}
         snapshot = authority_state(self._backend, self._backend.scope).snapshot
-        busy_admissions = {
-            row.get("target_session_id")
+        guard_seeds = [str(sid) for sid in exclude_ids if sid] + [
+            str(row.get("target_session_id"))
             for row in snapshot["admissions"].values()
-            if row.get("status") in ("queued", "started", "unknown")
-        }
+            if row.get("status") in ("queued", "started", "unknown") and row.get("target_session_id")
+        ]
+        protected = self._protected_archive_lineage_ids(table, guard_seeds)
         rows = [
-            row for sid, row in self._rows().items()
-            if sid not in excluded_set
-            and sid not in busy_admissions
+            row for sid, row in table.items()
+            if str(sid) not in protected
             and not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
             and not (exclude_pinned and (row.get("pinned") or sid in tail))
             and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
-            and str(row.get("source") or "").lower() not in excluded_sources
-            and str(row.get("created_source") or "").lower() not in excluded_sources
-            and not (row.get("model_config") or {}).get("_delegate_from")
             and self._recency(row) < cutoff
         ]
         rows.sort(key=lambda row: row["started_at"])
@@ -561,11 +555,43 @@ class InMemoryMaintenance:
         """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
         return 0
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
+    def auto_archive_lineage(
+        self,
+        session_id: SessionId,
+        *,
+        cutoff: Optional[float] = None,
+        exclude_pinned: Optional[bool] = None,
+        exclude_ids: Sequence[str] = (),
+    ) -> bool:
         table = self._rows()
         if session_id not in table:
             return False
-        for sid in self._backend.sessions._lineage_ids(table, session_id):
+        lineage = self._backend.sessions._lineage_ids(table, session_id)
+        if cutoff is not None or exclude_ids:
+            row = table[session_id]
+            check_pinned = True if exclude_pinned is None else bool(exclude_pinned)
+            tail = self._pinned_tail() if check_pinned else set()
+            if (
+                row["archived"]
+                or row["end_reason"] == END_REASON_COMPRESSION
+                or (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
+                or (cutoff is not None and self._recency(row) >= cutoff)
+                or (check_pinned and (row.get("pinned") or session_id in tail))
+            ):
+                return False
+            excluded_set = {str(sid) for sid in exclude_ids if sid}
+            snapshot = authority_state(self._backend, self._backend.scope).snapshot
+            busy = {
+                str(r.get("target_session_id"))
+                for r in snapshot["admissions"].values()
+                if r.get("status") in ("queued", "started", "unknown") and r.get("target_session_id")
+            }
+            for sid in lineage:
+                if str(sid) in excluded_set or str(sid) in busy:
+                    return False
+                if check_pinned and sid in table and table[sid].get("pinned"):
+                    return False
+        for sid in lineage:
             if sid in table and not table[sid]["archived"]:
                 table[sid].update(archived=True, auto_archived=True)
         return True

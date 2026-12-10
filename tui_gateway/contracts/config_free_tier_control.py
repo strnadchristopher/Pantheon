@@ -45,7 +45,7 @@ class ConfigGetResult(Result):
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
     ``value`` is a bool for on/off switches such as ``daybreak`` and ``agent.talk_like_me``."""
 
-    value: str | bool | None = None
+    value: str | bool | int | float | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None
@@ -86,7 +86,7 @@ class ConfigSetResult(Result):
     ``info``; ``yolo`` reports its ``scope``. ``value`` is a bool only for the display toggles."""
 
     key: str
-    value: str | bool | None = None
+    value: str | bool | int | float | None = None
     warning: str | None = None
     confirm_required: bool | None = None
     confirm_message: str | None = None

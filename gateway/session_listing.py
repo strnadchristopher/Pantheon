@@ -72,7 +72,8 @@ def _excluded_sources():
 def _picker_row(row_id, row, tip, sid):
     return {'id': row_id, 'session_id': sid, 'resolved_id': sid, 'title': row.title or '',
             'source': tip.source, 'started_at': row.started_at,
-            'message_count': row.message_count, 'model': tip.model, 'running': False}
+            'message_count': row.message_count, 'model': tip.model,
+            'archived': bool(row.archived or tip.archived), 'running': False}
 
 
 def _own_profile(store):

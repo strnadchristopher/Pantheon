@@ -61,7 +61,6 @@ class _StubOpenAI:
                 self._http_client.close()
             except Exception:
                 pass
-        return None
 
 
 _PHASES = (

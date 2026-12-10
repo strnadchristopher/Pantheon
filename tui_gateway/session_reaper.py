@@ -828,60 +828,6 @@ def _start_cache_expiry_compactor() -> None:
     spawn_context_thread(_loop, name="cache-expiry-compactor").start()
 
 
-_AUTO_ARCHIVE_INACTIVE_SWEEP_S = max(0.0, env_float("HERMES_AUTO_ARCHIVE_INACTIVE_SWEEP_S", 300.0))
-_auto_archive_sweeper_started = False
-_auto_archive_sweeper_lock = threading.Lock()
-
-
-def _sweep_inactive_chats(*, now: float | None = None, inactive_seconds: float | None = None) -> dict[str, Any]:
-    """Archive inactive chats on the launch store, excluding live open/running sessions."""
-    from session_retention import AUTO_ARCHIVE_INACTIVE_SECONDS, run_auto_archive_inactive
-
-    db = _get_db()
-    if db is None:
-        return {"skipped": True, "archived": 0}
-    open_ids: list[str] = []
-    running_ids: list[str] = []
-    with _sessions_lock:
-        for sid, session in _sessions.items():
-            if not isinstance(session, dict):
-                continue
-            keys = [k for k in (sid, session.get("session_key")) if k]
-            if session.get("running"):
-                running_ids.extend(keys)
-            if not _transport_is_dead(session.get("transport")):
-                open_ids.extend(keys)
-    return run_auto_archive_inactive(
-        db,
-        inactive_seconds=AUTO_ARCHIVE_INACTIVE_SECONDS if inactive_seconds is None else inactive_seconds,
-        now=now,
-        open_session_ids=open_ids,
-        running_session_ids=running_ids,
-    )
-
-
-def _start_auto_archive_inactive_sweeper() -> None:
-    """Start the periodic 24h inactive-chat auto-archive timer once per process."""
-    global _auto_archive_sweeper_started
-    if _AUTO_ARCHIVE_INACTIVE_SWEEP_S <= 0:
-        return
-    with _auto_archive_sweeper_lock:
-        if _auto_archive_sweeper_started:
-            return
-        _auto_archive_sweeper_started = True
-
-    def _loop() -> None:
-        while True:
-            time.sleep(_AUTO_ARCHIVE_INACTIVE_SWEEP_S)
-            try:
-                _sweep_inactive_chats()
-            except Exception:
-                logger.debug("inactive-chat auto-archive sweep failed", exc_info=True)
-
-    from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_loop, name="auto-archive-inactive-sweeper").start()
-
-
 def register(server) -> None:
     """Publish this module's helpers onto ``server``, rebound to its globals."""
     bind_module(globals(), server, skip=("_",))
