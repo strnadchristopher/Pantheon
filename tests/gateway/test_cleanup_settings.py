@@ -72,7 +72,10 @@ def test_legacy_desktop_transport_reads_and_configures_cleanup():
 
     status = call("cleanup.status")
     assert status["result"]["settings"]["enabled"], status
-    refused = call("cleanup.configure", critical_mib=3000)
+    defaults = status["result"]["settings"]
+    assert defaults["act_mib"] == 3072 and defaults["worktree_roots"] == []
+    assert defaults["merged_grace_hours"] == 24 and defaults["worktree_days"] == 14
+    refused = call("cleanup.configure", critical_mib=defaults["act_mib"])
     assert refused.get("error"), refused
     changed = call("cleanup.configure", enabled=False)
     assert changed["result"]["settings"]["enabled"] is False, changed
