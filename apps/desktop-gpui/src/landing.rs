@@ -174,6 +174,13 @@ pub fn conversation_dock_width(stage: f32) -> f32 {
 }
 
 pub fn conversation_dock_insets(compact: bool, tight_window: bool) -> (f32, f32) {
+    if crate::mvp::MVP {
+        return (0., 0.);
+    }
+    portal_conversation_dock_insets(compact, tight_window)
+}
+
+fn portal_conversation_dock_insets(compact: bool, tight_window: bool) -> (f32, f32) {
     if compact || tight_window {
         (8., 12.)
     } else {
@@ -399,10 +406,24 @@ mod tests {
     }
 
     #[test]
+    fn mvp_conversation_dock_insets_are_zero() {
+        let expected = if crate::mvp::MVP {
+            (0., 0.)
+        } else {
+            (16., COMPOSER_FLOOR)
+        };
+        assert_eq!(conversation_dock_insets(false, false), expected);
+        assert_eq!(
+            conversation_dock_insets(true, false),
+            if crate::mvp::MVP { (0., 0.) } else { (8., 12.) }
+        );
+    }
+
+    #[test]
     fn expanded_dock_shares_the_transcript_column_and_keeps_its_floor() {
         let shell = portal_geometry(1280., 860., 340., true, true);
         let dock_width = conversation_dock_width(shell.stage_width);
-        let (fade, floor) = conversation_dock_insets(false, false);
+        let (fade, floor) = portal_conversation_dock_insets(false, false);
         let dock_height = fade + COMPOSER_CARD_MIN + COMPOSER_EDGE + floor;
         let stage_left = shell.rail + shell.border + 340.;
         let stage_bottom = shell.inset + shell.border + CHAT_BAR_HEIGHT + shell.stage_height;
@@ -424,8 +445,8 @@ mod tests {
             conversation_dock_width(1400.),
             CONVERSATION_WIDTH + 2. * DOCK_GRAB_MARGIN
         );
-        assert_eq!(conversation_dock_insets(false, true), (8., 12.));
-        assert_eq!(conversation_dock_insets(true, false), (8., 12.));
+        assert_eq!(portal_conversation_dock_insets(false, true), (8., 12.));
+        assert_eq!(portal_conversation_dock_insets(true, false), (8., 12.));
     }
 
     #[test]
