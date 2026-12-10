@@ -180,7 +180,7 @@ impl Workspace {
             .max_w(px(240.))
             .px(px(6.))
             .rounded(px(6.))
-            .bg(palette.elevated)
+            .bg(palette.chip())
             .font_family("JetBrains Mono")
             .text_size(px(12.))
             .truncate()

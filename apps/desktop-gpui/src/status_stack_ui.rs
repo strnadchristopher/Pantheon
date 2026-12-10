@@ -41,13 +41,7 @@ fn dot(color: Hsla) -> Div {
 }
 
 fn chevron(open: bool, palette: Palette) -> Div {
-    div()
-        .w(px(16.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .text_color(palette.muted)
-        .child(if open { "⌃" } else { "⌄" })
+    crate::activity_rows::disclosure(open, palette)
 }
 
 fn action_column(width: f32) -> Div {
@@ -331,11 +325,8 @@ impl Workspace {
                                         lead(
                                             div()
                                                 .text_size(px(12.))
-                                                .text_color(if failed {
-                                                    palette.error
-                                                } else {
-                                                    palette.muted
-                                                })
+                                                .text_color(palette.muted)
+                                                .when(failed, |view| view.text_color(palette.error))
                                                 .child(if failed { "✗" } else { "✓" }),
                                         )
                                     })
@@ -432,9 +423,7 @@ impl Workspace {
                 view.child(
                     column()
                         .w_full()
-                        .when(above_git, |view| {
-                            view.border_t_1().border_color(palette.hairline)
-                        })
+                        .when(above_git, |view| view.border_t_1().border_color(palette.hairline))
                         .child(
                             row()
                                 .w_full()

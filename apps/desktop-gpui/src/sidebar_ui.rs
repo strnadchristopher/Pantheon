@@ -81,10 +81,14 @@ impl Workspace {
                         .flex_none()
                         .when(self.update_count() > 0, |actions| {
                             actions.child(
-                                self.sidebar_icon_button(
-                                    "sidebar-update",
-                                    "download",
-                                    "↓",
+                                update_button(
+                                    self.sidebar_icon_button(
+                                        "sidebar-update",
+                                        "download",
+                                        "↓",
+                                        rgb(0x171719).into(),
+                                        palette,
+                                    ),
                                     palette,
                                 )
                                 .child(update_badge(palette))
@@ -106,6 +110,7 @@ impl Workspace {
                                 "sidebar-settings",
                                 "settings-cog",
                                 "⚙",
+                                palette.ink.opacity(0.75),
                                 palette,
                             )
                             .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
@@ -195,6 +200,7 @@ impl Workspace {
         id: &'static str,
         icon: &'static str,
         fallback: &'static str,
+        ink: Hsla,
         palette: Palette,
     ) -> Stateful<Div> {
         button(id, "", palette)
@@ -205,13 +211,7 @@ impl Workspace {
             .rounded(px(6.))
             .justify_center()
             .children(probe::region(&self.probe, id, None))
-            .child(crate::theme::icon(
-                icon,
-                fallback,
-                palette.ink.opacity(0.75),
-                ICON,
-                true,
-            ))
+            .child(crate::theme::icon(icon, fallback, ink, ICON, true))
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -470,15 +470,25 @@ pub(crate) enum RowAction {
     Restore,
 }
 
-/// A small dot on the update button: there is something to install.
+/// The update button is a white key in both themes (the gear's size), so an
+/// available update reads at a glance without the old brand-blue fill.
+fn update_button(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    let white = gpui::white();
+    button
+        .bg(white)
+        .border_color(if palette.dark { white } else { palette.line })
+        .hover(move |style| style.bg(white.opacity(0.86)))
+}
+
+/// A small dot on the update button's corner: there is something to install.
 fn update_badge(palette: Palette) -> Div {
     div()
         .absolute()
-        .top(px(4.))
-        .right(px(4.))
-        .size(px(7.))
+        .top(px(-3.))
+        .right(px(-3.))
+        .size(px(9.))
         .rounded_full()
         .bg(palette.brand_ink)
-        .border_1()
+        .border_2()
         .border_color(palette.backdrop.opacity(1.))
 }

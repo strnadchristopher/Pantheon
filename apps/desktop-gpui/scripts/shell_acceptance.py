@@ -206,6 +206,7 @@ def activity_journey(window, out, log):
     window.click("activity-subagents-summary")
     window.wait(lambda f: "activity-subagent-reviewer" in f["anchors"], "worker group did not expand")
     capture("activity-three-expanded.png")
+    ux_stop_column(window.read())
     window.click("activity-stop-subagent-reader")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2, "subagent stop was not confirmed")
     time.sleep(0.25)
@@ -568,6 +569,57 @@ def shell_tiles(window, out):
 # --- end shell lane -----------------------------------------------------------
 
 
+# --- ux lane ------------------------------------------------------------------
+def ux_stop_column(frame):
+    """Every Stop in the activity shelf shares one right edge."""
+    edges = [apply_rect(rect)[2] for name, rect in frame["anchors"].items()
+             if name.startswith(("activity-stop-subagent-", "activity-stop-process-"))]
+    require(len(edges) >= 2, f"expected several Stop controls, saw {len(edges)}")
+    require(max(edges) - min(edges) <= 1, f"Stop controls are not on one right edge: {sorted(edges)}")
+
+
+def ux_journey(window, out):
+    """Usability pass: the Settings sheet scrolls to its end, the closed right
+    sidebar leaves no rail, and chat rows reveal their actions on hover."""
+    set_appearance(window, "Walglass", True)
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    frame = window.read()
+    left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
+    for _ in range(20):
+        frame = window.read()
+        end = frame["anchors"].get("use-electron")
+        if end and apply_rect(end)[3] <= bottom - 8:
+            break
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 4)
+    else:
+        raise RuntimeError("the Settings sheet did not scroll to its last section")
+    time.sleep(0.3)
+    window.png(out / "ux-settings-scrolled.png")
+    window.ids.key("Escape")
+    window.ready()
+
+    frame = window.read()
+    require("rightbar-panel" not in frame["anchors"], "the closed right sidebar still paints a rail")
+    toggle = apply_rect(frame["anchors"]["rightbar-toggle"])
+    header = apply_rect(frame["anchors"]["tileHeader1"])
+    require(header[1] <= toggle[1] and toggle[3] <= header[3], "the right sidebar opener is not in the chat header")
+    shell_hover(window, "rightbar-toggle")
+    window.png(out / "ux-rightbar-closed.png")
+    window.click("rightbar-toggle")
+    window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
+                "the header opener did not open the right sidebar")
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
+
+    victim = shell_visible_rows(window.read())[0]
+    shell_hover(window, victim, settle=0.6)
+    window.png(out / "ux-sidebar-hover.png")
+    window.ids.move(0, 0)
+    set_appearance(window)
+# --- end ux lane --------------------------------------------------------------
+
+
 def journey(window, out, log):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
@@ -628,6 +680,8 @@ def journey(window, out, log):
     transcript_journey(window, out)
     reset_journey_chat(window)
     activity_journey(window, out, log)
+    reset_journey_chat(window)
+    ux_journey(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
