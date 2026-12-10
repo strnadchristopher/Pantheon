@@ -177,13 +177,13 @@ class CleanupPass:
         return Decision(True, f"{reason} under disk pressure" if self.pressure and merged else reason)
 
     def remove_checkout(self, entry: Entry, previous: worktrees.Checkout) -> None:
+        _assert_inactive(entry)
         fresh = worktrees.inspect(entry, self.config.rebuildable)
         eligibility = self.checkout_decision(entry, fresh)
         if not eligibility.remove or fresh.record != previous.record or fresh.state != previous.state:
             raise OSError(f"checkout changed after inspection: {eligibility.reason}")
-        _assert_inactive(entry)
         assert entry.repo is not None
-        git_safety.git(entry.repo, "worktree", "remove", "--", str(entry.path))
+        git_safety.git(entry.repo, "worktree", "remove", "--", str(entry.path), timeout=300)
 
     def tree(self, entry: Entry, recorded: dict[Path, Entry]) -> list[Result]:
         checkout = None
@@ -205,7 +205,7 @@ class CleanupPass:
                                       lambda: self.remove_checkout(entry, checkout), record=checkout.record)
                     if row.action != "error":
                         return [row, *(covered(item, entry.path) for item in recorded.values())]
-                    return [row, *self.builds(entry, recorded, checkout, row.reason)]
+                    return [row, *self.builds(entry, recorded, None, row.reason)]
         return [self.action(entry, reason), *self.builds(entry, recorded, checkout, reason)]
 
     def builds(self, parent: Entry, recorded: dict[Path, Entry],

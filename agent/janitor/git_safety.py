@@ -31,9 +31,9 @@ def _git_environment(path: Path) -> dict[str, str]:
     return env
 
 
-def git(path: Path, *args: str, optional: bool = False):
+def git(path: Path, *args: str, optional: bool = False, timeout: float = 8):
     env = _git_environment(path)
-    result = run_git(harden_git_argv(args), cwd=path, env=env, timeout=8)
+    result = run_git(harden_git_argv(args), cwd=path, env=env, timeout=timeout)
     if result.returncode != 0 and not optional:
         raise UnverifiedGit(result.stderr.strip() or "Git could not verify the checkout")
     return result
@@ -133,7 +133,7 @@ def status(path: Path, *, ignored: bool = False) -> str:
             "--ignore-submodules=none", "--no-renames"]
     if ignored:
         args.append("--ignored=matching")
-    return git(path, *args).stdout
+    return git(path, *args, timeout=120).stdout
 
 
 def _github_repository(url: str, repo: Path) -> str | None:
