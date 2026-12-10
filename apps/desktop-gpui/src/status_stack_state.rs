@@ -46,10 +46,12 @@ impl Workspace {
             })
             .map(|child| child.subagent_id.clone())
             .collect();
+        let review_open = tile.live_activity.expanded.contains("review");
         for (kind, child) in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
             .into_iter()
             .map(|kind| (kind, String::new()))
             .chain(children.into_iter().map(|child| (ReadKind::Tail, child)))
+            .chain(review_open.then(|| (ReadKind::Review, String::new())))
         {
             if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
@@ -101,7 +103,16 @@ impl Workspace {
                         cx,
                     );
                 }
-                ReadKind::Review => {}
+                ReadKind::Review => {
+                    self.call(
+                        operation,
+                        ReadReview {
+                            path: cwd.clone().unwrap_or_default(),
+                            scope: "uncommitted",
+                        },
+                        cx,
+                    );
+                }
             }
         }
     }
@@ -288,7 +299,10 @@ impl Workspace {
                         }
                     },
                     ReadKind::Review => match reply.decode::<ReadReview>() {
-                        Ok(review) => tile.live_activity.files = Some(review.files),
+                        Ok(review) => {
+                            tile.live_activity.files = Some(review.files);
+                            tile.live_activity.review_error = false;
+                        }
                         Err(_) => tile.live_activity.review_error = true,
                     },
                     ReadKind::Tail => {

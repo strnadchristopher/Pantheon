@@ -775,6 +775,15 @@ class Fixture:
                 part = text[start:start + chunk_size]
                 self.event(sid, "message.delta", {"text": part, "offset": utf16_offset})
                 utf16_offset += len(part.encode("utf-16-le")) // 2
+                if self.quota_log_path and start + chunk_size >= 12000:
+                    hold = self.quota_log_path.with_name("transcript-settlement.hold")
+                    if hold.exists():
+                        hold.with_suffix(".paused").touch()
+                        deadline = time.monotonic() + 30
+                        while hold.exists() and time.monotonic() < deadline:
+                            time.sleep(0.03)
+                        if hold.exists():
+                            raise TimeoutError("transcript settlement gate was not released")
                 if start + chunk_size < len(text):
                     time.sleep(interval)
             final_row_id = self.append_message(sid, "assistant", text)
