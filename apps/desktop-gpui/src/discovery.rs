@@ -1,10 +1,11 @@
 use crate::{
     probe,
     theme::{self, Palette},
-    workspace::{Theme, Workspace},
+    workspace::Workspace,
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, PLACES, Place};
+use hermes_desktop_gpui::ui_settings::{Appearance, WindowLook};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -60,9 +61,7 @@ fn control(id: &'static str, text: &'static str, palette: Palette, primary: bool
             button.bg(palette.brand).text_color(palette.on_brand)
         })
         .hover(move |button| {
-            button.bg(if id == "welcome-classic" {
-                gpui::transparent_black()
-            } else if primary {
+            button.bg(if primary {
                 palette.brand_ink
             } else {
                 palette.hover
@@ -130,11 +129,7 @@ impl Workspace {
                                 app.discovery_focus.focus(window);
                                 cx.notify();
                             }
-                        })))
-                    // Classic is a separate desktop shell. Keep the visible release escape affordance
-                    // inert until this client can actually select that shell.
-                    .child(control("welcome-classic", "Switch back to classic", palette, false)
-                        .tab_stop(false).cursor(CursorStyle::Arrow).text_color(palette.muted))))
+                        })))))
     }
 
     fn welcome_places(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -222,20 +217,27 @@ impl Workspace {
         column()
             .px(px(landing::LEADING_INSET))
             .gap(px(12.))
-            .child(div().child("Light or dark"))
+            .child(div().child("Light, dark or from your wallpaper"))
             .child(
-                div().flex().gap(px(12.)).children(
-                    [("Light", Theme::Light), ("Dark", Theme::Dark)]
-                        .into_iter()
-                        .map(|(label, theme)| {
-                            control(label, label, palette, self.theme == theme).on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    app.theme = theme;
-                                    cx.notify();
-                                }),
-                            )
-                        }),
-                ),
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .children(Appearance::ALL.map(|appearance| {
+                        let label = appearance.label();
+                        control(
+                            label,
+                            label,
+                            palette,
+                            self.ui_settings.appearance == appearance,
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let look = WindowLook {
+                                appearance,
+                                ..app.ui_settings.look()
+                            };
+                            app.set_look(look, cx);
+                        }))
+                    })),
             )
     }
 

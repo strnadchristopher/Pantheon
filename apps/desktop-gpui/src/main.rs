@@ -22,6 +22,7 @@ mod portal_background;
 mod probe;
 mod release_status;
 mod status_stack_ui;
+mod shell_widgets;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod theme;
@@ -112,6 +113,9 @@ const BUNDLED_ICONS: &[(&str, &[u8])] = bundled_icons![
     "codicons" / "arrow-swap",
     "codicons" / "screen-full",
     "codicons" / "ellipsis",
+    "shell" / "archive",
+    "shell" / "unarchive",
+    "shell" / "close",
 ];
 
 const PORTAL_FONTS: &[&str] = &[
@@ -349,6 +353,14 @@ fn main() -> ExitCode {
     // Icons are always bundled. Only the fixture's prepared Portal art (fonts,
     // default orb) makes a font registration failure fatal.
     let portal_art = !assets.prepared.is_empty();
+    // The first frame already wears the saved look (Archie Glass by default);
+    // the workspace re-applies it once the profile's settings arrive.
+    let look = hermes_desktop_gpui::ui_settings::WindowLook::load(state_dir.as_deref());
+    let window_background = match (look.transparent, look.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+    };
     let image_client = std::sync::Arc::new(plugin_images::Images::new(
         launch.python.clone(),
         matches!(launch.mode, Mode::Fixture { .. }),
@@ -381,6 +393,7 @@ fn main() -> ExitCode {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(400.), px(620.))),
+                    window_background,
                     titlebar: Some(TitlebarOptions {
                         title: Some(fixture_label.into()),
                         appears_transparent: cfg!(target_os = "macos"),

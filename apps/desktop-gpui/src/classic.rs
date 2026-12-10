@@ -8,26 +8,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing;
 
+// The Simplified interface is the only one offered; nothing in the UI sets
+// `Workspace::classic` any more. The Classic renderer stays compiled so it
+// can be revived without archaeology.
 impl Workspace {
-    pub fn classic_setting(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        button(
-            "theme-classic",
-            if self.classic {
-                "Switch to simplified interface"
-            } else {
-                "Switch to Classic"
-            },
-            palette,
-        )
-        .relative()
-        .children(probe::region(&self.probe, "theme-classic", None))
-        .on_click(cx.listener(|app, _, _, cx| {
-            app.classic = !app.classic;
-            cx.notify();
-        }))
-        .into_any_element()
-    }
-
     pub fn classic_workspace(
         &self,
         palette: Palette,
