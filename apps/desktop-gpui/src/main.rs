@@ -382,6 +382,7 @@ fn main() -> ExitCode {
                 name: brand::NAME.into(),
                 items: vec![MenuItem::action("Quit Pantheon", ui::Quit)],
             }]);
+            editor::register_fonts(cx);
             if cx.text_system().add_fonts(fonts).is_err() {
                 eprintln!("Hermes fonts could not be registered");
                 if portal_art {
