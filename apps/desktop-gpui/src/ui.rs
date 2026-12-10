@@ -1286,7 +1286,10 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
-                self.native_directive(item, key, palette, cx)
+                let animate = msg_ix >= tile.animated_from
+                    && matches!(item.role.as_str(), "user" | "assistant");
+                let rendered = self
+                    .native_directive(item, key, palette, cx)
                     .unwrap_or_else(|| {
                         let cached = matches!(item.role.as_str(), "assistant" | "user")
                             .then(|| tile.parsed_blocks(msg_ix));
@@ -1298,7 +1301,17 @@ impl Workspace {
                             self.highlighting.as_ref().map(|model| (model, &**cx)),
                             tile.running,
                         )
-                    })
+                    });
+                if animate {
+                    div().w_full().child(rendered.with_animation(
+                        ("msg-in", msg_ix),
+                        Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t).mt(px(6. * (1. - t))),
+                    ))
+                } else {
+                    rendered
+                }
             }
             crate::workspace::ThreadItem::PendingSubmission => {
                 let Some(sent) = tile.submission.pending() else {
