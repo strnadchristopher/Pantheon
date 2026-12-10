@@ -35,11 +35,19 @@ case "$cmd" in
   fullshell)
     cargo check --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20
     exit "${PIPESTATUS[0]}" ;;
-  accept)
+  accept|perf)
     # Same disposable Gamescope session as the cached polish runner, pointed at
-    # this lane's source and release build. Run `build` first.
+    # this lane's source and release build. Run `build` first. `perf` swaps the
+    # journey for scripts/perf_bench.py and turns on the long fixture + frame log.
     set -e; umask 077
     r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
+    runner="$r/gamescope-shell-runner.py"
+    if [ "$cmd" = perf ]; then
+      runner="$HOME/.cache/gpui-mvp/perf-runner.py"
+      sed "s/import_module('shell_acceptance')/import_module('perf_bench')/" "$r/gamescope-shell-runner.py" > "$runner"
+      sed -i "s|^def capture|sys.path.insert(0, '$r')\ndef capture|" "$runner"
+      export PARITY_LONG=1 PANTHEON_FRAME_LOG=1
+    fi
     tools=("$r"/tools.*/xwininfo); export PATH="${tools[0]%/*}:$PATH"
     bin="$CARGO_TARGET_DIR/release/hermes-desktop-gpui"
     out=$(mktemp -d "$HOME/.cache/gpui-mvp/accept-$lane.XXXXXX")
@@ -51,7 +59,7 @@ case "$cmd" in
     echo "Acceptance artifacts: archie:$out"
     rc=0
     timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
-      -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$r/gamescope-shell-runner.py" \
+      -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"
     exit "$rc" ;;
