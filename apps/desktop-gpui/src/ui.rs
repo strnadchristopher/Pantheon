@@ -2087,6 +2087,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::frame_stats::Frame::begin();
         let palette = self.palette_for(window.appearance());
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
