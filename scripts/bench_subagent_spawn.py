@@ -96,6 +96,7 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
         os.chdir(work_dir)
         try:
             from persistence.conversation.sessions import NewSession
+            from persistence.core.identity import SessionId
             from persistence_assembly import open_persistence, profile_scope
             from run_agent import AIAgent
             from agent.subagents.spawn import delegate_task
@@ -124,7 +125,7 @@ def run_benchmark(*, runs: int, prewarm: bool, pause_between_s: float) -> dict:
                     persistence=db,
                     enabled_toolsets=["terminal", "file", "delegation"],
                 )
-                db.sessions.create(NewSession(session_id=getattr(parent, "session_id", ""), source="cli", model=getattr(parent, "model", "")))
+                db.sessions.create(NewSession(session_id=SessionId(str(getattr(parent, "session_id", ""))), source="cli", model=getattr(parent, "model", "")))
                 parent._subagent_timing_enabled = True
 
                 # Wait briefly after parent init when prewarm=True so background slots finish filling.
