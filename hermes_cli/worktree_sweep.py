@@ -90,6 +90,8 @@ def _inside(target: str, roots: list[str]) -> Optional[str]:
 
 def _proc_links(pid_dir: Path):
     yield pid_dir / "cwd"
+    yield pid_dir / "exe"
+    # Reading every process's memory maps is too expensive for each sweep.
     try:
         yield from (pid_dir / "fd").iterdir()
     except OSError:
@@ -105,7 +107,7 @@ def _argument_paths(argv: list[str], cwd: str):
     # Shell command strings can mention a checkout even before the shell changes cwd.
     if len(argv) >= 3 and Path(argv[0]).name in {"sh", "bash", "zsh", "dash", "ksh", "fish"}:
         for index, arg in enumerate(argv[1:-1], 1):
-            if arg.startswith("-") and "c" in arg[1:]:
+            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
                 try:
                     lexer = shlex.shlex(argv[index + 1], posix=True, punctuation_chars=True)
                     lexer.whitespace_split = True
@@ -142,9 +144,9 @@ def _linux_live_pids(roots: list[str], exclude: frozenset, command_line: bool) -
             root = _inside(target.removesuffix(" (deleted)"), roots)
             if root is not None:
                 matches.add(root)
-                if not command_line:
+                if len(matches) == len(roots):
                     break
-        if command_line:
+        if command_line and len(matches) < len(roots):
             matches.update(root for target in _linux_command_line(pid_dir)
                            if (root := _inside(target, roots)) is not None)
         for root in matches:
@@ -164,7 +166,7 @@ def _psutil_live_pids(roots: list[str], exclude: frozenset, command_line: bool) 
         try:
             if proc.pid in exclude:
                 continue
-            cwd = proc.cwd()
+            cwd = os.path.realpath(proc.cwd())
         except (psutil.Error, OSError):
             cwd = ""
         targets = {cwd} if cwd else set()
@@ -179,7 +181,7 @@ def _psutil_live_pids(roots: list[str], exclude: frozenset, command_line: bool) 
 
 
 def live_process_pids(paths, exclude=(), *, command_line: bool = False) -> dict[str, list[int]]:
-    """``{path: [pid, ...]}`` for every *path* some live process works in: cwd or an open fd on
+    """``{path: [pid, ...]}`` for every *path* some live process works in: cwd, executable or an open fd on
     Linux (``/proc``), cwd elsewhere (psutil, best-effort). Keys are the paths as given;
     *exclude* pids are ignored (an exiting session's own process). With *command_line*,
     also match argument paths and surface failures to enumerate the process table."""
