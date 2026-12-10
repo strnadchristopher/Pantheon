@@ -11,7 +11,7 @@ import os
 import time
 from pathlib import Path
 
-from parity_driver import X11, Window, apply_rect, require  # noqa: F401  (runner imports X11/Window)
+from parity_driver import X11, Window, apply_rect, require
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 SESSION_ROWS = 3
