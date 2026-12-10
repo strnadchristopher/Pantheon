@@ -274,6 +274,16 @@ def _cfg_get_writing_style(params):
     return preview(_load_cfg())
 
 
+def _cfg_get_auto_archive(params):
+    from session_retention import read_auto_archive_enabled
+    return {"value": read_auto_archive_enabled(_load_cfg())}
+
+
+def _cfg_get_auto_archive_days(params):
+    from session_retention import read_auto_archive_days
+    return {"value": read_auto_archive_days(_load_cfg())}
+
+
 _CONFIG_GETTERS = {
     "agent.talk_like_me": _cfg_get_writing_style,
     "provider": _cfg_get_provider,
@@ -300,8 +310,8 @@ _CONFIG_GETTERS = {
     "focus": lambda params: {"value": "on" if bool(_display_cfg().get("focus_view", False)) else "off",
                              "tool_progress": _load_tool_progress_mode()},
     "mouse": lambda params: {"value": _display_mouse_tracking(_load_cfg().get("display"))},
-    "sessions.auto_archive": lambda params: {"value": bool((_load_cfg().get("sessions") or {}).get("auto_archive", False))},
-    "sessions.auto_archive_days": lambda params: {"value": float((_load_cfg().get("sessions") or {}).get("auto_archive_days", 3))},
+    "sessions.auto_archive": _cfg_get_auto_archive,
+    "sessions.auto_archive_days": _cfg_get_auto_archive_days,
     "mtime": _cfg_get_mtime}
 # Getters whose failure is a JSON-RPC error of this code (others propagate to dispatch).
 _CONFIG_GET_ERR = {"provider": 5013, "approval_mode": 5001, "approvals.mode": 5001}

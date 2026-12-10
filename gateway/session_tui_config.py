@@ -150,26 +150,27 @@ def _write_profile_config(connection, edit):
     holds (the managed value still wins). Runs off the loop."""
     from gateway.run import _profile_runtime_scope
     from hermes_cli.config import atomic_config_replace, get_config_path, read_user_config_raw
-    from hermes_cli.config_backend import ConfigIgnoredError
+    from hermes_cli.config_backend import ConfigIgnoredError, config_file_write_lock
     with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
         path = get_config_path()
-        try:
-            cfg = read_user_config_raw(path)
-        except Exception as exc:  # unparseable: never overwrite the user's file
-            raise AuthorityRefusal('storage_unavailable') from exc
-        before = copy.deepcopy(cfg)
-        result, written = edit(cfg)
-        from hermes_cli.managed_scope import managed_config_keys
-        if pinned := sorted(managed_config_keys().intersection(written)):
-            raise _managed_refusal(pinned[0])
-        if cfg != before:
+        with config_file_write_lock(path):
             try:
-                atomic_config_replace(path, cfg)
-            except ConfigIgnoredError as exc:
-                raise AuthorityRefusal('permission_denied', field='config', detail=str(exc)) from exc
-            except Exception as exc:
+                cfg = read_user_config_raw(path)
+            except Exception as exc:  # unparseable: never overwrite the user's file
                 raise AuthorityRefusal('storage_unavailable') from exc
-        return result
+            before = copy.deepcopy(cfg)
+            result, written = edit(cfg)
+            from hermes_cli.managed_scope import managed_config_keys
+            if pinned := sorted(managed_config_keys().intersection(written)):
+                raise _managed_refusal(pinned[0])
+            if cfg != before:
+                try:
+                    atomic_config_replace(path, cfg)
+                except ConfigIgnoredError as exc:
+                    raise AuthorityRefusal('permission_denied', field='config', detail=str(exc)) from exc
+                except Exception as exc:
+                    raise AuthorityRefusal('storage_unavailable') from exc
+            return result
 
 
 def _authorize_write(connection, ref, params):
@@ -214,6 +215,9 @@ async def config_set(connection, ref, params):
         # Profile-wide like Codex's own switch; every next turn re-reads it (``_load_daybreak``).
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, 'agent.daybreak', value))}
+    if key in ('sessions.auto_archive', 'sessions.auto_archive_days'):
+        return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
+                                                      lambda cfg: _set_sessions_auto_archive_leaf(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
                                      lambda cfg: _set_display(cfg, key, value))
     if key == 'focus' and ref.session_id and 'tool_progress' in result:
@@ -330,6 +334,20 @@ def _write_writing_style(connection, value):
     with _profile_runtime_scope(Path(connection.authority.profile_id)):
         _write_profile_config(connection, lambda cfg: _set_profile_leaf(cfg, KEY, value))
         return preview()
+
+
+def _set_sessions_auto_archive_leaf(cfg, key, value):
+    from session_retention import normalize_auto_archive_days, normalize_auto_archive_enabled
+    _, leaf = key.split('.', 1)
+    try:
+        normalized = (normalize_auto_archive_enabled(value) if leaf == 'auto_archive'
+                      else normalize_auto_archive_days(value))
+    except ValueError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+    if not isinstance(cfg.get('sessions'), dict):
+        cfg['sessions'] = {}
+    cfg['sessions'][leaf] = normalized
+    return {'value': normalized, 'saved': True}, (key,)
 
 
 def _set_profile_leaf(cfg, key, value):

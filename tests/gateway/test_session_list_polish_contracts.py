@@ -265,6 +265,70 @@ async def test_session_list_live_archived_and_picker_and_gui_empty_draft(tmp_pat
         assert arch_by_id[cli_msg] is False
 
 
+@pytest.mark.asyncio
+async def test_closed_canonical_local_session_list_includes_archived_flag(tmp_path, monkeypatch):
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(run, "_load_gateway_config", lambda: {"model": {"default": "fixture"}, "platform_toolsets": {"cli": []}})
+    monkeypatch.setattr(run, "_resolve_gateway_model", lambda config: "fixture")
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner = run.GatewayRunner.__new__(run.GatewayRunner)
+    runner.adapters, runner.session_store, runner._session_db, runner._draining = {}, store, store.persistence, False
+    profile = str(store_location(store.persistence.scope).parent)
+    authority = await initialize_session_authority(runner, profile_id=profile, instance_id="test")
+    authority._schedule = lambda ref: None
+    conn = AuthorityConnection(
+        authority, SimpleNamespace(write=lambda frame: None),
+        {"provider": "local", "user_id": "native", "profile_id": profile, "instance_id": "test"},
+    )
+    try:
+        db = authority.persistence
+        cwd = profile
+        cli_create = (await conn.dispatch({
+            "id": 1, "method": "session.create", "params": {"request_id": "c-open", "source": "cli", "cwd": cwd},
+        }))["result"]
+        arch_create = (await conn.dispatch({
+            "id": 2, "method": "session.create", "params": {"request_id": "c-arch", "source": "cli", "cwd": cwd},
+        }))["result"]
+        cli_closed = cli_create["stored_session_id"]
+        arch_closed = arch_create["stored_session_id"]
+        seed_messages(db, cli_closed, {"role": "user", "content": "active closed"})
+        seed_messages(db, arch_closed, {"role": "user", "content": "archived closed"})
+        db.sessions.set_archived(arch_closed, True)
+        d1 = await conn.dispatch({"id": 3, "method": "session.detach", "params": {
+            "session_id": cli_closed, "subscription_id": cli_create["subscription_id"], "end_reason": "tui_close",
+        }})
+        d2 = await conn.dispatch({"id": 4, "method": "session.detach", "params": {
+            "session_id": arch_closed, "subscription_id": arch_create["subscription_id"], "end_reason": "tui_close",
+        }})
+        assert "result" in d1 and "result" in d2
+
+        # Live-closed canonical rows branch (_closed_local_session with live entry present, unviewed & ended)
+        stored_inc = (await conn.dispatch({
+            "id": 5, "method": "session.list", "params": {"scope": "stored", "archived": "include"},
+        }))["result"]["sessions"]
+        by_id = {r["id"]: r for r in stored_inc}
+        assert by_id[arch_closed]["archived"] is True
+        assert by_id[cli_closed]["archived"] is False
+
+        # Cold-closed canonical rows branch (_closed_local_session with live entry absent, via _stored_closed)
+        authority.sessions.pop(arch_closed, None)
+        authority.sessions.pop(cli_closed, None)
+        stored_only = (await conn.dispatch({
+            "id": 6, "method": "session.list", "params": {"scope": "stored", "archived": "only"},
+        }))["result"]["sessions"]
+        only_by_id = {r["id"]: r for r in stored_only}
+        assert only_by_id[arch_closed]["archived"] is True
+        assert cli_closed not in only_by_id
+    finally:
+        await conn.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def test_user_message_partial_index_used_by_sqlite_planner(tmp_path):
     from persistence_assembly import open_persistence, profile_scope
 

@@ -516,10 +516,24 @@ class InMemoryMaintenance:
         protected: set[str] = set()
         for sid in seed_ids:
             if sid and sid in table:
-                protected.update(self._backend.sessions._lineage_ids(table, SessionId(str(sid))))
+                protected.update(self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(sid)]))
             elif sid:
                 protected.add(str(sid))
         return protected
+
+    def _active_archive_guard_seeds(self, snapshot: Mapping[str, Any], extra_ids: Sequence[str] = ()) -> list[str]:
+        seeds = [str(sid) for sid in extra_ids if sid]
+        seeds.extend(
+            str(row.get("target_session_id"))
+            for row in snapshot["admissions"].values()
+            if row.get("status") in ("queued", "started", "unknown") and row.get("target_session_id")
+        )
+        seeds.extend(
+            str(row.get("session_id"))
+            for row in snapshot.get("workers", {}).values()
+            if row.get("status") in ("registered", "running", "unknown") and row.get("session_id")
+        )
+        return seeds
 
     def list_idle_archive_candidates(
         self,
@@ -534,11 +548,7 @@ class InMemoryMaintenance:
         table = self._rows()
         tail = self._pinned_tail() if exclude_pinned else set()
         snapshot = authority_state(self._backend, self._backend.scope).snapshot
-        guard_seeds = [str(sid) for sid in exclude_ids if sid] + [
-            str(row.get("target_session_id"))
-            for row in snapshot["admissions"].values()
-            if row.get("status") in ("queued", "started", "unknown") and row.get("target_session_id")
-        ]
+        guard_seeds = self._active_archive_guard_seeds(snapshot, exclude_ids)
         protected = self._protected_archive_lineage_ids(table, guard_seeds)
         rows = [
             row for sid, row in table.items()
@@ -562,12 +572,13 @@ class InMemoryMaintenance:
         cutoff: Optional[float] = None,
         exclude_pinned: Optional[bool] = None,
         exclude_ids: Sequence[str] = (),
+        exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
     ) -> bool:
         table = self._rows()
         if session_id not in table:
             return False
         lineage = self._backend.sessions._lineage_ids(table, session_id)
-        if cutoff is not None or exclude_ids:
+        if cutoff is not None or exclude_ids or exclude_ids_fn is not None:
             row = table[session_id]
             check_pinned = True if exclude_pinned is None else bool(exclude_pinned)
             tail = self._pinned_tail() if check_pinned else set()
@@ -579,14 +590,12 @@ class InMemoryMaintenance:
                 or (check_pinned and (row.get("pinned") or session_id in tail))
             ):
                 return False
-            excluded_set = {str(sid) for sid in exclude_ids if sid}
+            logical_lineage = set(self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(session_id)]))
+            live_excluded = {str(sid) for sid in (exclude_ids_fn() if exclude_ids_fn is not None else ()) if sid}
+            excluded_set = {str(sid) for sid in exclude_ids if sid} | live_excluded
             snapshot = authority_state(self._backend, self._backend.scope).snapshot
-            busy = {
-                str(r.get("target_session_id"))
-                for r in snapshot["admissions"].values()
-                if r.get("status") in ("queued", "started", "unknown") and r.get("target_session_id")
-            }
-            for sid in lineage:
+            busy = set(self._active_archive_guard_seeds(snapshot))
+            for sid in logical_lineage:
                 if str(sid) in excluded_set or str(sid) in busy:
                     return False
                 if check_pinned and sid in table and table[sid].get("pinned"):

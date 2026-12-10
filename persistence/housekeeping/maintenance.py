@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Callable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..conversation.messages import TranscriptRow
 from ..core.identity import JsonValue, SessionId
@@ -356,8 +356,9 @@ class SessionMaintenance(Protocol):
         cutoff: Optional[float] = None,
         exclude_pinned: Optional[bool] = None,
         exclude_ids: Sequence[str] = (),
+        exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
     ) -> bool:
-        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. When ``cutoff`` is supplied, re-verifies eligibility (cutoff, pins, live leases/locks/admissions, and logical-lineage exclusions) inside the write transaction. True when rows were archived (or when already-missing check returns False)."""
+        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. When ``cutoff``, ``exclude_ids``, or ``exclude_ids_fn`` is supplied, re-verifies eligibility (cutoff, pins, live leases/locks/admissions/workers, and logical-lineage exclusions across compression + canonical reset chains) inside the write transaction. True when rows were archived (or when already-missing check returns False)."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:

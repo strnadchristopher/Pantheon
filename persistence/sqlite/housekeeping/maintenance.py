@@ -18,7 +18,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Optional
+from typing import Callable, Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
@@ -32,6 +32,7 @@ from persistence.housekeeping.maintenance import (
 from .._backend import SQLiteStore, register_repository, translated
 from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 from ..conversation._store.core import _delete_unreferenced_system_prompts
+from ..conversation._store.local import local_conversation_ids
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _cwd_prefix_clause, _set_lineage_column_in_transaction
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
@@ -239,45 +240,56 @@ _PRUNE_FILTERS = (
 
 
 def _protected_lineage_ids(conn, seed_ids: Iterable[str]) -> set[str]:
-    """Expand *seed_ids* across both compression ancestors and compression descendants so
-    logical-conversation exclusions (open tabs, active turns, locks, admissions) cover tips
-    even when callers pass root or intermediate segment IDs."""
-    cleaned = [str(sid) for sid in seed_ids if sid]
-    if not cleaned:
-        return set()
-    payload = json.dumps(cleaned)
-    rows = conn.execute(
-        f"""
-        WITH RECURSIVE
-          ancestors(id) AS (
-            SELECT value FROM json_each(?1)
+    """Expand *seed_ids* across canonical reset lineages (``local_conversation_ids``) and
+    both compression ancestors and descendants so logical-conversation exclusions (open tabs,
+    active turns, locks, admissions, running workers) cover every tip even when callers pass
+    a root, reset ancestor, or intermediate segment ID."""
+    seen: set[str] = set()
+    frontier = {str(sid) for sid in seed_ids if sid}
+    while frontier:
+        expanded = set(frontier)
+        for sid in sorted(frontier):
+            for member in local_conversation_ids(conn, sid):
+                if member:
+                    expanded.add(str(member))
+        batch = sorted(expanded - seen)
+        if not batch:
+            break
+        seen.update(batch)
+        payload = json.dumps(batch)
+        rows = conn.execute(
+            f"""
+            WITH RECURSIVE
+              ancestors(id) AS (
+                SELECT value FROM json_each(?1)
+                UNION
+                SELECT p.id
+                FROM ancestors a
+                JOIN sessions c ON c.id = a.id
+                JOIN sessions p ON p.id = c.parent_session_id
+                WHERE {_CONTINUATION_EDGE_SQL}
+              ),
+              descendants(id) AS (
+                SELECT value FROM json_each(?1)
+                UNION
+                SELECT c.id
+                FROM descendants d
+                JOIN sessions p ON p.id = d.id
+                JOIN sessions c ON c.parent_session_id = p.id
+                WHERE {_CONTINUATION_EDGE_SQL}
+              )
+            SELECT id FROM ancestors
             UNION
-            SELECT p.id
-            FROM ancestors a
-            JOIN sessions c ON c.id = a.id
-            JOIN sessions p ON p.id = c.parent_session_id
-            WHERE {_CONTINUATION_EDGE_SQL}
-          ),
-          descendants(id) AS (
-            SELECT value FROM json_each(?1)
-            UNION
-            SELECT c.id
-            FROM descendants d
-            JOIN sessions p ON p.id = d.id
-            JOIN sessions c ON c.parent_session_id = p.id
-            WHERE {_CONTINUATION_EDGE_SQL}
-          )
-        SELECT id FROM ancestors
-        UNION
-        SELECT id FROM descendants
-        """,
-        (payload,),
-    ).fetchall()
-    return {str(r[0]) for r in rows if r and r[0]}
+            SELECT id FROM descendants
+            """,
+            (payload,),
+        ).fetchall()
+        frontier = {str(r[0]) for r in rows if r and r[0]} - seen
+    return seen
 
 
 def _active_archive_guard_seed_ids(conn, current_time: float, extra_ids: Sequence[str] = ()) -> set[str]:
-    """Collect IDs with active turn leases, compression locks, or non-terminal admissions, plus *extra_ids*."""
+    """Collect IDs with active turn leases, compression locks, non-terminal admissions, or running workers, plus *extra_ids*."""
     seeds = {str(sid) for sid in extra_ids if sid}
     for sql, params in (
         ("SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?", (current_time,)),
@@ -292,15 +304,23 @@ def _active_archive_guard_seed_ids(conn, current_time: float, extra_ids: Sequenc
         for r in conn.execute(sql, params).fetchall():
             if r and r[0]:
                 seeds.add(str(r[0]))
-    has_admissions = bool(
-        conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'").fetchone()
-    )
-    if has_admissions:
-        for r in conn.execute(
-            "SELECT target_session_id FROM session_admissions WHERE status IN ('queued', 'started', 'unknown')"
-        ).fetchall():
-            if r and r[0]:
-                seeds.add(str(r[0]))
+    for table_name, query in (
+        (
+            "session_admissions",
+            "SELECT target_session_id FROM session_admissions WHERE status IN ('queued', 'started', 'unknown')",
+        ),
+        (
+            "worker_executions",
+            "SELECT session_id FROM worker_executions WHERE status IN ('registered', 'running', 'unknown')",
+        ),
+    ):
+        has_table = bool(
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)).fetchone()
+        )
+        if has_table:
+            for r in conn.execute(query).fetchall():
+                if r and r[0]:
+                    seeds.add(str(r[0]))
     return seeds
 
 
@@ -876,12 +896,13 @@ class SQLiteSessionMaintenance(SessionPortability):
         cutoff: Optional[float] = None,
         exclude_pinned: Optional[bool] = None,
         exclude_ids: Sequence[str] = (),
+        exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
     ) -> bool:
         # A row already archived keeps its provenance, so a deliberately archived ancestor is never relabelled
         # as sweep-owned (SQLite evaluates every SET expression against the pre-update row).
         with translated():
             holder = self._store.holder()
-            if cutoff is None and not exclude_ids:
+            if cutoff is None and not exclude_ids and exclude_ids_fn is None:
                 return bool(holder._execute_write(
                     lambda conn: _set_lineage_column_in_transaction(
                         holder, conn, "archived", session_id, 1,
@@ -890,7 +911,7 @@ class SQLiteSessionMaintenance(SessionPortability):
 
             current_time = time.time()
             check_pinned = True if exclude_pinned is None else bool(exclude_pinned)
-            excluded_set = {str(sid) for sid in exclude_ids if sid}
+            base_excluded = {str(sid) for sid in exclude_ids if sid}
 
             def _do_checked(conn):
                 pin_clause = f"AND {_not_pinned_sql('s')}" if check_pinned else ""
@@ -914,14 +935,14 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if tip_ok is None:
                     return False
 
-                lineage_ids = {
-                    str(r[0])
-                    for r in conn.execute(_LINEAGE_CTE_SQL + " SELECT id FROM lineage", (session_id, session_id)).fetchall()
-                    if r and r[0]
-                }
+                lineage_ids = _protected_lineage_ids(conn, (str(session_id),))
                 if not lineage_ids:
                     return False
-                if excluded_set & lineage_ids:
+                live_excluded = (
+                    {str(sid) for sid in exclude_ids_fn() if sid}
+                    if exclude_ids_fn is not None else set()
+                )
+                if (base_excluded | live_excluded) & lineage_ids:
                     return False
                 if check_pinned:
                     ph = _placeholders(lineage_ids)

@@ -27,20 +27,19 @@ def test_config_rpc_reads_and_writes_sessions_auto_archive_and_fractional_days(t
 
     # Enable + set 1 day (24h) and fractional days
     r1 = server.dispatch({"id": 3, "method": "config.set", "params": {"key": "sessions.auto_archive", "value": True}})
-    assert r1["result"] == {"key": "sessions.auto_archive", "value": True}
+    assert r1["result"] == {"key": "sessions.auto_archive", "value": True, "saved": True}
     r2 = server.dispatch({"id": 4, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 1}})
-    assert r2["result"] == {"key": "sessions.auto_archive_days", "value": 1}
+    assert r2["result"] == {"key": "sessions.auto_archive_days", "value": 1, "saved": True}
     r3 = server.dispatch({"id": 5, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 0.5}})
-    assert r3["result"] == {"key": "sessions.auto_archive_days", "value": 0.5}
+    assert r3["result"] == {"key": "sessions.auto_archive_days", "value": 0.5, "saved": True}
 
     assert server.dispatch({"id": 6, "method": "config.get", "params": {"key": "sessions.auto_archive"}})["result"] == {"value": True}
     assert server.dispatch({"id": 7, "method": "config.get", "params": {"key": "sessions.auto_archive_days"}})["result"] == {"value": 0.5}
 
-    # Invalid values are rejected
-    bad = server.dispatch({"id": 8, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": 0}})
-    assert bad["error"]["code"] == 4002
-    bad_bool = server.dispatch({"id": 9, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": True}})
-    assert bad_bool["error"]["code"] == 4002
+    # Invalid values (including OverflowError from 10**400) are rejected without crashing
+    for rid, bad_val in ((8, 0), (9, True), (10, 10**400), (11, float("inf")), (12, float("nan"))):
+        bad = server.dispatch({"id": rid, "method": "config.set", "params": {"key": "sessions.auto_archive_days", "value": bad_val}})
+        assert bad["error"]["code"] == 4002, (bad_val, bad)
 
 
 def _seed_old(db, sid: str, source: str, ts: float, cwd: str, parent: str | None = None) -> None:
@@ -93,29 +92,98 @@ def test_auto_archive_rechecks_eligibility_atomically_inside_write_txn(tmp_path,
     old = now - 5 * 86400
     db = open_persistence(profile_scope(), eager=True)
     try:
-        _seed_old(db, "race-pin", "gui", old, str(tmp_path))
-        _seed_old(db, "race-active", "gui", old, str(tmp_path))
-        _seed_old(db, "race-clean", "gui", old, str(tmp_path))
+        for sid in ("race-pin", "race-active", "race-lease", "race-worker", "race-tab", "race-clean"):
+            _seed_old(db, sid, "gui", old, str(tmp_path))
         _seed_old(db, "race-fresh-1d", "gui", now - 12 * 3600, str(tmp_path))
 
-        # Candidates listed first:
-        candidates = db.maintenance.list_idle_archive_candidates(1)
-        assert set(candidates) == {"race-pin", "race-active", "race-clean"}
+        # Inject concurrent mutations BETWEEN list_idle_archive_candidates and auto_archive_lineage.
+        live_tabs: list[str] = []
+        mutated = {"done": False}
+        orig_archive = db.maintenance.auto_archive_lineage
 
-        # Concurrent mutations happen AFTER listing and BEFORE write commits:
-        db.sessions.set_pinned("race-pin", True)
-        seed_messages(db, "race-active", {"role": "user", "content": "resumed!", "timestamp": now - 60})
+        def racing_archive(session_id, **kwargs):
+            if not mutated["done"]:
+                mutated["done"] = True
+                db.sessions.set_pinned("race-pin", True)
+                seed_messages(db, "race-active", {"role": "user", "content": "resumed!", "timestamp": now - 60})
+                raw_holder(db)._write_sql(
+                    "INSERT INTO session_turn_leases (conversation_id, holder, acquired_at, expires_at) VALUES (?, ?, ?, ?)",
+                    ("race-lease", "turn-1", now, now + 300),
+                )
+                raw_holder(db)._write_sql(
+                    "INSERT INTO worker_executions "
+                    "(execution_id, session_id, kind, owner_epoch, generation, status, adoption_digest, last_sequence) "
+                    "VALUES (?, ?, 'compute', 1, 1, 'running', 'dig', 0)",
+                    ("exec-race", "race-worker"),
+                )
+                live_tabs.append("race-tab")
+            return orig_archive(session_id, **kwargs)
 
-        res = run_auto_archive(db, idle_days=1, min_interval_hours=0)
-        # Only race-clean actually met eligibility in-transaction; concurrent pin & resumed chat were spared.
+        monkeypatch.setattr(db.maintenance, "auto_archive_lineage", racing_archive)
+        res = run_auto_archive(db, idle_days=1, min_interval_hours=0, exclude_ids_fn=lambda: tuple(live_tabs))
+
+        assert mutated["done"] is True
         assert res["archived"] == 1
         assert db.sessions.get("race-clean").archived is True
-        assert db.sessions.get("race-pin").archived is False
-        assert db.sessions.get("race-active").archived is False
-        assert db.sessions.get("race-fresh-1d").archived is False
+        for spared in ("race-pin", "race-active", "race-lease", "race-worker", "race-tab", "race-fresh-1d"):
+            assert db.sessions.get(spared).archived is False, spared
 
-        # Re-checking already-archived race-clean in a second concurrent sweeper returns False (no double-count).
-        assert db.maintenance.auto_archive_lineage(SessionId("race-clean"), cutoff=now - 86400) is False
+        # Re-checking already-archived race-clean returns False (no double-count).
+        assert orig_archive(SessionId("race-clean"), cutoff=now - 86400) is False
+    finally:
+        db.close()
+
+
+def test_auto_archive_protects_canonical_reset_lineage_and_running_workers(tmp_path, monkeypatch):
+    import json
+    from persistence.sqlite._schema_ddl import POLICY_PREFIX
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    old = now - 5 * 86400
+    db = open_persistence(profile_scope(), eager=True)
+    try:
+        # Canonical reset lineage: logical root holds an active lease while reset-tip is 5 days idle.
+        _seed_old(db, "reset-root", "gui", old - 100, str(tmp_path))
+        db.sessions.end("reset-root", "session_reset")
+        _seed_old(db, "reset-tip", "gui", old, str(tmp_path), parent="reset-root")
+        raw_holder(db)._write_sql("UPDATE sessions SET chat_id = ? WHERE id = ?", ("reset-root", "reset-tip"))
+        raw_holder(db)._write_sql(
+            "INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)",
+            (
+                POLICY_PREFIX + "reset-root",
+                json.dumps({"session_id": "reset-root", "lineage": ["reset-root", "reset-tip"]}),
+            ),
+        )
+        raw_holder(db)._write_sql(
+            "INSERT INTO session_turn_leases (conversation_id, holder, acquired_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("reset-root", "lease-holder", now, now + 300),
+        )
+
+        # Idle session with running compute worker vs terminal worker.
+        _seed_old(db, "worker-running", "gui", old, str(tmp_path))
+        raw_holder(db)._write_sql(
+            "INSERT INTO worker_executions "
+            "(execution_id, session_id, kind, owner_epoch, generation, status, adoption_digest, last_sequence) "
+            "VALUES (?, ?, 'compute', 1, 1, 'running', 'dig1', 0)",
+            ("exec-run", "worker-running"),
+        )
+        _seed_old(db, "worker-done", "gui", old, str(tmp_path))
+        raw_holder(db)._write_sql(
+            "INSERT INTO worker_executions "
+            "(execution_id, session_id, kind, owner_epoch, generation, status, adoption_digest, last_sequence) "
+            "VALUES (?, ?, 'compute', 1, 1, 'terminal', 'dig2', 1)",
+            ("exec-done", "worker-done"),
+        )
+
+        assert db.maintenance.list_idle_archive_candidates(1) == (SessionId("worker-done"),)
+        assert db.maintenance.auto_archive_lineage(SessionId("reset-tip"), cutoff=now - 86400) is False
+        assert db.maintenance.auto_archive_lineage(SessionId("worker-running"), cutoff=now - 86400) is False
+        res = run_auto_archive(db, idle_days=1, min_interval_hours=0)
+        assert res["archived"] == 1
+        assert db.sessions.get("reset-tip").archived is False
+        assert db.sessions.get("worker-running").archived is False
+        assert db.sessions.get("worker-done").archived is True
     finally:
         db.close()
 
