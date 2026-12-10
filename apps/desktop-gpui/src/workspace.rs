@@ -2578,18 +2578,14 @@ impl Workspace {
     }
 
     pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.active;
         self.new_chat(window, cx);
-        if self.active == last {
-            return;
-        }
-        self.create_tile(self.active, None, cx);
     }
 
     fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
+        if text.is_none() && tile.outbox.is_empty() { return; }
         let request_id = tile.create_id.clone();
         let client = self
             .runtime
