@@ -148,6 +148,14 @@ impl Workspace {
         {
             return false;
         }
+        if operation == "rewind" && !tile.images.is_empty() {
+            if let Some(tile) = self.tile_mut(key) {
+                tile.notice =
+                    Some("Remove the attachments before editing or retrying a message".into());
+            }
+            cx.notify();
+            return false;
+        }
         let Some(session) = &tile.session else {
             return false;
         };
@@ -196,8 +204,11 @@ impl Workspace {
                             cx.notify();
                         });
                         // A submit failure still leaves the intended ask recoverable.
-                        tile.draft
-                            .update(cx, |editor, cx| editor.set_text(text.clone(), cx));
+                        tile.draft.update(cx, |editor, cx| {
+                            if editor.text.is_empty() {
+                                editor.set_text(text.clone(), cx);
+                            }
+                        });
                     }
                     let Some(session_id) = self
                         .tabs
@@ -264,8 +275,14 @@ impl Workspace {
         let result = reply.decode::<Resume>();
         let ok = result.is_ok();
         self.snapshot(key, result, false, cx);
-        if ok {
-            self.submit_text(key, text, typed, cx);
+        let submitted = ok && self.submit_text(key, text.clone(), typed, cx);
+        if !submitted && let Some(tile) = self.tile_mut(key) {
+            if tile.draft.read(cx).text != text && tile.submission == Submission::Idle {
+                tile.transition_submission(Submission::Recovery(Recovery {
+                    text,
+                    uncertain: false,
+                }));
+            }
         }
     }
 }
