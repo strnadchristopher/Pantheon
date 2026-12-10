@@ -3,8 +3,10 @@ use crate::{
     markdown::{self, MdBlock},
     wire::{Message, Method},
 };
+use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -56,7 +58,6 @@ impl Preferences {
     }
     /// Same profile/connection isolation as the native workspace's draft store.
     pub fn path(directory: &Path, scope: &str) -> PathBuf {
-        use sha2::{Digest, Sha256};
         directory.join(format!(
             "right-sidebar-{:x}.json",
             Sha256::digest(scope.as_bytes())
@@ -225,7 +226,7 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
     let mut files = BTreeMap::new();
     for (index, message) in messages.iter().enumerate() {
         if message.role == "assistant" {
-            for call in &message.tool_calls {
+            for call in message.tool_calls.iter().flatten() {
                 let function = call.get("function").unwrap_or(call);
                 if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
                     continue;
@@ -269,7 +270,6 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                 }
             }
             // Parse Markdown image/file links structurally; code fences are excluded.
-            use pulldown_cmark::{Event, Parser, Tag};
             let mut code = false;
             for event in Parser::new(&text) {
                 match event {
@@ -279,7 +279,11 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                         if !code =>
                     {
                         let path = dest_url.to_string();
-                        if path.starts_with(['/', '.'])
+                        let relative_file = !path.contains(':')
+                            && !path.starts_with('#')
+                            && path.rsplit_once('.').is_some();
+                        if relative_file
+                            || path.starts_with(['/', '.'])
                             || path.starts_with("https://")
                             || path.starts_with("data:image/")
                         {
@@ -335,7 +339,7 @@ macro_rules! get {
 }
 get!(GitStatus, "/api/git/status", Option<RepoStatus>, { pub path: String });
 get!(GitReview, "/api/git/review/list", Review, { pub path: String, pub scope: &'static str });
-get!(GitDiff, "/api/git/review/diff", Diff, { pub path: String, pub file: String, pub scope: &'static str });
+get!(GitDiff, "/api/git/file-diff", Diff, { pub path: String, pub file: String });
 get!(ReadText, "/api/fs/read-text", TextPreview, { pub path: String, pub session_id: String });
 get!(ReadImage, "/api/fs/read-data-url", ImagePreview, { pub path: String, pub session_id: String });
 #[derive(Deserialize, Default)]
@@ -396,6 +400,14 @@ mod tests {
         assert_eq!(items[0].output, Output::Metric("20 ms".into()));
         assert!(items[0].meta.ends_with("done"));
         assert!(matches!(&items[1].output, Output::Code { text, .. } if text == "fn main() {}"));
+    }
+    #[test]
+    fn nullable_tool_calls_do_not_reject_a_chat_snapshot() {
+        let rows: Vec<Message> = serde_json::from_value(json!([
+            {"role":"assistant", "content":"```text\nready\n```", "tool_calls":null}
+        ]))
+        .unwrap();
+        assert_eq!(collect_artifacts(&rows).len(), 1);
     }
     #[test]
     fn refused_outputs_are_ignored_and_legacy_bridges_fold() {

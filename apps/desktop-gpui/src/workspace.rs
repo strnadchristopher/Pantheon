@@ -16,6 +16,8 @@ mod plugin_install;
 pub(crate) mod plugin_render;
 #[path = "plugin_ui.rs"]
 mod plugin_ui;
+#[path = "right_sidebar_ui.rs"]
+pub(crate) mod right_sidebar;
 #[path = "workspace_state.rs"]
 mod state;
 #[path = "update_panel.rs"]
@@ -24,8 +26,6 @@ mod update_panel;
 mod updates;
 #[path = "workflow_pages.rs"]
 mod workflow;
-#[path = "right_sidebar_ui.rs"]
-pub(crate) mod right_sidebar;
 
 use crate::editor::Editor;
 use gpui::{prelude::*, *};
@@ -378,7 +378,9 @@ impl Tile {
     fn push_message(&mut self, message: Message) {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden");
-        for mut artifact in hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message)) {
+        for mut artifact in
+            hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message))
+        {
             if artifact.id.starts_with("code:") {
                 artifact.id = format!("live:{msg_ix}:{}", artifact.id);
             }
@@ -981,6 +983,7 @@ impl Workspace {
         self.gateway = None;
         self.runtime = None;
         self.requests.clear();
+        self.right_sidebar.disconnect();
         self.native.host.disconnect();
         self.cleanup.reset();
         self.held.clear();
@@ -1142,6 +1145,7 @@ impl Workspace {
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
                         | Operation::Workflow(..)
+                        | Operation::RightSidebar(..)
                         | Operation::Manage(..)
                         | Operation::Activity(_)
                         | Operation::ActiveList

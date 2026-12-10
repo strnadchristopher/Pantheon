@@ -4,6 +4,7 @@ The GUI starts one child on demand. EOF closes it. This module has no imports
 from Hermes. The observation mode reads only the supplied synthetic fixture
 content and stream gate.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -126,15 +127,14 @@ class Fixture:
                 {"path": "src/right_sidebar.rs", "added": 84, "removed": 12, "status": "M", "staged": self.rightbar_staged},
                 {"path": "src/theme.rs", "added": 7, "removed": 4, "status": "M", "staged": False},
                 {"path": "tests/sidebar.rs", "added": 32, "removed": 0, "status": "?", "staged": False}]
-            return {"files": files, "base": "main"}
-        if route == "/api/git/review/diff":
+            return {"files": files, "base": None}
+        if route == "/api/git/file-diff":
             file = params["file"]
             if file == "tests/sidebar.rs" and self.rightbar_diff_fail_once:
                 self.rightbar_diff_fail_once = False
                 raise ValueError("synthetic_diff_unavailable")
             return {"diff": f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -12,5 +12,8 @@ impl Workspace {{\n-    show_placeholder();\n+    let outputs = chat.artifacts();\n+    render_artifacts(outputs);\n+    refresh_changes();\n }}\n"}
         if route == "/api/fs/read-data-url":
-            import base64
             if self.native_fixtures is None:
                 raise ValueError("image_fixture_unavailable")
             photo = self.native_fixtures / "photo.png"

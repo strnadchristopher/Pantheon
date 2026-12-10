@@ -374,14 +374,17 @@ fn workflow_route(
             | "/api/actions/hermes-update/status"
             | "/api/git/status"
             | "/api/git/review/list"
-            | "/api/git/review/diff"
+            | "/api/git/file-diff"
             | "/api/fs/read-text"
             | "/api/fs/read-data-url",
         )
         | (
             true,
-            "/api/cron/jobs" | "/api/hermes/update" | "/api/git/review/stage"
-            | "/api/git/review/revert" | "/api/git/review/commit",
+            "/api/cron/jobs"
+            | "/api/hermes/update"
+            | "/api/git/review/stage"
+            | "/api/git/review/revert"
+            | "/api/git/review/commit",
         ) => route.to_owned(),
         _ => return Err(Failure::InvalidResponse),
     };
@@ -496,7 +499,7 @@ mod tests {
         for route in [
             "/api/git/status",
             "/api/git/review/list",
-            "/api/git/review/diff",
+            "/api/git/file-diff",
             "/api/fs/read-text",
             "/api/fs/read-data-url",
         ] {

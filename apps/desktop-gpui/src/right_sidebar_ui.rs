@@ -10,7 +10,7 @@ use crate::{
     theme::{self, Palette},
     ui::{button, column, muted, row, row_title},
 };
-use artifacts::{data_image, file_kind, text_preview};
+use artifacts::{data_image, text_preview};
 use base64::Engine;
 use gpui::{prelude::*, *};
 pub use hermes_desktop_gpui::right_sidebar::RightTab;
@@ -119,6 +119,24 @@ impl State {
         }
         target
     }
+    pub fn disconnect(&mut self) {
+        for panel in self.panels.values_mut() {
+            panel.revision += 1;
+            if panel.loading || panel.mutation {
+                panel.error = Some(
+                    "Connection lost. Refresh to check the repository before retrying.".into(),
+                );
+            }
+            if panel.preview_loading {
+                panel.preview_error =
+                    Some("Connection lost. Select the artifact or file to retry.".into());
+            }
+            panel.loading = false;
+            panel.mutation = false;
+            panel.preview_loading = false;
+            panel.confirm_revert = None;
+        }
+    }
     fn save(&self) {
         if let Some(path) = &self.path {
             let _ = self.prefs.save(path);
@@ -129,6 +147,9 @@ impl State {
 impl Workspace {
     pub(super) fn restore_right_sidebar_prefs(&mut self, directory: &std::path::Path, scope: &str) {
         let path = Preferences::path(directory, scope);
+        if self.right_sidebar.path.as_ref() != Some(&path) {
+            self.right_sidebar.panels.clear();
+        }
         self.right_sidebar.prefs = Preferences::load(&path);
         self.right_sidebar.path = Some(path);
     }
@@ -392,6 +413,7 @@ impl Workspace {
         panel.preview_loading = false;
         panel.preview = None;
         let revision = panel.revision;
+        let is_image = matches!(&item.output, Output::Image(_));
         match item.output {
             Output::Code { language, text } => {
                 panel.preview = Some(text_preview(item.title, language, text, false, None))
@@ -412,9 +434,12 @@ impl Workspace {
                 }
             }
             Output::File(path) | Output::Image(path) => {
-                let image = matches!(file_kind(&path), "Image");
-                let resolved = if path.starts_with("./") {
-                    cwd.map(|cwd| format!("{cwd}/{}", &path[2..]))
+                let image = is_image;
+                let relative = !path.starts_with(['/', '~'])
+                    && !path.contains("://")
+                    && path.as_bytes().get(1) != Some(&b':');
+                let resolved = if relative {
+                    cwd.map(|cwd| format!("{cwd}/{}", path.trim_start_matches("./")))
                         .unwrap_or(path.clone())
                 } else {
                     path.clone()
@@ -480,6 +505,7 @@ impl Workspace {
             return;
         };
         panel.selected = Some(path.clone());
+        panel.confirm_revert = None;
         panel.file_path = None;
         panel.preview = None;
         panel.preview_error = None;
@@ -495,7 +521,6 @@ impl Workspace {
             GitDiff {
                 path: cwd,
                 file: path,
-                scope: "working",
             },
             cx,
         ) {
@@ -782,4 +807,32 @@ fn right_icon(
             })
             .into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Panel, State};
+
+    #[test]
+    fn disconnect_releases_pending_reads_and_mutations_for_explicit_retry() {
+        let mut state = State::default();
+        state.panels.insert(
+            7,
+            Panel {
+                revision: 12,
+                loading: true,
+                mutation: true,
+                preview_loading: true,
+                confirm_revert: Some("src/main.rs".into()),
+                ..Default::default()
+            },
+        );
+        state.disconnect();
+        let panel = &state.panels[&7];
+        assert_eq!(panel.revision, 13);
+        assert!(!panel.loading && !panel.mutation && !panel.preview_loading);
+        assert!(panel.confirm_revert.is_none());
+        assert!(panel.error.as_deref().unwrap().contains("Refresh"));
+        assert!(panel.preview_error.is_some());
+    }
 }

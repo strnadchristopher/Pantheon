@@ -8,7 +8,7 @@ from workflow_routes import workflow_request
 
 class RightSidebarRoutes(unittest.TestCase):
     def test_sidebar_reads_keep_profile_session_and_escaped_paths(self):
-        for route in ("/api/git/status", "/api/git/review/list", "/api/git/review/diff",
+        for route in ("/api/git/status", "/api/git/review/list", "/api/git/file-diff",
                       "/api/fs/read-text", "/api/fs/read-data-url"):
             method, path, body = workflow_request({"http_get": route, "params": {
                 "path": "/a folder/a&b.rs", "session_id": "s/1", "profile": "foreign"}}, "owner")
