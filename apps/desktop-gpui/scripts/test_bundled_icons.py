@@ -14,7 +14,8 @@ ICONS = ROOT / "assets" / "icons"
 EMBEDDED = {"rail-robot", "status-toggle"}
 NAME = r"([a-z0-9][a-z0-9-]*)"
 REQUESTS = (
-    rf'icon\(\s*"{NAME}"',                        # theme::icon("name", ...)
+    rf'\bicon\(\s*"{NAME}"',                        # theme::icon("name", ...)
+    rf'right_icon\(\s*"[^\"]+",\s*"{NAME}"',    # docked sidebar icon buttons
     rf'icon_button\(\s*"[^"]+",\s*"{NAME}"',      # rail and sidebar icon buttons
     rf'\(Page::\w+,\s*"{NAME}"',                  # rail navigation table
     rf'\(Layout::\w+,\s*"{NAME}"\)',              # sidebar tiling layouts

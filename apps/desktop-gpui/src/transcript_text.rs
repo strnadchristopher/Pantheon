@@ -503,7 +503,9 @@ impl Element for TranscriptText {
                         let i = index(event.position);
                         if s.anchor == Some((binding.key, i)) && s.end == s.anchor {
                             if let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i)) {
-                                if url.starts_with("https://")
+                                if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
+                                    cx.emit(crate::transcript_selection::OpenArtifacts);
+                                } else if url.starts_with("https://")
                                     || url.starts_with("http://")
                                     || url.starts_with("mailto:")
                                 {

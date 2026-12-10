@@ -131,7 +131,11 @@ pub(crate) fn button(
         .hover(move |style| style.bg(palette.hover))
         // GPUI has no focus-visible, so a click leaves focus here too: keep the
         // ring a neutral hairline rather than a bright brand outline.
-        .focus(move |style| style.bg(palette.selected).border_color(palette.ink.opacity(0.28)))
+        .focus(move |style| {
+            style
+                .bg(palette.selected)
+                .border_color(palette.ink.opacity(0.28))
+        })
         .border_1()
         .border_color(gpui::transparent_black())
         .child(label.into())
@@ -476,7 +480,8 @@ impl Workspace {
                     .map(|(plugin, c)| {
                         let id = SharedString::from(format!("native-nav/{plugin}/{}", c.id));
                         let selected = self.native.selected.as_ref().is_some_and(|key| {
-                            key.plugin == plugin && self.current_overlay() == Some(Overlay::NativePlugin)
+                            key.plugin == plugin
+                                && self.current_overlay() == Some(Overlay::NativePlugin)
                         });
                         row()
                             .id(id.clone())
@@ -1115,9 +1120,11 @@ impl Workspace {
         let faded = list_state.max_offset_for_scrollbar().height > px(0.)
             && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
         let palette = self.palette_for(window.appearance());
-        let fade_color = self
-            .archie
-            .map_or(palette.stage, |colors| colors.backdrop());
+        let fade_color = if palette.glass {
+            palette.backdrop
+        } else {
+            palette.stage
+        };
         div()
             .id(("thread", key as usize))
             .relative()
@@ -1192,7 +1199,11 @@ impl Workspace {
                         .px(px(16.))
                         .children(probe.map(|probe| probe.region("activity-tools", None)))
                         .child(crate::activity_rows::render_tool_rows(
-                            &tile.messages, msg_ix, tile.running, palette, cx,
+                            &tile.messages,
+                            msg_ix,
+                            tile.running,
+                            palette,
+                            cx,
                         ))
                         .into_any_element();
                 }
@@ -1578,16 +1589,6 @@ impl Workspace {
             "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
-            "activityStack": {
-                "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
-                "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
-                "todos": tile.live_activity.todos.len(),
-                "processes": tile.live_activity.processes.len(),
-                "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),
-                "expanded": tile.live_activity.expanded,
-                "git": tile.live_activity.git.is_some(),
-            },
-            "shell": self.shell_observation(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
             "nativePlugins": self.native_observation(),
@@ -1615,6 +1616,16 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["shell"] = self.shell_observation();
+        state["activityStack"] = json!({
+            "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
+            "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
+            "todos": tile.live_activity.todos.len(),
+            "processes": tile.live_activity.processes.len(),
+            "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),
+            "expanded": tile.live_activity.expanded,
+            "git": tile.live_activity.git.is_some(),
+        });
         state["transcriptScrollItem"] = json!(match tile
             .thread_item_at(tile.list.logical_scroll_top().item_ix)
         {
@@ -2075,12 +2086,40 @@ fn render_transcript_block_with_fade(
                     .pr(px(30.))
                     .text_size(px(11.))
                     .text_color(palette.muted)
-                    .child(
-                        language
+                    .child({
+                        let label = language
                             .filter(|l| !l.is_empty())
                             .unwrap_or("Code")
-                            .to_owned(),
-                    ),
+                            .to_owned();
+                        if let Some(binding) = selection.clone() {
+                            button(("code-artifacts", binding.key.1), label, palette)
+                                .h(px(24.))
+                                .px(px(4.))
+                                .text_size(px(11.))
+                                .tooltip(crate::shell_widgets::tooltip(
+                                    "View in Artifacts",
+                                    palette,
+                                ))
+                                .children(probe.map(|p| {
+                                    p.region(
+                                        format!(
+                                            "code-artifacts/{}-{}",
+                                            binding.key.0, binding.key.1
+                                        ),
+                                        None,
+                                    )
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    binding.state.update(cx, |_, cx| {
+                                        cx.emit(crate::transcript_selection::OpenArtifacts)
+                                    });
+                                    cx.stop_propagation();
+                                })
+                                .into_any_element()
+                        } else {
+                            div().child(label).into_any_element()
+                        }
+                    }),
             )
             .child(
                 div()
@@ -2128,7 +2167,7 @@ fn message_action_button(
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
-        .tooltip(move |_, cx| crate::transcript_selection::tooltip(label, cx))
+        .tooltip(crate::shell_widgets::tooltip(label, palette))
         .child(crate::theme::icon(
             match glyph {
                 "⧉" => "transcript-copy",
@@ -2163,7 +2202,7 @@ fn code_copy_button(
         .text_size(px(15.))
         .text_color(palette.muted)
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
-        .tooltip(|_, cx| crate::transcript_selection::tooltip("Copy", cx))
+        .tooltip(crate::shell_widgets::tooltip("Copy", palette))
         .children(probe.map(|p| p.region(format!("code-copy/{}-{}", key.0, key.1), None)))
         .when(copied, |button| {
             button.children(probe.map(|p| p.region("code-copied", None)))
@@ -2946,111 +2985,111 @@ impl Render for Workspace {
                 root.when(self.status_open || !crate::mvp::MVP, |root| {
                     root.child(self.status_bar_toggle(palette, cx))
                 })
-                    .when(self.status_open, |view| {
-                        view.child(
-                            row()
-                                .id("status-bar")
-                                .absolute()
-                                .bottom(px(12.))
-                                .right(px(35.))
-                                .gap(px(9.))
-                                .children(probe::region(&self.probe, "status-bar", None))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                                        app.status_menu = Some(event.position);
-                                        cx.notify();
-                                    }),
-                                )
-                                .when(self.ui_settings.shows(StatusItem::Workspace), |bar| {
-                                    bar.children(self.session_cwd_chip(self.tile(), palette).map(
-                                        |chip| {
-                                            chip.relative()
-                                                .h(px(20.))
-                                                .px(px(6.))
-                                                .rounded(px(6.))
-                                                .bg(palette.elevated)
-                                                .font_family("JetBrains Mono")
-                                                .children(probe::region(
-                                                    &self.probe,
-                                                    "statusWorkspace",
-                                                    None,
-                                                ))
-                                        },
-                                    ))
-                                })
-                                .when(self.ui_settings.shows(StatusItem::Approval), |bar| {
-                                    bar.children(self.approval_chip(true, palette, cx))
-                                })
-                                .when(self.ui_settings.shows(StatusItem::Quota), |bar| {
-                                    bar.children(self.fork_quota_row(palette, cx))
-                                })
-                                .when(self.ui_settings.shows(StatusItem::Plugins), |bar| {
-                                    bar.children(
-                                        // The plugin chips duplicate the subscription chips.
-                                        if self.models.quotas.iter().any(|q| q.has_data()) {
-                                            None
-                                        } else {
-                                            self.native_status(palette, cx)
-                                        },
-                                    )
+                .when(self.status_open, |view| {
+                    view.child(
+                        row()
+                            .id("status-bar")
+                            .absolute()
+                            .bottom(px(12.))
+                            .right(px(35.))
+                            .gap(px(9.))
+                            .children(probe::region(&self.probe, "status-bar", None))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                                    app.status_menu = Some(event.position);
+                                    cx.notify();
                                 }),
-                        )
-                    })
-                    .when_some(self.status_menu, |view, pos| {
-                        view.child(
-                            anchored()
-                                .position(pos)
-                                .anchor(Corner::BottomRight)
-                                .snap_to_window_with_margin(px(8.))
-                                .child(
-                                    column()
-                                        .id("status-menu")
-                                        .relative()
-                                        .occlude()
-                                        .min_w(px(200.))
-                                        .py(px(4.))
-                                        .bg(palette.elevated)
-                                        .border_1()
-                                        .border_color(palette.line)
-                                        .text_size(px(12.))
-                                        .text_color(palette.ink)
-                                        .children(probe::region(&self.probe, "status-menu", None))
-                                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                                            app.status_menu = None;
-                                            cx.notify();
-                                        }))
-                                        .children(StatusItem::ALL.into_iter().map(|item| {
-                                            row()
-                                                .id(item.label())
-                                                .relative()
-                                                .h(px(28.))
-                                                .px(px(10.))
-                                                .gap(px(8.))
-                                                .cursor_pointer()
-                                                .hover(move |r| r.bg(palette.hover))
-                                                .children(probe::region(
-                                                    &self.probe,
-                                                    item.label(),
-                                                    None,
-                                                ))
-                                                .child(div().w(px(14.)).child(
-                                                    if self.ui_settings.shows(item) {
-                                                        "✓"
-                                                    } else {
-                                                        ""
-                                                    },
-                                                ))
-                                                .child(item.label())
-                                                .on_click(cx.listener(move |app, _, _, cx| {
-                                                    app.ui_settings.toggle(item);
-                                                    app.save_ui_settings(cx);
-                                                    cx.notify();
-                                                }))
-                                        })),
-                                ),
-                        )
-                    })
+                            )
+                            .when(self.ui_settings.shows(StatusItem::Workspace), |bar| {
+                                bar.children(self.session_cwd_chip(self.tile(), palette).map(
+                                    |chip| {
+                                        chip.relative()
+                                            .h(px(20.))
+                                            .px(px(6.))
+                                            .rounded(px(6.))
+                                            .bg(palette.elevated)
+                                            .font_family("JetBrains Mono")
+                                            .children(probe::region(
+                                                &self.probe,
+                                                "statusWorkspace",
+                                                None,
+                                            ))
+                                    },
+                                ))
+                            })
+                            .when(self.ui_settings.shows(StatusItem::Approval), |bar| {
+                                bar.children(self.approval_chip(true, palette, cx))
+                            })
+                            .when(self.ui_settings.shows(StatusItem::Quota), |bar| {
+                                bar.children(self.fork_quota_row(palette, cx))
+                            })
+                            .when(self.ui_settings.shows(StatusItem::Plugins), |bar| {
+                                bar.children(
+                                    // The plugin chips duplicate the subscription chips.
+                                    if self.models.quotas.iter().any(|q| q.has_data()) {
+                                        None
+                                    } else {
+                                        self.native_status(palette, cx)
+                                    },
+                                )
+                            }),
+                    )
+                })
+                .when_some(self.status_menu, |view, pos| {
+                    view.child(
+                        anchored()
+                            .position(pos)
+                            .anchor(Corner::BottomRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                column()
+                                    .id("status-menu")
+                                    .relative()
+                                    .occlude()
+                                    .min_w(px(200.))
+                                    .py(px(4.))
+                                    .bg(palette.elevated)
+                                    .border_1()
+                                    .border_color(palette.line)
+                                    .text_size(px(12.))
+                                    .text_color(palette.ink)
+                                    .children(probe::region(&self.probe, "status-menu", None))
+                                    .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                                        app.status_menu = None;
+                                        cx.notify();
+                                    }))
+                                    .children(StatusItem::ALL.into_iter().map(|item| {
+                                        row()
+                                            .id(item.label())
+                                            .relative()
+                                            .h(px(28.))
+                                            .px(px(10.))
+                                            .gap(px(8.))
+                                            .cursor_pointer()
+                                            .hover(move |r| r.bg(palette.hover))
+                                            .children(probe::region(
+                                                &self.probe,
+                                                item.label(),
+                                                None,
+                                            ))
+                                            .child(div().w(px(14.)).child(
+                                                if self.ui_settings.shows(item) {
+                                                    "✓"
+                                                } else {
+                                                    ""
+                                                },
+                                            ))
+                                            .child(item.label())
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.ui_settings.toggle(item);
+                                                app.save_ui_settings(cx);
+                                                cx.notify();
+                                            }))
+                                    })),
+                            ),
+                    )
+                })
             })
             .when_some(
                 self.current_overlay()
@@ -3186,9 +3225,7 @@ impl Render for ThreadView {
                             .text_color(palette.ink)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.hover))
-                            .tooltip(|_, cx| {
-                                crate::transcript_selection::tooltip("Scroll to bottom", cx)
-                            })
+                            .tooltip(crate::shell_widgets::tooltip("Scroll to bottom", palette))
                             .children(probe.as_ref().map(|p| p.region("transcript-bottom", None)))
                             .child("↓")
                             .when(self.unseen, |button| {

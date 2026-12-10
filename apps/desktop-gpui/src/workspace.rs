@@ -174,6 +174,7 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub list: ListState,
     pub(crate) selection: Entity<crate::transcript_selection::Selection>,
+    _selection_subscription: Subscription,
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
@@ -254,6 +255,16 @@ impl Tile {
     }
 
     fn new(key: u64, cx: &mut Context<Workspace>) -> Self {
+        let selection = cx.new(crate::transcript_selection::Selection::new);
+        let subscription = cx.subscribe(
+            &selection,
+            move |app, _, _: &crate::transcript_selection::OpenArtifacts, cx| {
+                if app.tile_mut(key).is_some() {
+                    app.activate_tile(key, cx);
+                    app.open_right_sidebar(right_sidebar::RightTab::Artifacts, cx);
+                }
+            },
+        );
         Self {
             artifacts: Vec::new(),
             key,
@@ -262,7 +273,8 @@ impl Tile {
             staging: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
-            selection: cx.new(crate::transcript_selection::Selection::new),
+            selection,
+            _selection_subscription: subscription,
             editing_message: None,
             pane_focus: cx.focus_handle(),
             pane_focused: false,
@@ -614,7 +626,10 @@ enum Operation {
     ReadApproval,
     WriteApproval,
     ReadEffort,
-    WriteEffort { tile: u64, session: String },
+    WriteEffort {
+        tile: u64,
+        session: String,
+    },
     Cleanup(cleanup::Action),
     ReadUiSettings,
     WriteUiSettings,
@@ -639,7 +654,10 @@ enum Operation {
     List(bool),
     Activity(String),
     ActiveList,
-    History { append: bool, revision: u64 },
+    History {
+        append: bool,
+        revision: u64,
+    },
     Inbox,
     Read,
     Create(u64),
@@ -3057,13 +3075,28 @@ mod tests {
     fn stream_delta_tracks_utf16_length() {
         let mut stream = String::new();
         let mut stream_utf16 = 0;
-        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "héllo"));
+        assert!(push_stream_delta(
+            &mut stream,
+            &mut stream_utf16,
+            Some(0),
+            "héllo"
+        ));
         assert_eq!(stream_utf16, 5);
         // Stale offset is ignored.
-        assert!(!push_stream_delta(&mut stream, &mut stream_utf16, Some(0), "ignored"));
+        assert!(!push_stream_delta(
+            &mut stream,
+            &mut stream_utf16,
+            Some(0),
+            "ignored"
+        ));
         assert_eq!(stream_utf16, 5);
         // Surrogate-pair emoji counts as 2 UTF-16 code units: 5 + 2 = 7.
-        assert!(push_stream_delta(&mut stream, &mut stream_utf16, Some(5), "🎉"));
+        assert!(push_stream_delta(
+            &mut stream,
+            &mut stream_utf16,
+            Some(5),
+            "🎉"
+        ));
         assert_eq!(stream_utf16, 7);
         assert_eq!(stream, "héllo🎉");
     }

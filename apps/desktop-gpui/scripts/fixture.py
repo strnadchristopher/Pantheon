@@ -102,7 +102,7 @@ class Fixture:
             ])
         messages.extend([
             {"role": "user", "row_id": 100024, "content": "Show the release check with a small Python example."},
-            {"role": "assistant", "row_id": 100025, "content": "Release check\n\nSelect this paragraph and continue into the code below. **Formatting** and `inline code` stay readable. Open the [release notes](https://example.com/releases) for details.\n\n```python\ndef release_ready(checks):\n    return all(checks)  # required\n\nprint('ready:', release_ready([True, True]))\n```\n\n> Keep the build small and the result clear.\n\n| Check | Status |\n| --- | --- |\n| Tests | Passed |\n| Package | Ready |"},
+            {"role": "assistant", "row_id": 100025, "content": "[Release check](/synthetic/home/release-notes.md)\n\nSelect this paragraph and continue into the code below. **Formatting** and `inline code` stay readable. Open the [release notes](https://example.com/releases) for details.\n\n```python\ndef release_ready(checks):\n    return all(checks)  # required\n\nprint('ready:', release_ready([True, True]))\n```\n\n> Keep the build small and the result clear.\n\n| Check | Status |\n| --- | --- |\n| Tests | Passed |\n| Package | Ready |"},
             {"role": "user", "display_kind": "async_delegation_complete", "row_id": 100026, "content": "Build review complete: all checks passed."},
         ])
         self.sessions["transcript-polish"] = {"title": "Transcript polish", "messages": messages,
@@ -220,7 +220,10 @@ class Fixture:
 
     def rightbar_get(self, route, params):
         if route == "/api/git/status":
-            return {"branch": "polish/right-sidebar", "defaultBranch": "main"}
+            return {"branch": "polish/right-sidebar", "defaultBranch": "main",
+                    "changed": 0 if self.rightbar_committed else 3,
+                    "added": 0 if self.rightbar_committed else 123,
+                    "removed": 0 if self.rightbar_committed else 16, "detached": False}
         if route == "/api/git/review/list":
             if self.rightbar_fail_once:
                 self.rightbar_fail_once = False
@@ -638,14 +641,12 @@ class Fixture:
 
     def http_get(self, route, params):
         if self.activity and route in {"/api/git/status", "/api/git/review/list"}:
-            if not self.activity:
-                return None if route.endswith("status") else {"files": []}
             if route.endswith("status"):
                 return {"branch": "polish/activity", "changed": 3, "added": 84, "removed": 16, "detached": False}
             return {"files": [
-                {"path": "src/status_stack_ui.rs", "added": 58, "removed": 4, "status": "M"},
-                {"path": "src/activity_rows.rs", "added": 21, "removed": 12, "status": "M"},
-                {"path": "tests/activity.rs", "added": 5, "removed": 0, "status": "A"}], "base": None}
+                {"path": "src/status_stack_ui.rs", "added": 58, "removed": 4, "status": "M", "staged": False},
+                {"path": "src/activity_rows.rs", "added": 21, "removed": 12, "status": "M", "staged": False},
+                {"path": "tests/activity.rs", "added": 5, "removed": 0, "status": "A", "staged": False}], "base": None}
         if route.startswith(("/api/git/", "/api/fs/")):
             return self.rightbar_get(route, params)
         if route == "/api/profiles/sessions":
@@ -819,7 +820,7 @@ class Fixture:
         self.event(sid, "agent.terminal.output", {"process_id": "watch", "chunk": "Waiting for file changes…\n"})
         self.event(sid, "tool.generating", {"name": "terminal"})
         self.event(sid, "tool.start", {"tool_id": "check", "name": "terminal", "args": {"command": "cargo check --locked"}})
-        self.event(sid, "message.delta", {"text": "Reviewing the activity surfaces and session recovery.", "offset": 0})
+        self.event(sid, "message.delta", {"text": "Reviewing the activity surfaces and session recovery.\n\n```rust\nfn session_ready() -> bool {\n    true\n}\n```", "offset": 0})
 
     def activity_tick(self):
         if not self.activity or not self.activity_stage or not self.activity_stage.exists():

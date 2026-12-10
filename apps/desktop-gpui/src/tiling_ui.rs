@@ -52,7 +52,7 @@ fn seam_lines(rects: &[(u64, Rect)], area: Area) -> Vec<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that would bring gpui's `test` macro over `#[test]`.
-    use super::{seam_lines, tiling, Area, Layout, Rect};
+    use super::{Area, Layout, Rect, seam_lines, tiling};
 
     fn rects(layout: Layout, count: u64) -> (Vec<(u64, Rect)>, Area) {
         let area = Area {

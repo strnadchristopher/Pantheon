@@ -56,8 +56,13 @@ pub(crate) struct Archived {
 }
 
 pub(crate) enum ShellOp {
-    ListArchived { append: bool },
-    Archive { session_id: String, archived: bool },
+    ListArchived {
+        append: bool,
+    },
+    Archive {
+        session_id: String,
+        archived: bool,
+    },
     ReadAutoArchive,
     /// One write of the toggle chain: `rest` follows on success, and
     /// `previous` is shown again if any step fails.

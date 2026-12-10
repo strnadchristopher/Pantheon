@@ -322,25 +322,6 @@ impl Workspace {
     }
 }
 
-struct ComposerHint {
-    text: SharedString,
-    palette: Palette,
-}
-impl Render for ComposerHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(self.palette.elevated)
-            .border_1()
-            .border_color(self.palette.line)
-            .text_size(px(12.))
-            .text_color(self.palette.ink)
-            .child(self.text.clone())
-    }
-}
 pub(crate) fn hint(text: impl Into<SharedString>, palette: Palette, cx: &mut App) -> AnyView {
-    let text = text.into();
-    cx.new(|_| ComposerHint { text, palette }).into()
+    crate::shell_widgets::tooltip_view(text, palette, cx)
 }

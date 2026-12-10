@@ -104,6 +104,19 @@ def quota_calls(log):
         return []
 
 
+def set_appearance(window, appearance="Dark", glass=False):
+    """Use the shell-owned controls for all lanes' look checks."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("appearance-" + appearance.lower())
+    if window.read()["state"]["shell"]["transparent"] != glass:
+        window.click("setting-transparent")
+    shell_look(window, appearance=appearance, transparent=glass)
+    window.ids.key("Escape")
+    window.ready()
+    time.sleep(0.2)
+
+
 def activity_journey(window, out, log):
     """Activity lane: deterministic event stages, no real backend or private content."""
     # This is a disposable fixture HOME. Never read the desktop's wallpaper palette.
@@ -130,14 +143,7 @@ def activity_journey(window, out, log):
         time.sleep(0.15)
 
     def theme(glass):
-        window.click("sidebar-settings" if "sidebar-settings" in window.read()["anchors"] else "rail-settings")
-        window.state(overlay="appearance")
-        window.click("theme-archie" if glass else "theme-portal")
-        if not glass:
-            window.click("theme-dark")
-        window.ids.key("Escape")
-        window.state(overlay=None, archieGlass=glass)
-        time.sleep(0.2)
+        set_appearance(window, "Walglass" if glass else "Dark", glass)
 
     stage = log.with_name("activity-stage")
     stage.write_text("two")
@@ -156,10 +162,18 @@ def activity_journey(window, out, log):
     window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
     window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
     time.sleep(0.2)
+    stack_toggle("activity-made-changes", "review", True)
+    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "Made changes did not open the right sidebar")
+    # Keep the compact activity stack while the complete file list is docked.
+    stack_toggle("activity-made-changes", "review", False)
+    require(all(name in window.read()["anchors"] for name in ("code", "draft", "activity-subagent-reader", "activity-subagent-tester", "rightbar-file-0")),
+            "combined chat is missing transcript, composer, activity, or Changes")
     capture("integration-combined-dark.png")
     theme(True)
     capture("activity-glass-two-subagents.png")
     capture("integration-combined-glass.png")
+    require("rightbar-file-0" in window.read()["anchors"], "combined glass capture lost Changes")
+    window.click("rightbar-close")
     theme(False)
     window.click("draft")
     window.ids.key("a", "Control_L")
@@ -184,6 +198,7 @@ def activity_journey(window, out, log):
     time.sleep(0.3)
     capture("activity-made-changes.png")
     stack_toggle("activity-made-changes", "review", False)
+    window.click("rightbar-close")
 
     stage.write_text("three")
     window.wait(lambda f: "activity-subagents-summary" in f["anchors"], "three workers did not collapse")
@@ -262,15 +277,11 @@ def rightbar_theme(window, out, glass):
     require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
     palette.parent.mkdir(parents=True, exist_ok=True)
     palette.write_text(json.dumps({"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14}))
-    window.click("sidebar-settings")
-    window.state(overlay="appearance")
-    window.click("theme-archie" if glass else "theme-portal")
-    window.wait(lambda f: f["state"]["archieGlass"] == glass, "theme did not change")
-    window.ids.key("Escape")
-    window.ready()
+    set_appearance(window, "Walglass" if glass else "Dark", glass)
 
 
 def rightbar_journey(window, out):
+    set_appearance(window)
     window.click("stored:synthetic-096")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096", "rightbar chat not open")
     window.click("rightbar-toggle")
@@ -780,18 +791,9 @@ def composer_journey(window, out, quota_log):
     palette.parent.mkdir(parents=True, exist_ok=True)
     palette.write_text(json.dumps({"background": "#141619", "surface": "#1b1e22", "foreground": "#f5f5f5", "accent": "#9fc5dc",
                                    "selection_text": "#101418", "selection_contrast": 9.0, "worst_case_body_contrast": 12.0}))
-    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
-    window.state(overlay="appearance")
-    window.click("theme-archie")
-    window.ids.key("Escape")
-    window.ready()
+    set_appearance(window, "Walglass", True)
     shot("archie-glass")
-    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
-    window.state(overlay="appearance")
-    window.click("theme-portal")
-    window.click("theme-dark")
-    window.ids.key("Escape")
-    window.ready()
+    set_appearance(window)
     shot("dark")
 
 def main():

@@ -632,10 +632,6 @@ pub struct SessionInfo {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
-    #[serde(default)]
-    pub tool_calls: Option<Vec<Value>>,
-    #[serde(default)]
-    pub tool_call_id: Option<String>,
     pub row_id: Option<u64>,
     #[serde(default)]
     pub archived: bool,
@@ -691,8 +687,6 @@ impl Message {
 
     pub fn plain(role: &str, text: String) -> Self {
         Self {
-            tool_calls: None,
-            tool_call_id: None,
             row_id: None,
             archived: false,
             duration_s: None,
@@ -916,7 +910,7 @@ impl UpstreamState {
 
 #[cfg(test)]
 mod updates_tests {
-    use super::{Method, ReadUpstream, UpstreamStatus};
+    use super::{Method, ReadUpstream};
     use serde_json::json;
 
     #[test]

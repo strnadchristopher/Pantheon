@@ -610,12 +610,8 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .border_l_1()
-            .border_color(palette.line)
-            .bg(if self.archie.is_some() {
-                palette.elevated.opacity(0.90)
-            } else {
-                palette.panel
-            })
+            .border_color(palette.hairline)
+            .bg(palette.sidebar)
             .children(probe::region(&self.probe, "rightbar-panel", None))
             .on_click(cx.listener(|app, _, window, cx| {
                 let editing_commit = app
@@ -770,24 +766,6 @@ impl Workspace {
         cx.notify();
     }
 }
-struct RightTooltip {
-    text: SharedString,
-    palette: Palette,
-}
-impl Render for RightTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(6.))
-            .bg(self.palette.elevated)
-            .border_1()
-            .border_color(self.palette.line)
-            .text_color(self.palette.ink)
-            .text_size(px(12.))
-            .child(self.text.clone())
-    }
-}
 fn right_icon(
     id: &'static str,
     icon: &'static str,
@@ -800,13 +778,7 @@ fn right_icon(
         .px_0()
         .justify_center()
         .child(theme::icon(icon, "›", palette.muted, 16., true))
-        .tooltip(move |_, cx| {
-            cx.new(|_| RightTooltip {
-                text: label.into(),
-                palette,
-            })
-            .into()
-        })
+        .tooltip(crate::shell_widgets::tooltip(label, palette))
 }
 
 #[cfg(test)]

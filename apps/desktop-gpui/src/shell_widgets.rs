@@ -54,6 +54,20 @@ impl Render for Tooltip {
     }
 }
 
+/// Builds the shared tooltip for helpers that already receive an App context.
+pub(crate) fn tooltip_view(
+    text: impl Into<SharedString>,
+    palette: Palette,
+    cx: &mut App,
+) -> AnyView {
+    cx.new(|_| Tooltip {
+        text: text.into(),
+        detail: None,
+        palette,
+    })
+    .into()
+}
+
 /// `.tooltip(tooltip("Grid", palette))`
 pub(crate) fn tooltip(
     text: impl Into<SharedString>,

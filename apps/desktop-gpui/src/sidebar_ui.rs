@@ -96,9 +96,9 @@ impl Workspace {
                                     },
                                     palette,
                                 ))
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.show(Overlay::Updates, window, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    |app, _, window, cx| app.show(Overlay::Updates, window, cx),
+                                )),
                             )
                         })
                         .child(
@@ -109,9 +109,9 @@ impl Workspace {
                                 palette,
                             )
                             .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.show(Overlay::Appearance, window, cx)
-                            })),
+                            .on_click(cx.listener(
+                                |app, _, window, cx| app.show(Overlay::Appearance, window, cx),
+                            )),
                         ),
                 ),
         )
@@ -331,14 +331,7 @@ impl Workspace {
         for session in &archived.rows {
             let sid = shell_state::session_id(session);
             let title = session.display_title();
-            rows.push(self.session_row(
-                sid,
-                title,
-                None,
-                RowAction::Restore,
-                palette,
-                cx,
-            ));
+            rows.push(self.session_row(sid, title, None, RowAction::Restore, palette, cx));
         }
         let note = |text: SharedString| {
             muted(text, palette)
@@ -349,7 +342,9 @@ impl Workspace {
                 .into_any_element()
         };
         if let Some(error) = &archived.error {
-            rows.push(note(format!("Couldn't load archived chats. {error}").into()));
+            rows.push(note(
+                format!("Couldn't load archived chats. {error}").into(),
+            ));
             rows.push(
                 button("archived-retry", "Try again", palette)
                     .flex_none()
