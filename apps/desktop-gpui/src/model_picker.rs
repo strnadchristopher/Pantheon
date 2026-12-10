@@ -414,7 +414,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .text_color(palette.ink)
                 .when(!chosen, |mark| mark.invisible())
-                .child("✓")
+                .child(crate::icons::icon("check", palette.ink, 13.))
         };
         column()
             .gap(px(10.))

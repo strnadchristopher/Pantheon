@@ -8,7 +8,7 @@ use crate::{
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::ui_settings::{Appearance, StatusItem, WindowLook};
+use hermes_desktop_gpui::ui_settings::{Appearance, Backdrop, StatusItem, WindowLook};
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -75,49 +75,57 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        rows.push(
-            switch(
-                "setting-transparent",
-                "Transparent",
-                look.transparent,
-                palette,
-            )
-            .description("Let the desktop show through the window.")
-            .probe(probe::region(&self.probe, "setting-transparent", None))
-            .on_toggle(self.act(cx, |app, _, cx| {
-                let look = app.ui_settings.look();
-                app.set_look(
-                    WindowLook {
-                        transparent: !look.transparent,
-                        ..look
-                    },
-                    cx,
-                );
-            }))
-            .into_any_element(),
-        );
-        rows.push(
-            switch(
-                "setting-blur",
-                "Blur",
-                look.transparent && look.blur,
-                palette,
-            )
-            .description("Soften what shows through. Needs Transparent.")
-            .disabled(!look.transparent)
-            .probe(probe::region(&self.probe, "setting-blur", None))
-            .on_toggle(self.act(cx, |app, _, cx| {
-                let look = app.ui_settings.look();
-                app.set_look(
-                    WindowLook {
-                        blur: !look.blur,
-                        ..look
-                    },
-                    cx,
-                );
-            }))
-            .into_any_element(),
-        );
+        rows.extend(self.backdrop_rows(palette, cx));
+        let painted = look.backdrop.artwork().is_some();
+        if painted {
+            rows.push(self.veil_row(look.backdrop_veil, palette, cx));
+        }
+        // Transparent and Blur shape the window look; a painting replaces it.
+        if !painted {
+            rows.push(
+                switch(
+                    "setting-transparent",
+                    "Transparent",
+                    look.transparent,
+                    palette,
+                )
+                .description("Let the desktop show through the window.")
+                .probe(probe::region(&self.probe, "setting-transparent", None))
+                .on_toggle(self.act(cx, |app, _, cx| {
+                    let look = app.ui_settings.look();
+                    app.set_look(
+                        WindowLook {
+                            transparent: !look.transparent,
+                            ..look
+                        },
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            );
+            rows.push(
+                switch(
+                    "setting-blur",
+                    "Blur",
+                    look.transparent && look.blur,
+                    palette,
+                )
+                .description("Soften what shows through. Needs Transparent.")
+                .disabled(!look.transparent)
+                .probe(probe::region(&self.probe, "setting-blur", None))
+                .on_toggle(self.act(cx, |app, _, cx| {
+                    let look = app.ui_settings.look();
+                    app.set_look(
+                        WindowLook {
+                            blur: !look.blur,
+                            ..look
+                        },
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            );
+        }
 
         rows.push(section("Chats", palette).into_any_element());
         rows.push(
@@ -207,6 +215,245 @@ impl Workspace {
                 .into_any_element(),
         );
         rows
+    }
+}
+
+/// The Veil's stops, in percent of the theme's canvas over the painting.
+const VEIL_STOPS: [u8; 5] = [35, 48, 62, 76, 90];
+
+impl Workspace {
+    /// Background: the window look (glass over the wallpaper, or plain) and
+    /// Pantheon's paintings, as a wrapping row of named thumbnails. A choice
+    /// applies on click; the profile save follows in the background.
+    fn backdrop_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = self.ui_settings.look();
+        let this = cx.entity().downgrade();
+        let choose = |backdrop: Backdrop, transparent: Option<bool>| {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |app, cx| {
+                    let look = app.ui_settings.look();
+                    app.set_look(
+                        WindowLook {
+                            backdrop,
+                            transparent: transparent.unwrap_or(look.transparent),
+                            ..look
+                        },
+                        cx,
+                    );
+                });
+            }
+        };
+        let opaque = palette.backdrop.opacity(1.);
+        let glass_preview = div()
+            .size_full()
+            .relative()
+            .bg(linear_gradient(
+                150.,
+                linear_color_stop(rgb(0x8a9cc8), 0.),
+                linear_color_stop(rgb(0x3a2f5c), 1.),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(58.))
+                    .top(px(-14.))
+                    .size(px(56.))
+                    .rounded_full()
+                    .bg(rgb(0xe8b98a)),
+            )
+            .child(div().absolute().inset_0().bg(opaque.opacity(0.55)))
+            .into_any_element();
+        let plain_preview = div()
+            .size_full()
+            .bg(opaque)
+            .border_1()
+            .border_color(palette.line)
+            .rounded(px(7.))
+            .into_any_element();
+        let mut tiles = vec![
+            (
+                "glass",
+                "Glass",
+                glass_preview,
+                look.backdrop == Backdrop::Window && look.transparent,
+                choose(Backdrop::Window, Some(true)),
+            ),
+            (
+                "plain",
+                "Plain",
+                plain_preview,
+                look.backdrop == Backdrop::Window && !look.transparent,
+                choose(Backdrop::Window, Some(false)),
+            ),
+        ];
+        for art in Backdrop::ARTWORKS {
+            let Some(thumb) = crate::portal_background::backdrop_thumb(art) else {
+                continue;
+            };
+            tiles.push((
+                art.artwork().unwrap_or_default(),
+                art.label(),
+                thumb,
+                look.backdrop == art,
+                choose(art, None),
+            ));
+        }
+        let tiles = tiles
+            .into_iter()
+            .map(|(key, label, preview, chosen, pick)| {
+                let id = SharedString::from(format!("backdrop-{key}"));
+                let pick = std::rc::Rc::new(pick);
+                let key_pick = pick.clone();
+                crate::portal_background::backdrop_tile(id.clone(), label, preview, chosen, palette)
+                    .children(probe::region(&self.probe, id.to_string(), None))
+                    .tooltip(crate::shell_widgets::tooltip(
+                        if chosen {
+                            format!("{label} · in use")
+                        } else {
+                            format!("Use {label}")
+                        },
+                        palette,
+                    ))
+                    .on_click(move |_, window, cx| pick(window, cx))
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                            cx.stop_propagation();
+                            key_pick(window, cx);
+                        }
+                    })
+                    .into_any_element()
+            });
+        vec![
+            div()
+                .px(px(10.))
+                .pt(px(10.))
+                .pb(px(8.))
+                .text_size(px(13.))
+                .text_color(palette.ink)
+                .child("Background")
+                .into_any_element(),
+            div()
+                .px(px(10.))
+                .pb(px(8.))
+                .flex()
+                .flex_wrap()
+                .gap(px(10.))
+                .children(tiles)
+                .into_any_element(),
+        ]
+    }
+
+    /// How strongly the theme veils the painting: five stops on a short
+    /// track, clickable and stepped with the arrow keys.
+    fn veil_row(&self, veil: u8, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let current = VEIL_STOPS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, stop)| stop.abs_diff(veil))
+            .map_or(2, |(index, _)| index);
+        let this = cx.entity().downgrade();
+        let set = |index: usize| {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |app, cx| {
+                    let look = app.ui_settings.look();
+                    app.set_look(
+                        WindowLook {
+                            backdrop_veil: VEIL_STOPS[index],
+                            ..look
+                        },
+                        cx,
+                    );
+                });
+            }
+        };
+        let step_back = set(current.saturating_sub(1));
+        let step_on = set((current + 1).min(VEIL_STOPS.len() - 1));
+        const STOP: f32 = 24.;
+        let track = div()
+            .id("backdrop-veil")
+            .relative()
+            .flex()
+            .items_center()
+            .flex_none()
+            .tab_index(0)
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(move |track| track.border_color(palette.ink.opacity(0.28)))
+            .children(probe::region(&self.probe, "backdrop-veil", None))
+            .child(
+                // The rail between the first and last stop.
+                div()
+                    .absolute()
+                    .left(px(STOP / 2.))
+                    .right(px(STOP / 2.))
+                    .top(px(STOP / 2. - 1.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(palette.ink.opacity(0.14)),
+            )
+            .children(VEIL_STOPS.iter().enumerate().map(|(index, stop)| {
+                let pick = set(index);
+                let on = index == current;
+                div()
+                    .id(("backdrop-veil-stop", index))
+                    .relative()
+                    .size(px(STOP))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .children(probe::region(
+                        &self.probe,
+                        format!("backdrop-veil-{stop}"),
+                        None,
+                    ))
+                    .child(
+                        div()
+                            .rounded_full()
+                            .when(on, |knob| {
+                                knob.size(px(12.))
+                                    .bg(palette.ink)
+                                    .border_2()
+                                    .border_color(palette.backdrop.opacity(1.))
+                            })
+                            .when(!on, |dot| {
+                                dot.size(px(5.)).bg(palette.ink.opacity(if index < current {
+                                    0.55
+                                } else {
+                                    0.25
+                                }))
+                            }),
+                    )
+                    .on_click(move |_, window, cx| pick(window, cx))
+            }))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "left" | "down" => step_back(window, cx),
+                    "right" | "up" => step_on(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            });
+        row()
+            .px(px(10.))
+            .py(px(8.))
+            .gap(px(16.))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().text_size(px(14.)).child("Veil"))
+                    .child(
+                        muted("Dims the painting so text stays easy to read.", palette)
+                            .text_size(px(12.)),
+                    ),
+            )
+            .child(track)
+            .into_any_element()
     }
 }
 

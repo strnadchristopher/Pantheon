@@ -219,9 +219,15 @@ with path.open("rb") as stream:
                     }),
                 ))
         };
-        let close = action("boot-close", "×", &self.boot_recovery.close).on_click(
-            cx.listener(|app, _, window, cx| app.boot_recovery.dismiss(window, &app.focus, cx)),
-        );
+        let close = action("boot-close", "", &self.boot_recovery.close)
+            .w(px(30.))
+            .px_0()
+            .justify_center()
+            .child(crate::icons::icon("close", palette.ink.opacity(0.75), 14.))
+            .tooltip(crate::shell_widgets::tooltip("Close", palette))
+            .on_click(
+                cx.listener(|app, _, window, cx| app.boot_recovery.dismiss(window, &app.focus, cx)),
+            );
         let retry = action("retry", "Retry", &self.boot_recovery.retry)
             .w(px(71.))
             .h(px(28.))

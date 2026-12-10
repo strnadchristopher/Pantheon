@@ -571,6 +571,242 @@ def shell_tiles(window, out):
 # --- end shell lane -----------------------------------------------------------
 
 
+# --- shell lane, round 3: icons, sidebar push, brand, backgrounds --------------
+SIDEBAR_FULL = 340  # theme::SIDEBAR at the default width
+
+
+def r3_shot(window, out, name, settle=0.35):
+    shell_shot(window, out, name, settle)
+
+
+def r3_look(window, appearance, glass):
+    """Appearance and glass via Settings; any painting is put back to Glass/Plain first."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("backdrop-glass" if glass else "backdrop-plain")
+    shell_look(window, backdrop="Window", transparent=glass)
+    window.click("appearance-" + appearance.lower())
+    shell_look(window, appearance=appearance, transparent=glass)
+    window.ids.key("Escape")
+    window.ready()
+    time.sleep(0.2)
+
+
+def r3_sidebar(window):
+    return window.read()["state"]["shell"]
+
+
+def r3_icons(window, out):
+    sheet = window.observe.with_suffix(".icon-sheet")
+    sheet.touch()
+    try:
+        window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not paint")
+        r3_shot(window, out, "icons-sheet")
+        r3_look(window, "Dark", False)
+        window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not repaint")
+        r3_shot(window, out, "icons-sheet-dark")
+        r3_look(window, "Light", False)
+        r3_shot(window, out, "icons-sheet-light")
+        r3_look(window, "Walglass", True)
+    finally:
+        sheet.unlink(missing_ok=True)
+    window.wait(lambda f: "icon-sheet" not in f["anchors"], "icon contact sheet did not close")
+
+
+def r3_layout(frame):
+    """The sidebar's right edge and the leftmost tile's left edge."""
+    sidebar = apply_rect(frame["anchors"]["sidebar"]) if "sidebar" in frame["anchors"] else None
+    tiles = [apply_rect(rect) for name, rect in frame["anchors"].items()
+             if name.startswith("tile") and name[4:].isdigit()]
+    return sidebar, tiles
+
+
+def r3_sidebar_push(window, out):
+    """Two tiles; the sidebar slides out and the tiles shrink beside it."""
+    window.ready()
+    window.click("stored:transcript-polish")
+    window.wait(lambda f: f["state"]["session"] == "transcript-polish" and len(f["state"]["messages"]) > 10,
+                "transcript-polish did not open")
+    if window.read()["state"]["tabs"] < 2:
+        window.ids.key("Return", "Control_L", "Alt_L")
+    window.state(tabs=2)
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL and not f["state"]["shell"]["sidebarMoving"],
+                "sidebar is not fully open")
+    time.sleep(0.4)
+    frame = window.read()
+    sidebar, tiles = r3_layout(frame)
+    require(sidebar and tiles, "sidebar or tiles missing")
+    require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), f"a tile sits under the sidebar: {sidebar} {tiles}")
+    open_left = min(tile[0] for tile in tiles)
+    r3_shot(window, out, "sidebar-open")
+
+    window.ids.key("b", "Control_L")
+    frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0 and not f["state"]["shell"]["sidebarMoving"],
+                        "sidebar did not close")
+    _, tiles = r3_layout(frame)
+    require(min(tile[0] for tile in tiles) < open_left - SIDEBAR_FULL + 40, "tiles did not take the sidebar's room")
+    require(not frame["state"]["shell"]["sidebarOpen"], "closed state not observed")
+    r3_shot(window, out, "sidebar-closed")
+    # Persisted locally with the workspace (drafts state).
+    def saved_closed(_frame):
+        for path in (window.private / "state").rglob("*.json"):
+            try:
+                state = json.loads(path.read_text()).get("state", {})
+            except (OSError, ValueError, AttributeError):
+                continue
+            if "sidebar_open" in state:
+                return state["sidebar_open"] is False
+        return False
+    window.wait(saved_closed, "closed sidebar was not saved")
+
+    hold = window.observe.with_suffix(".sidebar-animation-hold")
+    hold.touch()
+    try:
+        window.ids.key("b", "Control_L")
+        frame = window.wait(lambda f: f["state"]["shell"]["sidebarMoving"]
+                            and 0 < f["state"]["shell"]["sidebarShown"] < SIDEBAR_FULL, "no mid-slide frame")
+        shown = frame["state"]["shell"]["sidebarShown"]
+        require(SIDEBAR_FULL * 0.6 < shown < SIDEBAR_FULL, f"halfway (ease-out) should be past 60%: {shown}")
+        time.sleep(0.3)
+        frame = window.read()
+        sidebar, tiles = r3_layout(frame)
+        require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), "tiles overlap the sliding sidebar")
+        r3_shot(window, out, "sidebar-mid", settle=0.1)
+    finally:
+        hold.unlink(missing_ok=True)
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL and not f["state"]["shell"]["sidebarMoving"],
+                "sidebar did not finish opening")
+    # Dark (plain) too.
+    r3_look(window, "Dark", False)
+    r3_shot(window, out, "sidebar-open-dark")
+    window.ids.key("b", "Control_L")
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "dark sidebar did not close")
+    r3_shot(window, out, "sidebar-closed-dark")
+    window.ids.key("b", "Control_L")
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL, "dark sidebar did not reopen")
+    r3_look(window, "Walglass", True)
+
+    # A tighter window: the sidebar narrows so the sessions keep 400px.
+    viewports = window.runner.contract["viewports"]
+    viewports["shell-760"] = [760, 720]
+    viewports["shell-narrow"] = [600, 720]
+    window.resize("shell-760")
+    frame = window.wait(lambda f: f["state"]["shell"]["sidebarPushes"] and not f["state"]["shell"]["sidebarMoving"],
+                        "760px window does not push")
+    time.sleep(0.4)
+    frame = window.read()
+    sidebar, tiles = r3_layout(frame)
+    require(760 - sidebar[2] >= 399, f"sessions narrower than 400px: {sidebar}")
+    r3_shot(window, out, "sidebar-760")
+    # Below that the sidebar slides over the sessions, without dimming them.
+    window.resize("shell-narrow")
+    window.wait(lambda f: not f["state"]["shell"]["sidebarPushes"], "600px window still pushes")
+    window.ids.key("b", "Control_L")
+    frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] > 280 and not f["state"]["shell"]["sidebarMoving"],
+                        "narrow sidebar did not slide over")
+    r3_shot(window, out, "sidebar-narrow")
+    window.ids.key("Escape")
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "Escape did not close the narrow sidebar")
+    window.resize("wide")
+    window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL, "wide sidebar did not come back")
+    time.sleep(0.3)
+
+
+def r3_brand(window, out):
+    window.ids.move(0, 0)
+    frame = window.wait(lambda f: "new-chat-label" in f["anchors"], "New chat label not observed")
+    button, label = (apply_rect(frame["anchors"][name]) for name in ("new-chat", "new-chat-label"))
+    # 10px padding + 16px icon + 10px space (the probe sits inside the 1px border).
+    require(label[0] - button[0] >= 35, f"New chat label crowds its icon: {button} {label}")
+    r3_shot(window, out, "brand")
+    shell_hover(window, "new-chat" if "new-chat" in window.read()["anchors"] else "sidebar-settings", settle=0.6)
+    window.png(out / "shell-newchat.png")
+    window.ids.move(0, 0)
+
+
+def r3_backgrounds(window, out):
+    """Settings > Background: thumbnails, optimistic choice, three paintings under a real chat."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.wait(lambda f: all(f"backdrop-{n}" in f["anchors"] for n in
+                              ("glass", "plain", "hero", "conclave", "liveness", "janitor", "talk-like-me", "measured")),
+                "background tiles missing")
+    time.sleep(0.4)
+    r3_shot(window, out, "settings-backgrounds")
+    window.click("backdrop-conclave")
+    # Applies in the frame after the click, before any reply could matter.
+    shell_look(window, backdrop="Conclave", background="Opaque")
+    window.wait(lambda f: "backdrop-veil" in f["anchors"] and "setting-transparent" not in f["anchors"],
+                "Veil control did not replace the window switches")
+    time.sleep(0.4)
+    r3_shot(window, out, "settings-backgrounds-chosen")
+    window.click("backdrop-veil-48")
+    shell_look(window, backdropVeil=48)
+    window.ids.key("Escape")
+    window.ready()
+    # Reopening Settings must show the saved choice (the profile round trip).
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    time.sleep(0.6)
+    shell_look(window, backdrop="Conclave", backdropVeil=48)
+    window.ids.key("Escape")
+    window.ready()
+
+    window.click("stored:transcript-polish")
+    window.wait(lambda f: f["state"]["session"] == "transcript-polish", "chat did not open")
+    for key, label in (("conclave", "Conclave"), ("hero", "Cathedral"), ("janitor", "Ashes"), ("liveness", "Vigil")):
+        window.click("sidebar-settings")
+        window.state(overlay="appearance")
+        window.click(f"backdrop-{key}")
+        shell_look(window, backdrop=label)
+        window.click("appearance-walglass")
+        shell_look(window, appearance="Walglass")
+        window.ids.key("Escape")
+        window.ready()
+        time.sleep(0.6)
+        r3_shot(window, out, f"bg-{key}")
+        window.click("sidebar-settings")
+        window.state(overlay="appearance")
+        window.click("appearance-dark")
+        shell_look(window, appearance="Dark")
+        window.ids.key("Escape")
+        window.ready()
+        time.sleep(0.4)
+        r3_shot(window, out, f"bg-{key}-dark")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("appearance-light")
+    shell_look(window, appearance="Light")
+    window.ids.key("Escape")
+    window.ready()
+    time.sleep(0.4)
+    r3_shot(window, out, "bg-liveness-light")
+    # A live turn: its duration carries the clock icon.
+    window.ids.key("Return", "Control_L", "Alt_L")
+    window.ready()
+    # The fixture times the content prompt's turn (as parity_driver does).
+    prompt = json.loads(Path(os.environ["PARITY_CONTENT"]).read_text(encoding="utf-8"))["prompt"]
+    window.click("draft")
+    window.ids.type_ascii(prompt)
+    window.state(draft=prompt)
+    window.ids.key("Return")
+    window.wait(lambda f: bool(f["state"]["session"]) and not f["state"]["running"]
+                and "turn-duration" in f["anchors"], "the live turn did not finish with a duration")
+    time.sleep(0.3)
+    r3_shot(window, out, "bg-turn-duration-light")
+    r3_look(window, "Walglass", True)
+    r3_shot(window, out, "turn-duration-glass")
+
+
+def shell_r3_journey(window, out):
+    r3_icons(window, out)
+    r3_brand(window, out)
+    r3_sidebar_push(window, out)
+    r3_backgrounds(window, out)
+    shell_look(window, backdrop="Window", appearance="Walglass", transparent=True)
+# --- end shell lane, round 3 ----------------------------------------------------
+
+
 # --- ux lane ------------------------------------------------------------------
 def ux_stop_column(frame):
     """Every Stop in the activity shelf shares one right edge."""
@@ -709,6 +945,8 @@ def journey(window, out, log):
     window.ready()
 
     shell_lane(window, out)
+    reset_journey_chat(window)
+    shell_r3_journey(window, out)
     reset_journey_chat(window)
     ux_journey(window, out)
     reset_journey_chat(window)

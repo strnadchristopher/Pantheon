@@ -205,16 +205,14 @@ fn tint_editor(entity: &Entity<Editor>, palette: Palette, cx: &mut Context<Works
 }
 
 impl Workspace {
-    fn sidebar_docked(&self, width: Pixels) -> bool {
-        self.sidebar && width >= px(WIDE)
+    /// The sidebar sits beside the sessions (also while it slides). Set by
+    /// `advance_sidebar` each frame for the current window width.
+    fn sidebar_docked(&self, _width: Pixels) -> bool {
+        self.pushed_sidebar_width() > 0.
     }
 
     pub(super) fn shell_geometry(&self, size: Size<Pixels>) -> landing::ShellGeometry {
-        let sidebar = if self.sidebar_docked(size.width) {
-            self.sidebar_width
-        } else {
-            0.
-        };
+        let sidebar = self.pushed_sidebar_width();
         let mut shell = landing::shell_geometry(
             f32::from(size.width),
             f32::from(size.height),
@@ -234,8 +232,16 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.viewport_size().width >= px(WIDE) {
+        // Instant to the input: the slide starts on the next frame and the
+        // choice is saved in the background.
+        if self.sidebar_placement(window.viewport_size()).pushes() {
             self.sidebar = !self.sidebar;
+            // Focus inside the closing sidebar (say, the Settings gear after
+            // Settings closed) would vanish with it and strand the shortcuts.
+            if !self.sidebar && !self.tile().pane_focus.contains_focused(window, cx) {
+                self.focus_draft(window, cx);
+            }
+            self.schedule_save(cx);
         } else {
             self.transition_overlay(OverlayAction::ToggleSidebarSheet);
         }
@@ -263,8 +269,13 @@ impl Workspace {
             - shell.rail
             - shell.inset
             - 2. * shell.border
-            - if docked { self.sidebar_width } else { 0. };
-        let sheet_panel = px(SIDEBAR).min(width - px(RAIL + 56.));
+            - self.pushed_sidebar_width();
+        // A window too narrow to share: the sidebar slides over the sessions.
+        let overlaid = self
+            .shell
+            .sidebar_placement
+            .is_some_and(|placement| !placement.pushes())
+            && self.shell.sidebar_shown > 0.;
         // row() centers controls on the cross axis. The shell and the frame
         // are flex containers whose panels must stretch in the block axis.
         let mut layout = div().flex().flex_1().min_h_0().overflow_hidden();
@@ -306,26 +317,28 @@ impl Workspace {
                                 }])
                             })
                     })
-                    .when(docked, |frame| {
-                        frame.child(self.sidebar(palette, px(self.sidebar_width), cx))
-                    })
+                    .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
                     .child(self.stage(palette, size, cx))
                     .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
-                    .when(docked, |frame| frame.child(self.sidebar_sash(size, cx)))
-                    .when(self.sidebar_sheet_open() && !docked, |frame| {
+                    .when(docked && !self.shell.sidebar_moving, |frame| {
+                        frame.child(self.sidebar_sash(size, cx))
+                    })
+                    .when(overlaid, |frame| {
                         frame
-                            .child(
-                                div()
-                                    .id("sidebar-scrim")
-                                    .absolute()
-                                    .inset_0()
-                                    .occlude()
-                                    .bg(gpui::black().opacity(0.45))
-                                    .on_click(
-                                        cx.listener(|app, _, window, cx| app.dismiss(window, cx)),
-                                    ),
-                            )
+                            // No dimming: a click beside the sidebar closes it.
+                            .when(self.sidebar_sheet_open(), |frame| {
+                                frame.child(
+                                    div()
+                                        .id("sidebar-scrim")
+                                        .absolute()
+                                        .inset_0()
+                                        .occlude()
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            app.dismiss(window, cx)
+                                        })),
+                                )
+                            })
                             .child(
                                 row()
                                     .absolute()
@@ -336,7 +349,7 @@ impl Workspace {
                                     .when(width < px(COMPACT) && !crate::mvp::MVP, |sheet| {
                                         sheet.child(self.rail(palette, RAIL, cx).h_full())
                                     })
-                                    .child(self.sidebar(palette, sheet_panel, cx).h_full()),
+                                    .child(self.sidebar_slot(palette, cx).h_full()),
                             )
                     }),
             )
@@ -356,12 +369,7 @@ impl Workspace {
             .bg(palette.chip())
             .hover(move |view| view.bg(palette.hover))
             .cursor_pointer()
-            .child(
-                svg()
-                    .path("status-toggle.svg")
-                    .size(px(13.))
-                    .text_color(palette.ink),
-            )
+            .child(crate::icons::icon("panel-bottom", palette.ink, 13.))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.status_open = !app.status_open;
                 app.save_ui_settings(cx);
@@ -408,16 +416,16 @@ impl Workspace {
                 ))
         };
         let nav = [
-            (Page::Agents, "rail-robot", "♙", Some(Place::Agents)),
+            (Page::Agents, "rail-robot", "", Some(Place::Agents)),
             (
                 Page::Connections,
                 "circle-square",
-                "⌁",
+                "",
                 Some(Place::Connections),
             ),
-            (Page::Capabilities, "plug", "▦", None),
-            (Page::Library, "file", "▤", None),
-            (Page::Routines, "clock", "◷", Some(Place::Routines)),
+            (Page::Capabilities, "plug", "", None),
+            (Page::Library, "file", "", None),
+            (Page::Routines, "clock", "", Some(Place::Routines)),
         ];
         column()
             .w(px(width))
@@ -449,7 +457,7 @@ impl Workspace {
                 icon_button(
                     "rail-chat",
                     "message",
-                    "▤",
+                    "",
                     !welcome && self.current_overlay().is_none() && !self.tile().is_updates(),
                     self.welcome_rail_spot(Place::Chats),
                 )
@@ -518,7 +526,7 @@ impl Workspace {
                                     "hermes-genui" => "zap",
                                     _ => "plug",
                                 },
-                                "▦",
+                                "",
                                 if selected { palette.ink } else { rail_color },
                                 20.,
                                 self.portal_icons,
@@ -573,7 +581,7 @@ impl Workspace {
                 icon_button(
                     "rail-tray",
                     "bell",
-                    "🔔︎",
+                    "",
                     self.current_overlay() == Some(Overlay::Tray),
                     false,
                 )
@@ -607,7 +615,7 @@ impl Workspace {
                 })),
             )
             .child(
-                icon_button("rail-status", "status-toggle", "▥", false, false)
+                icon_button("rail-status", "status-toggle", "", false, false)
                     .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
@@ -619,7 +627,7 @@ impl Workspace {
                 icon_button(
                     "rail-settings",
                     "settings-cog",
-                    "⚙",
+                    "",
                     self.current_overlay() == Some(Overlay::Appearance),
                     false,
                 )
@@ -1269,13 +1277,16 @@ impl Workspace {
                             probe.map(|p| p.region(format!("message-actions/{msg_ix}"), None)),
                         )
                         .child(
-                            message_action_button(("message-copy", msg_ix), "⧉", "Copy", palette)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        source.clone(),
-                                    ));
-                                    cx.stop_propagation();
-                                }),
+                            message_action_button(
+                                ("message-copy", msg_ix),
+                                "copy",
+                                "Copy",
+                                palette,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
+                                cx.stop_propagation();
+                            }),
                         );
                     if enabled {
                         if user {
@@ -1284,7 +1295,7 @@ impl Workspace {
                                     .child(
                                         message_action_button(
                                             ("message-edit", msg_ix),
-                                            "✎",
+                                            "edit",
                                             "Edit",
                                             palette,
                                         )
@@ -1301,7 +1312,7 @@ impl Workspace {
                                     .child(
                                         message_action_button(
                                             ("message-fork", msg_ix),
-                                            "⑂",
+                                            "fork",
                                             "Fork into a new chat",
                                             palette,
                                         )
@@ -1319,7 +1330,7 @@ impl Workspace {
                             actions = actions.child(
                                 message_action_button(
                                     ("message-retry", msg_ix),
-                                    "↻",
+                                    "retry",
                                     "Retry",
                                     palette,
                                 )
@@ -1769,7 +1780,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let close = button("close-page", "×", palette)
+        let close = button("close-page", "", palette)
+            .child(crate::icons::icon("close", palette.ink.opacity(0.75), 16.))
             .track_focus(&self.close_focus)
             .relative()
             .w(px(30.))
@@ -2009,7 +2021,7 @@ impl Workspace {
                             .px(px(12.))
                             .child(crate::theme::icon(
                                 "search",
-                                "⌕",
+                                "",
                                 palette.muted,
                                 15.,
                                 self.portal_icons,
@@ -2311,7 +2323,7 @@ fn render_transcript_block_with_fade(
 
 fn message_action_button(
     id: (&'static str, usize),
-    glyph: &'static str,
+    icon: &'static str,
     label: &'static str,
     palette: Palette,
 ) -> Stateful<Div> {
@@ -2327,18 +2339,7 @@ fn message_action_button(
         .cursor_pointer()
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
         .tooltip(crate::shell_widgets::tooltip(label, palette))
-        .child(crate::theme::icon(
-            match glyph {
-                "⧉" => "transcript-copy",
-                "↻" => "transcript-retry",
-                "✎" => "transcript-edit",
-                _ => "transcript-fork",
-            },
-            glyph,
-            palette.muted,
-            14.,
-            true,
-        ))
+        .child(crate::icons::icon(icon, palette.muted, 14.))
 }
 
 fn code_copy_button(
@@ -2367,16 +2368,10 @@ fn code_copy_button(
             button.children(probe.map(|p| p.region("code-copied", None)))
         })
         .flex_none()
-        .child(crate::theme::icon(
-            if copied {
-                "transcript-check"
-            } else {
-                "transcript-copy"
-            },
-            "⧉",
+        .child(crate::icons::icon(
+            if copied { "check" } else { "copy" },
             palette.muted,
             14.,
-            true,
         ))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -2546,7 +2541,19 @@ pub(crate) fn render_md_block(
                         .text_size(px(landing::CHAT_TEXT))
                         .line_height(px(landing::CHAT_LINE))
                         .text_color(palette.muted)
-                        .child(marker.clone()),
+                        // Task-list markers draw as icons, not ☑/☐ font glyphs.
+                        .map(|lead| match marker.as_str() {
+                            "☑" | "☐" => lead.pt(px(4.)).child(crate::icons::icon(
+                                if marker == "☑" {
+                                    "checkbox-checked"
+                                } else {
+                                    "checkbox"
+                                },
+                                palette.muted,
+                                15.,
+                            )),
+                            _ => lead.child(marker.clone()),
+                        }),
                 )
                 .child(column().w_full().flex_1().min_w_0().child(
                     transcript_text::TranscriptText {
@@ -2871,7 +2878,9 @@ fn render_message(
                             .text_size(px(12.))
                             .line_height(px(20.))
                             .text_color(palette.muted)
-                            .child(format!("⏱ {}", transcript::elapsed_label(duration))),
+                            .gap(px(5.))
+                            .child(crate::icons::icon("clock", palette.muted, 12.))
+                            .child(transcript::elapsed_label(duration)),
                     )
                 })
         }
@@ -2902,7 +2911,11 @@ impl Workspace {
             palette
         };
         let palette = self.archie.map_or(palette, |colors| colors.apply(palette));
-        if self.ui_settings.window_transparent && !self.classic {
+        if self.classic {
+            palette
+        } else if self.ui_settings.backdrop.artwork().is_some() {
+            palette.veiled(f32::from(self.ui_settings.backdrop_veil) / 100.)
+        } else if self.ui_settings.window_transparent {
             palette.glass()
         } else {
             palette
@@ -2933,6 +2946,7 @@ impl Render for Workspace {
                 self.focus_on_landing = true;
             }
         }
+        self.advance_sidebar(size, window);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -3146,7 +3160,7 @@ impl Render for Workspace {
                             .absolute()
                             .left(px(shell.rail))
                             .bottom_0()
-                            .w(px(self.sidebar_width))
+                            .w(px(self.shell.sidebar_shown))
                             .h(px(shell.floor))
                             .bg(palette.sidebar)
                             .border_r_1()
@@ -3207,6 +3221,17 @@ impl Render for Workspace {
                         .child(crate::brand::mark(palette.dark, 20.)),
                 )
             })
+            // Fixture only: Pantheon's icon contact sheet.
+            .when(
+                self.probe.as_ref().is_some_and(|p| p.show_icon_sheet()),
+                |root| {
+                    root.child(crate::icons::contact_sheet(palette).children(probe::region(
+                        &self.probe,
+                        "icon-sheet",
+                        None,
+                    )))
+                },
+            )
             .when(status_available && !self.boot_recovery.visible, |root| {
                 use hermes_desktop_gpui::ui_settings::StatusItem;
                 // MVP: a closed status bar leaves nothing behind; Ctrl+P → "Toggle status bar" reopens it.
@@ -3301,11 +3326,14 @@ impl Render for Workspace {
                                                 item.label(),
                                                 None,
                                             ))
-                                            .child(div().w(px(14.)).child(
-                                                if self.ui_settings.shows(item) {
-                                                    "✓"
-                                                } else {
-                                                    ""
+                                            .child(div().w(px(14.)).when(
+                                                self.ui_settings.shows(item),
+                                                |mark| {
+                                                    mark.child(crate::icons::icon(
+                                                        "check",
+                                                        palette.ink,
+                                                        14.,
+                                                    ))
                                                 },
                                             ))
                                             .child(item.label())
@@ -3350,7 +3378,17 @@ impl Render for Workspace {
         } else {
             canvas.into_any_element()
         };
-        if palette.glass
+        let artwork = (!self.classic)
+            .then(|| crate::portal_background::artwork(self.ui_settings.backdrop, palette))
+            .flatten();
+        if let Some(artwork) = artwork {
+            div()
+                .size_full()
+                .relative()
+                .child(artwork)
+                .child(view)
+                .into_any_element()
+        } else if palette.glass
             && matches!(
                 self.launch.mode,
                 hermes_desktop_gpui::gateway::Mode::Fixture { .. }
@@ -3455,7 +3493,7 @@ impl Render for ThreadView {
                             .hover(|s| s.bg(palette.hover))
                             .tooltip(crate::shell_widgets::tooltip("Scroll to bottom", palette))
                             .children(probe.as_ref().map(|p| p.region("transcript-bottom", None)))
-                            .child("↓")
+                            .child(crate::icons::icon("arrow-down", palette.ink, 16.))
                             .when(self.unseen, |button| {
                                 button.child(
                                     div()

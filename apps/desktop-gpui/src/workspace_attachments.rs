@@ -325,8 +325,11 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        button(("remove-attachment", id as usize), "×", palette)
+                        button(("remove-attachment", id as usize), "", palette)
                             .size(px(24.))
+                            .px_0()
+                            .justify_center()
+                            .child(crate::icons::icon("close", palette.muted, 12.))
                             .text_size(px(14.))
                             .tooltip(move |_, cx| hint("Remove attachment", palette, cx))
                             .on_click(cx.listener(move |app, _, _, cx| {

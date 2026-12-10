@@ -46,21 +46,23 @@ impl Workspace {
         match &node.kind {
             Kind::Swatch { color, selected } => {
                 let action = node.action.clone();
-                let mut swatch = button(node_id.clone(), if *selected { "✓" } else { "" }, palette)
+                let ink = if ((*color >> 16) & 255) * 299
+                    + ((*color >> 8) & 255) * 587
+                    + (*color & 255) * 114
+                    > 150000
+                {
+                    black()
+                } else {
+                    white()
+                };
+                let mut swatch = button(node_id.clone(), "", palette)
+                    .when(*selected, |swatch| {
+                        swatch.child(crate::icons::icon("check", ink, 14.))
+                    })
                     .size(px(28.))
                     .px(px(6.))
                     .bg(rgb(*color))
-                    .text_color(
-                        if ((*color >> 16) & 255) * 299
-                            + ((*color >> 8) & 255) * 587
-                            + (*color & 255) * 114
-                            > 150000
-                        {
-                            black()
-                        } else {
-                            white()
-                        },
-                    );
+                    .text_color(ink);
                 if let Some(action) = action {
                     let focus = self
                         .native
@@ -127,11 +129,12 @@ impl Workspace {
                 }
             }
             Kind::Button | Kind::Check(_) if node.action.is_some() => {
-                let label = if let Kind::Check(on) = node.kind {
-                    format!("{} {}", if on { "☑" } else { "☐" }, node.text)
-                } else {
-                    node.text.clone()
+                let check = match node.kind {
+                    Kind::Check(true) => Some("checkbox-checked"),
+                    Kind::Check(false) => Some("checkbox"),
+                    _ => None,
                 };
+                let label = node.text.clone();
                 let action = node.action.clone().unwrap();
                 let focus = self
                     .native
@@ -145,7 +148,10 @@ impl Workspace {
                     disabled: false,
                 });
                 let parity = key.plugin == "parity-block" && node.key == "activate";
-                let mut target = button(node_id.clone(), label, palette)
+                let mut target = button(node_id.clone(), "", palette)
+                    .gap(px(8.))
+                    .children(check.map(|name| crate::icons::icon(name, palette.muted, 15.)))
+                    .child(label)
                     .relative()
                     .h_auto()
                     .min_h(px(32.))
@@ -221,7 +227,16 @@ impl Workspace {
                     .child(node.text.clone())
             }
             Kind::Check(on) => {
-                root = root.child(format!("{} {}", if *on { "✓" } else { "○" }, node.text))
+                root = root
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(crate::icons::icon(
+                        if *on { "circle-check" } else { "circle" },
+                        palette.muted,
+                        14.,
+                    ))
+                    .child(node.text.clone())
             }
             Kind::Metric => {
                 root = root

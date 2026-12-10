@@ -21,6 +21,14 @@ pub(crate) struct Shell {
     pub(crate) archived: Archived,
     /// Set each frame: the sidebar is docked beside the stage.
     pub(crate) sidebar_docked: bool,
+    /// The left sidebar's open/close travel (`sidebar_ui::advance_sidebar`).
+    pub(crate) sidebar_motion: hermes_desktop_gpui::sidebar_motion::Motion,
+    /// Set each frame: where the open sidebar goes at this window width…
+    pub(crate) sidebar_placement: Option<hermes_desktop_gpui::sidebar_motion::Placement>,
+    /// …and how much of it is showing right now (its animated width).
+    pub(crate) sidebar_shown: f32,
+    /// The sidebar is still sliding.
+    pub(crate) sidebar_moving: bool,
     /// The tile at the stage's top-left corner, whose header carries the
     /// sidebar button while the sidebar is hidden.
     pub(crate) leading_tile: std::cell::Cell<Option<u64>>,
@@ -183,6 +191,8 @@ impl Workspace {
             "transparent": look.transparent,
             "blur": look.blur,
             "background": format!("{:?}", self.window_background()),
+            "backdrop": look.backdrop.label(),
+            "backdropVeil": look.backdrop_veil,
             "walglassMissing": self.shell.walglass_missing,
             "autoArchive": self.auto_archive_on(),
             "autoArchiveConfig": self.shell.auto_archive.supported,
@@ -192,6 +202,10 @@ impl Workspace {
             "archivedLoading": archived.loading,
             "sidebarRows": self.rows.iter().filter(|row| !is_blank(row)).count(),
             "blankRowsHidden": self.rows.iter().filter(|row| is_blank(row)).count(),
+            "sidebarOpen": self.shell.sidebar_motion.open(),
+            "sidebarShown": self.shell.sidebar_shown,
+            "sidebarMoving": self.shell.sidebar_moving,
+            "sidebarPushes": self.shell.sidebar_placement.is_some_and(|p| p.pushes()),
         })
     }
 
@@ -295,6 +309,10 @@ impl Workspace {
 
     pub(crate) fn window_background(&self) -> WindowBackgroundAppearance {
         let look = self.ui_settings.look();
+        // A painting fills the window: nothing behind it needs compositing.
+        if look.backdrop.artwork().is_some() && !self.classic {
+            return WindowBackgroundAppearance::Opaque;
+        }
         match (look.transparent, look.blur) {
             (false, _) => WindowBackgroundAppearance::Opaque,
             (true, false) => WindowBackgroundAppearance::Transparent,
