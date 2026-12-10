@@ -92,6 +92,7 @@ impl Workspace {
             .relative()
             .w_full()
             .gap(px(8.))
+            .child(self.status_stack(tile, palette, cx))
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(muted(notice, palette).text_color(palette.error))
             })

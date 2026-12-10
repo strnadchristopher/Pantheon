@@ -1303,6 +1303,28 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
+                if hermes_desktop_gpui::activity_state::machine_notice(item) {
+                    return div()
+                        .relative()
+                        .w_full()
+                        .px(px(16.))
+                        .children(probe.map(|probe| probe.region("activity-result", None)))
+                        .child(crate::activity_rows::render_background_result(
+                            item, &palette, cx,
+                        ))
+                        .into_any_element();
+                }
+                if item.role == "tool" {
+                    return div()
+                        .relative()
+                        .w_full()
+                        .px(px(16.))
+                        .children(probe.map(|probe| probe.region("activity-tools", None)))
+                        .child(crate::activity_rows::render_tool_rows(
+                            &tile.messages, msg_ix, tile.running, palette, cx,
+                        ))
+                        .into_any_element();
+                }
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
                 let rendered = self
@@ -1521,6 +1543,15 @@ impl Workspace {
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
+            "activityStack": {
+                "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
+                "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
+                "todos": tile.live_activity.todos.len(),
+                "processes": tile.live_activity.processes.len(),
+                "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),
+                "expanded": tile.live_activity.expanded,
+                "git": tile.live_activity.git.is_some(),
+            },
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
             "nativePlugins": self.native_observation(),
@@ -2074,7 +2105,7 @@ fn bold_spans(inline: &crate::markdown::Inline) -> Vec<(std::ops::Range<usize>, 
     out
 }
 
-fn render_md_block(
+pub(crate) fn render_md_block(
     block: &crate::markdown::MdBlock,
     palette: Palette,
     probe: Option<&probe::Probe>,
