@@ -191,6 +191,7 @@ class CleanupPass:
         if reason is None:
             try:
                 checkout = worktrees.inspect(entry, self.config.rebuildable)
+                entry = replace(entry, repo=checkout.repo)
                 decision = self.checkout_decision(entry, checkout)
                 reason = decision.reason
             except OBSERVATION_ERRORS as exc:
@@ -241,8 +242,8 @@ class CleanupPass:
         return self.action(entry, reason, state, lambda: self.remove_build(parent, entry, checkout, state))
 
     def remove_build(self, parent: Entry, entry: Entry, checkout: worktrees.Checkout, state: Snapshot) -> None:
-        record, admin = git_safety.verify_checkout(parent)
-        if record != checkout.record or git_safety.checkout_activity(admin) > checkout.modified:
+        record, admin, repo = git_safety.verify_checkout(parent)
+        if repo != checkout.repo or record != checkout.record or git_safety.checkout_activity(admin) > checkout.modified:
             raise OSError("containing worktree changed after inspection")
         if worktrees.build_snapshot(parent, entry.path, self.config.rebuildable) != state:
             raise OSError("build output changed after inspection")

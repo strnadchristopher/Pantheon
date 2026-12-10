@@ -744,3 +744,17 @@ def test_cleanup_settings_load_registered_defaults_and_yaml_lists(tmp_path):
     config = service.settings()
     assert config.worktree_roots == [str(tmp_path)] and config.rebuildable == ["artifacts"]
     assert (config.merged_grace_hours, config.worktree_days, config.act_mib) == (48, 14, 3072)
+
+
+def test_audit_uses_main_repository_when_recorded_from_a_linked_checkout(local_worktrees):
+    repo, root, ledger = local_worktrees
+    source = add_tree(repo, root / "source", "source")
+    tree = add_tree(source, root / "child", "child")
+    ledger.record(tree, Kind.WORKTREE, "fixture", "created from another lane", repo=source, branch="child")
+    result = run(ledger=ledger, now=later(), apply=True, automatic=True)
+    assert decision(result, tree)["action"] == "remove"
+    [audit] = ledger.audit()
+    assert audit["repo"] == str(repo) and audit["branch"] == "child"
+    git(repo, "worktree", "remove", str(source))
+    git(Path(audit["repo"]), "worktree", "add", audit["path"], audit["branch"])
+    assert git(tree, "rev-parse", "HEAD") == audit["head"]

@@ -127,6 +127,7 @@ class Files:
 @dataclass
 class Checkout:
     record: dict[str, str]
+    repo: Path
     modified: float
     state: Snapshot | None
     outputs: set[Path]
@@ -172,7 +173,7 @@ def _content_blocker(worktree: Path, directories: set[Path], tracked_dirs: set[P
 
 
 def inspect(entry: Entry, names: list[str]) -> Checkout:
-    record, admin = git_safety.verify_checkout(entry)
+    record, admin, repo = git_safety.verify_checkout(entry)
     files = Files(entry.path)
     blocker = None
     try:
@@ -190,7 +191,7 @@ def inspect(entry: Entry, names: list[str]) -> Checkout:
         blocker = "checkout has index flags that may hide uncommitted changes"
     blocker = blocker or _content_blocker(entry.path, files.directories, tracked_dirs, approved)
     modified = max(entry.last_used, files.modified, git_safety.checkout_activity(admin))
-    return Checkout(record, modified, state, {entry.path / path for path in approved}, blocker)
+    return Checkout(record, repo, modified, state, {entry.path / path for path in approved}, blocker)
 
 
 def build_snapshot(parent: Entry, path: Path, names: list[str]) -> Snapshot:
