@@ -2398,9 +2398,6 @@ impl Workspace {
         };
         let typed = draft.has_typed_provenance();
         if let Some(row) = tile.editing_message {
-            if !tile.images.is_empty() {
-                return;
-            }
             self.rewind_message(key, row, text, typed, cx);
         } else if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
