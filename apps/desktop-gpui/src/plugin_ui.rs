@@ -1029,6 +1029,9 @@ impl Workspace {
             )
             .into_any_element()
     }
+    pub(crate) fn native_pane_width(&self) -> f32 {
+        if self.native.pane.is_some() { 330. } else { 0. }
+    }
     pub(crate) fn native_pane(
         &self,
         palette: Palette,
@@ -1039,8 +1042,10 @@ impl Workspace {
             column()
                 .id("native-plugin-pane")
                 .relative()
-                .w(px(330.))
-                .min_w(px(240.))
+                .w(px(self.native_pane_width()))
+                .flex_none()
+                .border_l_1()
+                .border_color(palette.line)
                 .h_full()
                 .bg(palette.panel)
                 .children(probe::region(&self.probe, "plugin-workspace", None))
@@ -1051,14 +1056,15 @@ impl Workspace {
                 ))
                 .children(probe::region(&self.probe, "pluginContent", None))
                 .child(
-                    button("native-pane-close", "Close pane", palette).on_click(cx.listener(
-                        |app, _, _, cx| {
+                    button("native-pane-close", "Close pane", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "native-pane-close", None))
+                        .on_click(cx.listener(|app, _, _, cx| {
                             if let Some(key) = app.native.pane.take() {
                                 app.native.closed_docks.insert(key.plugin);
                             }
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .child(
                     column()
@@ -1129,6 +1135,19 @@ impl Workspace {
                                         .child(self.render_native(&key, palette, cx))
                                         .into_any_element(),
                                 );
+                                found = true;
+                                continue;
+                            }
+                            if let Some(reason) = self.native.host.unavailable_directive(name) {
+                                let before_len = remaining.find(segment).unwrap_or(0);
+                                if before_len > 0 {
+                                    nodes.push(normal(
+                                        Block::Paragraph(&remaining[..before_len]),
+                                        cx,
+                                    ));
+                                }
+                                remaining = &remaining[before_len + segment.len()..];
+                                nodes.push(muted(reason, palette).into_any_element());
                                 found = true;
                                 continue;
                             }

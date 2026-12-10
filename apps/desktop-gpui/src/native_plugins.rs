@@ -155,6 +155,7 @@ pub struct Host {
     python: BTreeMap<String, &'static python::PythonPlugin>,
     enabled: BTreeSet<String>,
     inventory_rows: BTreeSet<String>,
+    inventory_ready: bool,
     backend_keys: BTreeMap<String, String>,
     next_revision: u64,
     pub views: BTreeMap<ViewKey, Surface>,
@@ -163,6 +164,7 @@ pub struct Host {
 impl Host {
     pub fn bind(&mut self, scope: Scope) {
         self.scope = Some(scope);
+        self.inventory_ready = false;
         self.python.clear();
         self.enabled.clear();
         self.inventory_rows.clear();
@@ -172,6 +174,7 @@ impl Host {
     }
     pub fn disconnect(&mut self) {
         self.scope = None;
+        self.inventory_ready = false;
         self.python.clear();
         self.enabled.clear();
         self.inventory_rows.clear();
@@ -183,6 +186,7 @@ impl Host {
         self.scope.as_ref()
     }
     pub fn inventory(&mut self, inventory: Inventory) {
+        self.inventory_ready = true;
         let compiled: BTreeSet<&str> = registry().iter().map(|p| p.id()).collect();
         self.inventory_rows.clear();
         self.backend_keys.clear();
@@ -291,6 +295,23 @@ impl Host {
                     .map(move |c| (p.id(), c))
             })
             .collect()
+    }
+    pub fn unavailable_directive(&self, name: &str) -> Option<&'static str> {
+        if name != "blocks"
+            || self.plugin("hermes-genui").is_some()
+            || !registry().iter().any(|p| p.id() == "hermes-genui")
+        {
+            return None;
+        }
+        Some(if self.scope.is_none() {
+            "Connect to the gateway to load this GenUI board."
+        } else if !self.inventory_ready {
+            "Loading GenUI from the gateway…"
+        } else if self.inventory_rows.contains("hermes-genui") {
+            "GenUI is disabled on this gateway. Enable it in Plugins to load this board."
+        } else {
+            "GenUI is not available on this gateway. Install or enable the plugin to load this board."
+        })
     }
     pub fn admits(&self, request: &Request) -> bool {
         self.scope.as_ref() == Some(request.scope()) && self.plugin(request.plugin()).is_some()
@@ -452,7 +473,8 @@ impl Host {
                         s.view.local = local.into_iter().collect();
                     }
                 }
-                s.error = Some(match e.as_str() {
+                let reason = e.replace(' ', "_");
+                s.error = Some(match reason.as_str() {
                     "board_unavailable" => "This board is unavailable on the gateway. It may have been removed, or GenUI is not installed there.".into(),
                     "http_413" => "This plugin's request or response is too large. Reduce its content and try again.".into(),
                     "http_400" => "This plugin sent an invalid request. Update the plugin and retry.".into(),

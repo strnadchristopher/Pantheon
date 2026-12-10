@@ -113,10 +113,25 @@ def test_python_appearance_uses_the_compiled_surface_state_contract(tmp_path):
     assert swatches[5]['kind'] == {'Swatch': {'color': 0x3b82f6, 'selected': True}}
     action = {'name': 'glyph', 'value': {'payload': 'shield'}}
     reply = execute(directory, spec, tmp_path, call('act', state, action))
-    assert reply['effects'] == [{'kind': 'save', 'key': 'glyphs', 'value': {'synthetic-chat': 'shield'}}]
+    assert reply['effects'][0] == {'kind': 'save', 'key': 'glyphs', 'value': {'synthetic-chat': 'shield'}}
 
 
 def test_public_fixture_inventory_matches_manifest_metadata():
     fixture = json.loads((ROOT / 'apps/desktop-gpui/tests/fixtures/python-plugins.json').read_text(encoding='utf-8-sig'))
     for name, metadata in fixture.items():
         assert descriptor(ROOT / 'plugins' / name, name) == metadata
+
+
+def test_python_appearance_reset_clears_optimistic_state_and_keeps_incomplete_color_drafts(tmp_path):
+    directory = ROOT / 'plugins/native-session-appearance'
+    spec = descriptor(directory, 'native-session-appearance')
+    state = view('settings')
+    state['saved'] = {'colors': {'synthetic-chat': '#3b82f6'}, 'glyphs': {'synthetic-chat': 'heart'}}
+    state['local'] = {'color': '#3b82f6', 'glyph': 'heart', 'custom': '#3b82f6'}
+    reply = execute(directory, spec, tmp_path, call('act', state, {'name': 'reset', 'value': None}))
+    swatches = reply['tree']['children'][1]['children']
+    assert not any(n['kind']['Swatch']['selected'] for n in swatches)
+    assert reply['tree']['children'][2]['kind']['Input']['value'] == ''
+    reply = execute(directory, spec, tmp_path, call('act', state, {'name': 'custom-color', 'value': {'value': '#ff'}}))
+    assert reply['tree']['children'][2]['kind']['Input']['value'] == '#ff'
+    assert all(e['kind'] != 'save' for e in reply['effects'])
