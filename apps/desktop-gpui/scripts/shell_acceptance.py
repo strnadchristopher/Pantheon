@@ -73,7 +73,9 @@ def check_icons(window, frame, path):
     window.png(path)
     width = frame["viewport"][0]
     rgba = subprocess.check_output(["magick", str(path), "-depth", "8", "RGBA:-"], timeout=10)
-    for name in ICON_ANCHORS:
+    # The released Simplified shell hides the navigation rail.
+    icons = ICON_ANCHORS if "rail-chat" in frame["anchors"] else ("sidebar-settings", "sidebar-update")
+    for name in icons:
         left, top, right, bottom = (round(v) for v in apply_rect(frame["anchors"][name]))
         background = rgba[(top * width + left) * 4:(top * width + left) * 4 + 3]
         inked = 0
@@ -138,16 +140,21 @@ def journey(window, out, log):
                         "Load more did not append the second page")
     check_rows(paged, "paged")
 
-    window.click("rail-notifications")
-    window.state(overlay="tray")
-    check_no_usage_offer(window.read(), "the notifications tray")
-    window.ids.key("Escape")
-    window.ready()
-    window.click("rail-settings")
+    if "rail-notifications" in window.read()["anchors"]:
+        window.click("rail-notifications")
+        window.state(overlay="tray")
+        check_no_usage_offer(window.read(), "the notifications tray")
+        window.ids.key("Escape")
+        window.ready()
+    settings = "rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings"
+    window.click(settings)
     window.state(overlay="appearance")
     check_no_usage_offer(window.read(), "Settings")
     window.ids.key("Escape")
     window.ready()
+
+    from transcript_acceptance import transcript_journey
+    transcript_journey(window, out)
 
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
