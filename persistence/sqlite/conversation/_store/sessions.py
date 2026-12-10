@@ -1344,7 +1344,7 @@ def _empty_gui_draft_exclusion_sql(holder: StoreHolder) -> str:
     return (
         "(s.source != 'gui' OR COALESCE(TRIM(s.title), '') != '' "
         "OR COALESCE(s.message_count, 0) > 0 "
-        "OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)"
+        "OR EXISTS (SELECT 1 FROM messages _gui_m INDEXED BY idx_messages_session WHERE _gui_m.session_id = s.id)"
         f"{admission_clause})"
     )
 

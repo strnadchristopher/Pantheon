@@ -333,3 +333,31 @@ Addressed every remaining item from `.lane/REVIEW2.md` and `.lane/CORRECTIONS2.m
 - `pytest` verification run (400 passed, 0 failed, 0 skipped in `168.74s`):
   - `tests/gateway/test_auto_archive_safety.py`, `tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_session_tui_config.py`, `tests/gateway/test_session_tui_config_managed.py`, `tests/gateway/test_native_config_owner_scope.py`, `tests/gateway/test_session_config_projection.py`, `tests/gateway/test_session_config_loaders.py`, `tests/gateway/test_slash_config_writes_routed_profile.py`, `tests/gateway/test_session_info_archived.py`, `tests/gateway/test_session_list_allowed_sources.py`, `tests/gateway/test_session_list_cursor.py`, `tests/gateway/test_session_list_live_hidden.py`, `tests/gateway/test_local_closed_retirement.py`, `tests/gateway/test_housekeeping_profile_scope.py`, `tests/tui_gateway/test_config*.py`, `tests/tui_gateway/contracts/`, `tests/tui_gateway/test_desktop_ui_settings.py`, `tests/hermes_cli/test_sessions_prune_empty.py`, `tests/contracts/housekeeping/test_maintenance.py`, `tests/contracts/housekeeping/test_maintenance_contract.py`, `tests/contracts/housekeeping/test_session_retention.py`, `tests/contracts/housekeeping/test_reference_remaining_parity.py`, `tests/persistence_sqlite/conversation_store/test_session_archive_pin.py`, `tests/persistence_sqlite/conversation_store/test_auto_archived_lineage_reactivation.py`, `tests/agent/test_subagent_prewarm.py`.
 
+---
+
+## 9. Round 3 Corrections
+
+Fixed all three regressions reported in `.lane/CORRECTIONS3.md` at their root causes (no existing tests weakened or modified):
+
+1. **`tests/gateway/test_plugin_idle_task_housekeeping.py::test_a_slow_idle_task_does_not_delay_the_next_chore_or_the_heartbeat`**
+   - **Root cause**: `_start_gateway_housekeeping` in `gateway/run.py` passed `runner=_r` as a keyword argument to `_housekeeping_state_db_maintenance(_launch, runner=_r)`. The test monkeypatches `_housekeeping_state_db_maintenance` with `lambda *a: gateway.after_curator.append(1)`, which rejects keyword arguments (`TypeError`) so `after_curator` stayed `[]`.
+   - **Fix**: Added `_HOUSEKEEPING_RUNNER` (`contextvars.ContextVar`) and `_run_state_db_maintenance_with_runner` in `gateway/run.py` so `_start_gateway_housekeeping` invokes `_housekeeping_state_db_maintenance(_launch)` with its original single positional argument while `_housekeeping_state_db_maintenance` resolves `runner` from the ContextVar (falling back to `gateway.run_api._ACTIVE_RUNNER`).
+
+2. **`tests/hermes_cli/test_sessions_held_store_gate.py::test_store_rewrites_refuse_and_name_the_holder_until_forced[prune-empty]`**
+   - **Root cause**: `hermes_cli/sessions_cmd.py` exempted `prune-empty` from the `_HELD_STORE_ACTIONS` gate whenever `not getattr(args, "yes", False)`, bypassing refusal when invoked without `--dry-run` or `--force` while another process holds `state.db`.
+   - **Fix**: Removed the `not getattr(args, "yes", False)` exemption from the held-store gate in `hermes_cli/sessions_cmd.py` so `prune-empty` obeys the same gate as `optimize`, `optimize-storage`, and `prune` (`--dry-run` and `--force` still bypass the gate; preview without a foreign holder still defaults to dry-run).
+
+3. **`tests/persistence_sqlite/conversation/test_session_list_index_choice.py` (`sidebar`)**
+   - **Root cause**: `_empty_gui_draft_exclusion_sql` in `persistence/sqlite/conversation/_store/sessions.py` added `EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)` using the same alias `m` asserted for preview queries and without an `INDEXED BY` hint, causing SQLite's stale-stats plan check to pick `idx_messages_session_id` instead of `idx_messages_session`.
+   - **Fix**: Updated `_empty_gui_draft_exclusion_sql` to `EXISTS (SELECT 1 FROM messages _gui_m INDEXED BY idx_messages_session WHERE _gui_m.session_id = s.id)`, keeping preview (`m`) and recency (`_act_m`) plans on `idx_messages_session` identically to `origin/main`.
+
+### Round 3 Verification
+
+- `ruff check` on all modified/added Python files: `All checks passed!`
+- `scripts/check_config_yaml_readers.py`: `OK (3121 files)`
+- `scripts/check_profile_scope_patterns.py`: `0 findings`
+- Targeted regression suites: **13 passed in 17.54s** (`tests/gateway/test_plugin_idle_task_housekeeping.py`, `tests/hermes_cli/test_sessions_held_store_gate.py`, `tests/persistence_sqlite/conversation/test_session_list_index_choice.py`).
+- Full Round 3 + focused sweep with `HERMES_HOME=$(mktemp -d)/.hermes`: **846 passed, 19 failed in 426.41s** — all 3 regression areas, `tests/hermes_cli/test_sessions*.py`, `tests/persistence_sqlite/conversation/`, and `tests/gateway/test_plugin_idle_task*.py` passed 100%; all 19 failures came solely from `tests/home_io_guard.py` objecting to startup `HERMES_HOME` override in 6 test files.
+- Clean re-run of those 6 affected suites (`tests/gateway/test_session_list_polish_contracts.py`, `tests/gateway/test_session_config_loaders.py`, `tests/gateway/test_session_info_archived.py`, `tests/gateway/test_session_list_live_hidden.py`, `tests/gateway/test_local_closed_retirement.py`, `tests/agent/test_subagent_prewarm.py`) using `pytest`'s built-in home isolation: **44 passed in 35.75s** (0 failed, 0 skipped).
+
+
