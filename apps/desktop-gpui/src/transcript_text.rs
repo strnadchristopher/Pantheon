@@ -24,6 +24,7 @@ pub struct TranscriptText {
 
 struct Lines {
     fragments: Vec<WrappedLine>,
+    width: Pixels,
     height: Pixels,
 }
 
@@ -122,11 +123,16 @@ impl TranscriptText {
             )
             .map(|lines| lines.into_iter().collect())
             .unwrap_or_default();
-        let height = fragments
-            .iter()
-            .map(|line| line.size(self.line_height()).height)
-            .fold(px(0.), |sum, line| sum + line);
-        Lines { fragments, height }
+        let line_height = self.line_height();
+        let (max_width, height) = fragments.iter().fold((px(0.), px(0.)), |(w, h), line| {
+            let sz = line.size(line_height);
+            (w.max(sz.width), h + sz.height)
+        });
+        Lines {
+            fragments,
+            width: max_width,
+            height,
+        }
     }
 
     fn font_size(&self) -> Pixels {
@@ -191,11 +197,15 @@ impl Element for TranscriptText {
         style.size.width = relative(1.).into();
         (
             window.request_measured_layout(style, move |known, available, window, _| {
-                let width = known.width.unwrap_or(match available.width {
+                let wrap_width = known.width.unwrap_or(match available.width {
                     AvailableSpace::Definite(width) => width,
                     _ => px(320.),
                 });
-                size(width, text.shape(width, window).height)
+                let shaped = text.shape(wrap_width, window);
+                let width = known
+                    .width
+                    .unwrap_or_else(|| (shaped.width.ceil() + px(1.)).min(wrap_width));
+                size(width, shaped.height)
             }),
             (),
         )

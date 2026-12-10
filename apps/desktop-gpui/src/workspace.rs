@@ -35,7 +35,8 @@ use hermes_desktop_gpui::workspace_lifecycle::{
 };
 use hermes_desktop_gpui::{
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
-    transcript::{OwnedBlock, TurnClock, parse_owned_blocks, retain_elapsed},
+    markdown::{self, MdBlock},
+    transcript::{TurnClock, retain_elapsed},
     wire::*,
 };
 use std::{
@@ -158,7 +159,7 @@ pub struct Tile {
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
-    parsed_messages: Vec<OnceCell<Arc<Vec<OwnedBlock>>>>,
+    parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
     pub stream: String,
     pub stream_utf16: usize,
     pub running: bool,
@@ -369,8 +370,8 @@ impl Tile {
         }
     }
 
-    pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<OwnedBlock>> {
-        let parse = || Arc::new(parse_owned_blocks(&self.messages[msg_ix].text()));
+    pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
+        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text()));
         match self.parsed_messages.get(msg_ix) {
             Some(cell) => cell.get_or_init(parse).clone(),
             None => parse(),

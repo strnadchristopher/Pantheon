@@ -1288,7 +1288,7 @@ impl Workspace {
                 let item = &tile.messages[msg_ix];
                 self.native_directive(item, key, palette, cx)
                     .unwrap_or_else(|| {
-                        let cached = (item.role == "assistant")
+                        let cached = matches!(item.role.as_str(), "assistant" | "user")
                             .then(|| tile.parsed_blocks(msg_ix));
                         render_message(
                             item,
@@ -1977,7 +1977,7 @@ pub(crate) fn render_transcript_block(
             element
                 .font_family("JetBrains Mono")
                 .bg(palette.bubble)
-                .rounded(px(6.))
+                .rounded(px(0.))
                 .px(px(12.))
                 .py(px(10.))
                 .text_color(palette.ink.opacity(0.9))
@@ -1995,9 +1995,151 @@ pub(crate) fn render_transcript_block(
         })
 }
 
+fn bold_spans(inline: &crate::markdown::Inline) -> Vec<(std::ops::Range<usize>, crate::markdown::Style)> {
+    let mut out = Vec::with_capacity(inline.spans.len() * 2 + 1);
+    let mut cursor = 0;
+    let len = inline.text.len();
+    let bold_only = crate::markdown::Style {
+        bold: true,
+        ..Default::default()
+    };
+    for (range, style) in &inline.spans {
+        let start = range.start.clamp(cursor, len);
+        let end = range.end.clamp(start, len);
+        if start > cursor {
+            out.push((cursor..start, bold_only));
+        }
+        if end > start {
+            out.push((
+                start..end,
+                crate::markdown::Style {
+                    bold: true,
+                    ..*style
+                },
+            ));
+        }
+        cursor = end;
+    }
+    if cursor < len {
+        out.push((cursor..len, bold_only));
+    }
+    out
+}
+
+fn render_md_block(
+    block: &crate::markdown::MdBlock,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+) -> Div {
+    let observe_inline = |text: &str| {
+        probe
+            .filter(|probe| probe.reply_target(text))
+            .map(|probe| (probe.clone(), "reply".to_owned()))
+    };
+    match block {
+        crate::markdown::MdBlock::Heading(level, inline) => {
+            let size = match level {
+                1 => 22.,
+                2 => 18.,
+                3 => 16.,
+                _ => 15.,
+            };
+            div()
+                .w_full()
+                .mt(px(14.))
+                .child(transcript_text::TranscriptText {
+                    value: inline.text.clone(),
+                    code: false,
+                    highlighting: None,
+                    paint: None,
+                    observe: observe_inline(&inline.text),
+                    spans: bold_spans(inline),
+                    size: Some(size),
+                    accent: Some(palette.brand_ink),
+                    fade_tail: 0,
+                })
+        }
+        crate::markdown::MdBlock::Paragraph(inline) => {
+            div().w_full().child(transcript_text::TranscriptText {
+                value: inline.text.clone(),
+                code: false,
+                highlighting: None,
+                paint: None,
+                observe: observe_inline(&inline.text),
+                spans: inline.spans.clone(),
+                size: None,
+                accent: Some(palette.brand_ink),
+                fade_tail: 0,
+            })
+        }
+        crate::markdown::MdBlock::Item {
+            depth,
+            marker,
+            body,
+        } => row()
+            .w_full()
+            .items_start()
+            .pl(px(16. * *depth as f32))
+            .gap(px(8.))
+            .child(
+                div()
+                    .w(px(18.))
+                    .flex_none()
+                    .text_size(px(landing::CHAT_TEXT))
+                    .line_height(px(landing::CHAT_LINE))
+                    .text_color(palette.muted)
+                    .child(marker.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(transcript_text::TranscriptText {
+                        value: body.text.clone(),
+                        code: false,
+                        highlighting: None,
+                        paint: None,
+                        observe: observe_inline(&body.text),
+                        spans: body.spans.clone(),
+                        size: None,
+                        accent: Some(palette.brand_ink),
+                        fade_tail: 0,
+                    }),
+            ),
+        crate::markdown::MdBlock::Quote(inline) => div()
+            .w_full()
+            .border_l_2()
+            .border_color(palette.line)
+            .pl(px(12.))
+            .text_color(palette.ink.opacity(0.8))
+            .child(transcript_text::TranscriptText {
+                value: inline.text.clone(),
+                code: false,
+                highlighting: None,
+                paint: None,
+                observe: observe_inline(&inline.text),
+                spans: inline.spans.clone(),
+                size: None,
+                accent: Some(palette.brand_ink),
+                fade_tail: 0,
+            }),
+        crate::markdown::MdBlock::Code { lang, text } => render_transcript_block(
+            Block::Code {
+                text,
+                language: lang,
+            },
+            palette,
+            probe,
+            highlighting,
+        ),
+        crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
+    }
+}
+
 fn render_message(
     message: &Message,
-    cached_blocks: Option<&[transcript::OwnedBlock]>,
+    cached_blocks: Option<&[crate::markdown::MdBlock]>,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
@@ -2012,47 +2154,63 @@ fn render_message(
         return div();
     }
     match message.role.as_str() {
-        "user" => row()
-            .justify_end()
-            .py(px(if running || palette.classic {
-                1.
-            } else {
-                landing::PROMPT_CLEARANCE
-            }))
-            .child(
-                div()
-                    .max_w(relative(0.60))
-                    .when(palette.classic, |bubble| {
-                        bubble
-                            .w_full()
-                            .max_w_full()
-                            .border_1()
-                            .border_color(palette.line)
-                    })
-                    .px(px(10.))
-                    .py(px(6.))
-                    .bg(palette.bubble)
-                    .rounded(px(6.))
-                    .text_size(px(landing::CHAT_TEXT))
-                    .line_height(px(landing::CHAT_LINE))
-                    .child(text),
-            ),
-        "assistant" => {
+        "user" => {
             let owned;
             let blocks = match cached_blocks {
                 Some(blocks) => blocks,
                 None => {
-                    owned = transcript::parse_owned_blocks(&text);
+                    owned = crate::markdown::parse(&text);
                     &owned
                 }
             };
             if blocks.is_empty() {
                 return div();
             }
-            let body = column().w_full().gap(px(12.)).children(
-                blocks.iter().map(|block| {
-                    render_transcript_block(block.as_block(), palette, probe, highlighting)
-                }),
+            row()
+                .justify_end()
+                .py(px(if running || palette.classic {
+                    1.
+                } else {
+                    landing::PROMPT_CLEARANCE
+                }))
+                .child(
+                    column()
+                        .max_w(relative(0.60))
+                        .when(palette.classic, |bubble| {
+                            bubble
+                                .w_full()
+                                .max_w_full()
+                                .border_1()
+                                .border_color(palette.line)
+                        })
+                        .px(px(10.))
+                        .py(px(6.))
+                        .gap(px(10.))
+                        .bg(palette.bubble)
+                        .rounded(px(6.))
+                        .text_size(px(landing::CHAT_TEXT))
+                        .line_height(px(landing::CHAT_LINE))
+                        .children(blocks.iter().map(|block| {
+                            render_md_block(block, palette, None, highlighting)
+                        })),
+                )
+        }
+        "assistant" => {
+            let owned;
+            let blocks = match cached_blocks {
+                Some(blocks) => blocks,
+                None => {
+                    owned = crate::markdown::parse(&text);
+                    &owned
+                }
+            };
+            if blocks.is_empty() {
+                return div();
+            }
+            let body = column().w_full().gap(px(10.)).children(
+                blocks
+                    .iter()
+                    .map(|block| render_md_block(block, palette, probe, highlighting)),
             );
             column()
                 .w_full()
