@@ -7,8 +7,10 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
+    gateway::Reply,
     landing::model_label,
     model_catalog::{ModelCatalog, ModelChoice, QuotaAccount, ReadForkQuotas, ReadModelCatalog},
+    wire::{ModelChange, SetModel},
 };
 
 pub struct Picker {
@@ -55,18 +57,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready
-            && self.model_choice_supported()
             && tile.key == self.active
-            && tile.stored.is_none()
+            && !tile.running
+            && !tile.editing_effort
             && !tile.refreshing;
-        let label = if tile.stored.is_none()
-            && tile.draft_model.is_none()
-            && !self.models.quotas.is_empty()
-        {
-            "Auto".into()
-        } else {
-            model_label(&model)
-        };
+        let label = tile
+            .draft_model
+            .as_ref()
+            .map(|choice| model_label(&choice.model))
+            .unwrap_or_else(|| "Auto".into());
+        let _ = model;
+        let tile_running = tile.running;
+        let key = tile.key;
         button("model-pill", "", palette)
             .relative()
             .h(px(24.))
@@ -81,6 +83,17 @@ impl Workspace {
                 12.,
                 self.portal_icons,
             ))
+            .tooltip(move |_, cx| {
+                crate::composer_ui::hint(
+                    if tile_running {
+                        "Model can be changed after this turn"
+                    } else {
+                        "Choose model for the next turn"
+                    },
+                    palette,
+                    cx,
+                )
+            })
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {
                 pill.track_focus(&self.models.trigger)
@@ -97,7 +110,8 @@ impl Workspace {
                     .children(self.chrome_menu_trigger(Overlay::ModelPicker))
             })
             .when(enabled, |pill| {
-                pill.on_click(cx.listener(|app, event, window, cx| {
+                pill.on_click(cx.listener(move |app, event, window, cx| {
+                    app.activate_tile(key, cx);
                     app.show_chrome_menu(Overlay::ModelPicker, event, window, cx);
                     if app.current_overlay() != Some(Overlay::ModelPicker) {
                         return;
@@ -165,16 +179,91 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tile().stored.is_some() || !self.model_choice_supported() {
+        let tile = self.tile();
+        if tile.running || tile.refreshing || tile.editing_effort {
             return;
         }
-        if let Some(tile) = self.tile_mut(self.active) {
-            tile.draft_model = model;
+        if let Some(snapshot) = &tile.session {
+            let Some(revision) = snapshot.revision else {
+                return;
+            };
+            let key = tile.key;
+            let session = snapshot.session_id.clone();
+            let change = ModelChange {
+                model: model
+                    .as_ref()
+                    .map_or("reset".to_owned(), |choice| choice.model.clone()),
+                provider: model.as_ref().map(|choice| choice.provider.clone()),
+            };
+            if self.call(
+                Operation::WriteModel {
+                    tile: key,
+                    session: session.clone(),
+                    choice: model,
+                },
+                SetModel {
+                    session_id: session,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    operation: "model",
+                    expected_revision: revision,
+                    expected_generation: tile.generation,
+                    payload: change,
+                },
+                cx,
+            ) && let Some(tile) = self.tile_mut(key)
+            {
+                tile.editing_effort = true;
+            }
+        } else if self.model_choice_supported() {
+            if let Some(tile) = self.tile_mut(self.active) {
+                tile.draft_model = model;
+            }
+        } else {
+            return;
         }
         self.schedule_save(cx);
         self.close_overlay();
         self.return_focus = None;
         self.focus_draft(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn model_written(
+        &mut self,
+        key: u64,
+        session: &str,
+        choice: Option<ModelChoice>,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key).filter(|tile| {
+            tile.session
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.session_id == session)
+        }) else {
+            return;
+        };
+        tile.editing_effort = false;
+        match reply.decode::<SetModel>() {
+            Ok(receipt)
+                if receipt.session_id == session
+                    && receipt.execution_generation == tile.generation =>
+            {
+                tile.draft_model = choice;
+                if let Some(snapshot) = &mut tile.session {
+                    snapshot.info.model = Some(receipt.model);
+                    snapshot.revision = Some(receipt.revision);
+                }
+                tile.notice = None;
+                self.schedule_save(cx);
+            }
+            Ok(_) => {
+                tile.notice = Some(
+                    "Model change returned a stale receipt. Reopen the chat to refresh.".into(),
+                )
+            }
+            Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
+        }
         cx.notify();
     }
 
