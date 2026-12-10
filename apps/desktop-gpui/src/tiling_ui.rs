@@ -247,7 +247,7 @@ impl Workspace {
                 .justify_center()
                 .child(crate::theme::icon(
                     icon,
-                    "×",
+                    "",
                     palette.ink.opacity(0.6),
                     16.,
                     true,

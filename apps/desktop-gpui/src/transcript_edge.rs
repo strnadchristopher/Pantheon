@@ -176,15 +176,17 @@ impl<E: Element + Styled> Element for Row<E> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(top) = cx.try_global::<Edge>().and_then(|e| e.0) {
+        let alpha = if let Some(top) = cx.try_global::<Edge>().and_then(|e| e.0) {
             let edge = if bounds.size.height > px(40.) {
                 bounds.bottom()
             } else {
                 bounds.top() + bounds.size.height / 2.
             };
-            let alpha = hermes_desktop_gpui::transcript::edge_alpha(f32::from(edge - top));
-            self.0.style().opacity = Some(alpha);
-        }
+            hermes_desktop_gpui::transcript::edge_alpha(f32::from(edge - top))
+        } else {
+            1.
+        };
+        self.0.style().opacity = Some(alpha);
         self.0
             .paint(id, inspector, bounds, state, prepaint, window, cx);
     }

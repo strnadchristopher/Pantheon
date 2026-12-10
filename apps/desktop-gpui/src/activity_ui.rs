@@ -155,7 +155,10 @@ impl Workspace {
                                 .w(px(30.))
                                 .justify_center()
                                 .child(crate::icons::icon("close", palette.muted, 14.))
-                                .tooltip(crate::shell_widgets::tooltip("Close activity evidence", palette))
+                                .tooltip(crate::shell_widgets::tooltip(
+                                    "Close activity evidence",
+                                    palette,
+                                ))
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.activity_open = None;
                                     cx.notify();

@@ -48,12 +48,12 @@ impl Page {
     }
     pub fn glyph(self) -> &'static str {
         match self {
-            Self::Capabilities => "▦",
-            Self::Connections => "⌁",
-            Self::Machines => "▣",
-            Self::Library => "▤",
-            Self::Routines => "◷",
-            Self::Agents => "♙",
+            Self::Capabilities => "capabilities",
+            Self::Connections => "plug",
+            Self::Machines => "layout-grid",
+            Self::Library => "book",
+            Self::Routines => "clock",
+            Self::Agents => "agent",
         }
     }
 

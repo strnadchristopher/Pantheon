@@ -5319,6 +5319,17 @@
             "title": "Has Desktop Half",
             "type": "boolean"
           },
+          "native_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeUIDescriptor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "servers": {
             "items": {
               "$ref": "#/components/schemas/PluginServerRow"
@@ -27790,6 +27801,181 @@
         "title": "ModelSaveKeyResult",
         "type": "object"
       },
+      "NativeUIContribution": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "area": {
+            "enum": [
+              "Directive",
+              "Page",
+              "Pane",
+              "Command",
+              "Settings",
+              "Status",
+              "SessionRow"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeUIOpen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeUIDock"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "area"
+        ],
+        "title": "NativeUIContribution",
+        "type": "object"
+      },
+      "NativeUIDescriptor": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "contributions": {
+            "items": {
+              "$ref": "#/components/schemas/NativeUIContribution"
+            },
+            "title": "Contributions",
+            "type": "array"
+          },
+          "poll_interval": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Poll Interval"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/NativeUIRoute"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "entry": {
+            "title": "Entry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "id",
+          "name",
+          "contributions",
+          "routes",
+          "entry"
+        ],
+        "title": "NativeUIDescriptor",
+        "type": "object"
+      },
+      "NativeUIDock": {
+        "additionalProperties": true,
+        "properties": {
+          "preference": {
+            "title": "Preference",
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean",
+            "default": false,
+            "title": "Default"
+          }
+        },
+        "required": [
+          "preference"
+        ],
+        "title": "NativeUIDock",
+        "type": "object"
+      },
+      "NativeUIOpen": {
+        "additionalProperties": true,
+        "properties": {
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "pane": {
+            "default": false,
+            "title": "Pane",
+            "type": "boolean"
+          },
+          "recent_resource": {
+            "default": false,
+            "title": "Recent Resource",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "surface"
+        ],
+        "title": "NativeUIOpen",
+        "type": "object"
+      },
+      "NativeUIRoute": {
+        "additionalProperties": true,
+        "properties": {
+          "verb": {
+            "title": "Verb",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verb",
+          "path"
+        ],
+        "title": "NativeUIRoute",
+        "type": "object"
+      },
       "NoticePayload": {
         "additionalProperties": false,
         "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
@@ -42541,7 +42727,7 @@
       },
       "SessionListRow": {
         "additionalProperties": false,
-        "description": "``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
+        "description": "``methods_session_listing._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
         "properties": {
           "id": {
             "title": "Id",

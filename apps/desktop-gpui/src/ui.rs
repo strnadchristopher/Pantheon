@@ -75,6 +75,7 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
+        KeyBinding::new(&format!("{primary}-shift-b"), Sidebar, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-k"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-p"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(
@@ -549,7 +550,7 @@ impl Workspace {
                 icon_button(
                     "rail-updates",
                     "download",
-                    "↓",
+                    "",
                     self.current_overlay() == Some(Overlay::Updates),
                     false,
                 )
@@ -1995,7 +1996,7 @@ impl Workspace {
                                         .justify_center()
                                         .child(crate::theme::icon(
                                             "close",
-                                            "×",
+                                            "",
                                             palette.ink.opacity(0.6),
                                             16.,
                                             true,

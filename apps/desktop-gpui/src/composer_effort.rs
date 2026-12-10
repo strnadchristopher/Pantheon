@@ -402,7 +402,7 @@ impl RenderOnce for EffortTrack {
                 motion.from = self.target;
             }
             (
-                if self.dragging {
+                if self.dragging || crate::shell_widgets::reduced_motion() {
                     self.target
                 } else {
                     motion.position()
@@ -410,7 +410,7 @@ impl RenderOnce for EffortTrack {
                 motion.at.elapsed() < Duration::from_millis(180),
             )
         });
-        if moving {
+        if moving && !crate::shell_widgets::reduced_motion() {
             window.request_animation_frame();
         }
         let bounds = self.bounds;

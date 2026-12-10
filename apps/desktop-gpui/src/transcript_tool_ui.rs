@@ -9,6 +9,28 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{markdown::MdBlock, transcript::tool, wire::Message};
 use serde_json::Value;
 
+// JSON labels and values use the transcript's shaped ink so they dissolve at
+// the same scroll edge as prose, including multiline string values.
+fn ink(text: impl Into<String>, size: f32, color: Hsla) -> Div {
+    div()
+        .text_color(color)
+        .line_height(px(19.))
+        .child(crate::transcript_text::TranscriptText {
+            value: text.into(),
+            selection: None,
+            links: Vec::new(),
+            code: false,
+            highlighting: None,
+            paint: None,
+            observe: None,
+            spans: Vec::new(),
+            size: Some(size),
+            accent: None,
+            fade_tail: 0,
+            fade_alphas: Vec::new(),
+        })
+}
+
 struct CopyFeedback {
     id: String,
     at: std::time::Instant,
@@ -148,7 +170,7 @@ fn node(
             .min_w_0()
             .pl(px(if depth > 0 { 14. } else { 0. }));
         if depth > 0 {
-            children = children.child(header);
+            children = children.child(crate::ui::transcript_edge::Row(header));
         }
         if open && depth < 16 {
             let fields: Vec<(String, &Value)> = match value {
@@ -214,16 +236,12 @@ fn node(
         )
         .into_any_element()
     } else {
-        div()
+        ink(text, 12., color)
             .w_full()
             .min_w_0()
-            .text_size(px(12.))
-            .line_height(px(19.))
-            .text_color(color)
             .when(matches!(key, "path" | "file_path"), |v| {
                 v.font_family("JetBrains Mono")
             })
-            .child(text)
             .into_any_element()
     };
     row()
@@ -239,7 +257,7 @@ fn node(
                 .text_size(px(11.))
                 .line_height(px(19.))
                 .text_color(palette.muted)
-                .child(key.to_owned()),
+                .child(ink(key, 11., palette.muted)),
         )
         .child(
             column()
@@ -261,6 +279,39 @@ pub(super) fn details(
     args: &str,
     result: &str,
     running: bool,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    inspect(
+        id,
+        args,
+        result,
+        running,
+        "Tool details",
+        palette,
+        presentation,
+        cx,
+    )
+}
+
+/// Native Python contributions share the transcript's JSON bounds, copy and scroll behavior.
+pub(crate) fn json(
+    id: &str,
+    source: &str,
+    palette: Palette,
+    presentation: &Presentation,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    inspect(id, "", source, false, "JSON", palette, presentation, cx)
+}
+
+fn inspect(
+    id: &str,
+    args: &str,
+    result: &str,
+    running: bool,
+    title: &'static str,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
@@ -306,37 +357,38 @@ pub(super) fn details(
             if source.is_empty() {
                 continue;
             }
-            body = body
-                .child(muted(label, palette).text_size(px(11.)))
-                .child(node(
-                    &tool::parse(source),
-                    label,
-                    format!("{id}/{label}"),
-                    0,
-                    None,
-                    all,
-                    palette,
-                    presentation,
-                    cx,
-                    &mut budget,
-                ));
+            body = body.child(ink(label, 11., palette.muted)).child(node(
+                &tool::parse(source),
+                label,
+                format!("{id}/{label}"),
+                0,
+                None,
+                all,
+                palette,
+                presentation,
+                cx,
+                &mut budget,
+            ));
         }
         if result.is_empty() && running {
             body = body.child(muted("Waiting for output…", palette));
         }
     }
     column()
+        .relative()
         .w_full()
         .min_w_0()
-        .border_1()
-        .border_color(palette.line)
         .rounded(px(6.))
-        .bg(if palette.glass {
-            palette.elevated.opacity(0.88)
-        } else {
-            palette.ink.opacity(0.025)
-        })
-        .child(
+        .child(crate::ui::transcript_edge::surface(
+            if palette.glass {
+                palette.elevated.opacity(0.88)
+            } else {
+                palette.ink.opacity(0.025)
+            },
+            palette.line,
+            6.,
+        ))
+        .child(crate::ui::transcript_edge::Row(
             row()
                 .relative()
                 .w_full()
@@ -345,16 +397,9 @@ pub(super) fn details(
                 .border_b_1()
                 .border_color(palette.line)
                 .child(
-                    muted(
-                        if running {
-                            "Live output"
-                        } else {
-                            "Tool details"
-                        },
-                        palette,
-                    )
-                    .text_size(px(11.))
-                    .flex_1(),
+                    muted(if running { "Live output" } else { title }, palette)
+                        .text_size(px(11.))
+                        .flex_1(),
                 )
                 .child(
                     control(raw_id, if raw { "Structured" } else { "Raw" }, palette, cx).children(
@@ -371,9 +416,9 @@ pub(super) fn details(
                     presentation,
                     cx,
                 )),
-        )
+        ))
         .child(body)
-        .child(
+        .child(crate::ui::transcript_edge::Row(
             row()
                 .w_full()
                 .px(px(6.))
@@ -386,7 +431,7 @@ pub(super) fn details(
                     palette,
                     cx,
                 )),
-        )
+        ))
         .into_any_element()
 }
 

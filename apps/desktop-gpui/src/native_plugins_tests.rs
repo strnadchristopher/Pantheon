@@ -548,7 +548,10 @@ fn board_navigation_changes_tabs_and_the_flow_owned_by_steps() {
         }
     }
     let tree = h.render(&key);
-    assert!(tree.walk().any(|n| n.text == "▶ Attention"));
+    assert!(
+        tree.walk()
+            .any(|n| n.text == "Attention" && n.icon.as_deref() == Some("chevron-right"))
+    );
     assert!(
         tree.walk()
             .any(|n| n.key == "12/1/holds" && n.text == "mixed")
@@ -1147,4 +1150,45 @@ fn python_optimistic_templates_cannot_expand_without_the_native_text_budget() {
             .any(|n| n.kind == Kind::Error && n.text.contains("too large"))
     );
     assert!(tree.walk().all(|n| n.text.len() <= 64 * 1024));
+}
+
+#[test]
+fn python_icons_and_json_survive_the_wire_without_accepting_asset_paths() {
+    let legacy: Node = serde_json::from_value(json!({
+        "key":"old", "kind":"Text", "text":"Existing plugin", "children":[], "action":null
+    }))
+    .unwrap();
+    assert_eq!(legacy.icon, None);
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", None);
+    let effects = h.open(key.clone()).unwrap();
+    let tree = Node::new("root", Kind::Column, "").children([
+        Node::button("record", "Record", "record", Value::Null).icon("check"),
+        Node::new("data", Kind::Json, r#"{"checks":3,"ready":true}"#),
+    ]);
+    python_deliver(
+        &mut h,
+        &key,
+        effects,
+        Ok(json!({"version":1,"tree":tree,"effects":[]})),
+    );
+    assert_eq!(h.views[&key].error, None);
+    let rendered = h.render(&key);
+    assert!(rendered.walk().any(|n| n.icon.as_deref() == Some("check")));
+    assert!(
+        rendered
+            .walk()
+            .any(|n| n.kind == Kind::Json && n.text.contains("checks"))
+    );
+    let action = Action::new("record", Value::Null);
+    let effects = h.act(&key, &action).unwrap();
+    let invalid = Node::text("bad", "Blocked asset path").icon("../../private.svg");
+    python_deliver(
+        &mut h,
+        &key,
+        effects,
+        Ok(json!({"version":1,"tree":invalid,"effects":[]})),
+    );
+    assert!(h.views[&key].error.is_some());
+    assert!(h.render(&key).walk().any(|n| n.kind == Kind::Json));
 }

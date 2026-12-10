@@ -107,7 +107,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                     if structured {Node::new(format!("{path}/h{i}"),Kind::Cell,label)}else{
                         let same=sort["column"].as_u64()==Some(i as u64);
                         let direction=sort["descending"]==true;
-                        Node::button(format!("{path}/h{i}"),format!("{label} {}",if same{if direction{"↓"}else{"↑"}}else{"↕"}),"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}}))
+                        Node::button(format!("{path}/h{i}"),label,"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}})).icon(if same { if direction {"arrow-down"} else {"arrow-up"} } else {"sort"})
                     }
                 }),
         ),

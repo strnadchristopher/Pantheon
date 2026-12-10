@@ -133,7 +133,7 @@ impl Workspace {
             .text_size(px(12.))
             .child(crate::theme::icon(
                 "zap",
-                "ϟ",
+                "",
                 palette.ink,
                 12.,
                 self.portal_icons,

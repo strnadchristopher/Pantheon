@@ -138,28 +138,28 @@ pub const PLACES: [PlaceCopy; 4] = [
         label: "Chats",
         description: "Don’t just ask, assign. e.g. “research my 5 biggest competitors, compare their pricing, cite sources”",
         icon: "message",
-        fallback: "▤",
+        fallback: "",
     },
     PlaceCopy {
         place: Place::Agents,
         label: "Agents",
         description: "A team of experts. Each one gets smarter over time. e.g. a research agent that knows your industry",
         icon: "robot",
-        fallback: "♙",
+        fallback: "",
     },
     PlaceCopy {
         place: Place::Connections,
         label: "Connections",
         description: "Connect your everyday apps. e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”",
         icon: "circle-square",
-        fallback: "⌁",
+        fallback: "",
     },
     PlaceCopy {
         place: Place::Routines,
         label: "Routines",
         description: "Set it once. Hermes keeps checking. e.g. a table for 2 opening up, a sold-out item back in stock",
         icon: "clock",
-        fallback: "◷",
+        fallback: "",
     },
 ];
 
@@ -372,7 +372,10 @@ mod tests {
         // No rail means no floating card: zero inset and border, so the composer
         // meets the window's right edge and (with the status bar closed) its bottom.
         let open = portal_geometry(1240., 800., 340., true, false);
-        assert_eq!((open.inset, open.border, open.floor), (0., 0., STATUS_FLOOR));
+        assert_eq!(
+            (open.inset, open.border, open.floor),
+            (0., 0., STATUS_FLOOR)
+        );
         let closed = portal_geometry(1240., 800., 340., false, false);
         assert_eq!((closed.inset, closed.border, closed.floor), (0., 0., 0.));
         assert_eq!(closed.stage_width, 1240. - 340.);

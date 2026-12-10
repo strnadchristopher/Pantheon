@@ -31,7 +31,7 @@ def descriptor(directory: Path, key: str) -> dict[str, Any] | None:
     try:
         raw = fast_safe_load(manifest.read_text(encoding='utf-8-sig')) or {}
         spec = raw.get('native_ui')
-        if not isinstance(spec, dict) or spec.get('version') != 1:
+        if not isinstance(spec, dict) or type(spec.get('version')) is not int or spec['version'] != 1:
             return None
         entry = spec.get('entry')
         if not isinstance(entry, str) or not entry.endswith('.py'):
@@ -51,11 +51,24 @@ def descriptor(directory: Path, key: str) -> dict[str, Any] | None:
                     or item.get('area') not in AREAS):
                 return None
             seen.add(ident)
+            target = item.get('open')
+            if target is not None and (
+                    not isinstance(target, dict) or not isinstance(target.get('surface'), str)
+                    or not 1 <= len(target['surface']) <= 64
+                    or any(type(target.get(flag, False)) is not bool for flag in ('pane', 'recent_resource'))):
+                return None
+            dock = item.get('dock')
+            if dock is not None and (
+                    not isinstance(dock, dict) or not isinstance(dock.get('preference'), str)
+                    or not 1 <= len(dock['preference']) <= 128 or type(dock.get('default', False)) is not bool):
+                return None
         interval = spec.get('poll_interval')
         if interval is not None and (type(interval) is not int or not 1 <= interval <= 3600):
             return None
         routes = spec.get('routes', [])
-        if not isinstance(routes, list) or len(routes) > 32:
+        if (not isinstance(routes, list) or len(routes) > 32
+                or any(not isinstance(route, dict) or not isinstance(route.get('verb'), str)
+                       or not isinstance(route.get('path'), str) for route in routes)):
             return None
         return {'version': 1, 'id': native_id(key), 'name': str(raw.get('label') or raw.get('name') or key)[:120],
                 'contributions': contributions, 'poll_interval': interval, 'routes': routes, 'entry': entry}

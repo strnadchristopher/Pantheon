@@ -13,6 +13,7 @@ from pydantic import Field
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionLiveInfo
 from .connectors_operation import CatalogAppState, CatalogTier
+from .native_plugin_ui import NativeUIDescriptor
 from .registry import method
 
 
@@ -732,6 +733,7 @@ class AgentPluginRow(Result):
     portable: bool
     install_dir: str
     has_desktop_half: bool
+    native_ui: NativeUIDescriptor | None = None
     servers: list[PluginServerRow]
     catalog_name: str | None = None
     catalog_tier: str | None = None

@@ -1,6 +1,7 @@
 """Small data-only native UI SDK for Python agent plugins (protocol version 1)."""
 from __future__ import annotations
 
+import json
 from typing import Any, Literal, NotRequired, TypedDict
 
 
@@ -15,6 +16,7 @@ class Node(TypedDict):
     text: str
     children: list[Node]
     action: Action | None
+    icon: NotRequired[str]
 
 
 class View(TypedDict):
@@ -42,8 +44,11 @@ class Effect(TypedDict):
 
 
 def node(key: str, kind: Any = 'Text', text: str = '', *, children: list[Node] | None = None,
-         action: Action | None = None) -> Node:
-    return {'key': key, 'kind': kind, 'text': text, 'children': children or [], 'action': action}
+         action: Action | None = None, icon: str | None = None) -> Node:
+    result: Node = {'key': key, 'kind': kind, 'text': text, 'children': children or [], 'action': action}
+    if icon is not None:
+        result['icon'] = icon
+    return result
 
 
 def column(key: str, *children: Node) -> Node:
@@ -54,14 +59,20 @@ def text(key: str, value: str) -> Node:
     return node(key, text=value)
 
 
+def json_view(key: str, value: Any) -> Node:
+    """Bounded structured inspection, complete Copy, and scroll isolation in the host."""
+    return node(key, 'Json', json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
 def heading(key: str, value: str) -> Node:
     return node(key, 'Heading', value)
 
 
 def button(key: str, label: str, name: str, value: Any = None, *,
-           optimistic: dict[str, Any] | None = None, patches: dict[str, dict] | None = None) -> Node:
+           optimistic: dict[str, Any] | None = None, patches: dict[str, dict] | None = None,
+           icon: str | None = None) -> Node:
     # The reserved fields are data interpreted by the host in the same frame.
-    return node(key, 'Button', label, action={'name': name, 'value': {
+    return node(key, 'Button', label, icon=icon, action={'name': name, 'value': {
         'payload': value, '_local': optimistic or {}, '_patches': patches or {}}})
 
 

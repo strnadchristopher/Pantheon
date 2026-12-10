@@ -111,6 +111,9 @@ impl AssetSource for DesktopAssets {
                 include_bytes!("../../desktop/src/assets/portal-noise-light.png")
             }
             _ => {
+                if let Some(bytes) = icons::asset(path) {
+                    return Ok(Some(Cow::Borrowed(bytes)));
+                }
                 if let Some(bytes) = self.prepared.get(path) {
                     return Ok(Some(Cow::Owned(bytes.clone())));
                 }

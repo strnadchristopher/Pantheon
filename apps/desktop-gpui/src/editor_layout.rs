@@ -361,12 +361,7 @@ impl Layout {
 }
 
 pub(super) fn reduced_motion() -> bool {
-    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCED.get_or_init(|| {
-        ["PANTHEON_REDUCED_MOTION", "HERMES_GPUI_REDUCED_MOTION"]
-            .iter()
-            .any(|name| std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true")))
-    })
+    crate::shell_widgets::reduced_motion()
 }
 
 /// Manual scroll survives idle paints. Only an explicit edit/navigation reveals

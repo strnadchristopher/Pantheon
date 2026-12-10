@@ -30,7 +30,7 @@ def render(view: View) -> Node:
     glyph = view['local'].get('glyph', view['saved'].get('glyphs', {}).get(sid, 'circle-filled'))
     colors = [node(f'color/{i}', {'Swatch': {'color': int(c[1:], 16), 'selected': color == c}}, c,
                    action={'name': 'color', 'value': {'payload': c, '_local': {'color': c}, '_patches': {f'color/{j}': {'kind': {'Swatch': {'color': int(other[1:], 16), 'selected': other == c}}} for j, other in enumerate(COLORS)}}}) for i, c in enumerate(COLORS)]
-    choices = [node(g, {'Check': g == glyph}, g.replace('-', ' ').capitalize(),
+    choices = [node(g, {'Check': g == glyph}, g.replace('-', ' ').capitalize(), icon=g,
                     action={'name': 'glyph', 'value': {'payload': g, '_local': {'glyph': g}, '_patches': {choice: {'kind': {'Check': choice == g}} for choice in GLYPHS}}}) for g in GLYPHS]
     return column('appearance', heading('title', 'Session appearance'),
                   node('colors', 'Row', children=colors),

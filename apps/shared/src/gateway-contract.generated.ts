@@ -3612,7 +3612,7 @@ export interface SessionListParams {
 export interface SessionListResult {
   sessions: SessionListRow[]
 }
-/** ``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
+/** ``methods_session_listing._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
 export interface SessionListRow {
   id: string
   resolved_id?: string | null
@@ -4891,6 +4891,7 @@ export interface AgentPluginRow {
   portable: boolean
   install_dir: string
   has_desktop_half: boolean
+  native_ui?: NativeUIDescriptor | null
   servers: PluginServerRow[]
   catalog_name?: string | null
   catalog_tier?: string | null
@@ -4902,6 +4903,39 @@ export interface AgentPluginRow {
   pinned_sha?: string | null
   settings_schema?: PluginSettingField[] | null
   tools?: string[]
+}
+export interface NativeUIDescriptor {
+  version: 1
+  id: string
+  name: string
+  contributions: NativeUIContribution[]
+  poll_interval?: number | null
+  routes: NativeUIRoute[]
+  entry: string
+}
+export interface NativeUIContribution {
+  id: string
+  title: string
+  area: 'Directive' | 'Page' | 'Pane' | 'Command' | 'Settings' | 'Status' | 'SessionRow'
+  open?: NativeUIOpen | null
+  dock?: NativeUIDock | null
+  [key: string]: unknown
+}
+export interface NativeUIOpen {
+  surface: string
+  pane?: boolean
+  recent_resource?: boolean
+  [key: string]: unknown
+}
+export interface NativeUIDock {
+  preference: string
+  default?: boolean
+  [key: string]: unknown
+}
+export interface NativeUIRoute {
+  verb: string
+  path: string
+  [key: string]: unknown
 }
 export interface PluginServerRow {
   name: string

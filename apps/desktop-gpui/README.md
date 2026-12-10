@@ -273,3 +273,9 @@ printf '%s\n' "$swatches"
 ```
 
 Omit `--compositor` and its arguments for a direct X11-only run. The native fixture uses the application's canvas, veil and grain paint and starts without a gateway or profile. Electron loads the real CSS and assets into two empty documents. Each row shows canvas, canvas plus veil, canvas plus veil and grain, then a blend control next to opaque `#808080`. The blend control is 50% white over black, about 128 for encoded source-over or 188 for linear-light source-over encoded to sRGB. The report records exact differences, signed channel means and mismatches at the 128 px repeat. If a delta appears first at the bare canvas, inspect canvas encoding or quantization. If it appears first at the veil or grain, inspect the corresponding blend or sprite stage. The second report measures any change between the direct X11 window capture and the Gamescope output from the same launch. Some XWayland/Vulkan configurations do not expose the client image to X11 readback. In that case the compositor comparison still runs and the direct capture is reported as unavailable.
+
+Markdown editing uses Ctrl/Cmd+B, I, K and E (or backtick) for bold, italic,
+links and code on the selection or current word. In an empty editor, Ctrl/Cmd+B
+still toggles the sidebar and Ctrl/Cmd+K opens the command palette. Ctrl/Cmd+P
+opens the palette from any editor state; Ctrl/Cmd+Shift+B toggles the sidebar
+while editing a populated draft. Native plugin commands use the same palette.

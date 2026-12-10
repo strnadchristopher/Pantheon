@@ -4,7 +4,7 @@ from parity_driver import require, apply_rect
 
 
 def command(window, title, anchor):
-    window.ids.key("k", "Control_L")
+    window.ids.key("p", "Control_L")
     window.state(overlay="palette")
     window.wait(lambda f: (f["anchors"].get("paletteInput", {}).get("ax") or {}).get("focused"), "palette did not focus")
     window.ids.key("a", "Control_L")

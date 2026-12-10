@@ -34,6 +34,7 @@ impl Workspace {
         let child_nodes = node.children.clone();
         let owner = key.clone();
         let key = key.clone();
+        let icon = node.icon.as_deref().and_then(crate::icons::canonical);
         let mut root = match &node.kind {
             Kind::Row => row().flex_wrap().items_start().gap(px(12.)).w_full(),
             Kind::TableRow => row().items_start().gap(px(12.)).w_full(),
@@ -44,6 +45,25 @@ impl Workspace {
         .text_size(px(14.))
         .line_height(px(21.));
         match &node.kind {
+            Kind::Json => {
+                root = root.w_full().child(crate::activity_rows::tool_ui::json(
+                    &format!(
+                        "native-json/{}/{}/{}/{}/{}",
+                        key.plugin,
+                        key.surface,
+                        key.resource,
+                        key.session.as_deref().unwrap_or(""),
+                        node.key
+                    ),
+                    &node.text,
+                    palette,
+                    &crate::activity_rows::Presentation {
+                        probe: self.probe.clone(),
+                        highlighting: self.highlighting.clone(),
+                    },
+                    cx,
+                ));
+            }
             Kind::Swatch { color, selected } => {
                 let action = node.action.clone();
                 let ink = if ((*color >> 16) & 255) * 299
@@ -151,6 +171,7 @@ impl Workspace {
                 let mut target = button(node_id.clone(), "", palette)
                     .gap(px(8.))
                     .children(check.map(|name| crate::icons::icon(name, palette.muted, 15.)))
+                    .children(icon.map(|name| crate::icons::icon(name, palette.ink, 15.)))
                     .child(label)
                     .relative()
                     .h_auto()
@@ -178,6 +199,12 @@ impl Workspace {
                         &self.probe,
                         "plugin-control/activate",
                         None,
+                    ));
+                }
+                if node.text.is_empty() {
+                    target = target.tooltip(crate::shell_widgets::tooltip(
+                        node.action.as_ref().unwrap().name.clone(),
+                        palette,
                     ));
                 }
                 root = root.child(target);
@@ -236,6 +263,7 @@ impl Workspace {
                         palette.muted,
                         14.,
                     ))
+                    .children(icon.map(|name| crate::icons::icon(name, palette.muted, 15.)))
                     .child(node.text.clone())
             }
             Kind::Metric => {
@@ -261,6 +289,19 @@ impl Workspace {
             Kind::Cell => root = root.flex_1().min_w(px(90.)).child(node.text.clone()),
             Kind::Row | Kind::Column | Kind::TableRow => {}
             _ => root = root.child(node.text.clone()),
+        }
+        if !matches!(
+            node.kind,
+            Kind::Button | Kind::Check(_) | Kind::Swatch { .. }
+        ) {
+            if let Some(icon) = icon {
+                root = column().gap(px(4.)).min_w_0().child(
+                    row()
+                        .gap(px(8.))
+                        .child(crate::icons::icon(icon, palette.muted, 15.))
+                        .child(root),
+                );
+            }
         }
         let parallel = matches!(node.kind, Kind::Row | Kind::TableRow);
         root = root.children(child_nodes.into_iter().map(|n| {

@@ -66,9 +66,11 @@ impl Layout {
         }
     }
     pub fn electron_exe(&self) -> PathBuf {
-        self.electron_root()
-            .join("current")
-            .join(if self.windows { "Hermes.exe" } else { "Hermes" })
+        self.electron_root().join("current").join(if self.windows {
+            "Hermes.exe"
+        } else {
+            "Hermes"
+        })
     }
     pub fn native_root(&self) -> PathBuf {
         if self.windows {
@@ -206,7 +208,8 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("frontend-switch-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("frontend-switch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -214,7 +217,10 @@ mod tests {
 
     #[test]
     fn preference_defaults_to_native_and_round_trips() {
-        let layout = Layout { windows: false, data: temp("pref") };
+        let layout = Layout {
+            windows: false,
+            data: temp("pref"),
+        };
         assert_eq!(layout.preference(), Frontend::Native);
         layout.set_preference(Frontend::Electron).unwrap();
         assert_eq!(layout.preference(), Frontend::Electron);
@@ -226,7 +232,10 @@ mod tests {
 
     #[test]
     fn linux_launcher_follows_the_choice_and_is_reversible() {
-        let layout = Layout { windows: false, data: temp("desktop") };
+        let layout = Layout {
+            windows: false,
+            data: temp("desktop"),
+        };
         apply_launcher(&layout, Frontend::Electron).unwrap();
         let entry = std::fs::read_to_string(layout.desktop_entry()).unwrap();
         assert!(entry.contains(&format!("Exec={}", layout.electron_exe().display())));
@@ -238,7 +247,10 @@ mod tests {
 
     #[test]
     fn switching_requires_an_installed_electron_app_and_changes_nothing_otherwise() {
-        let layout = Layout { windows: false, data: temp("missing") };
+        let layout = Layout {
+            windows: false,
+            data: temp("missing"),
+        };
         assert!(!layout.electron_installed());
         assert!(switch_to_electron(&layout).is_err());
         assert!(!layout.preference_file().exists());

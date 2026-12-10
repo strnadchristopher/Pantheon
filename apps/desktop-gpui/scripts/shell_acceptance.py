@@ -147,6 +147,7 @@ def activity_journey(window, out, log):
     def theme(glass):
         set_appearance(window, "Walglass" if glass else "Dark", glass)
 
+    theme(False)
     stage = log.with_name("activity-stage")
     stage.write_text("two")
     window.click("draft")
@@ -754,7 +755,7 @@ def r3_backgrounds(window, out):
 
     window.click("stored:transcript-polish")
     window.wait(lambda f: f["state"]["session"] == "transcript-polish", "chat did not open")
-    for key, label in (("conclave", "Conclave"), ("hero", "Cathedral"), ("janitor", "Ashes"), ("liveness", "Vigil")):
+    for key, label in (("conclave", "Conclave"), ("hero", "Cathedral"), ("janitor", "Ashes"), ("talk-like-me", "Scribe"), ("measured", "Scales"), ("liveness", "Vigil")):
         window.click("sidebar-settings")
         window.state(overlay="appearance")
         window.click(f"backdrop-{key}")
@@ -782,11 +783,14 @@ def r3_backgrounds(window, out):
     time.sleep(0.4)
     r3_shot(window, out, "bg-liveness-light")
     # A live turn: its duration carries the clock icon.
+    tabs = window.read()["state"]["tabs"]
     window.ids.key("Return", "Control_L", "Alt_L")
-    window.ready()
+    window.state(tabs=tabs + 1, session=None)
     # The fixture times the content prompt's turn (as parity_driver does).
     prompt = json.loads(Path(os.environ["PARITY_CONTENT"]).read_text(encoding="utf-8"))["prompt"]
     window.click("draft")
+    window.wait(lambda f: f["anchors"].get("draft", {}).get("ax", {}).get("focused"),
+                "new tile editor did not focus")
     window.ids.type_ascii(prompt)
     window.state(draft=prompt)
     window.ids.key("Return")
@@ -890,6 +894,15 @@ def journey(window, out, log):
         window.png(out / 'shell-quota-refreshed.png')
         return
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
+    if os.environ.get("PARITY_INTEGRATION_ONLY") == "1":
+        from integration_acceptance import journey as integration_journey
+        integration_journey(window, out, log)
+        window.click(QUOTA_CHIPS[0])
+        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
+        window.click("plugin-control/refresh")
+        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_PLUGIN_FOCUS") == "1":
         from plugins_acceptance import plugins_journey
         plugins_journey(window, out, log)
@@ -975,6 +988,8 @@ def journey(window, out, log):
     from plugins_acceptance import plugins_journey
     plugins_journey(window, out, log)
     reset_journey_chat(window)
+    from integration_acceptance import journey as integration_journey
+    integration_journey(window, out, log)
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
     window.click(QUOTA_CHIPS[0])

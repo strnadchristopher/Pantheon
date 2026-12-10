@@ -156,6 +156,12 @@ fn checked_reply(value: &Value) -> Result<PythonReply, String> {
             && node.key.len() <= 128
             && keys.insert(node.key.clone())
             && node.text.len() <= 64 * 1024
+            && node.icon.as_ref().is_none_or(|name| {
+                name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
             && node
                 .children
                 .iter()
