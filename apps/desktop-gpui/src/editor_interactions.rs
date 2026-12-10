@@ -38,8 +38,9 @@ impl Render for Editor {
                         layout.lines.iter().find_map(|line| {
                             let origin = layout.origin + point(px(0.), line.top);
                             if line.inset == px(22.)
-                                && event.position.x >= layout.viewport.left()
-                                && event.position.x <= layout.viewport.left() + px(20.)
+                                && event.position.x >= layout.viewport.left() + line.indentation()
+                                && event.position.x
+                                    <= layout.viewport.left() + line.indentation() + px(20.)
                                 && origin.y <= event.position.y
                                 && event.position.y < origin.y + line.line_height
                                 && let markdown::Block::Task { checked, byte } = line.block
@@ -306,6 +307,11 @@ impl Render for Editor {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         this.text[selected].to_owned(),
                     ));
+                }
+                // Copy is non-mutating; an observed redraw also lets the fixture
+                // verify subsequent idle frames without moving the caret.
+                if this.observation.is_some() {
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Cut, _, cx| {

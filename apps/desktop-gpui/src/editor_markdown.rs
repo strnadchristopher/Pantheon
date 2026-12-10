@@ -147,7 +147,12 @@ fn inline(text: &str, base: usize, spans: &mut Vec<Span>, depth: usize) {
     }
 }
 
+#[cfg(test)]
 pub fn parse_line(text: &str, fence: &mut Option<(String, String)>) -> Line {
+    parse_line_for_theme(text, fence, true)
+}
+
+pub fn parse_line_for_theme(text: &str, fence: &mut Option<(String, String)>, dark: bool) -> Line {
     let trimmed = text.trim_start();
     let indent = text.len() - trimmed.len();
     let ticks = trimmed.bytes().take_while(|b| *b == b'`').count();
@@ -168,7 +173,7 @@ pub fn parse_line(text: &str, fence: &mut Option<(String, String)>) -> Line {
             spans: Vec::new(),
         };
         use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest, fallback_paint};
-        if let Some(request) = HighlightRequest::bounded(text, language, true)
+        if let Some(request) = HighlightRequest::bounded(text, language, dark)
             && let CodePaint::Tokens(tokens) = fallback_paint(&request)
         {
             let mut start = 0;
@@ -324,7 +329,17 @@ impl Projection {
         self.styles = styles;
     }
     pub fn display_index(&self, raw: usize) -> usize {
-        self.raw.partition_point(|i| *i < raw).min(self.text.len())
+        let first = self.raw.partition_point(|i| *i < raw).min(self.text.len());
+        if self.raw.get(first) == Some(&raw) {
+            // Virtual table padding maps to the following source character.
+            // Put its caret at the actual character, after the virtual spaces.
+            self.raw
+                .partition_point(|i| *i <= raw)
+                .saturating_sub(1)
+                .min(self.text.len())
+        } else {
+            first
+        }
     }
     pub fn raw_index(&self, display: usize) -> usize {
         self.raw[display.min(self.text.len())]
@@ -388,11 +403,20 @@ mod tests {
         assert_eq!(p.raw_index(2), 4);
     }
     #[test]
+    fn fenced_syntax_uses_the_appearance_palette() {
+        let mut dark = Some(("```".into(), "rust".into()));
+        let mut light = dark.clone();
+        let dark = super::parse_line_for_theme("let value = 1;", &mut dark, true);
+        let light = super::parse_line_for_theme("let value = 1;", &mut light, false);
+        assert_ne!(dark.spans, light.spans);
+    }
+    #[test]
     fn table_padding_preserves_raw_hit_mapping() {
         let text = "| a | longer |";
         let mut p = Projection::new(text, &parse_line(text, &mut None), None, 0..0);
         p.align_table(&[6, 8]);
         assert_eq!(p.text, "| a    | longer |");
+        assert_eq!(p.display_index(4), 7);
         assert_eq!(
             p.raw_index(p.text.find("longer").unwrap()),
             text.find("longer").unwrap()

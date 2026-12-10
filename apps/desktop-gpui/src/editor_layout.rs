@@ -16,6 +16,17 @@ pub(super) struct VisualLine {
     runs: Vec<TextRun>,
 }
 
+impl VisualLine {
+    pub(super) fn indentation(&self) -> Pixels {
+        let indent =
+            self.projection.text.len() - self.projection.text.trim_start_matches([' ', '\t']).len();
+        self.shaped
+            .position_for_index(indent, self.line_height)
+            .unwrap_or_default()
+            .x
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct ShapeKey {
     width: Pixels,
@@ -131,7 +142,7 @@ impl Layout {
                 let parsed = if key.plain {
                     markdown::Line::default()
                 } else {
-                    markdown::parse_line(part, &mut fence)
+                    markdown::parse_line_for_theme(part, &mut fence, key.color.l > 0.5)
                 };
                 let mut projection =
                     markdown::Projection::new(part, &parsed, key.caret, key.selection.clone());

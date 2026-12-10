@@ -145,6 +145,7 @@ pub struct Editor {
     drag_pointer: Option<Point<Pixels>>,
     preferred_x: Option<Pixels>,
     shape_cache: RefCell<Vec<CachedLine>>,
+    probe_frame: Cell<u64>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
 }
@@ -238,6 +239,7 @@ impl Editor {
             drag_pointer: None,
             preferred_x: None,
             shape_cache: RefCell::new(Vec::new()),
+            probe_frame: Cell::new(0),
             pasted: Vec::new(),
         }
     }
