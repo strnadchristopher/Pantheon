@@ -311,18 +311,37 @@ impl Host {
             node.children
                 .insert(0, Node::new("delivery", Kind::Muted, message));
         }
-        if !s.loading.is_empty() && (s.view.data.is_null() || s.loading.contains("saved")) {
-            node.children
-                .insert(0, Node::new("loading", Kind::Muted, "Loading…"));
+        if !s.loading.is_empty() {
+            node.children.insert(
+                0,
+                Node::new(
+                    "loading",
+                    Kind::Muted,
+                    if s.view.data.is_null() {
+                        "Loading…"
+                    } else {
+                        "Refreshing…"
+                    },
+                ),
+            );
         }
         if let Some(e) = &s.error {
             node.children.insert(0, Node::new("error", Kind::Error, e));
-            node.children.push(Node::button(
-                "retry-plugin",
-                "Retry loading",
-                "refresh",
-                Value::Null,
-            ));
+            if !matches!(
+                e.as_str(),
+                "This gateway does not have this plugin installed or its native API is unavailable."
+                    | "This plugin route is unavailable on this gateway."
+                    | "This plugin is disabled on the gateway. Enable it in Plugins to use this surface."
+            ) {
+                node.children.push(Node::button(
+                    "retry-plugin",
+                    "Retry loading",
+                    "refresh",
+                    Value::Null,
+                ));
+            } else {
+                node.children.retain(|n| n.key != "refresh-board");
+            }
         }
         node
     }
@@ -373,7 +392,14 @@ impl Host {
         s.loading.remove(slot);
         match result {
             Err(e) => {
-                s.error = Some(e);
+                s.error = Some(match e.as_str() {
+                    "plugin_unavailable" | "http_404" => "This gateway does not have this plugin installed or its native API is unavailable.".into(),
+                    "plugin_route_unavailable" | "http_405" => "This plugin route is unavailable on this gateway.".into(),
+                    "plugin_disabled" | "http_403" => "This plugin is disabled on the gateway. Enable it in Plugins to use this surface.".into(),
+                    "plugin_request_refused" => "The gateway refused this plugin request. Update the gateway and try again.".into(),
+                    "plugin_load_failed" | "gateway_read_failed" => format!("Could not load {}. Check the gateway connection and retry.", key.surface),
+                    _ => e,
+                });
                 if slot == "saved" {
                     s.view
                         .local

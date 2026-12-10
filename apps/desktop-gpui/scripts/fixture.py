@@ -386,6 +386,9 @@ class Fixture:
             return self.quota_reply(route["refresh"] is True)
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
+            staged = self.genui_acceptance_reply(route)
+            if staged is not None:
+                return staged
             if path.endswith("/state"):
                 if route["verb"] == "PUT":
                     self.native_state = route["body"]["state"]
@@ -400,6 +403,26 @@ class Fixture:
                 return json.loads((self.native_fixtures / "memory.json").read_text(encoding="utf-8-sig"))
             return {"results": [{"text": "Synthetic query result"}]}
         raise ValueError("unknown native fixture request")
+
+    def genui_acceptance_reply(self, route):
+        """Plugins lane: a small board and controllable transport failure."""
+        if not self.quota_log_path:
+            return None
+        stage = self.quota_log_path.with_name("plugins-stage")
+        if not stage.is_file():
+            return None
+        if stage.read_text() == "fail":
+            raise ValueError("plugin_load_failed")
+        if route["path"].endswith("/state"):
+            return None
+        today = route["path"] == "/dashboard"
+        return {"version": 2, "blocks": [
+            {"type": "heading", "text": "Today at the observatory" if today else "Release observatory"},
+            {"type": "text", "text": "One clear view of the work ahead."},
+            {"type": "kpis", "items": [{"label": "Checks passed", "value": "28"}, {"label": "Open tasks", "value": "3"}]},
+            {"type": "checklist", "items": ["Review the gateway", "Verify the native board", "Publish release notes"]},
+            {"type": "callout", "title": "Profile connected", "text": "Board data and saved checks belong to this profile."},
+        ]}
 
     def append_message(self, sid, role, text):
         row_id = self.next_row_id

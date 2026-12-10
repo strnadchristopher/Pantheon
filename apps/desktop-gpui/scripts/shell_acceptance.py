@@ -701,6 +701,9 @@ def journey(window, out, log):
     # tiles (focus used to be stranded on the vanished button).
     reset_journey_chat(window)
 
+    from plugins_acceptance import plugins_journey
+    plugins_journey(window, out, log)
+    reset_journey_chat(window)
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
     window.click(QUOTA_CHIPS[0])

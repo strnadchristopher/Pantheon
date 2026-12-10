@@ -56,6 +56,8 @@ const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("today", "Today", Area::Page),
     Contribution::new("board", "Board", Area::Pane),
     Contribution::new("open", "Open board", Area::Command).opens("board", false, true),
+    Contribution::new("open-today", "Open Today", Area::Command).opens("today", false, false),
+    Contribution::new("open-pane", "Open board pane", Area::Command).opens("board", true, true),
 ];
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Board {
