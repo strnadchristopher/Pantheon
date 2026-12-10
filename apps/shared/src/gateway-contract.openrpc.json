@@ -9773,6 +9773,16 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "archived": {
+            "default": "exclude",
+            "enum": [
+              "exclude",
+              "only",
+              "include"
+            ],
+            "title": "Archived",
+            "type": "string"
           }
         },
         "title": "CanonicalListParams",
@@ -33003,7 +33013,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -42458,6 +42467,21 @@
             "default": false,
             "title": "Include Hidden",
             "type": "boolean"
+          },
+          "archived": {
+            "default": "exclude",
+            "enum": [
+              "exclude",
+              "only",
+              "include"
+            ],
+            "title": "Archived",
+            "type": "string"
+          },
+          "picker": {
+            "default": false,
+            "title": "Picker",
+            "type": "boolean"
           }
         },
         "title": "SessionListParams",
@@ -43054,6 +43078,18 @@
             ],
             "default": null,
             "title": "Empty"
+          },
+          "empty_untitled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Untitled"
           }
         },
         "title": "SessionPruneParams",

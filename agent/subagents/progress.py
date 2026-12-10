@@ -198,8 +198,13 @@ def _build_child_system_prompt(
         _ctx_files = ""
         with _quiet("subagent: workspace context-files load failed", exc_info=True):
             # See #64590.
-            from agent.prompt_builder import build_context_files_prompt
-            _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
+            from agent.subagents.config import _get_prewarm_enabled
+            if _get_prewarm_enabled():
+                from agent.subagents.prewarm import get_cached_context_files_prompt
+                _ctx_files = get_cached_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
+            else:
+                from agent.prompt_builder import build_context_files_prompt
+                _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
         if _ctx_files.strip():
             parts.append(_CONTEXT_FILES_INTRO + _ctx_files.strip())
     parts.append(_COMPLETION_INSTRUCTIONS)

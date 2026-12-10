@@ -445,6 +445,65 @@ class InMemoryMaintenance:
             row.update(ended_at=stamp, end_reason=ORPHAN_REAP_END_REASON)
         return tuple(SessionId(row["session_id"]) for row in victims)
 
+    def _empty_untitled_rows(self) -> list[dict[str, Any]]:
+        table = self._rows()
+        tail = self._pinned_tail()
+        has_children = {
+            row["parent_session_id"]
+            for row in table.values()
+            if row.get("parent_session_id")
+        } | {
+            str((row.get("model_config") or {}).get("_delegate_from") or "")
+            for row in table.values()
+            if (row.get("model_config") or {}).get("_delegate_from")
+        }
+        transcripts = self._backend.sessions._transcripts(self._backend.scope)
+        snapshot = authority_state(self._backend, self._backend.scope).snapshot
+        busy_admissions = {
+            row.get("target_session_id")
+            for row in snapshot["admissions"].values()
+            if row.get("status") in ("queued", "started", "unknown")
+        }
+        rows = [
+            row
+            for sid, row in table.items()
+            if int(row.get("message_count") or 0) == 0
+            and not (transcripts.get(sid) and transcripts[sid].rows)
+            and not str(row.get("title") or "").strip()
+            and str(row.get("source") or "").lower() != "cron"
+            and str(row.get("created_source") or "").lower() != "cron"
+            and sid not in has_children
+            and sid not in tail
+            and not row.get("pinned")
+            and sid not in busy_admissions
+        ]
+        rows.sort(key=lambda row: row["started_at"])
+        return rows
+
+    def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
+        return tuple(
+            PruneCandidate(
+                session_id=SessionId(row["session_id"]),
+                source=row.get("source") or "",
+                model=row.get("model"),
+                started_at=row["started_at"].timestamp(),
+                ended_at=None if row["ended_at"] is None else row["ended_at"].timestamp(),
+                message_count=int(row.get("message_count") or 0),
+                title=row.get("title"),
+                archived=int(bool(row.get("archived"))),
+                last_active=self._recency(row),
+            )
+            for row in self._empty_untitled_rows()
+        )
+
+    def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
+        del media_root
+        candidates = [SessionId(row["session_id"]) for row in self._empty_untitled_rows()]
+        if not candidates:
+            return PruneResult(count=0, deleted_ids=())
+        outcome = self._backend.sessions.delete_many(candidates, skip_guarded=True, include_compression_chain=False)
+        return PruneResult(count=len(outcome.removed_ids), deleted_ids=outcome.removed_ids)
+
     # ── idle archive ──────────────────────────────────────────────────────
 
     def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
@@ -457,6 +516,42 @@ class InMemoryMaintenance:
             if not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
             and not (exclude_pinned and (row.get("pinned") or sid in tail))
             and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
+            and self._recency(row) < cutoff
+        ]
+        rows.sort(key=lambda row: row["started_at"])
+        return tuple(SessionId(row["session_id"]) for row in rows)
+
+    def list_inactive_chat_archive_candidates(
+        self,
+        inactive_seconds: float,
+        *,
+        now: Optional[float] = None,
+        exclude_ids: Sequence[str] = (),
+        exclude_pinned: bool = True,
+    ) -> tuple[SessionId, ...]:
+        if inactive_seconds is None or inactive_seconds < 0:
+            return ()
+        current_time = time.time() if now is None else float(now)
+        cutoff = current_time - float(inactive_seconds)
+        tail = self._pinned_tail() if exclude_pinned else set()
+        excluded_sources = {"cron", "kanban", "tool", "oneshot", "subagent"}
+        excluded_set = {str(sid) for sid in exclude_ids if sid}
+        snapshot = authority_state(self._backend, self._backend.scope).snapshot
+        busy_admissions = {
+            row.get("target_session_id")
+            for row in snapshot["admissions"].values()
+            if row.get("status") in ("queued", "started", "unknown")
+        }
+        rows = [
+            row for sid, row in self._rows().items()
+            if sid not in excluded_set
+            and sid not in busy_admissions
+            and not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
+            and not (exclude_pinned and (row.get("pinned") or sid in tail))
+            and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
+            and str(row.get("source") or "").lower() not in excluded_sources
+            and str(row.get("created_source") or "").lower() not in excluded_sources
+            and not (row.get("model_config") or {}).get("_delegate_from")
             and self._recency(row) < cutoff
         ]
         rows.sort(key=lambda row: row["started_at"])

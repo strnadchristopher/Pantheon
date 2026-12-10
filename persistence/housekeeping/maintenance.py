@@ -333,6 +333,14 @@ class SessionMaintenance(Protocol):
         """Delete every OPEN row of a ``STALE_OPEN_EMPTY_SOURCES`` source that started more than ``STALE_OPEN_EMPTY_MIN_AGE`` ago, has been equally idle, is untitled and holds no message row, in one write; return the deleted ids. Spared: pinned rows (and continuations of a pinned segment), rows a live turn lease or compression lock guards (expired guards are reclaimed), and rows whose ledger holds work; a local reset/compression conversation is swept only whole, as ``retire_prunable`` fences it. The sources are the fire-driven lifecycles only — a ``cli``/``api_server``/``acp`` row can be a live process's own empty session between turns, so those keep the orphan sweep's close-after-retention semantics. An empty row of a reaped source holds nothing to resume, so unlike the orphan sweep it is deleted outright rather than closed to age another retention window. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
+    def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
+        """List sessions with zero messages and no title, excluding sessions with any message, children, cron, pins, or live guards."""
+        ...
+
+    def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
+        """Delete empty untitled sessions matching ``list_empty_untitled_sessions`` safely under write guards and ``retire_prunable``."""
+        ...
+
     def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
         """End the open rows of ``sources`` whose ``started_at`` and recency are both older than ``max_idle_seconds``, with ``end_reason = ORPHAN_REAP_END_REASON``, and return their ids. ``max_idle_seconds <= 0`` or no non-empty source returns () without store access. Spared: ``exclude_ids``, pinned rows (and continuations of a pinned segment) under ``exclude_pinned``, rows under a live turn lease or compression lock, and, with ``respect_gateway_heartbeats``, rows a live backend could own (a heartbeat within the staleness window, default ``2 * max_idle_seconds``, whose ``started_at`` is at most the row's ``started_at`` plus the grace, default the staleness). Selection and update are one write."""
         ...
@@ -379,6 +387,17 @@ class SessionMaintenance(Protocol):
 
     def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
         """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
+        ...
+
+    def list_inactive_chat_archive_candidates(
+        self,
+        inactive_seconds: float,
+        *,
+        now: Optional[float] = None,
+        exclude_ids: Sequence[str] = (),
+        exclude_pinned: bool = True,
+    ) -> tuple[SessionId, ...]:
+        """Unarchived chat tips inactive for ``inactive_seconds``, excluding pinned, cron/system, subagent, open/running/guarded sessions."""
         ...
 
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:

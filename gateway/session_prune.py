@@ -33,7 +33,13 @@ async def prune(connection, ref, params):
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
     never_active, ids = params.get('never_active_days'), params.get('ids')
-    modes = ('filters' in params, never_active is not None, ids is not None, params.get('empty') is True)
+    modes = (
+        'filters' in params,
+        never_active is not None,
+        ids is not None,
+        params.get('empty') is True,
+        params.get('empty_untitled') is True,
+    )
     if sum(modes) != 1 or (
             never_active is not None and (isinstance(never_active, bool) or not isinstance(never_active, (int, float))
                                           or never_active < 0)) or (
@@ -43,11 +49,11 @@ async def prune(connection, ref, params):
     filters = _filters(params['filters']) if 'filters' in params else None
     authority._require_admission_open()
     from gateway.session_runtime_workers import track_mutation
-    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3]))
+    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3], modes[4]))
     return await asyncio.shield(task)
 
 
-async def _apply(authority, filters, never_active, ids=None, empty=False):
+async def _apply(authority, filters, never_active, ids=None, empty=False, empty_untitled=False):
     from hermes_constants import get_hermes_home
     from gateway.session_ingress_media import native_inputs_root
     from gateway.session_mutations import retire_live_sessions
@@ -103,6 +109,12 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
                                sessions_dir=sessions_dir)
         return removed
 
+    def delete_empty_untitled():  # `hermes sessions prune-empty --yes`
+        outcome = store.maintenance.prune_empty_untitled_sessions(media_root=media_root)
+        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
+                               sessions_dir=sessions_dir)
+        return outcome
+
     if ids is not None:
         outcome = await asyncio.to_thread(delete_named, ids)
         retire_live_sessions(authority, list(outcome.removed_ids))
@@ -111,6 +123,10 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
         removed = await asyncio.to_thread(delete_empty)
         retire_live_sessions(authority, list(removed))
         return {'deleted': len(removed)}
+    if empty_untitled:
+        outcome = await asyncio.to_thread(delete_empty_untitled)
+        retire_live_sessions(authority, list(outcome.deleted_ids))
+        return {'deleted': outcome.count}
     if filters is None:
         outcome = await asyncio.to_thread(prune_never_active)
         result = {'deleted': outcome.sessions_deleted, 'routing_deleted': outcome.routing_entries_deleted,

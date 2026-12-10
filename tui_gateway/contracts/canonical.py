@@ -123,6 +123,7 @@ class SessionPruneParams(Params):
     never_active_days: float | None = None
     ids: list[str] | None = None
     empty: bool | None = None
+    empty_untitled: bool | None = None
 
 
 class SessionPruneResult(Result):

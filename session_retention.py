@@ -24,6 +24,9 @@ logger = logging.getLogger("hermes_state")
 #: The automatic VACUUM runs only when more than this fraction of the store's pages is free.
 AUTO_VACUUM_MIN_FREELIST_RATIO = 0.25
 
+#: Default inactivity window (24 hours) before eligible desktop/gateway chats are auto-archived.
+AUTO_ARCHIVE_INACTIVE_SECONDS = 24 * 60 * 60
+
 
 def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessions_dir=None):
     """Fire ``on_session_delete`` after a committed delete or deliberate archive.
@@ -151,6 +154,75 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
         logger.warning("state.db auto-archive failed: %s", exc)
         result["error"] = str(exc)
     return result
+
+
+def run_auto_archive_inactive(
+    store,
+    *,
+    profile_dir: Optional[Path] = None,
+    inactive_seconds: float = AUTO_ARCHIVE_INACTIVE_SECONDS,
+    now: Optional[float] = None,
+    open_session_ids: Sequence[str] = (),
+    running_session_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Idempotent auto-archive sweep for chats inactive for ``inactive_seconds`` (default 24h),
+    gated on ``desktop/ui-settings.json`` key ``auto_archive_inactive`` (default True when absent).
+    Never archives pinned sessions, cron/system sessions, subagent children, running turns, or
+    sessions open in a live client tab. Logged at debug level; never raises.
+    """
+    result: dict[str, Any] = {"skipped": False, "archived": 0}
+    try:
+        from tui_gateway.methods_desktop_ui import auto_archive_inactive_enabled
+
+        home = Path(profile_dir) if profile_dir is not None else Path(store.scope.profile_dir)
+        if not auto_archive_inactive_enabled(home):
+            result["skipped"] = True
+            logger.debug("auto-archive inactive sweep skipped: disabled in ui-settings for %s", home)
+            return result
+        exclude_ids = tuple(sorted({str(sid) for sid in (*open_session_ids, *running_session_ids) if sid}))
+        candidates = store.maintenance.list_inactive_chat_archive_candidates(
+            inactive_seconds, now=now, exclude_ids=exclude_ids, exclude_pinned=True,
+        )
+        archived = 0
+        for session_id in candidates:
+            if store.maintenance.auto_archive_lineage(session_id):
+                archived += 1
+        result["archived"] = archived
+        logger.debug("auto-archive inactive sweep: archived %d session(s) for %s", archived, home)
+    except Exception as exc:  # health: allow BLE001 -- sweep never raises; error rides in result
+        logger.debug("auto-archive inactive sweep failed: %s", exc, exc_info=True)
+        result["error"] = str(exc)
+    return result
+
+
+def prune_empty_untitled_sessions(
+    store,
+    *,
+    store_home,
+    media_root: str,
+    sessions_dir: Optional[Path] = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Safely list (when ``dry_run=True``) or delete sessions with zero messages and no title,
+    never touching sessions with any message, children, cron, pins, or live guards.
+    """
+    candidates = store.maintenance.list_empty_untitled_sessions()
+    if dry_run or not candidates:
+        return {"dry_run": bool(dry_run), "candidates": candidates, "deleted": 0, "deleted_ids": ()}
+    outcome = store.maintenance.prune_empty_untitled_sessions(media_root=media_root)
+    after_sessions_removed(
+        store,
+        store_home,
+        outcome.deleted_ids,
+        reason="prune",
+        sessions_dir=sessions_dir,
+    )
+    return {
+        "dry_run": False,
+        "candidates": candidates,
+        "deleted": outcome.count,
+        "deleted_ids": outcome.deleted_ids,
+    }
 
 
 def _seconds_since(now: float, raw) -> Optional[float]:

@@ -165,6 +165,20 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     _flag(sessions_prune, "--force",
         help="With no gateway running: run even while another Hermes process (Desktop, dashboard, cron) holds state.db — rewriting the store under a live writer can leave every agent refusing turns until all writers are stopped. With the gateway running, prune always goes through it")
 
+    sessions_prune_empty = sessions_subparsers.add_parser(
+        "prune-empty",
+        help="List and delete sessions with zero messages and no title (dry-run by default)",
+        description="List and safely delete sessions with zero messages and no title. "
+            "Never touches sessions with any message, children, cron, pins, or active turn guards. "
+            "Defaults to dry-run; pass --yes to delete.",
+    )
+    _flag(sessions_prune_empty, "--dry-run", default=False,
+        help="List matching empty untitled sessions without deleting (default unless --yes is passed)")
+    add_yes_flag(sessions_prune_empty, "Delete matching empty untitled sessions (required to modify state.db)")
+    _flag(sessions_prune_empty, "--force",
+        help="With no gateway running: run even while another Hermes process holds state.db")
+    _flag(sessions_prune_empty, "--json", default=False, help="Output JSON")
+
     sessions_archive = sessions_subparsers.add_parser(
         "archive", help="Bulk-archive (soft-hide) sessions matching filters — no deletion")
     _add_session_filter_args(sessions_archive, "Only archive sessions older than AGE (duration like '5h'/'2d', "

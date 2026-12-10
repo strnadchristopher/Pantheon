@@ -198,6 +198,7 @@ class CanonicalListParams(ProfileParams):
     # ``query`` and ``include_hidden``.
     query: str | None = None
     cursor: str | None = None
+    archived: Literal['exclude', 'only', 'include'] = 'exclude'
 
 
 class CanonicalSessionListRow(Result):

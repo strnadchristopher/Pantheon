@@ -814,6 +814,23 @@ def _build_result_entry(
         entry["missed_steer"] = _missed_steer
         _miss_note = ("[steer did not land — the subagent finished before it could " f"be delivered: {_missed_steer}]")
         entry["summary"] = f"{summary}\n\n{_miss_note}" if summary else _miss_note
+    _timings = getattr(child, "_subagent_phase_timings", None)
+    if isinstance(_timings, dict):
+        _start_pc = getattr(child, "_delegate_start_pc", None)
+        _first_pc = getattr(child, "_first_api_request_pc", None)
+        _ttfr_ms = (
+            round((_first_pc - _start_pc) * 1000.0, 3)
+            if (isinstance(_start_pc, (int, float)) and not isinstance(_start_pc, bool)
+                and isinstance(_first_pc, (int, float)) and not isinstance(_first_pc, bool))
+            else None
+        )
+        _phase_timings = {
+            k: (round(v, 3) if isinstance(v, float) else v)
+            for k, v in _timings.items()
+        }
+        _phase_timings["time_to_first_request_ms"] = _ttfr_ms
+        entry["phase_timings"] = _phase_timings
+        logger.debug("Subagent %d phase_timings: %s", task_index, _phase_timings)
     return entry
 
 

@@ -11,6 +11,7 @@ the delegation call and the summary result, never the child's intermediate
 tool calls or reasoning.
 """
 
+import contextvars
 import logging
 import time
 import weakref
@@ -200,6 +201,11 @@ def _apply_child_compression_cap(child, delegation_cfg: dict) -> None:
         cc._apply_threshold_tokens_cap()
 
 
+_BUILD_TIMING_CTX: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "hermes_subagent_build_timing", default=None,
+)
+
+
 def _build_child_agent(
     task_index: int,
     goal: str,
@@ -254,15 +260,24 @@ def _build_child_agent(
     subagent_id = subagent_id or f"sa-{task_index}-{_uuid.uuid4().hex[:8]}"
     parent_subagent_id = getattr(parent_agent, "_subagent_id", None)
 
+    timing_ctx = _BUILD_TIMING_CTX.get()
+    timing_enabled = timing_ctx is not None or delegate_tool_config._is_phase_timing_enabled(parent_agent)
+    _t_build_start = time.perf_counter() if timing_enabled else 0.0
+
     # General delegation behavior (reasoning, compression, capabilities) stays
     # global. Only fallback policy follows the owner of a per-call route such
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
+    _t_toolset_0 = time.perf_counter() if timing_enabled else 0.0
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    _toolset_ms = (time.perf_counter() - _t_toolset_0) * 1000.0 if timing_enabled else 0.0
+
+    _t_prompt_0 = time.perf_counter() if timing_enabled else 0.0
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
     )
+    _prompt_setup_ms = (time.perf_counter() - _t_prompt_0) * 1000.0 if timing_enabled else 0.0
     parent_api_key = getattr(parent_agent, "api_key", None)
     if (not parent_api_key) and hasattr(parent_agent, "_client_kwargs"):
         parent_api_key = parent_agent._client_kwargs.get("api_key")
@@ -305,10 +320,35 @@ def _build_child_agent(
         # (read inside the delegated profile scope, as the child reads it) and would die at its first
         # compaction, so it inherits the provider, scoped as a fork. Cost: one initialize() per spawn.
         from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.subagents.prewarm import (
+            acquire_prewarmed_slot, bind_active_prewarm_slot, build_prewarm_spec,
+        )
 
         child_checkpoint_required = checkpoint_required_from_config()
         child_persistence = _open_child_persistence(child_session_db)
-        with delegated_child_context():
+        _prewarm_spec = (
+            build_prewarm_spec(
+                profile_home=profile_home,
+                enabled_toolsets=child_toolsets,
+                disabled_toolsets=child_disabled_toolsets,
+                effective_role=effective_role,
+                child_depth=child_depth,
+                max_spawn_depth=max_spawn,
+                provider=rt.get("provider") or "",
+                model=rt.get("model") or "",
+                base_url=rt.get("base_url") or "",
+                api_mode=rt.get("api_mode") or "",
+                requested_provider=rt.get("requested_provider") or "",
+                cwd=_resolve_workspace_hint(parent_agent),
+                skip_memory=not child_checkpoint_required,
+                delegation_cfg=delegation_cfg,
+            )
+            if delegate_tool_config._get_prewarm_enabled()
+            else None
+        )
+        _leased_slot = acquire_prewarmed_slot(_prewarm_spec) if _prewarm_spec is not None else None
+        _t_agent_0 = time.perf_counter() if timing_enabled else 0.0
+        with delegated_child_context(), bind_active_prewarm_slot(_leased_slot):
             try:
                 child = AIAgent(
                     **rt, max_iterations=max_iterations, prefill_messages=getattr(parent_agent, "prefill_messages", None),
@@ -338,6 +378,9 @@ def _build_child_agent(
                     with _quiet(None):
                         child_persistence.close()
                 raise
+        _agent_construction_ms = (time.perf_counter() - _t_agent_0) * 1000.0 if timing_enabled else 0.0
+        if _leased_slot is not None:
+            child._prewarm_hit = True
         # Shared pool lets children rotate credentials on rate limits. A profile child loads ITS profile's pool
         # (inside the scope) and never shares the launching parent's.
         child_pool = _resolve_child_credential_pool(
@@ -350,7 +393,26 @@ def _build_child_agent(
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent
+    _t_reserve_0 = time.perf_counter() if timing_enabled else 0.0
     _reserve_child_transcript(child)
+    _transcript_reservation_ms = (time.perf_counter() - _t_reserve_0) * 1000.0 if timing_enabled else 0.0
+    if timing_enabled:
+        _init_tools_ms = getattr(child, "_init_schema_tool_ms", None)
+        _schema_tool_ms = _toolset_ms + (
+            float(_init_tools_ms)
+            if isinstance(_init_tools_ms, (int, float)) and not isinstance(_init_tools_ms, bool)
+            else 0.0
+        )
+        child._subagent_timing_enabled = True
+        child._delegate_start_pc = timing_ctx["start_pc"] if timing_ctx else _t_build_start
+        child._subagent_phase_timings = {
+            "route_resolution_ms": float(timing_ctx["route_resolution_ms"]) if timing_ctx else 0.0,
+            "prompt_setup_ms": _prompt_setup_ms,
+            "schema_tool_resolution_ms": _schema_tool_ms,
+            "agent_construction_ms": _agent_construction_ms,
+            "transcript_reservation_ms": _transcript_reservation_ms,
+            "prewarm_hit": getattr(child, "_prewarm_hit", False) is True,
+        }
     # Ownership transfer for the dedicated handle: the child's close() must release it (nothing else holds a
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
@@ -662,6 +724,10 @@ def delegate_task(
             "delegate_task: ignoring caller-supplied max_iterations=%s; using delegation.max_iterations=%s from config",
             max_iterations, default_max_iter,
         )
+    timing_enabled = delegate_tool_config._is_phase_timing_enabled(parent_agent)
+    _t_delegate_start = time.perf_counter() if timing_enabled else 0.0
+    _route_resolution_ms = 0.0
+
     max_children = _get_max_concurrent_children()
     task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
     if not err:
@@ -673,7 +739,10 @@ def delegate_task(
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the
         # delegation section, kept together with its fallback policy through child construction). Explicit-pin
         # preflight failures (e.g. pinned delegation.command missing from PATH) refuse the spawn loudly (#80450).
+        _t_route_0 = time.perf_counter() if timing_enabled else 0.0
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent)
+        if timing_enabled:
+            _route_resolution_ms = (time.perf_counter() - _t_route_0) * 1000.0
     if err:
         return tool_error(err)
     from agent.subagents.auto_resume import refuse_waiting_duplicates
@@ -716,10 +785,18 @@ def delegate_task(
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
     origin = _capture_origin()
 
-    children, err = _build_children(
-        task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+    _timing_token = (
+        _BUILD_TIMING_CTX.set({"start_pc": _t_delegate_start, "route_resolution_ms": _route_resolution_ms})
+        if timing_enabled else None
     )
+    try:
+        children, err = _build_children(
+            task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
+            live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+        )
+    finally:
+        if _timing_token is not None:
+            _BUILD_TIMING_CTX.reset(_timing_token)
     if err:
         return tool_error(err)
     batch = _Batch(
