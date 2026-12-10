@@ -293,6 +293,15 @@ impl Workspace {
             Some(Ok(_)) if visible.is_empty() => Some("No models found"),
             Some(Ok(_)) => None,
         };
+        // The current choice carries a check, so the menu shows what is picked.
+        let current = self.tile().draft_model.clone();
+        let check = move |chosen: bool| {
+            div()
+                .text_size(px(12.))
+                .text_color(palette.ink)
+                .when(!chosen, |mark| mark.invisible())
+                .child("✓")
+        };
         column()
             .gap(px(10.))
             .when(self.tile().composer_width.get() < px(540.), |menu| {
@@ -308,9 +317,15 @@ impl Workspace {
             .when(
                 self.models.input.read(cx).text.trim().is_empty() && status.is_none(),
                 |menu| {
-                    menu.child(button("model-auto", "Auto", palette).on_click(
-                        cx.listener(|app, _, window, cx| app.choose_model(None, window, cx)),
-                    ))
+                    menu.child(
+                        button("model-auto", "", palette)
+                            .justify_between()
+                            .child("Auto")
+                            .child(check(current.is_none()))
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.choose_model(None, window, cx)
+                            })),
+                    )
                 },
             )
             .when_some(status, |menu, status| {
@@ -334,6 +349,9 @@ impl Workspace {
                         })
                         .flatten();
                     *previous = Some(model.provider.clone());
+                    let chosen = current.as_ref().is_some_and(|choice| {
+                        choice.model == model.model && choice.provider == model.provider
+                    });
                     Some(
                         column()
                             .children(
@@ -342,7 +360,10 @@ impl Workspace {
                                 }),
                             )
                             .child(
-                                button(("model-choice", index), label, palette)
+                                button(("model-choice", index), "", palette)
+                                    .justify_between()
+                                    .child(label)
+                                    .child(check(chosen))
                                     .relative()
                                     .children(probe::region(&self.probe, anchor, None))
                                     .on_click(cx.listener(move |app, _, window, cx| {

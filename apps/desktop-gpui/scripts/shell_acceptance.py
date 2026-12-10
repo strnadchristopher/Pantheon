@@ -602,15 +602,17 @@ def ux_journey(window, out):
     frame = window.read()
     require("rightbar-panel" not in frame["anchors"], "the closed right sidebar still paints a rail")
     toggle = apply_rect(frame["anchors"]["rightbar-toggle"])
-    header = apply_rect(frame["anchors"]["tileHeader1"])
-    require(header[1] <= toggle[1] and toggle[3] <= header[3], "the right sidebar opener is not in the chat header")
+    # A lone chat's header is the top 48px band; the opener sits at its right end.
+    require(toggle[3] <= 52 and toggle[2] >= frame["viewport"][0] - 80,
+            f"the right sidebar opener is not at the header's right end: {toggle}")
     shell_hover(window, "rightbar-toggle")
     window.png(out / "ux-rightbar-closed.png")
     window.click("rightbar-toggle")
     window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
                 "the header opener did not open the right sidebar")
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
+    # The opener vanished under the pointer: the keyboard must still work.
+    window.ids.key("b", "Control_L", "Alt_L")
+    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "focus was stranded after opening the right sidebar")
 
     victim = shell_visible_rows(window.read())[0]
     shell_hover(window, victim, settle=0.6)
