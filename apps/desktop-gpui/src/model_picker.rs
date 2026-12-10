@@ -148,7 +148,12 @@ impl Workspace {
             && tile.key == self.active
             && !tile.running
             && !tile.editing_effort
-            && !tile.refreshing;
+            && !tile.refreshing
+            && tile.submission.pending().is_none()
+            && !tile
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight());
         let label = tile
             .draft_model
             .as_ref()
@@ -336,6 +341,7 @@ impl Workspace {
         tile.editing_effort = false;
         let previous = tile.model_rollback.take();
         let result = reply.decode::<SetModel>();
+        let saved = matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation);
         if !matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation)
         {
             if let Some(previous) = previous {
@@ -370,6 +376,7 @@ impl Workspace {
             }
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
+        self.settle_composer_settings(key, saved, cx);
         self.schedule_save(cx);
         cx.notify();
     }

@@ -33,6 +33,9 @@ impl OptimisticSend {
             phase: Phase::Preparing,
         }
     }
+    pub fn in_flight(&self) -> bool {
+        matches!(self.phase, Phase::Preparing | Phase::Sending)
+    }
     pub fn visible(&self) -> bool {
         self.phase != Phase::Acknowledged
     }

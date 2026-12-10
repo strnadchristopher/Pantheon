@@ -31,6 +31,10 @@ impl Workspace {
             && !tile.refreshing
             && tile.model_rollback.is_none()
             && tile.submission.pending().is_none()
+            && !tile
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight())
             && match &tile.session {
                 Some(snapshot) => snapshot.revision.is_some(),
                 None => {
@@ -120,7 +124,7 @@ impl Workspace {
         };
         tile.editing_effort = false;
         let requested = tile.effort_requested.take();
-        match reply.decode::<SetReasoning>() {
+        let saved = match reply.decode::<SetReasoning>() {
             Ok(receipt)
                 if receipt.session_id == session
                     && receipt.execution_generation >= tile.generation =>
@@ -140,12 +144,15 @@ impl Workspace {
                     tile.draft_effort = None;
                 }
                 self.save_effort(key, cx);
+                true
             }
             _ => {
                 tile.draft_effort = None;
                 tile.notice = Some("Effort was not saved · choose a level to retry".into());
+                false
             }
-        }
+        };
+        self.settle_composer_settings(key, saved, cx);
         self.schedule_save(cx);
         cx.notify();
     }

@@ -379,3 +379,41 @@ fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wi
         });
     }
 }
+
+impl Workspace {
+    pub(super) fn settle_composer_settings(
+        &mut self,
+        key: u64,
+        saved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile.editing_effort {
+            return;
+        }
+        let Some(send) = tile
+            .optimistic
+            .as_mut()
+            .filter(|send| send.phase == hermes_desktop_gpui::optimistic_send::Phase::Preparing)
+        else {
+            return;
+        };
+        if !saved {
+            send.fail(false);
+            tile.sync_list_tail();
+            self.schedule_save(cx);
+            cx.notify();
+            return;
+        }
+        let text = send.text.clone();
+        let typed = send.typed;
+        if tile.session.is_some() {
+            self.submit_text(key, text, typed, cx);
+        } else {
+            self.create_tile(key, Some((text, typed)), cx);
+        }
+        cx.notify();
+    }
+}
