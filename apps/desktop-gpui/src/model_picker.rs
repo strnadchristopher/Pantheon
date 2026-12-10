@@ -370,6 +370,7 @@ impl Workspace {
             }
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
+        self.schedule_save(cx);
         cx.notify();
     }
 

@@ -2742,7 +2742,11 @@ impl Workspace {
             .iter()
             .any(|image| image.staged.is_none() && image.reference.is_none())
         {
-            return self.stage_attachment(key, Some((text, typed)), cx);
+            let staged = self.stage_attachment(key, Some((text, typed)), cx);
+            if !staged {
+                self.fail_optimistic_send(key, false, cx);
+            }
+            return staged;
         }
         let submitted_text = std::iter::once(text.as_str())
             .chain(
@@ -2979,7 +2983,7 @@ impl Workspace {
             .draft_model
             .clone()
             .filter(|_| self.model_choice_supported());
-        if self.call(
+        let accepted = self.call(
             Operation::Create(key),
             Create {
                 source: "gui",
@@ -2989,10 +2993,12 @@ impl Workspace {
                 model,
             },
             cx,
-        ) && let Some(tile) = self.tile_mut(key)
-        {
+        );
+        if accepted && let Some(tile) = self.tile_mut(key) {
             tile.refreshing = true;
             tile.creating = text;
+        } else {
+            self.fail_optimistic_send(key, true, cx);
         }
     }
 

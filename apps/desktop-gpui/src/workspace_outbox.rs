@@ -26,7 +26,7 @@ impl Workspace {
             } else {
                 editor.text.clone()
             },
-            typed: editor.has_typed_provenance(),
+            typed: editor.has_typed_provenance() && tile.images.is_empty(),
             attachments: Vec::new(),
             delivery: OutboxDelivery::Queued,
         });
@@ -125,7 +125,7 @@ impl Workspace {
             session_id,
             input_id: id.clone(),
             text,
-            typed_style: typed.then_some(true),
+            typed_style: (typed && attachments.is_empty()).then_some(true),
             queued: None,
             attachments,
         };
