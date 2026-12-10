@@ -177,8 +177,12 @@ impl RenderOnce for Switch {
         // 0 = off, 1 = on, eased between the two while it moves.
         let position = if on { progress } else { 1. - progress };
         // Monochrome, like the rest of the shell: an ink pill when on.
-        let off_track = palette.ink.opacity(if palette.dark { 0.20 } else { 0.16 });
-        let track = off_track.blend(palette.ink.opacity(0.92 * position));
+        // Interpolate alpha directly: `Hsla::blend` keeps the base alpha, so an
+        // ink-on-faint-ink blend would leave the "on" track as faint as "off".
+        let off_alpha = if palette.dark { 0.20 } else { 0.16 };
+        let track = palette
+            .ink
+            .opacity(off_alpha + (0.92 - off_alpha) * position);
         let knob_x = KNOB_INSET + (TRACK_W - KNOB - 2. * KNOB_INSET) * position;
         let knob = match (palette.dark, position > 0.5) {
             (true, true) => palette.elevated.opacity(1.),
@@ -223,7 +227,7 @@ impl RenderOnce for Switch {
                 row.tab_index(0)
                     .cursor_pointer()
                     .hover(move |row| row.bg(palette.hover))
-                    .focus(move |row| row.border_color(palette.brand_ink))
+                    .focus(move |row| row.border_color(palette.ink.opacity(0.28)))
             })
             .when(disabled, |row| row.opacity(0.45))
             .child(
@@ -313,15 +317,17 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
                 .text_size(px(13.))
                 .text_color(if chosen { palette.ink } else { palette.muted })
                 .when(chosen, |segment| {
+                    // A raised segment is invisible on white glass; a quiet
+                    // ink fill reads on every surface.
                     segment
-                        .bg(palette.elevated)
+                        .bg(palette.ink.opacity(if palette.dark { 0.14 } else { 0.10 }))
                         .font_weight(FontWeight::MEDIUM)
                         .border_color(palette.line)
                 })
                 .when(!chosen, |segment| {
                     segment.hover(move |segment| segment.bg(palette.hover))
                 })
-                .focus(move |segment| segment.border_color(palette.brand_ink))
+                .focus(move |segment| segment.border_color(palette.ink.opacity(0.28)))
                 .children(probe_region(label))
                 .child(label)
                 .on_click(move |_, window, cx| choose(value, window, cx))
