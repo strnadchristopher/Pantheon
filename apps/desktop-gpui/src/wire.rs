@@ -114,6 +114,18 @@ method!(ConfigureCleanup, "cleanup.configure", CleanupStatus, {
     pub critical_mib: Option<u32>,
 });
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct UiSettingsDoc {
+    pub settings: Value,
+    pub revision: u64,
+}
+method!(ReadUiSettings, "desktop.ui_settings.get", UiSettingsDoc, {});
+method!(WriteUiSettings, "desktop.ui_settings.set", UiSettingsDoc, {
+    pub settings: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<u64>,
+});
+
 #[derive(Debug, Deserialize)]
 pub struct CleanupStatus {
     pub settings: CleanupSettings,
