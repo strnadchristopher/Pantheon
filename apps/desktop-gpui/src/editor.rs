@@ -49,7 +49,7 @@ pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
     typed_only: bool,
-    pub placeholder: &'static str,
+    pub placeholder: SharedString,
     pub expanded: bool,
     pub single_line: bool,
     pub compact_landing: bool,
@@ -92,12 +92,16 @@ impl Editor {
             px(hermes_desktop_gpui::landing::CHAT_LINE)
         }
     }
-    pub fn new(cx: &mut Context<Self>, placeholder: &'static str, single_line: bool) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        placeholder: impl Into<SharedString>,
+        single_line: bool,
+    ) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             typed_only: true,
-            placeholder,
+            placeholder: placeholder.into(),
             expanded: false,
             single_line,
             compact_landing: false,
@@ -346,7 +350,7 @@ impl Layout {
         let selection = editor.selection();
         let empty = editor.text.is_empty();
         let content = if empty {
-            editor.placeholder
+            editor.placeholder.as_ref()
         } else {
             &editor.text
         };
@@ -794,4 +798,23 @@ pub(crate) fn clipboard_images(item: &ClipboardItem) -> Vec<(&'static str, Vec<u
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editor;
+    use gpui::{AppContext, Application, SharedString};
+
+    #[test]
+    fn placeholder_accepts_owned_shared_string() {
+        Application::headless().run(|cx| {
+            let prompt: SharedString = format!("Ask {}", "Noah").into();
+            let editor = cx.new(|cx| Editor::new(cx, prompt, false));
+            assert_eq!(editor.read(cx).placeholder, "Ask Noah");
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
 }

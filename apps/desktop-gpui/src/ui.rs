@@ -2158,18 +2158,17 @@ impl Render for Workspace {
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let hint = if self.boot == Boot::Reconnecting {
-                "Reconnecting to Hermes…"
-            } else if self.classic {
-                "Start with a goal"
-            } else if self.newcomer && tile.stored.is_none() {
-                if self.rows.is_empty() {
-                    landing::FIRST_PLACEHOLDER
-                } else {
-                    landing::RETURNING_PLACEHOLDER
-                }
+            let hint: SharedString = if self.boot == Boot::Reconnecting {
+                "Reconnecting…".into()
             } else {
-                "Ask Hermes"
+                format!(
+                    "Ask {}",
+                    self.agent_name
+                        .as_ref()
+                        .map(SharedString::as_ref)
+                        .unwrap_or("Hermes")
+                )
+                .into()
             };
             let compact = self.composer_compact(tile, cx);
             if tile.draft.read(cx).placeholder != hint
