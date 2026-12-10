@@ -25,7 +25,7 @@ import threading
 import time
 import traceback
 from collections import OrderedDict
-from contextvars import Context, copy_context
+from contextvars import Context, ContextVar, copy_context
 from pathlib import Path
 from datetime import datetime
 from typing import Callable, Dict, Optional, Any, List, Tuple, cast
@@ -4158,6 +4158,18 @@ def _collect_live_session_exclude_ids(runner=None) -> tuple[str, ...]:
     return tuple(sorted(ids))
 
 
+_HOUSEKEEPING_RUNNER: ContextVar[Any] = ContextVar("_HOUSEKEEPING_RUNNER", default=None)
+
+
+def _run_state_db_maintenance_with_runner(launch: Optional[tuple[Path, Path]] = None, runner=None) -> None:
+    """Bind *runner* via ContextVar while preserving the single-positional-arg call to ``_housekeeping_state_db_maintenance``."""
+    token = _HOUSEKEEPING_RUNNER.set(runner)
+    try:
+        _housekeeping_state_db_maintenance(launch)
+    finally:
+        _HOUSEKEEPING_RUNNER.reset(token)
+
+
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None, *, runner=None) -> None:
     """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
     by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
@@ -4177,6 +4189,11 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     from persistence_assembly import open_persistence, open_store_admin, profile_scope
     from session_retention import run_auto_archive, run_auto_prune_and_vacuum
     scope = profile_scope()
+    if runner is None:
+        runner = _HOUSEKEEPING_RUNNER.get()
+        if runner is None:
+            from gateway import run_api
+            runner = getattr(run_api, "_ACTIVE_RUNNER", None)
     store = open_persistence(scope, eager=True)
     try:
         if _sess_cfg.get("auto_archive", False):
@@ -4292,7 +4309,7 @@ def _start_gateway_housekeeping(
             runner,
             # Default-bound now, i.e. OUTSIDE any profile scope: this is the launch home's override.
             lambda _launch=_launch_sessions_dir(getattr(runner, "config", None)), _r=runner:
-                _housekeeping_state_db_maintenance(_launch, runner=_r))),
+                _run_state_db_maintenance_with_runner(_launch, _r))),
         # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
         # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).

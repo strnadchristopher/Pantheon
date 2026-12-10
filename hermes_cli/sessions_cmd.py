@@ -1607,9 +1607,7 @@ def cmd_sessions(args, sessions_parser=None):
         if handler is None:
             sessions_parser.print_help()
             return
-        if (action in _HELD_STORE_ACTIONS
-                and not (action == "prune-empty" and (getattr(args, "dry_run", False) or not getattr(args, "yes", False)))
-                and not getattr(args, "dry_run", False) and not getattr(args, "force", False)
+        if (action in _HELD_STORE_ACTIONS and not getattr(args, "dry_run", False) and not getattr(args, "force", False)
                 and getattr(args, "owner_endpoint", None) is None):
             from persistence.core.admin import AdminUnsupported
             from persistence_assembly import open_store_admin
