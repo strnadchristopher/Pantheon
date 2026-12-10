@@ -3,6 +3,7 @@ import json
 import subprocess
 import time
 import sys
+from itertools import pairwise
 
 from parity_driver import apply_rect, require
 
@@ -244,7 +245,7 @@ def editor_journey(window, out):
         controls = [apply_rect(anchors[name]) for name in ('composer-attach', 'model-pill', 'composer-effort-pill', 'send')]
         require(max(box[1] for box in controls) - min(box[1] for box in controls) <= 1,
                 'the narrow composer toolbar wrapped')
-        require(all(a[2] <= b[0] for a, b in zip(controls, controls[1:])),
+        require(all(a[2] <= b[0] for a, b in pairwise(controls)),
                 'the narrow composer toolbar controls overlap')
         for count in (1, 12, 40, 400):
             draft(window, '\n'.join(f'Narrow line {n + 1}: preserve the wrapping boundary.' for n in range(count)))
