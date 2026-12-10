@@ -6,11 +6,18 @@ use crate::{
     workspace::{Boot, Overlay, Workspace, shell_state},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::{
+    landing,
+    sidebar_motion::{self, Placement},
+};
+use std::time::Instant;
 
 /// Group name for a sidebar row, so its hover reveals the row's action.
 pub(crate) const ROW_GROUP: &str = "sidebar-row";
 const ICON_BUTTON: f32 = 28.;
 const ICON: f32 = 16.;
+/// Space between a sidebar row's icon and its label.
+const ROW_ICON_GAP: f32 = 10.;
 
 fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
@@ -21,6 +28,87 @@ fn shortcut(key: &str) -> String {
 }
 
 impl Workspace {
+    /// Where the open sidebar goes in a window of `size`: beside the
+    /// sessions, or over them when the window is too narrow to share.
+    pub(super) fn sidebar_placement(&self, size: Size<Pixels>) -> Placement {
+        let width = f32::from(size.width);
+        let mut rail =
+            landing::shell_geometry(width, f32::from(size.height), 0., self.status_open).rail;
+        if self.archie.is_some() && rail > 0. {
+            rail = crate::theme::ARCHIE_RAIL;
+        }
+        sidebar_motion::placement(width - rail, self.sidebar_width, crate::theme::SIDEBAR_MIN)
+    }
+
+    /// Once per frame, before layout: follow the open state (the docked
+    /// toggle, or the sheet when the sidebar overlays) and advance the slide.
+    pub(super) fn advance_sidebar(&mut self, size: Size<Pixels>, window: &mut Window) {
+        let placement = self.sidebar_placement(size);
+        let open = if placement.pushes() {
+            self.sidebar
+        } else {
+            self.sidebar_sheet_open()
+        };
+        let now = Instant::now();
+        let held = self
+            .probe
+            .as_ref()
+            .is_some_and(|probe| probe.hold_sidebar_motion());
+        let motion = &mut self.shell.sidebar_motion;
+        if motion.open() != open {
+            motion.set(open, now, !crate::shell_widgets::reduced_motion());
+        }
+        let frozen = held.then(|| motion.midpoint()).flatten();
+        let progress = motion.progress(frozen.unwrap_or(now));
+        let moving = frozen.is_some() || motion.moving(now);
+        if moving {
+            window.request_animation_frame();
+        } else {
+            motion.settle(now);
+        }
+        self.shell.sidebar_placement = Some(placement);
+        // Whole pixels: a fractional edge shimmers the hairline as it moves.
+        self.shell.sidebar_shown = (placement.width() * progress).round();
+        self.shell.sidebar_moving = moving;
+    }
+
+    /// The width the sidebar takes from the sessions right now (0 while it
+    /// is closed or overlaying).
+    pub(super) fn pushed_sidebar_width(&self) -> f32 {
+        match self.shell.sidebar_placement {
+            Some(placement) if placement.pushes() => self.shell.sidebar_shown,
+            _ => 0.,
+        }
+    }
+
+    /// The sidebar at its animated width. Its contents keep their full width
+    /// and slide out from the left edge, so its rows never re-wrap mid-slide.
+    pub(super) fn sidebar_slot(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let full = self
+            .shell
+            .sidebar_placement
+            .map_or(self.sidebar_width, Placement::width);
+        // Over the sessions (a very narrow window) the glass tint alone would
+        // let the chats' text show through: lay it on the opaque window color.
+        let over = self
+            .shell
+            .sidebar_placement
+            .is_some_and(|placement| !placement.pushes());
+        div()
+            .relative()
+            .flex_none()
+            .w(px(self.shell.sidebar_shown))
+            .overflow_hidden()
+            .when(over, |slot| slot.bg(palette.backdrop.opacity(1.)))
+            .child(
+                self.sidebar(palette, px(full), cx)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0(),
+            )
+    }
+
     pub(super) fn sidebar(
         &self,
         palette: Palette,
@@ -48,7 +136,6 @@ impl Workspace {
         .id("sessions-sidebar")
         .children(probe::region(&self.probe, "sidebar", None))
         .w(width)
-        .max_w_full()
         .flex_none()
         .child(
             div()
@@ -65,8 +152,8 @@ impl Workspace {
                 .flex_none()
                 .pl(px(16.))
                 .pr(px(12.))
-                .gap(px(8.))
-                .child(crate::brand::mark(palette.dark, 22.))
+                .gap(px(10.))
+                .child(crate::brand::mark(palette.dark, 28.))
                 .child(
                     div()
                         .text_size(px(15.))
@@ -108,8 +195,8 @@ impl Workspace {
                         .child(
                             self.sidebar_icon_button(
                                 "sidebar-settings",
-                                "settings-cog",
-                                "⚙",
+                                "settings",
+                                "",
                                 palette.ink.opacity(0.75),
                                 palette,
                             )
@@ -131,19 +218,23 @@ impl Workspace {
                         .track_focus(&self.new_chat_focus)
                         .h(px(38.))
                         .px(px(10.))
-                        .gap(px(10.))
                         .rounded(px(8.))
                         .font_weight(FontWeight::MEDIUM)
                         // Transparent with a hairline; fills only on hover.
                         .border_color(palette.line)
-                        .child(crate::theme::icon(
-                            "message",
-                            "▤",
-                            palette.ink,
-                            ICON,
-                            self.portal_icons,
-                        ))
-                        .child(div().child("New chat"))
+                        // 10px between the icon and the label, as in the other
+                        // sidebar rows. A margin, not the row's gap: the gap
+                        // never reached this button's children.
+                        .relative()
+                        .children(probe::region(&self.probe, "new-chat", None))
+                        .child(crate::icons::icon("message", palette.ink, ICON))
+                        .child(
+                            div()
+                                .relative()
+                                .ml(px(ROW_ICON_GAP))
+                                .children(probe::region(&self.probe, "new-chat-label", None))
+                                .child("New chat"),
+                        )
                         .child(
                             div()
                                 .ml_auto()
@@ -215,8 +306,8 @@ impl Workspace {
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        // Electron's tiling controls (features/tiling/controls.tsx) draw these
-        // Codicons at 16px. Fullscreen-tile, save/restore workspaces and
+        // The tiling controls of Electron's features/tiling/controls.tsx, in
+        // Pantheon's icon set at 16px. Fullscreen-tile, save/restore workspaces and
         // re-tile live in the command palette (Ctrl+P).
         let glyph = palette.ink.opacity(0.70);
         let icon_button = |id, icon: &str| {
@@ -234,10 +325,10 @@ impl Workspace {
             .gap(px(2.))
             .children(
                 [
-                    (Layout::Grid, "layout", "Grid"),
-                    (Layout::Master, "layout-sidebar-left", "Master"),
-                    (Layout::Dwindle, "split-horizontal", "Dwindle"),
-                    (Layout::Columns, "three-bars", "Columns"),
+                    (Layout::Grid, "layout-grid", "Grid"),
+                    (Layout::Master, "layout-master", "Master"),
+                    (Layout::Dwindle, "layout-dwindle", "Dwindle"),
+                    (Layout::Columns, "layout-columns", "Columns"),
                 ]
                 .into_iter()
                 .map(|(layout, glyph, name)| {
@@ -257,7 +348,7 @@ impl Workspace {
             )
             .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(palette.hairline))
             .child(
-                icon_button("flip-layout", "arrow-swap")
+                icon_button("flip-layout", "swap")
                     .children(probe::region(&self.probe, "flip", None))
                     .when(self.flipped, |button| button.bg(palette.selected))
                     .tooltip(tooltip_with("Flip layout", Some("Ctrl Alt /"), palette))
@@ -275,19 +366,12 @@ impl Workspace {
                 .h(px(36.))
                 .w_full()
                 .flex_none()
-                .gap(px(10.))
                 .rounded(px(8.))
                 .text_size(px(13.))
                 .text_color(palette.muted)
                 .children(probe::region(&self.probe, "sidebar-archived", None))
-                .child(crate::theme::icon(
-                    "archive",
-                    "▭",
-                    palette.muted,
-                    ICON,
-                    true,
-                ))
-                .child("Archived")
+                .child(crate::icons::icon("archive", palette.muted, ICON))
+                .child(div().ml(px(ROW_ICON_GAP)).child("Archived"))
                 .on_click(cx.listener(|app, _, _, cx| app.open_archived(true, cx)))
                 .into_any_element()
         })
@@ -443,7 +527,7 @@ impl Workspace {
                             .children(probe::region(&self.probe, action_id.to_string(), None))
                             .child(crate::theme::icon(
                                 icon,
-                                "▭",
+                                "",
                                 palette.ink.opacity(0.8),
                                 ICON,
                                 true,

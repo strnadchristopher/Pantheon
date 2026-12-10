@@ -12,6 +12,7 @@ mod composer_ui;
 mod discovery;
 mod editor;
 mod highlighting;
+mod icons;
 mod library_ui;
 #[cfg(target_os = "linux")]
 mod linux_tray;
@@ -47,6 +48,8 @@ use hermes_desktop_gpui::window_chrome::MACOS_TRAFFIC_LIGHT_TOP;
 use std::{borrow::Cow, ffi::OsStr, path::PathBuf, process::ExitCode};
 use workspace::Workspace;
 
+/// Parity fixtures only: `--portal-assets` may stand Electron's Pixelarticons
+/// in for these names. Normal builds draw Pantheon's own set (`icons.rs`).
 const PORTAL_ICONS: &[&str] = &[
     "message",
     "robot",
@@ -67,56 +70,6 @@ const PORTAL_ICONS: &[&str] = &[
     "chevron-left",
     "chevron-right",
     "chevron-down",
-];
-
-/// Every glyph the shell asks for, shipped in normal builds. These are the
-/// reviewed Pixelarticons (MIT) used by Electron's pixel-icon-registry and the
-/// Codicons (CC BY 4.0) used by its tiling controls, at their pinned versions.
-/// `--portal-assets` may still replace the Pixelarticons for parity fixtures.
-macro_rules! bundled_icons {
-    ($($dir:literal / $name:literal),* $(,)?) => {
-        &[$((
-            concat!($name, ".svg"),
-            include_bytes!(concat!("../assets/icons/", $dir, "/", $name, ".svg")) as &[u8],
-        )),*]
-    };
-}
-const BUNDLED_ICONS: &[(&str, &[u8])] = bundled_icons![
-    "transcript" / "transcript-copy",
-    "transcript" / "transcript-check",
-    "transcript" / "transcript-retry",
-    "transcript" / "transcript-edit",
-    "transcript" / "transcript-fork",
-    "pixelarticons" / "message",
-    "pixelarticons" / "robot",
-    "pixelarticons" / "circle-square",
-    "pixelarticons" / "clock",
-    "pixelarticons" / "download",
-    "pixelarticons" / "plug",
-    "pixelarticons" / "chart",
-    "pixelarticons" / "file",
-    "pixelarticons" / "folder",
-    "pixelarticons" / "bell",
-    "pixelarticons" / "settings-cog",
-    "pixelarticons" / "search",
-    "pixelarticons" / "plus",
-    "pixelarticons" / "mic",
-    "pixelarticons" / "zap",
-    "pixelarticons" / "corner-down-left",
-    "pixelarticons" / "chevron-left",
-    "pixelarticons" / "chevron-right",
-    "pixelarticons" / "chevron-down",
-    "codicons" / "layout",
-    "codicons" / "layout-sidebar-left",
-    "codicons" / "layout-sidebar-right",
-    "codicons" / "split-horizontal",
-    "codicons" / "three-bars",
-    "codicons" / "arrow-swap",
-    "codicons" / "screen-full",
-    "codicons" / "ellipsis",
-    "shell" / "archive",
-    "shell" / "unarchive",
-    "shell" / "close",
 ];
 
 const PORTAL_FONTS: &[&str] = &[
@@ -149,12 +102,8 @@ impl AssetSource for DesktopAssets {
         let bytes: &'static [u8] = match path {
             "pantheon-ink.png" => include_bytes!("../../desktop/public/pantheon-ink.png"),
             "pantheon-light.png" => include_bytes!("../../desktop/public/pantheon-light.png"),
-            "agent.svg" => include_bytes!("../../desktop/src/assets/figma-agent-robot.svg"),
+            brand::MARK_ASSET => brand::MARK_BYTES,
             "hermes.png" => include_bytes!("../../desktop/public/hermes-frames/hermes-frame-0.png"),
-            "rail-robot.svg" => include_bytes!("../../desktop/src/assets/figma-rail-robot.svg"),
-            "status-toggle.svg" => {
-                include_bytes!("../../desktop/src/assets/portal-status-bar-toggle.svg")
-            }
             "sidebar-noise-dark.png" => {
                 include_bytes!("../../desktop/src/assets/portal-noise-dark.png")
             }
@@ -165,10 +114,11 @@ impl AssetSource for DesktopAssets {
                 if let Some(bytes) = self.prepared.get(path) {
                     return Ok(Some(Cow::Owned(bytes.clone())));
                 }
-                return Ok(BUNDLED_ICONS
-                    .iter()
-                    .find(|(name, _)| *name == path)
-                    .map(|(_, bytes)| Cow::Borrowed(*bytes)));
+                // Pantheon's own icon set (`icons.rs`), by name, and the
+                // painted window backdrops.
+                return Ok(icons::asset(path)
+                    .or_else(|| portal_background::backdrop_asset(path))
+                    .map(Cow::Borrowed));
             }
         };
         Ok(Some(Cow::Borrowed(bytes)))
@@ -178,22 +128,26 @@ impl AssetSource for DesktopAssets {
         Ok([
             "pantheon-ink.png",
             "pantheon-light.png",
-            "agent.svg",
+            brand::MARK_ASSET,
             "hermes.png",
-            "rail-robot.svg",
-            "status-toggle.svg",
             "sidebar-noise-dark.png",
             "sidebar-noise-light.png",
         ]
         .into_iter()
-        .chain(BUNDLED_ICONS.iter().map(|(name, _)| *name))
+        .map(str::to_owned)
+        .chain(icons::SET.iter().map(|(name, _)| format!("{name}.svg")))
+        .chain(
+            portal_background::BACKDROPS
+                .iter()
+                .map(|(name, _)| (*name).to_owned()),
+        )
         .chain(
             self.prepared
                 .keys()
-                .map(String::as_str)
-                .filter(|name| BUNDLED_ICONS.iter().all(|(bundled, _)| bundled != name)),
+                .filter(|name| icons::asset(name).is_none())
+                .cloned(),
         )
-        .map(|name| name.to_owned().into())
+        .map(Into::into)
         .collect())
     }
 }

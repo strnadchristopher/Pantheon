@@ -13,6 +13,41 @@ pub(crate) fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
+/// The person asked for less motion: `PANTHEON_REDUCE_MOTION=1`, or (Linux)
+/// GTK's `gtk-enable-animations=false`. Read once per process.
+pub(crate) fn reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| {
+        if let Some(value) = std::env::var_os("PANTHEON_REDUCE_MOTION") {
+            return !matches!(value.to_str(), Some("" | "0" | "false"));
+        }
+        gtk_animations_disabled()
+    })
+}
+
+fn gtk_animations_disabled() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        });
+    let Some(config) = config else {
+        return false;
+    };
+    ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(config.join(file)).ok())
+        .any(|text| {
+            text.lines().any(|line| {
+                let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+                line == "gtk-enable-animations=false" || line == "gtk-enable-animations=0"
+            })
+        })
+}
+
 /// One quiet line of text next to the pointer. `detail` is an optional
 /// muted suffix such as a keyboard shortcut.
 pub(crate) struct Tooltip {
