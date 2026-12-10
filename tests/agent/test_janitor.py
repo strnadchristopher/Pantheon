@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.janitor import disk, service, worktrees
+from agent.janitor import disk, git_safety, service, worktrees
 from agent.janitor.ledger import Ledger
 from agent.janitor.policy import DAY, Entry, Evidence, Kind, decide
 from agent.janitor.service import Settings, run
@@ -816,6 +816,109 @@ def test_apply_rechecks_checkout_after_pending_audit(checkout, monkeypatch):
     assert (tree / ".env").is_file()
     [audit] = ledger.audit()
     assert audit["outcome"] == "error" and audit["bytes_freed"] == 0
+
+
+def test_failed_checkout_recheck_keeps_builds_until_next_pass(checkout, monkeypatch):
+    _, tree, ledger = checkout
+    output = tree / "node_modules"
+    output.mkdir()
+    (output / "fixture").write_text("build output")
+    ledger.record(output, Kind.BUILD, "session-one", "recorded build", worktree=tree)
+    begin = ledger.begin_removal
+
+    def begin_with_edit(*args, **kwargs):
+        audit_id = begin(*args, **kwargs)
+        (tree / "README").write_text("live edit")
+        return audit_id
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "begin_removal", begin_with_edit)
+        report = run(ledger=ledger, now=later(), apply=True, automatic=True)
+    assert decision(report, tree)["action"] == "error"
+    assert decision(report, output)["action"] == "keep" and output.is_dir()
+    assert len(ledger.audit()) == 1
+    assert decision(run(ledger=ledger, apply=True, automatic=True), output)["action"] == "keep"
+
+
+def test_checkout_checks_for_new_files_after_liveness_scan(checkout, monkeypatch):
+    _, tree, ledger = checkout
+    inactive = service._assert_inactive
+
+    def check_then_edit(*args):
+        inactive(*args)
+        (tree / ".env").write_text("new ignored data")
+
+    monkeypatch.setattr(service, "_assert_inactive", check_then_edit)
+    report = run(ledger=ledger, now=later(), apply=True)
+    assert decision(report, tree)["action"] == "error"
+    assert (tree / ".env").read_text() == "new ignored data"
+
+
+def test_checkout_removal_and_status_have_minutes_to_finish(checkout, monkeypatch):
+    _, tree, ledger = checkout
+    deadlines = {}
+    run_git = git_safety.run_git
+
+    def observe_deadline(args, **kwargs):
+        if "status" in args or args[:2] == ["worktree", "remove"]:
+            deadlines["status" if "status" in args else "remove"] = kwargs["timeout"]
+        return run_git(args, **kwargs)
+
+    monkeypatch.setattr(git_safety, "run_git", observe_deadline)
+    assert decision(run(ledger=ledger, now=later(), apply=True), tree)["action"] == "remove"
+    assert deadlines.keys() == {"status", "remove"}
+    assert all(value >= 120 for value in deadlines.values())
+
+
+def test_timed_out_git_removal_is_audited_and_rechecked(checkout, monkeypatch):
+    repo, tree, ledger = checkout
+    output = tree / "node_modules"
+    output.mkdir()
+    (output / "fixture").touch()
+    run_git = git_safety.run_git
+
+    def expire_removal(args, **kwargs):
+        if args[:2] == ["worktree", "remove"]:
+            kwargs["timeout"] = 0
+        return run_git(args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_safety, "run_git", expire_removal)
+        report = run(ledger=ledger, now=later(), apply=True)
+    assert decision(report, tree)["action"] == "error"
+    [audit] = ledger.audit()
+    assert audit["outcome"] == "error" and "timed out" in audit["reason"]
+    assert output.is_dir()
+
+    # An interrupted deletion can leave tracked files missing from a registered checkout.
+    (tree / "README").unlink(missing_ok=True)
+    report = run(ledger=ledger, apply=True, automatic=True)
+    assert decision(report, tree)["action"] == "keep"
+    assert (tree / ".git").is_file() and output.is_dir()
+    assert str(tree) in git(repo, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.platforms("posix")
+def test_failed_git_removal_audits_partial_checkout_and_preserves_its_survivors(checkout):
+    repo, tree, ledger = checkout
+    output = tree / "node_modules"
+    output.mkdir()
+    survivor = output / "fixture"
+    survivor.touch()
+    output.chmod(0o555)
+    try:
+        if os.access(output, os.W_OK):
+            pytest.skip("fixture requires ordinary directory write permissions")
+        report = run(ledger=ledger, now=later(), apply=True)
+        assert decision(report, tree)["action"] == "error"
+        [audit] = ledger.audit()
+        assert audit["outcome"] == "error" and "Permission denied" in audit["reason"]
+        assert survivor.is_file()
+    finally:
+        output.chmod(0o755)
+    report = run(ledger=ledger, apply=True, automatic=True)
+    assert decision(report, tree)["action"] == "keep" and survivor.is_file()
+    assert git(repo, "rev-parse", "agent") == audit["head"]
 
 
 def test_cleanup_settings_load_registered_defaults_and_yaml_lists(tmp_path):
