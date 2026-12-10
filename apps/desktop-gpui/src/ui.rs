@@ -67,6 +67,7 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-k"), PaletteOpen, Some("Workspace")),
+        KeyBinding::new(&format!("{primary}-p"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(
             &format!("{primary}-shift-h"),
             HistoryOpen,
