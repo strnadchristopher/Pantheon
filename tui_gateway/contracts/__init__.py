@@ -8,6 +8,7 @@ from . import (
     config_free_tier_control,
     connectors,
     connectors_operation,
+    desktop_ui,
     display,
     events,
     groups_bot_relay,
