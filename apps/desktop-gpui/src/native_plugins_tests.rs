@@ -1127,3 +1127,24 @@ fn native_error_messages_survive_the_real_gateway_wire_decoder() {
         );
     }
 }
+
+#[test]
+fn python_optimistic_templates_cannot_expand_without_the_native_text_budget() {
+    let mut h = python_host();
+    let key = ViewKey::new("native-example", "page", "", None);
+    let effects = h.open(key.clone()).unwrap();
+    python_deliver(&mut h, &key, effects, Ok(python_reply(0)));
+    h.local(&key, "a".into(), json!("{b}".repeat(1000)));
+    h.local(&key, "b".into(), json!("x".repeat(1000)));
+    h.local(
+        &key,
+        "python.patches".into(),
+        json!({"count":{"text":{"$template":"{a}"}}}),
+    );
+    let tree = h.render(&key);
+    assert!(
+        tree.walk()
+            .any(|n| n.kind == Kind::Error && n.text.contains("too large"))
+    );
+    assert!(tree.walk().all(|n| n.text.len() <= 64 * 1024));
+}

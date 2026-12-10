@@ -1059,10 +1059,11 @@ impl Workspace {
                     button("native-pane-close", "Close pane", palette)
                         .relative()
                         .children(probe::region(&self.probe, "native-pane-close", None))
-                        .on_click(cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(|app, _, window, cx| {
                             if let Some(key) = app.native.pane.take() {
                                 app.native.closed_docks.insert(key.plugin);
                             }
+                            app.tile().draft.read(cx).focus.focus(window);
                             cx.notify();
                         })),
                 )

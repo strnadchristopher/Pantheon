@@ -149,15 +149,19 @@ fn checked_reply(value: &Value) -> Result<PythonReply, String> {
     if reply.version != 1 || reply.effects.len() > 64 {
         return Err("Unsupported native plugin reply".into());
     }
-    fn visit(node: &Node, depth: usize, count: &mut usize) -> bool {
+    fn visit(node: &Node, depth: usize, count: &mut usize, keys: &mut BTreeSet<String>) -> bool {
         *count += 1;
         depth <= 32
             && *count <= 512
             && node.key.len() <= 128
+            && keys.insert(node.key.clone())
             && node.text.len() <= 64 * 1024
-            && node.children.iter().all(|n| visit(n, depth + 1, count))
+            && node
+                .children
+                .iter()
+                .all(|n| visit(n, depth + 1, count, keys))
     }
-    if !visit(&reply.tree, 0, &mut 0) {
+    if !visit(&reply.tree, 0, &mut 0, &mut BTreeSet::new()) {
         return Err("The plugin view is too large".into());
     }
     Ok(reply)
@@ -273,13 +277,31 @@ impl Plugin for PythonPlugin {
             .map(|r| r.tree)
             .unwrap_or_else(|_| Node::new("python-empty", Kind::Column, ""));
         fn patch(node: &mut Node, patches: &Value, view: &View) {
+            let too_large = |node: &mut Node| {
+                node.kind = Kind::Error;
+                node.text = "The plugin's pending text is too large".into();
+                node.action = None;
+            };
             if let Some(text) = patches[&node.key]["text"].as_str() {
+                if text.len() > 64 * 1024 {
+                    too_large(node);
+                    return;
+                }
                 node.text = text.into();
             }
             if let Some(template) = patches[&node.key]["text"]["$template"].as_str() {
                 let mut text = template.to_owned();
                 for (key, value) in view.local.iter().chain(&view.saved) {
-                    text = text.replace(&format!("{{{key}}}"), &string(value));
+                    let marker = format!("{{{key}}}");
+                    let value = string(value);
+                    let expanded = text
+                        .len()
+                        .saturating_add(text.matches(&marker).count().saturating_mul(value.len()));
+                    if expanded > 64 * 1024 {
+                        too_large(node);
+                        return;
+                    }
+                    text = text.replace(&marker, &value);
                 }
                 node.text = text;
             }
