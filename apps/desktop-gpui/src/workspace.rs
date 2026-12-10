@@ -386,6 +386,7 @@ pub struct Workspace {
     pub newcomer: bool,
     pub focus_on_landing: bool,
     pub landing_model: Option<String>,
+    pub agent_name: Option<SharedString>,
     pub stage_height: Pixels,
     pub status_open: bool,
     pub status_menu: Option<Point<Pixels>>,
@@ -519,6 +520,7 @@ impl Workspace {
             newcomer: false,
             focus_on_landing: false,
             landing_model: None,
+            agent_name: None,
             stage_height: px(0.),
             status_open: true,
             status_menu: None,
@@ -990,11 +992,12 @@ impl Workspace {
                         .identity
                         .as_ref()
                         .map(|identity| identity.profile_id.as_str());
-                    self.landing_model = profiles
+                    let matched = profiles
                         .profiles
                         .into_iter()
-                        .find(|row| profile.is_some() && row.path.as_deref() == profile)
-                        .and_then(|row| row.model);
+                        .find(|row| profile.is_some() && row.path.as_deref() == profile);
+                    self.landing_model = matched.as_ref().and_then(|row| row.model.clone());
+                    self.agent_name = matched.as_ref().and_then(profile_agent_name);
                 }
             }
             Operation::ReadApproval => {
@@ -2433,5 +2436,52 @@ impl Workspace {
             self.toggle_expanded(window, cx);
         }
         cx.notify();
+    }
+}
+
+fn profile_agent_name(row: &ProfileRow) -> Option<SharedString> {
+    if let Some(display) = row
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return Some(SharedString::from(display.to_owned()));
+    }
+    let name = row.name.trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case("default"))
+        .then(|| SharedString::from(name.to_owned()))
+}
+
+#[cfg(test)]
+mod agent_name_tests {
+    use super::profile_agent_name;
+    use hermes_desktop_gpui::wire::ProfileRow;
+
+    fn row(name: &str, display_name: Option<&str>) -> ProfileRow {
+        ProfileRow {
+            name: name.into(),
+            path: None,
+            display_name: display_name.map(Into::into),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn prefers_display_name_then_non_default_profile_name() {
+        assert_eq!(
+            profile_agent_name(&row("default", Some("Noah")))
+                .as_ref()
+                .map(AsRef::as_ref),
+            Some("Noah")
+        );
+        assert_eq!(
+            profile_agent_name(&row("archie", None))
+                .as_ref()
+                .map(AsRef::as_ref),
+            Some("archie")
+        );
+        assert_eq!(profile_agent_name(&row("default", None)), None);
+        assert_eq!(profile_agent_name(&row("default", Some("   "))), None);
     }
 }

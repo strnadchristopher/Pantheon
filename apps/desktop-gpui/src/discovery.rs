@@ -112,7 +112,7 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink.opacity(if palette.dark { 0.70 } else { 0.80 }))
                         .child(landing::WELCOME_SUBTITLE)))
-                .child(if style { self.welcome_style(palette, cx) } else { self.welcome_places(palette, cx) })
+                .when(style || !crate::mvp::MVP, |card| card.child(if style { self.welcome_style(palette, cx) } else { self.welcome_places(palette, cx) }))
                 .child(column().gap(px(if style { 8. } else { 4. })).px(px(landing::LEADING_INSET))
                     .child(div().text_size(px(landing::BODY)).line_height(px(21.)).font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink.opacity(if palette.dark { 0.70 } else { 0.80 }))

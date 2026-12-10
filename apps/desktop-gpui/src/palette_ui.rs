@@ -1,7 +1,7 @@
 use crate::{
     pages::Page,
     theme::Palette,
-    ui::{button, column, muted},
+    ui::{button, column, muted, row_title},
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
@@ -21,6 +21,7 @@ enum Command {
     PickLayout(Layout),
     Navigate(Direction, bool),
     Promote,
+    ToggleSidebar,
     ToggleStatus,
     ResetLayout,
 }
@@ -159,6 +160,40 @@ const GROUPS: &[(&str, &[Row])] = &[
     ),
 ];
 
+const MVP_GROUPS: &[(&str, &[Row])] = &[
+    (
+        "Go to",
+        &[
+            ("New chat", Some(New)),
+            ("Settings", Some(APPEARANCE)),
+            ("Check for updates", Some(Open(Overlay::Updates))),
+        ],
+    ),
+    (
+        "Layout",
+        &[
+            ("Layout: grid", Some(PickLayout(Layout::Grid))),
+            ("Layout: master", Some(PickLayout(Layout::Master))),
+            ("Layout: dwindle", Some(PickLayout(Layout::Dwindle))),
+            ("Layout: columns", Some(PickLayout(Layout::Columns))),
+            ("New chat in a new tile", Some(Tile)),
+            ("Close focused tile", Some(Close)),
+            ("Toggle fullscreen tile", Some(Fullscreen)),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("Toggle sidebar", Some(ToggleSidebar)),
+            ("Toggle status bar", Some(ToggleStatus)),
+        ],
+    ),
+];
+
+fn groups() -> &'static [(&'static str, &'static [Row])] {
+    if crate::mvp::MVP { MVP_GROUPS } else { GROUPS }
+}
+
 fn matches(label: &str, query: &str) -> bool {
     let label = label.to_lowercase();
     query.split_whitespace().all(|part| label.contains(part))
@@ -166,7 +201,7 @@ fn matches(label: &str, query: &str) -> bool {
 
 impl Workspace {
     pub(super) fn palette_inventory(&self) -> Vec<(&'static str, Vec<&'static str>)> {
-        GROUPS
+        groups()
             .iter()
             .map(|(group, rows)| (*group, rows.iter().map(|(label, _)| *label).collect()))
             .collect()
@@ -174,12 +209,17 @@ impl Workspace {
 
     pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        let mut native = self.native_nav(
-            hermes_desktop_gpui::native_plugins::Area::Command,
-            palette,
-            cx,
-        );
-        let mut rows: Vec<AnyElement> = GROUPS
+        let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
+        let mut native = if crate::mvp::MVP {
+            Vec::new()
+        } else {
+            self.native_nav(
+                hermes_desktop_gpui::native_plugins::Area::Command,
+                palette,
+                cx,
+            )
+        };
+        let mut rows: Vec<AnyElement> = groups()
             .iter()
             .filter_map(|(group, rows)| {
                 let rows = rows
@@ -204,7 +244,7 @@ impl Workspace {
                                 palette,
                             )
                             .h(px(32.))
-                            .pl(px(35.))
+                            .pl(row_pad)
                             .when(label == "New chat" && query.is_empty(), |button| {
                                 button.bg(palette.selected)
                             })
@@ -224,18 +264,64 @@ impl Workspace {
                 )
             })
             .collect();
+        let matching_sessions: Vec<(String, String)> = self
+            .rows
+            .iter()
+            .filter_map(|session| {
+                let title = session.display_title();
+                if !matches(&title, &query) {
+                    return None;
+                }
+                let sid = session
+                    .resolved_id
+                    .clone()
+                    .unwrap_or_else(|| session.session_id.clone());
+                Some((sid, title))
+            })
+            .collect();
+        if !matching_sessions.is_empty() {
+            rows.push(
+                column()
+                    .child(
+                        muted("SESSIONS", palette)
+                            .px(px(10.))
+                            .py(px(4.))
+                            .text_size(px(12.)),
+                    )
+                    .children(matching_sessions.into_iter().map(|(sid, title)| {
+                        let click_sid = sid.clone();
+                        let click_title = title.clone();
+                        button(SharedString::from(format!("Sessions/{sid}")), "", palette)
+                            .h(px(32.))
+                            .w_full()
+                            .pl(row_pad)
+                            .child(row_title(title))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.dismiss(window, cx);
+                                app.open_stored(
+                                    click_sid.clone(),
+                                    click_title.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }))
+                    .into_any_element(),
+            );
+        }
         rows.append(&mut native);
         rows
     }
 
     pub(super) fn select_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        if let Some((id, contribution)) = self
-            .native
-            .host
-            .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
-            .into_iter()
-            .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
+        if !crate::mvp::MVP
+            && let Some((id, contribution)) = self
+                .native
+                .host
+                .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
+                .into_iter()
+                .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
         {
             let target = contribution.target();
             self.open_native(
@@ -248,12 +334,26 @@ impl Workspace {
             );
             return;
         }
-        if let Some(command) = GROUPS
+        if let Some(command) = groups()
             .iter()
             .flat_map(|(_, rows)| rows.iter())
             .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
         {
             self.run_palette(command, window, cx);
+            return;
+        }
+        if let Some((sid, title)) = self.rows.iter().find_map(|session| {
+            let title = session.display_title();
+            matches(&title, &query).then(|| {
+                let sid = session
+                    .resolved_id
+                    .clone()
+                    .unwrap_or_else(|| session.session_id.clone());
+                (sid, title)
+            })
+        }) {
+            self.dismiss(window, cx);
+            self.open_stored(sid, title, window, cx);
         }
     }
 
@@ -277,6 +377,7 @@ impl Workspace {
             Save => self.save_workspace(cx),
             Navigate(direction, swap) => self.navigate_tiles(direction, swap, window, cx),
             Promote => self.promote_tile(cx),
+            ToggleSidebar => self.toggle_sidebar(window, cx),
             ToggleStatus => {
                 self.status_open = !self.status_open;
                 cx.notify();
@@ -289,5 +390,20 @@ impl Workspace {
             PickLayout(layout) => self.set_tile_layout(layout, cx),
             Open(_) => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, groups};
+    use crate::workspace::Overlay;
+
+    #[test]
+    fn mvp_palette_contains_no_page_commands() {
+        let has_page = groups()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .any(|(_, cmd)| matches!(cmd, Some(Command::Open(Overlay::Page(_)))));
+        assert_eq!(has_page, !crate::mvp::MVP);
     }
 }

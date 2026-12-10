@@ -64,21 +64,30 @@ impl Workspace {
             .or_else(|| tile.draft_model.as_ref().map(|choice| choice.model.clone()))
             .or_else(|| self.landing_model.clone());
         let compact_landing = compact && landing;
+        let edge = if crate::mvp::MVP {
+            0.
+        } else {
+            landing::COMPOSER_EDGE
+        };
         // The spectrum edge blends with the stage below the opaque card.
         let mut fill = div()
             .absolute()
             .inset_0()
-            .bottom(px(landing::COMPOSER_EDGE))
+            .bottom(px(edge))
             .bg(palette.composer);
-        if self.archie.is_some() {
-            fill = fill
-                .bottom_0()
-                .rounded(px(9.))
-                .border_1()
-                .border_color(palette.line);
+        if crate::mvp::MVP {
+            fill = fill.border_t_1().border_color(palette.line);
+        } else {
+            if self.archie.is_some() {
+                fill = fill
+                    .bottom_0()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(palette.line);
+            }
+            fill.style().corner_radii.top_left = Some(px(9.).into());
+            fill.style().corner_radii.top_right = Some(px(9.).into());
         }
-        fill.style().corner_radii.top_left = Some(px(9.).into());
-        fill.style().corner_radii.top_right = Some(px(9.).into());
         column()
             .relative()
             .w_full()
@@ -143,7 +152,7 @@ impl Workspace {
                 let can_answer = !tile.refreshing && tile.answering.is_none() && embedded;
                 column()
                     .bg(palette.elevated)
-                    .rounded(px(6.))
+                    .rounded(px(if crate::mvp::MVP { 0. } else { 6. }))
                     .p(px(12.))
                     .gap(px(8.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
@@ -199,7 +208,7 @@ impl Workspace {
                 column()
                     .relative()
                     .when(!compact && !self.tight_composer, |card| {
-                        card.min_h(px(landing::COMPOSER_CARD_MIN + landing::COMPOSER_EDGE))
+                        card.min_h(px(landing::COMPOSER_CARD_MIN + edge))
                     })
                     .child(fill)
                     .px(px(if !landing && self.tight_composer {
@@ -215,9 +224,9 @@ impl Workspace {
                     .pb(px(if compact_landing {
                         6.
                     } else if compact {
-                        6. + landing::COMPOSER_EDGE
+                        6. + edge
                     } else {
-                        landing::COMPOSER_PADDING + landing::COMPOSER_EDGE
+                        landing::COMPOSER_PADDING + edge
                     }))
                     .gap(px(landing::COMPOSER_GAP))
                     .child(
@@ -234,7 +243,7 @@ impl Workspace {
                             })
                             .children(self.effort_chip(tile, palette, cx)),
                     )
-                    .when(self.archie.is_none(), |card| {
+                    .when(self.archie.is_none() && !crate::mvp::MVP, |card| {
                         card.child(
                             div()
                                 .absolute()
@@ -366,8 +375,14 @@ impl Workspace {
                                         .h(px(26.))
                                         .px(px(4.))
                                         .gap(px(5.))
+                                        .when(crate::mvp::MVP, |b| b.rounded(px(0.)))
                                         .text_size(px(12.))
-                                        .child(div().size(px(10.)).rounded(px(2.)).bg(palette.ink))
+                                        .child(
+                                            div()
+                                                .size(px(10.))
+                                                .rounded(px(if crate::mvp::MVP { 0. } else { 2. }))
+                                                .bg(palette.ink),
+                                        )
                                         .on_click(
                                             cx.listener(move |app, _, _, cx| {
                                                 app.activate_tile(key, cx);
@@ -379,6 +394,7 @@ impl Workspace {
                                             .h(px(24.))
                                             .px(px(4.))
                                             .gap(px(5.))
+                                            .when(crate::mvp::MVP, |b| b.rounded(px(0.)))
                                             .text_size(px(12.))
                                             .text_color(palette.ink.opacity(if disabled {
                                                 0.64
