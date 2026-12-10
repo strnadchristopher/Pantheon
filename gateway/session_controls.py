@@ -679,11 +679,14 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied')
         limit, workspace, picker = params.get('limit', 200), params.get('workspace'), params.get('picker', False)
         chats_only = params.get('chats_only', False)
+        archived_explicit = 'archived' in params
+        archived = params.get('archived', 'exclude')
         if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor',
-                           'chats_only'}
+                           'chats_only', 'archived'}
                 or type(limit) is not int or not 1 <= limit <= 200 or type(chats_only) is not bool
                 or (workspace is not None and not (isinstance(workspace, str) and workspace))
-                or type(picker) is not bool):
+                or type(picker) is not bool
+                or archived not in {'exclude', 'only', 'include'}):
             raise AuthorityRefusal('invalid_params')
         if (params.get('scope', 'live') not in {'live', 'stored'}
                 or ('title' in params and ('scope' in params or workspace is not None or picker))):
@@ -693,7 +696,7 @@ class AuthorityConnection:
         if params.get('scope') == 'stored':
             return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only)
+                query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here
@@ -714,22 +717,46 @@ class AuthorityConnection:
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
                                   'message_count': row.message_count if row is not None else 0,
+                                  'archived': bool(row.archived) if row is not None else False,
                                   'running': found.session_id in self.authority.sessions}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
         from gateway.session_live_listing import live_entries
         sessions = []
+        include_hidden = bool(params.get('include_hidden'))
         for entry in await live_entries(self.authority, self.actor):
             row = entry.row
             # The human picker feed (TUI switcher): kanban workers, `--source tool` integrations and
             # finite one-shot runs are not conversations, as on every other picker. Closed by its last
             # viewer and idle: main lists it as resumable (the stored feed), not as a live session.
-            if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed or (
-                    not params.get('include_hidden') and (row.get('hidden') or row.get('archived'))):
+            if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed:
+                continue
+            if archived_explicit:
+                is_archived = bool(row.get('archived'))
+                if archived == 'only':
+                    if not is_archived:
+                        continue
+                elif archived == 'exclude':
+                    if is_archived or (not include_hidden and row.get('hidden')):
+                        continue
+                else:  # 'include'
+                    if not include_hidden and row.get('hidden'):
+                        continue
+            elif not include_hidden and (row.get('hidden') or row.get('archived')):
+                continue
+            if picker and not row.get('has_user_message'):
+                continue
+            if (not include_hidden
+                    and row.get('source') == 'gui'
+                    and not (row.get('title') or '').strip()
+                    and not row.get('has_any_message')
+                    and not row.get('has_admission')
+                    and not entry.pending):
                 continue
             sessions.append({'session_id': entry.session_id, 'id': entry.session_id, 'title': row.get('title') or '',
                              'source': row.get('source'), 'started_at': row.get('started_at'),
                              'message_count': row.get('message_count', 0), 'model': row.get('model'),
+                             'archived': bool(row.get('archived')),
                              'running': entry.handle.execution_state == 'running'})
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page

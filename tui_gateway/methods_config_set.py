@@ -577,10 +577,32 @@ def _set_daybreak(rid, params, key, value, session):
     return _kv(rid, key, on)
 
 
+def _set_sessions_auto_archive(rid, params, key, value, session):
+    from session_retention import normalize_auto_archive_enabled
+    try:
+        on = normalize_auto_archive_enabled(value)
+    except ValueError as exc:
+        return _err(rid, 4002, str(exc))
+    _write_config_key("sessions.auto_archive", on)
+    return _kv(rid, key, on, saved=True)
+
+
+def _set_sessions_auto_archive_days(rid, params, key, value, session):
+    from session_retention import normalize_auto_archive_days
+    try:
+        normalized = normalize_auto_archive_days(value)
+    except ValueError as exc:
+        return _err(rid, 4002, str(exc))
+    _write_config_key("sessions.auto_archive_days", normalized)
+    return _kv(rid, key, normalized, saved=True)
+
+
 # ── dispatch
 
 _CONFIG_SETTERS = {
     "agent.talk_like_me": _set_writing_style,
+    "sessions.auto_archive": _set_sessions_auto_archive,
+    "sessions.auto_archive_days": _set_sessions_auto_archive_days,
     "model": _set_model, "fast": _set_fast, "busy": _set_busy, "verbose": _set_verbose, "focus": _set_focus,
     "approval_mode": _set_approval_mode, "approvals.mode": _set_word, "yolo": _set_yolo,
     "reasoning": _set_reasoning, "details_mode": _set_word, "thinking_mode": _set_word,

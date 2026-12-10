@@ -15,7 +15,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
@@ -445,19 +445,126 @@ class InMemoryMaintenance:
             row.update(ended_at=stamp, end_reason=ORPHAN_REAP_END_REASON)
         return tuple(SessionId(row["session_id"]) for row in victims)
 
+    def _empty_untitled_rows(self) -> list[dict[str, Any]]:
+        table = self._rows()
+        tail = self._pinned_tail()
+        has_children = {
+            row["parent_session_id"]
+            for row in table.values()
+            if row.get("parent_session_id")
+        } | {
+            str((row.get("model_config") or {}).get("_delegate_from") or "")
+            for row in table.values()
+            if (row.get("model_config") or {}).get("_delegate_from")
+        }
+        transcripts = self._backend.sessions._transcripts(self._backend.scope)
+        snapshot = authority_state(self._backend, self._backend.scope).snapshot
+        protected_admissions = {
+            row.get("target_session_id")
+            for row in snapshot["admissions"].values()
+            if row.get("target_session_id")
+        }
+        protected_workers = {
+            row.get("session_id")
+            for row in snapshot.get("workers", {}).values()
+            if row.get("session_id")
+        }
+        rows = [
+            row
+            for sid, row in table.items()
+            if int(row.get("message_count") or 0) == 0
+            and not (transcripts.get(sid) and transcripts[sid].rows)
+            and not str(row.get("title") or "").strip()
+            and str(row.get("source") or "").lower() != "cron"
+            and str(row.get("created_source") or "").lower() != "cron"
+            and sid not in has_children
+            and sid not in tail
+            and not row.get("pinned")
+            and sid not in protected_admissions
+            and sid not in protected_workers
+        ]
+        rows.sort(key=lambda row: row["started_at"])
+        return rows
+
+    def list_empty_untitled_sessions(self) -> tuple[PruneCandidate, ...]:
+        return tuple(
+            PruneCandidate(
+                session_id=SessionId(row["session_id"]),
+                source=row.get("source") or "",
+                model=row.get("model"),
+                started_at=row["started_at"].timestamp(),
+                ended_at=None if row["ended_at"] is None else row["ended_at"].timestamp(),
+                message_count=int(row.get("message_count") or 0),
+                title=row.get("title"),
+                archived=int(bool(row.get("archived"))),
+                last_active=self._recency(row),
+            )
+            for row in self._empty_untitled_rows()
+        )
+
+    def prune_empty_untitled_sessions(self, *, media_root: str) -> PruneResult:
+        del media_root
+        candidates = [SessionId(row["session_id"]) for row in self._empty_untitled_rows()]
+        if not candidates:
+            return PruneResult(count=0, deleted_ids=())
+        outcome = self._backend.sessions.delete_many(candidates, skip_guarded=True, include_compression_chain=False)
+        return PruneResult(count=len(outcome.removed_ids), deleted_ids=outcome.removed_ids)
+
     # ── idle archive ──────────────────────────────────────────────────────
 
-    def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
+    def _protected_archive_lineage_ids(self, table: dict, seed_ids: Sequence[str]) -> set[str]:
+        protected: set[str] = set()
+        for sid in seed_ids:
+            if sid and sid in table:
+                protected.update(self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(sid)]))
+            elif sid:
+                protected.add(str(sid))
+        return protected
+
+    def _active_archive_guard_seeds(self, snapshot: Mapping[str, Any], extra_ids: Sequence[str] = ()) -> list[str]:
+        seeds = [str(sid) for sid in extra_ids if sid]
+        seeds.extend(
+            str(row.get("target_session_id"))
+            for row in snapshot["admissions"].values()
+            if row.get("status") in ("queued", "started", "unknown") and row.get("target_session_id")
+        )
+        seeds.extend(
+            str(row.get("session_id"))
+            for row in snapshot.get("workers", {}).values()
+            if row.get("status") in ("registered", "running", "unknown") and row.get("session_id")
+        )
+        return seeds
+
+    def _lineage_has_activity_since(self, table: Mapping[str, Any], logical_lineage: Iterable[str], cutoff: float) -> bool:
+        return any(sid in table and self._recency(table[sid]) >= cutoff for sid in logical_lineage)
+
+    def list_idle_archive_candidates(
+        self,
+        idle_days: float,
+        *,
+        exclude_pinned: bool = True,
+        exclude_ids: Sequence[str] = (),
+    ) -> tuple[SessionId, ...]:
         if idle_days is None or idle_days < 0:
             return ()
         cutoff = time.time() - float(idle_days) * _DAY
+        table = self._rows()
         tail = self._pinned_tail() if exclude_pinned else set()
+        snapshot = authority_state(self._backend, self._backend.scope).snapshot
+        guard_seeds = self._active_archive_guard_seeds(snapshot, exclude_ids)
+        protected = self._protected_archive_lineage_ids(table, guard_seeds)
         rows = [
-            row for sid, row in self._rows().items()
-            if not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
+            row for sid, row in table.items()
+            if str(sid) not in protected
+            and not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
             and not (exclude_pinned and (row.get("pinned") or sid in tail))
             and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
             and self._recency(row) < cutoff
+            and not self._lineage_has_activity_since(
+                table,
+                self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(sid)]),
+                cutoff,
+            )
         ]
         rows.sort(key=lambda row: row["started_at"])
         return tuple(SessionId(row["session_id"]) for row in rows)
@@ -466,11 +573,44 @@ class InMemoryMaintenance:
         """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
         return 0
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
+    def auto_archive_lineage(
+        self,
+        session_id: SessionId,
+        *,
+        cutoff: Optional[float] = None,
+        exclude_pinned: Optional[bool] = None,
+        exclude_ids: Sequence[str] = (),
+        exclude_ids_fn: Optional[Callable[[], Sequence[str]]] = None,
+    ) -> bool:
         table = self._rows()
         if session_id not in table:
             return False
-        for sid in self._backend.sessions._lineage_ids(table, session_id):
+        lineage = self._backend.sessions._lineage_ids(table, session_id)
+        if cutoff is not None or exclude_ids or exclude_ids_fn is not None:
+            row = table[session_id]
+            check_pinned = True if exclude_pinned is None else bool(exclude_pinned)
+            tail = self._pinned_tail() if check_pinned else set()
+            if (
+                row["archived"]
+                or row["end_reason"] == END_REASON_COMPRESSION
+                or (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
+                or (cutoff is not None and self._recency(row) >= cutoff)
+                or (check_pinned and (row.get("pinned") or session_id in tail))
+            ):
+                return False
+            logical_lineage = set(self._backend.sessions._expand_compression_lineage(self._backend.scope, [str(session_id)]))
+            if cutoff is not None and self._lineage_has_activity_since(table, logical_lineage, cutoff):
+                return False
+            live_excluded = {str(sid) for sid in (exclude_ids_fn() if exclude_ids_fn is not None else ()) if sid}
+            excluded_set = {str(sid) for sid in exclude_ids if sid} | live_excluded
+            snapshot = authority_state(self._backend, self._backend.scope).snapshot
+            busy = set(self._active_archive_guard_seeds(snapshot))
+            for sid in logical_lineage:
+                if str(sid) in excluded_set or str(sid) in busy:
+                    return False
+                if check_pinned and sid in table and table[sid].get("pinned"):
+                    return False
+        for sid in lineage:
             if sid in table and not table[sid]["archived"]:
                 table[sid].update(archived=True, auto_archived=True)
         return True

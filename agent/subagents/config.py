@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
@@ -217,6 +218,40 @@ def _get_orchestrator_enabled() -> bool:
     if isinstance(val, str):
         return val.strip().lower() in {"true", "1", "yes", "on"}
     return True
+
+def _get_prewarm_enabled() -> bool:
+    """delegation.prewarm (bool, default True): prepare warm child slots in background."""
+    return is_truthy_value(_load_config().get("prewarm", True), default=True)
+
+
+def _get_prewarm_count() -> int:
+    """delegation.prewarm_count (int, default 2): target warm slots per (profile, fingerprint)."""
+    return _knob(
+        "prewarm_count", lambda v: max(0, min(8, int(v))), 2,
+        "delegation.prewarm_count=%r is not a valid integer; using default 2",
+    )
+
+
+def _is_phase_timing_enabled(parent_agent: Any = None) -> bool:
+    """Opt-in phase timing via parent_agent._subagent_timing_enabled, HERMES_SUBAGENT_TIMING, or delegation.phase_timing."""
+    if getattr(parent_agent, "_subagent_timing_enabled", False) is True:
+        return True
+    if is_truthy_value(os.environ.get("HERMES_SUBAGENT_TIMING"), default=False):
+        return True
+    return is_truthy_value(_load_config().get("phase_timing", False), default=False)
+
+
+def is_parent_delegation_prewarm_eligible(parent_agent: Any) -> bool:
+    """True when *parent_agent* is a primary interactive/gateway agent with delegation active."""
+    if parent_agent is None or getattr(parent_agent, "side_agent", False) is True:
+        return False
+    valid_names = getattr(parent_agent, "valid_tool_names", None)
+    if isinstance(valid_names, (set, frozenset, list, tuple)) and "delegate_task" not in valid_names:
+        return False
+    if not getattr(parent_agent, "provider", None):
+        return False
+    return True
+
 
 def _get_inherit_mcp_toolsets() -> bool:
     """Whether narrowed child toolsets should keep the parent's MCP toolsets."""

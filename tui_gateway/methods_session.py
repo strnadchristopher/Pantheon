@@ -103,6 +103,7 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
             "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
             "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
             "source": row.get("source") or "",
+            "archived": bool(row.get("archived") or tip_row.get("archived")),
             # Durable lineage root for compressed conversations — the same field REST
             # projects (api_server._session_response); RPC consumers (desktop pinning /
             # lineage dedup) group on it. #66663.
@@ -444,14 +445,24 @@ def _(rid, params: dict, persistence) -> dict:
         if title_lookup := _str_param(params, "title"):
             return _session_list_by_title(rid, persistence, title_lookup)
         limit = int(params.get("limit", 200) or 200)
+        archived = params.get("archived", "exclude")
+        if archived not in ("exclude", "only", "include"):
+            return _err(rid, 4002, "archived must be one of: exclude, only, include")
+        picker = _flag(params, "picker")
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
         from hermes_cli.session_listing import show_subagent_sessions
 
         # ``sessions.show_subagents`` (the store's own profile config) re-admits delegate runs (#97202).
         include_subagents = show_subagent_sessions(persistence.scope.profile_dir)
-        rows = _listing_rows(persistence, max(limit * 2, 200), include_hidden=_flag(params, "include_hidden"),
-                             include_subagents=include_subagents)[:limit]
+        rows = _listing_rows(
+            persistence, max(limit * 2, 200),
+            include_hidden=_flag(params, "include_hidden"),
+            include_subagents=include_subagents,
+            include_archived=archived in ("include", "only"),
+            archived_only=archived == "only",
+            require_user_message=picker,
+        )[:limit]
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.

@@ -125,12 +125,33 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compr
     SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
 
 
+_USER_MESSAGE_PREDICATE_SQL = (
+    "m.role = 'user' AND COALESCE(m.display_kind, '') <> 'hidden' AND (m.active = 1 OR m.compacted = 1)"
+)
+_USER_MESSAGE_EXISTS_SQL = (
+    f"(EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND {_USER_MESSAGE_PREDICATE_SQL})"
+    " OR (s.end_reason = 'compression' AND EXISTS ("
+    "WITH RECURSIVE _lin(id) AS ("
+    "SELECT s.id "
+    "UNION "
+    "SELECT child.id FROM _lin "
+    "JOIN sessions parent ON parent.id = _lin.id "
+    "JOIN sessions child ON child.parent_session_id = parent.id "
+    "WHERE parent.end_reason = 'compression'"
+    f" AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL"
+    f" AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL"
+    f" AND NOT ({_RESET_CHILD_SQL.format(a='child')})"
+    " AND COALESCE(child.source, '') != 'tool'"
+    f") SELECT 1 FROM _lin JOIN messages m ON m.session_id = _lin.id WHERE {_USER_MESSAGE_PREDICATE_SQL})))"
+)
+
+
 def _session_filter_where(
     *, exclude_children: bool = False, source: str | None = None, sources: list[str] | None = None,
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, require_user_message: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -163,6 +184,8 @@ def _session_filter_where(
         if values:
             where.append(clause)
             params.extend(values)
+    if require_user_message:
+        where.append(_USER_MESSAGE_EXISTS_SQL)
     if archived_only:
         where.append("s.archived = 1")
     elif not include_archived:
@@ -1309,6 +1332,45 @@ def _list_row(row: sqlite3.Row) -> dict[str, Any]:
     return s
 
 
+def _empty_gui_draft_exclusion_sql(holder: StoreHolder) -> str:
+    """Keep untitled ``source='gui'`` drafts with zero messages of any role and zero admissions
+    (across both the row and any compression continuation lineage) out of listings."""
+    has_admissions = bool(holder._read_all(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"
+    ))
+    admission_clause = (
+        " OR EXISTS (SELECT 1 FROM session_admissions _gui_a WHERE _gui_a.target_session_id = s.id)"
+        if has_admissions else ""
+    )
+    lineage_admission_clause = (
+        " OR EXISTS (SELECT 1 FROM session_admissions _gui_la WHERE _gui_la.target_session_id = _lin.id)"
+        if has_admissions else ""
+    )
+    return (
+        "(s.source != 'gui' OR COALESCE(TRIM(s.title), '') != '' "
+        "OR COALESCE(s.message_count, 0) > 0 "
+        "OR EXISTS (SELECT 1 FROM messages _gui_m INDEXED BY idx_messages_session WHERE _gui_m.session_id = s.id)"
+        f"{admission_clause}"
+        " OR (s.end_reason = 'compression' AND EXISTS ("
+        "WITH RECURSIVE _lin(id) AS ("
+        "SELECT s.id "
+        "UNION "
+        "SELECT child.id FROM _lin "
+        "JOIN sessions parent ON parent.id = _lin.id "
+        "JOIN sessions child ON child.parent_session_id = parent.id "
+        "WHERE parent.end_reason = 'compression'"
+        f" AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL"
+        f" AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL"
+        f" AND NOT ({_RESET_CHILD_SQL.format(a='child')})"
+        " AND COALESCE(child.source, '') != 'tool'"
+        ") SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE "
+        "COALESCE(TRIM(_lin_s.title), '') != '' "
+        "OR COALESCE(_lin_s.message_count, 0) > 0 "
+        "OR EXISTS (SELECT 1 FROM messages _gui_lm INDEXED BY idx_messages_session WHERE _gui_lm.session_id = _lin.id)"
+        f"{lineage_admission_clause})))"
+    )
+
+
 def list_sessions_rich(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, exclude_sources: list[str] | None = None,
     cwd_prefix: str | None = None, limit: int = 20, offset: int = 0, include_children: bool = False,
@@ -1317,7 +1379,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_preview: bool = True,
+    workspace_key: str | None = None, include_preview: bool = True, require_user_message: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1331,6 +1393,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key,
+        require_user_message=require_user_message,
     )
     # The archived-only view is the recovery surface for rows that dropped out of every
     # default list: a session that is archived AND hidden (Bot Mode marks its sessions
@@ -1338,6 +1401,8 @@ def list_sessions_rich(
     # it back (#90946).
     if not include_hidden and not archived_only:
         where_clauses.append("s.hidden = 0")
+    if not include_hidden and not require_user_message:
+        where_clauses.append(_empty_gui_draft_exclusion_sql(holder))
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
     if not include_children:
@@ -1440,10 +1505,12 @@ def list_sessions_rich(
             session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
-            workspace_key=workspace_key,
+            workspace_key=workspace_key, require_user_message=require_user_message,
         )
         if not include_hidden and not archived_only:
             pinned_clauses.append("s.hidden = 0")
+        if not include_hidden and not require_user_message:
+            pinned_clauses.append(_empty_gui_draft_exclusion_sql(holder))
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
         pinned_clauses.append("s.pinned = 1")

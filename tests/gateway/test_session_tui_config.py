@@ -202,7 +202,8 @@ def test_daybreak_is_a_profile_switch_read_back_and_validated(tmp_path):
 # Every key ``gateway/session_config.py::config_get`` answers; the session controls answer only for a
 # live session, so the sweep reads every key both without one and with one.
 _PROFILE_GET_KEYS = ('full', 'mtime', 'reasoning', 'fast', 'daybreak', 'skin', 'theme', 'indicator',
-                     'details_mode', 'approvals.mode', 'approval_mode', 'project', 'profile')
+                     'details_mode', 'approvals.mode', 'approval_mode',
+                     'sessions.auto_archive', 'sessions.auto_archive_days', 'project', 'profile')
 _SESSION_GET_KEYS = ('busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'voice')
 
 
@@ -222,3 +223,93 @@ def test_every_config_get_reply_satisfies_the_contract_under_strict_checks(tmp_p
     for replies in (profile, session):  # separately: the session sweep repeats every profile key
         assert {key: reply['error'] for key, reply in replies.items() if 'error' in reply} == {}
     assert profile['daybreak']['result'] == session['daybreak']['result'] == {'value': True}
+    assert profile['sessions.auto_archive']['result'] == {'value': False}
+    assert profile['sessions.auto_archive_days']['result'] == {'value': 3.0}
+
+
+@pytest.mark.platforms("linux")
+def test_canonical_gpui_auto_archive_config_roundtrip_and_overflow_rejection(tmp_path):
+    with owner(tmp_path) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                assert (await rpc(ws, 'config.get', key='sessions.auto_archive'))['result'] == {'value': False}
+                assert (await rpc(ws, 'config.get', key='sessions.auto_archive_days'))['result'] == {'value': 3.0}
+
+                res_on = await rpc(ws, 'config.set', key='sessions.auto_archive', value=True)
+                assert res_on['result'] == {'key': 'sessions.auto_archive', 'value': True, 'saved': True}
+
+                res_1d = await rpc(ws, 'config.set', key='sessions.auto_archive_days', value=1)
+                assert res_1d['result'] == {'key': 'sessions.auto_archive_days', 'value': 1, 'saved': True}
+
+                res_half = await rpc(ws, 'config.set', key='sessions.auto_archive_days', value=0.5)
+                assert res_half['result'] == {'key': 'sessions.auto_archive_days', 'value': 0.5, 'saved': True}
+
+                assert (await rpc(ws, 'config.get', key='sessions.auto_archive'))['result'] == {'value': True}
+                assert (await rpc(ws, 'config.get', key='sessions.auto_archive_days'))['result'] == {'value': 0.5}
+
+                for bad_key, bad_val in (
+                    ('sessions.auto_archive', 'maybe'),
+                    ('sessions.auto_archive_days', 0),
+                    ('sessions.auto_archive_days', -1),
+                    ('sessions.auto_archive_days', True),
+                    ('sessions.auto_archive_days', '1e400'),
+                    ('sessions.auto_archive_days', 'nan'),
+                ):
+                    err = await rpc(ws, 'config.set', key=bad_key, value=bad_val)
+                    assert err.get('error', {}).get('message') == 'invalid_params', (bad_key, bad_val, err)
+
+                err_overflow = None
+                from persistence.core.errors import AuthorityRefusal
+                from gateway.session_tui_config import _set_sessions_auto_archive_leaf
+                try:
+                    _set_sessions_auto_archive_leaf({}, 'sessions.auto_archive_days', 10**400)
+                except AuthorityRefusal as exc:
+                    err_overflow = exc.reason
+                assert err_overflow == 'invalid_params'
+        asyncio.run(probe())
+        sessions_cfg = yaml.safe_load((home / 'config.yaml').read_text()).get('sessions', {})
+        assert sessions_cfg == {'auto_archive': True, 'auto_archive_days': 0.5}
+        assert not admissions(home) and not peer.requests
+
+
+def test_concurrent_config_writes_preserve_both_settings_with_file_lock(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from gateway.session_tui_config import _write_profile_config, _set_sessions_auto_archive_leaf
+    from tui_gateway import server
+
+    cfg_path = tmp_path / 'config.yaml'
+    cfg_path.write_text('model:\n  default: test-model\nsessions:\n  auto_archive_days: 3\n', encoding='utf-8')
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(server, '_hermes_home', tmp_path)
+
+    conn = SimpleNamespace(authority=SimpleNamespace(profile_id=str(tmp_path)))
+    errors: list[BaseException] = []
+    start = threading.Barrier(2)
+
+    def write_legacy_enable():
+        try:
+            start.wait(timeout=5)
+            server._write_config_key('sessions.auto_archive', True)
+        except BaseException as exc:  # pragma: no cover - surfaced by assert not errors
+            errors.append(exc)
+
+    def write_canonical_days():
+        try:
+            start.wait(timeout=5)
+            _write_profile_config(
+                conn, lambda cfg: _set_sessions_auto_archive_leaf(cfg, 'sessions.auto_archive_days', 1),
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced by assert not errors
+            errors.append(exc)
+
+    t1 = threading.Thread(target=write_legacy_enable)
+    t2 = threading.Thread(target=write_canonical_days)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert not errors
+    assert (tmp_path / 'config.yaml.lock').exists()
+    final_cfg = yaml.safe_load(cfg_path.read_text(encoding='utf-8'))
+    assert final_cfg['sessions'] == {'auto_archive': True, 'auto_archive_days': 1}

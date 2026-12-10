@@ -1341,6 +1341,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # suppressed. auto_resume: opt-in (spends tokens unattended), gives up with one failure after the deadline.
         "surface_child_process_notifications": False,
         "resumable_ttl_hours": 48, "max_resumable": 32, "auto_resume": False, "auto_resume_deadline_minutes": 360,
+        # Warm pool & opt-in spawn latency instrumentation.
+        "prewarm": True,
+        "prewarm_count": 2,
+        "phase_timing": False,
     },
     # Ephemeral prefill messages file — JSON list of {role, content} dicts injected at the start of
     # every API call for few-shot priming. Never saved to sessions/logs/trajectories.

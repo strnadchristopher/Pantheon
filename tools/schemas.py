@@ -10,11 +10,13 @@ rewrites, the clean-up for strict backends (``tools.schema_sanitizer``), then To
 profile.
 """
 
+from contextlib import contextmanager
+import contextvars
 import logging
 import os
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
@@ -55,6 +57,28 @@ TOOLSET_REQUIREMENTS: dict[str, dict] = registry.get_toolset_requirements()
 
 # Tool names from the last get_tool_definitions() call (execute_code sandbox fallback).
 _last_resolved_tool_names: list[str] = []
+_last_resolved_tool_names_lock = threading.Lock()
+_SUPPRESS_LAST_RESOLVED_UPDATE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hermes_suppress_last_resolved_tool_names_update", default=False,
+)
+
+
+@contextmanager
+def suppress_last_resolved_tool_names_update() -> Iterator[None]:
+    """Isolate background schema builds (e.g. subagent prewarm) from mutating ``_last_resolved_tool_names``."""
+    token = _SUPPRESS_LAST_RESOLVED_UPDATE.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_LAST_RESOLVED_UPDATE.reset(token)
+
+
+def _set_last_resolved_tool_names(names: list[str]) -> None:
+    if _SUPPRESS_LAST_RESOLVED_UPDATE.get():
+        return
+    global _last_resolved_tool_names
+    with _last_resolved_tool_names_lock:
+        _last_resolved_tool_names = list(names)
 
 
 # --- get_tool_definitions (the main schema provider) --------------------------
@@ -138,8 +162,7 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
                 _tool_defs_cache[cache_key] = cached = result
                 _tool_defs_expiry[cache_key] = verdict_expiry[0]
     else:
-        global _last_resolved_tool_names
-        _last_resolved_tool_names = [t["function"]["name"] for t in cached]
+        _set_last_resolved_tool_names([t["function"]["name"] for t in cached])
     # Always a shallow copy: run_agent appends memory/LCM schemas to its list; a
     # shared list would accumulate duplicate names (HTTP 400 from DeepSeek/Kimi/MiMo).
     return list(cached)
@@ -345,11 +368,11 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     from tools.kanban_toolset_context import scoped_kanban_toolset_selection
     with scoped_kanban_toolset_selection(enabled_toolsets):
         filtered_tools = _apply_dynamic_schemas(registry.get_definitions(tools_to_include, quiet=quiet_mode))
-    global _last_resolved_tool_names
-    _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]
+    resolved_names = [t["function"]["name"] for t in filtered_tools]
+    _set_last_resolved_tool_names(resolved_names)
 
     if not quiet_mode:
-        print(f"🛠️  Final tool selection ({len(filtered_tools)} tools): {', '.join(_last_resolved_tool_names)}"
+        print(f"🛠️  Final tool selection ({len(filtered_tools)} tools): {', '.join(resolved_names)}"
               if filtered_tools else "🛠️  No tools selected (all filtered out or unavailable)")
     # Normalize schema shapes llama.cpp's grammar converter rejects (bare
     # "type": "object", string-valued nodes from malformed MCP servers).
