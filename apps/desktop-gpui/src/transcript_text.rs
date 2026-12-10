@@ -309,6 +309,7 @@ impl Element for TranscriptText {
             fade_alphas: self.fade_alphas.clone(),
         };
         let mut style = Style::default();
+        style.flex_shrink = 0.;
         style.size.width = relative(1.).into();
         (
             window.request_measured_layout(style, move |known, available, window, _| {

@@ -355,7 +355,19 @@ pub fn tool_call(messages: &[Message], index: usize) -> ToolCall {
             })
             .unwrap_or_else(|| "Tool".into()),
         args: args.map(pretty).unwrap_or_default(),
-        result: message.text(),
+        result: {
+            let text = message.text();
+            if text.is_empty() {
+                message
+                    .content
+                    .as_ref()
+                    .filter(|v| v.is_object() || v.is_array())
+                    .map(pretty)
+                    .unwrap_or(text)
+            } else {
+                text
+            }
+        },
         status: message.tool_status.clone().unwrap_or_else(|| {
             if result_failed(message.content.as_ref(), &message.text()) {
                 "failed"
@@ -439,6 +451,19 @@ pub fn visible_indices(messages: &[Message], running: bool) -> Vec<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn structured_tool_results_are_not_lost_during_hydration() {
+        let rows: Vec<Message> = serde_json::from_value(json!([
+            {"role":"tool", "name":"inspect", "content":{"ok":true,"count":3}}
+        ]))
+        .unwrap();
+        let result = tool_call(&rows, 0).result;
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"ok":true,"count":3})
+        );
+    }
 
     #[test]
     fn hidden_reasoning_carriers_stay_visible_between_tools() {

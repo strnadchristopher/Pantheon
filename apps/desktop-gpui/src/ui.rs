@@ -1350,7 +1350,7 @@ impl Workspace {
                         cx,
                     )
                 });
-                let rendered = div().child(
+                let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
                         .group("message")
@@ -2451,25 +2451,22 @@ pub(crate) fn render_md_block(
                         .text_color(palette.muted)
                         .child(marker.clone()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(transcript_text::TranscriptText {
-                            value: body.text.clone(),
-                            selection: selection.clone(),
-                            links: body.links.clone(),
-                            code: false,
-                            highlighting: None,
-                            paint: None,
-                            observe: observe_inline(&body.text),
-                            spans: body.spans.clone(),
-                            size: None,
-                            accent: Some(palette.brand_ink),
-                            fade_tail,
-                            fade_alphas,
-                        }),
-                )
+                .child(column().w_full().flex_1().min_w_0().child(
+                    transcript_text::TranscriptText {
+                        value: body.text.clone(),
+                        selection: selection.clone(),
+                        links: body.links.clone(),
+                        code: false,
+                        highlighting: None,
+                        paint: None,
+                        observe: observe_inline(&body.text),
+                        spans: body.spans.clone(),
+                        size: None,
+                        accent: Some(palette.brand_ink),
+                        fade_tail,
+                        fade_alphas,
+                    },
+                ))
         }
         crate::markdown::MdBlock::Quote(inline) => {
             let (fade_tail, fade_alphas) = fade_for(&inline.text);
@@ -2616,6 +2613,7 @@ pub(crate) fn render_md_block(
         )
     })
     .relative()
+    .flex_none()
 }
 
 fn render_stream_message(

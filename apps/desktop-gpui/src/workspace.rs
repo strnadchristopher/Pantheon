@@ -2033,12 +2033,21 @@ impl Workspace {
                     .filter(|text| !text.is_empty())
                     .unwrap_or(&tile.stream)
                     .to_owned();
+                let thinking_duration_s = tile
+                    .messages
+                    .iter()
+                    .rev()
+                    .take_while(|message| message.role != "user")
+                    .filter_map(|message| message.thinking_duration_s)
+                    .sum::<u64>();
                 let final_message = (!text.is_empty()).then(|| {
                     let mut message = Message::plain("assistant", text.clone());
                     message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
                         .as_u64()
                         .filter(|&id| id > 0);
                     message.duration_s = duration;
+                    message.thinking_duration_s =
+                        (thinking_duration_s > 0).then_some(thinking_duration_s);
                     message
                 });
                 let should_drain = !tile_hidden

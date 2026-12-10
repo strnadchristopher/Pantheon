@@ -368,13 +368,22 @@ pub fn elapsed_label(seconds: u64) -> String {
 pub fn retain_elapsed(previous: &[Message], current: &mut [Message]) {
     let durations: BTreeMap<_, _> = previous
         .iter()
-        .filter_map(|message| Some((message.row_id?, message.duration_s?)))
+        .filter_map(|message| {
+            Some((
+                message.row_id?,
+                (message.duration_s, message.thinking_duration_s),
+            ))
+        })
         .collect();
     for message in current
         .iter_mut()
         .filter(|message| message.role == "assistant")
     {
-        message.duration_s = message.row_id.and_then(|id| durations.get(&id).copied());
+        let measured = message.row_id.and_then(|id| durations.get(&id).copied());
+        message.duration_s = measured.and_then(|value| value.0);
+        message.thinking_duration_s = message
+            .thinking_duration_s
+            .or(measured.and_then(|value| value.1));
     }
 }
 
@@ -427,6 +436,17 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn measured_thinking_survives_final_row_hydration_without_inventing_history_times() {
+        let mut live = Message::plain("assistant", "Ready".into());
+        live.row_id = Some(43);
+        live.thinking_duration_s = Some(12);
+        let mut rows: Vec<Message> = serde_json::from_str(r#"[{"role":"assistant","row_id":42,"reasoning":"Earlier"},{"role":"assistant","row_id":43,"reasoning":"Checked"}]"#).unwrap();
+        retain_elapsed(&[live], &mut rows);
+        assert_eq!(rows[0].thinking_duration_s, None);
+        assert_eq!(rows[1].thinking_duration_s, Some(12));
+    }
 
     #[test]
     fn diff_highlighting_distinguishes_added_removed_and_context_lines() {
