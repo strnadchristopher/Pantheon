@@ -1,6 +1,6 @@
 use crate::{
     probe::{self, Control},
-    theme::{CHAT_WIDTH, CONTENT_PAD, Palette},
+    theme::{CONTENT_PAD, Palette},
     ui::{button, column, muted, row},
     workspace::{Boot, Tile, Workspace},
 };
@@ -79,7 +79,7 @@ impl Workspace {
             .relative()
             .w_full()
             .items_center()
-            .px(px(if landing { 0. } else { 16. }))
+            .px(px(0.))
             .gap(px(8.))
             .child(self.status_stack(tile, palette, cx))
             .when_some(tile.notice.clone(), |view, notice| {
@@ -194,6 +194,24 @@ impl Workspace {
                         ))
                     })
             }))
+            // A fixed-height footer keeps activity changes from moving the transcript.
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(32.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(8.))
+                            .bottom(px(2.))
+                            .child(self.activity_bar(tile, palette, cx)),
+                    )
+                    .when(self.activity_open == Some(key), |view| {
+                        view.child(self.activity_popover(tile, palette, cx))
+                    }),
+            )
             .child(
                 column()
                     .w_full()
@@ -221,7 +239,7 @@ impl Workspace {
                     }))
                     .border_t_1()
                     .border_color(palette.line.opacity(0.55))
-                    .max_w(px(CHAT_WIDTH))
+                    .children(probe::region(&probe, "composer-input-surface", None))
                     .px(px(if !landing && self.tight_composer {
                         12.
                     } else {
