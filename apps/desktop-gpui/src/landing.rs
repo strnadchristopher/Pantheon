@@ -74,8 +74,12 @@ fn portal_geometry(
 ) -> ShellGeometry {
     let desktop = width >= COMPACT_WIDTH;
     let rail = if desktop && with_rail { RAIL_WIDTH } else { 0. };
-    let inset = if desktop { FRAME_INSET } else { 0. };
-    let border = if desktop { FRAME_BORDER } else { 0. };
+    // The full Portal shell floats the stage as an inset, bordered, rounded card.
+    // The MVP shell (no rail) is flush: no inset, no border (so no radius/shadow),
+    // and the floor exists only to hold an open status bar.
+    let framed = desktop && with_rail;
+    let inset = if framed { FRAME_INSET } else { 0. };
+    let border = if framed { FRAME_BORDER } else { 0. };
     let floor = if desktop && height > SHORT_WINDOW && status_open {
         STATUS_FLOOR
     } else {
@@ -357,7 +361,24 @@ mod tests {
     fn mvp_shell_has_no_rail() {
         let shell = shell_geometry(1240., 800., 340., true);
         assert_eq!(shell.rail, if crate::mvp::MVP { 0. } else { RAIL_WIDTH });
-        assert_eq!(shell.stage_width, 1240. - shell.rail - 6. - 2. - 340.);
+        assert_eq!(
+            shell.stage_width,
+            1240. - shell.rail - shell.inset - 2. * shell.border - 340.
+        );
+    }
+
+    #[test]
+    fn mvp_shell_is_flush_to_the_window() {
+        // No rail means no floating card: zero inset and border, so the composer
+        // meets the window's right edge and (with the status bar closed) its bottom.
+        let open = portal_geometry(1240., 800., 340., true, false);
+        assert_eq!((open.inset, open.border, open.floor), (0., 0., STATUS_FLOOR));
+        let closed = portal_geometry(1240., 800., 340., false, false);
+        assert_eq!((closed.inset, closed.border, closed.floor), (0., 0., 0.));
+        assert_eq!(closed.stage_width, 1240. - 340.);
+        // The full shell keeps its framed card.
+        let full = portal_geometry(1240., 800., 340., false, true);
+        assert_eq!((full.inset, full.border), (FRAME_INSET, FRAME_BORDER));
     }
 
     #[test]
