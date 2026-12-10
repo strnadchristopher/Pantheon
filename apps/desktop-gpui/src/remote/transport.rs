@@ -371,13 +371,25 @@ fn workflow_route(
             "/api/profiles/sessions"
             | "/api/cron/jobs"
             | "/api/hermes/update/check"
-            | "/api/actions/hermes-update/status",
+            | "/api/actions/hermes-update/status"
+            | "/api/git/status"
+            | "/api/git/review/list"
+            | "/api/git/file-diff"
+            | "/api/fs/read-text"
+            | "/api/fs/read-data-url",
         )
-        | (true, "/api/cron/jobs" | "/api/hermes/update" | "/api/audio/transcribe") => {
-            route.to_owned()
-        }
+        | (
+            true,
+            "/api/cron/jobs"
+            | "/api/hermes/update"
+            | "/api/audio/transcribe"
+            | "/api/git/review/stage"
+            | "/api/git/review/revert"
+            | "/api/git/review/commit",
+        ) => route.to_owned(),
         _ => return Err(Failure::InvalidResponse),
     };
+    params.remove("profile");
     let body = post.then(|| Value::Object(params.clone()));
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     if !post {
@@ -482,6 +494,53 @@ mod tests {
             .is_err()
         );
         assert!(workflow_route(&json!({"http_post":"/api/admin","params":{}}), "default").is_err());
+    }
+    #[test]
+    fn sidebar_routes_use_the_authenticated_profile_and_fixed_endpoints() {
+        for route in [
+            "/api/git/status",
+            "/api/git/review/list",
+            "/api/git/file-diff",
+            "/api/fs/read-text",
+            "/api/fs/read-data-url",
+        ] {
+            let (method, path, body) = workflow_route(&json!({"http_get":route,"params":{"path":"/a b/x&y.rs","profile":"foreign","session_id":"s/1"}}), "owner").unwrap();
+            assert_eq!(method, reqwest::Method::GET);
+            assert!(body.is_none());
+            let url = Url::parse(&format!("http://unused{path}")).unwrap();
+            let pairs = url.query_pairs().collect::<Vec<_>>();
+            assert_eq!(pairs.iter().filter(|(key, _)| key == "profile").count(), 1);
+            assert!(
+                pairs
+                    .iter()
+                    .any(|(key, value)| key == "profile" && value == "owner")
+            );
+            assert!(
+                pairs
+                    .iter()
+                    .any(|(key, value)| key == "path" && value == "/a b/x&y.rs")
+            );
+        }
+        for route in [
+            "/api/git/review/stage",
+            "/api/git/review/revert",
+            "/api/git/review/commit",
+        ] {
+            assert!(
+                workflow_route(
+                    &json!({"http_post":route,"params":{"path":"/project"}}),
+                    "owner"
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            workflow_route(
+                &json!({"http_post":"/api/git/review/push","params":{}}),
+                "owner"
+            )
+            .is_err()
+        );
     }
     #[tokio::test]
     async fn bootstrap_precedes_early_events_and_socket_services_ping_and_server_requests() {

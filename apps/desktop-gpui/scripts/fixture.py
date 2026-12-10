@@ -4,12 +4,13 @@ The GUI starts one child on demand. EOF closes it. This module has no imports
 from Hermes. The observation mode reads only the supplied synthetic fixture
 content and stream gate.
 """
+import base64
 import json
 import os
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, cast
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -55,6 +56,7 @@ class Fixture:
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
+        self.seed_rightbar()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -143,6 +145,60 @@ class Fixture:
                 {"role": "user", "content": f"Synthetic prompt {index}"},
                 {"role": "assistant", "content": f"Synthetic reply {index}"}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    # Rightbar lane fixtures: independent from plugin and transcript fixtures.
+    def seed_rightbar(self):
+        self.rightbar_staged = False
+        self.rightbar_committed = False
+        self.rightbar_fail_once = True
+        self.rightbar_diff_fail_once = True
+        if "synthetic-096" not in self.sessions:
+            return
+        session = cast(dict[str, Any], self.sessions["synthetic-096"])
+        session["title"] = "Release assets"
+        session["messages"].extend([
+            {"role": "assistant", "content": "Release assets are ready.\n\n```rust\nfn release_ready() -> bool {\n    // Every check passed\n    true\n}\n```", "tool_calls": [
+                {"function": {"name": "deliverable", "arguments": {"id": "preview", "label": "Release preview", "image": "/synthetic/home/release.png", "status": "done"}}},
+                {"function": {"name": "deliverable", "arguments": {"id": "checks", "label": "Build checks", "value": 42, "unit": "passed", "status": "done"}}}]},
+            {"role": "tool", "name": "export", "content": "MEDIA:/synthetic/home/release-notes.md"}])
+
+    def rightbar_get(self, route, params):
+        if route == "/api/git/status":
+            return {"branch": "polish/right-sidebar", "defaultBranch": "main"}
+        if route == "/api/git/review/list":
+            if self.rightbar_fail_once:
+                self.rightbar_fail_once = False
+                raise ValueError("synthetic_temporarily_unavailable")
+            files = [] if self.rightbar_committed else [
+                {"path": "src/right_sidebar.rs", "added": 84, "removed": 12, "status": "M", "staged": self.rightbar_staged},
+                {"path": "src/theme.rs", "added": 7, "removed": 4, "status": "M", "staged": False},
+                {"path": "tests/sidebar.rs", "added": 32, "removed": 0, "status": "?", "staged": False}]
+            return {"files": files, "base": None}
+        if route == "/api/git/file-diff":
+            file = params["file"]
+            if file == "tests/sidebar.rs" and self.rightbar_diff_fail_once:
+                self.rightbar_diff_fail_once = False
+                raise ValueError("synthetic_diff_unavailable")
+            return {"diff": f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -12,5 +12,8 @@ impl Workspace {{\n-    show_placeholder();\n+    let outputs = chat.artifacts();\n+    render_artifacts(outputs);\n+    refresh_changes();\n }}\n"}
+        if route == "/api/fs/read-data-url":
+            if self.native_fixtures is None:
+                raise ValueError("image_fixture_unavailable")
+            photo = self.native_fixtures / "photo.png"
+            return {"dataUrl": "data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode()}
+        if route == "/api/fs/read-text":
+            return {"text": "# Release notes\n\nArtifacts and changes now follow your active chat.\n", "language": "markdown", "binary": False, "byteSize": 72, "truncated": False}
+        raise ValueError("unsupported_rightbar_route")
+
+    def rightbar_post(self, route, params):
+        if route == "/api/git/review/stage":
+            self.rightbar_staged = True
+        elif route == "/api/git/review/commit":
+            if not params["message"].strip() or params.get("push"):
+                raise ValueError("invalid_commit")
+            self.rightbar_committed = True
+        elif route != "/api/git/review/revert":
+            raise ValueError("unsupported_rightbar_route")
+        return {"ok": True}
 
     def seed_realistic(self):
         """Opt-in (PARITY_REALISTIC=1): ~30 titled chats and one long transcript with tall tool/log blocks."""
@@ -521,7 +577,7 @@ class Fixture:
                 "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
-        if route in {"/api/git/status", "/api/git/review/list"}:
+        if self.activity and route in {"/api/git/status", "/api/git/review/list"}:
             if not self.activity:
                 return None if route.endswith("status") else {"files": []}
             if route.endswith("status"):
@@ -530,6 +586,8 @@ class Fixture:
                 {"path": "src/status_stack_ui.rs", "added": 58, "removed": 4, "status": "M"},
                 {"path": "src/activity_rows.rs", "added": 21, "removed": 12, "status": "M"},
                 {"path": "tests/activity.rs", "added": 5, "removed": 0, "status": "A"}], "base": None}
+        if route.startswith(("/api/git/", "/api/fs/")):
+            return self.rightbar_get(route, params)
         if route == "/api/profiles/sessions":
             sessions = [{"id": sid, "title": row["title"]}
                         for sid, row in reversed(self.sessions.items()) if row["messages"]]
@@ -565,6 +623,8 @@ class Fixture:
             if not audio.startswith(b"RIFF") or params["mime_type"] != "audio/wav":
                 raise ValueError("invalid audio")
             return {"ok": True, "transcript": "Synthetic dictated text"}
+        if route.startswith("/api/git/"):
+            return self.rightbar_post(route, params)
         if route == "/api/hermes/update":
             self.update_polls = 0
             return {"ok": True, "name": "hermes-update"}
