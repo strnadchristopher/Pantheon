@@ -247,7 +247,7 @@ def operation_in_progress(admin: Path) -> bool:
     return False
 
 
-def verify_checkout(entry: Entry) -> tuple[dict[str, str], Path]:
+def verify_checkout(entry: Entry) -> tuple[dict[str, str], Path, Path]:
     info = safe_stat(entry.path)
     if (info.st_dev, info.st_ino) != (entry.device, entry.inode):
         raise UnverifiedGit("path identity changed since creation or adoption")
@@ -257,12 +257,16 @@ def verify_checkout(entry: Entry) -> tuple[dict[str, str], Path]:
     layout = output(entry.path, "rev-parse", "--show-toplevel", "--absolute-git-dir")
     if layout != f"{entry.path}\n{admin}":
         raise UnverifiedGit("Git does not use the expected checkout and administrative directory")
-    record = worktree_record(entry)
+    records = worktrees(entry.repo)
+    record = linked_record(records, entry.path)
+    # A producer can have run worktree add from another linked checkout.
+    # Retain the main or bare repository in the audit so it outlives either lane.
+    repo = Path(records[0]["worktree"])
     if "locked" in record or "prunable" in record:
         raise UnverifiedGit("Git worktree is locked or marked prunable")
     if operation_in_progress(admin):
         raise UnverifiedGit("Git operation in progress")
-    return record, admin
+    return record, admin, repo
 
 
 def checkout_activity(admin: Path) -> float:
