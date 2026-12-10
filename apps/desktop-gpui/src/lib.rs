@@ -11,9 +11,12 @@ pub mod workflow_reads;
 pub mod drafts;
 pub mod tiling;
 
+pub mod frame_stats;
 pub mod landing;
+pub mod markdown;
 pub mod model_catalog;
 pub mod mvp;
+pub mod reveal;
 
 pub mod transcript;
 pub mod ui_settings;

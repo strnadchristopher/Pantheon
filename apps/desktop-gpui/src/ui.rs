@@ -1258,163 +1258,176 @@ impl Workspace {
     /// in the composer (which only dirty the editor) do not rebuild every message.
     pub(crate) fn thread_column(
         &self,
-        tile: &Tile,
-        palette: Palette,
+        key: u64,
+        list_state: ListState,
+        pane_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        // Stay pinned to the bottom when the previous frame ended there, so content
-        // that grows after layout (streaming, wrapped text, tall tool blocks) is followed.
-        if tile.scroll.max_offset().height + tile.scroll.offset().y < px(4.) {
-            tile.scroll.scroll_to_bottom();
-        }
-        let pane_focus = tile.pane_focus.clone();
-        column()
-                    .id(("thread", tile.key as usize))
-                    .track_scroll(&tile.scroll)
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .on_mouse_down(MouseButton::Left, move |_, window, _| {
-                        pane_focus.focus(window)
-                    })
-                    .items_center()
-                    .px(px(if self.classic { 4. } else { 16. }))
+        div()
+            .id(("thread", key as usize))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                pane_focus.focus(window)
+            })
+            .child(
+                gpui::list(
+                    list_state,
+                    cx.processor(move |app, ix, window, cx| {
+                        app.render_thread_item(key, ix, window, cx)
+                    }),
+                )
+                .size_full(),
+            )
+    }
+
+    fn render_thread_item(
+        &mut self,
+        key: u64,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette_for(window.appearance());
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return div().into_any_element();
+        };
+        let Some(entry) = tile.thread_item_at(ix) else {
+            return div().into_any_element();
+        };
+        let probe = (tile.key == self.active)
+            .then_some(self.probe.as_ref())
+            .flatten();
+        let inner = match entry {
+            crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
+            crate::workspace::ThreadItem::Message(msg_ix) => {
+                let item = &tile.messages[msg_ix];
+                let animate = msg_ix >= tile.animated_from
+                    && matches!(item.role.as_str(), "user" | "assistant");
+                let rendered = self
+                    .native_directive(item, key, palette, cx)
+                    .unwrap_or_else(|| {
+                        let cached = matches!(item.role.as_str(), "assistant" | "user")
+                            .then(|| tile.parsed_blocks(msg_ix));
+                        render_message(
+                            item,
+                            cached.as_deref().map(Vec::as_slice),
+                            palette,
+                            probe,
+                            self.highlighting.as_ref().map(|model| (model, &**cx)),
+                            tile.running,
+                        )
+                    });
+                if animate {
+                    div().w_full().child(rendered.with_animation(
+                        ("msg-in", msg_ix),
+                        Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t).mt(px(6. * (1. - t))),
+                    ))
+                } else {
+                    rendered
+                }
+            }
+            crate::workspace::ThreadItem::PendingSubmission => {
+                let Some(sent) = tile.submission.pending() else {
+                    return div().into_any_element();
+                };
+                render_message(
+                    &Message::plain("user", sent.text.clone()),
+                    None,
+                    palette,
+                    None,
+                    None,
+                    tile.running,
+                )
+            }
+            crate::workspace::ThreadItem::Stream => {
+                let visible = tile.revealed_stream().to_owned();
+                let fade = tile.running || !tile.reveal.done(&tile.stream);
+                render_stream_message(
+                    &visible,
+                    fade,
+                    palette,
+                    probe,
+                    self.highlighting.as_ref().map(|model| (model, &**cx)),
+                )
+            }
+            crate::workspace::ThreadItem::Outbox(index) => {
+                use hermes_desktop_gpui::drafts::OutboxDelivery;
+                let Some(entry) = tile.outbox.get(index) else {
+                    return div().into_any_element();
+                };
+                let status = match entry.delivery {
+                    OutboxDelivery::Queued => "Queued",
+                    OutboxDelivery::Sending => "Sending…",
+                    OutboxDelivery::Sent => "Sent",
+                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
+                };
+                column()
+                    .items_end()
+                    .child(render_message(
+                        &Message::plain("user", entry.text.clone()),
+                        None,
+                        palette,
+                        None,
+                        None,
+                        false,
+                    ))
                     .child(
-                        column()
-                            .w_full()
-                            .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
-                            .px(px(if self.classic { 19. } else { CONTENT_PAD }))
-                            .gap(px(if self.classic { 12. } else { landing::TURN_GAP }))
-                            .when(tile.is_updates(), |thread| {
-                                thread.child(self.upstream_briefing(tile.key, palette, cx))
-                            })
-                            .children(
-                                tile.messages
-                                    .iter()
-                                    .filter(|item| item.display_kind.as_deref() != Some("hidden"))
-                                    .map(|item| {
-                                        self.native_directive(item, tile.key, palette, cx)
-                                            .unwrap_or_else(|| {
-                                                render_message(
-                                                    item,
-                                                    palette,
-                                                    (tile.key == self.active)
-                                                        .then_some(self.probe.as_ref())
-                                                        .flatten(),
-                                                    self.highlighting
-                                                        .as_ref()
-                                                        .map(|model| (model, &**cx)),
-                                                    tile.running,
-                                                )
-                                            })
-                                    }),
-                            )
-                            .when_some(
-                                tile.submission
-                                    .pending()
-                                    .filter(|_| !tile.submission_completed())
-                                    .map(|sent| sent.text.clone()),
-                                |thread, text| {
-                                    thread.child(render_message(
-                                        &Message::plain("user", text),
-                                        palette,
-                                        None,
-                                        None,
-                                        tile.running,
-                                    ))
-                                },
-                            )
-                            .when(!tile.stream.is_empty(), |thread| {
-                                thread.child(render_message(
-                                    &Message::plain("assistant", tile.stream.clone()),
-                                    palette,
-                                    (tile.key == self.active)
-                                        .then_some(self.probe.as_ref())
-                                        .flatten(),
-                                    None,
-                                    true,
-                                ))
-                            })
-                            .children(tile.outbox.iter().enumerate().map(|(index, entry)| {
-                                use hermes_desktop_gpui::drafts::OutboxDelivery;
-                                let key = tile.key;
-                                let status = match entry.delivery {
-                                    OutboxDelivery::Queued => "Queued",
-                                    OutboxDelivery::Sending => "Sending…",
-                                    OutboxDelivery::Sent => "Sent",
-                                    OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
-                                };
-                                column()
-                                    .items_end()
-                                    .child(render_message(
-                                        &Message::plain("user", entry.text.clone()),
-                                        palette,
-                                        None,
-                                        None,
-                                        false,
-                                    ))
-                                    .child(
-                                        row()
-                                            .gap(px(4.))
-                                            .child(muted(status, palette))
-                                            .when(
-                                                index == 0
-                                                    && matches!(
-                                                        entry.delivery,
-                                                        OutboxDelivery::Failed { .. }
-                                                    )
-                                                    && self.boot == Boot::Ready,
-                                                |actions| {
-                                                    actions.child(
-                                                        button(
-                                                            ("outbox-retry", index),
-                                                            "Retry",
-                                                            palette,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |app, _, _, cx| {
-                                                                app.drain_outbox(key, true, cx)
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            )
-                                            .when(
-                                                entry.delivery != OutboxDelivery::Sending,
-                                                |actions| {
-                                                    actions.child(
-                                                        button(
-                                                            ("outbox-cancel", index),
-                                                            "Cancel",
-                                                            palette,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |app, _, _, cx| {
-                                                                app.cancel_outbox(key, index, cx)
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            ),
-                                    )
-                            }))
+                        row()
+                            .gap(px(4.))
+                            .child(muted(status, palette))
                             .when(
-                                tile.running && (tile.stream.is_empty() || tile.tool.is_some()),
-                                |thread| {
-                                    thread.child(
-                                        muted(
-                                            tile.tool
-                                                .as_ref()
-                                                .map(|tool| format!("Working on {tool}…"))
-                                                .unwrap_or_else(|| "Working…".into()),
-                                            palette,
-                                        )
-                                        .text_color(palette.brand_ink),
+                                index == 0
+                                    && matches!(entry.delivery, OutboxDelivery::Failed { .. })
+                                    && self.boot == Boot::Ready,
+                                |actions| {
+                                    actions.child(
+                                        button(("outbox-retry", index), "Retry", palette)
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.drain_outbox(key, true, cx)
+                                            })),
                                     )
                                 },
-                            ),
+                            )
+                            .when(entry.delivery != OutboxDelivery::Sending, |actions| {
+                                actions.child(
+                                    button(("outbox-cancel", index), "Cancel", palette)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.cancel_outbox(key, index, cx)
+                                        })),
+                                )
+                            }),
                     )
+            }
+            crate::workspace::ThreadItem::Working => muted(
+                tile.tool
+                    .as_ref()
+                    .map(|tool| format!("Working on {tool}…"))
+                    .unwrap_or_else(|| "Working…".into()),
+                palette,
+            )
+            .text_color(palette.brand_ink),
+        };
+        column()
+            .w_full()
+            .items_center()
+            .px(px(if self.classic { 4. } else { 16. }))
+            .pb(px(if self.classic {
+                12.
+            } else {
+                landing::TURN_GAP
+            }))
+            .child(
+                column()
+                    .w_full()
+                    .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                    .px(px(if self.classic { 19. } else { CONTENT_PAD }))
+                    .child(inner),
+            )
+            .into_any_element()
     }
 
     fn thread_view(&self, tile: &Tile, cx: &mut Context<Self>) -> Entity<ThreadView> {
@@ -1615,6 +1628,11 @@ impl Workspace {
             highlighting: None,
             paint: None,
             observe: self.probe.clone().map(|probe| (probe, key)),
+            spans: Vec::new(),
+            size: None,
+            accent: None,
+            fade_tail: 0,
+            fade_alphas: Vec::new(),
         };
         match self.page_data.0.get(&page) {
             None => column().child(text("page-status".into(), "Loading…".into())),
@@ -1969,6 +1987,17 @@ pub(crate) fn render_transcript_block(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
 ) -> Div {
+    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new())
+}
+
+fn render_transcript_block_with_fade(
+    block: Block<'_>,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    fade_tail: usize,
+    fade_alphas: Vec<f32>,
+) -> Div {
     let (value, language) = match block {
         Block::Paragraph(value) => (value, None),
         Block::Code { text, language } => (text, Some(language)),
@@ -1995,7 +2024,7 @@ pub(crate) fn render_transcript_block(
             element
                 .font_family("JetBrains Mono")
                 .bg(palette.bubble)
-                .rounded(px(6.))
+                .rounded(px(0.))
                 .px(px(12.))
                 .py(px(10.))
                 .text_color(palette.ink.opacity(0.9))
@@ -2006,55 +2035,282 @@ pub(crate) fn render_transcript_block(
             highlighting: request.map(|(model, _, key)| (model.clone(), key)),
             paint,
             observe: probe.cloned().zip(target.map(str::to_owned)),
+            spans: Vec::new(),
+            size: None,
+            accent: None,
+            fade_tail,
+            fade_alphas,
         })
+}
+
+fn bold_spans(inline: &crate::markdown::Inline) -> Vec<(std::ops::Range<usize>, crate::markdown::Style)> {
+    let mut out = Vec::with_capacity(inline.spans.len() * 2 + 1);
+    let mut cursor = 0;
+    let len = inline.text.len();
+    let bold_only = crate::markdown::Style {
+        bold: true,
+        ..Default::default()
+    };
+    for (range, style) in &inline.spans {
+        let start = range.start.clamp(cursor, len);
+        let end = range.end.clamp(start, len);
+        if start > cursor {
+            out.push((cursor..start, bold_only));
+        }
+        if end > start {
+            out.push((
+                start..end,
+                crate::markdown::Style {
+                    bold: true,
+                    ..*style
+                },
+            ));
+        }
+        cursor = end;
+    }
+    if cursor < len {
+        out.push((cursor..len, bold_only));
+    }
+    out
+}
+
+fn render_md_block(
+    block: &crate::markdown::MdBlock,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+    fade_tail: bool,
+) -> Div {
+    let observe_inline = |text: &str| {
+        probe
+            .filter(|probe| probe.reply_target(text))
+            .map(|probe| (probe.clone(), "reply".to_owned()))
+    };
+    let fade_for = |text: &str| {
+        if fade_tail {
+            crate::reveal::Reveal::tail_fade(text)
+        } else {
+            (0, Vec::new())
+        }
+    };
+    match block {
+        crate::markdown::MdBlock::Heading(level, inline) => {
+            let size = match level {
+                1 => 22.,
+                2 => 18.,
+                3 => 16.,
+                _ => 15.,
+            };
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
+            div()
+                .w_full()
+                .mt(px(14.))
+                .child(transcript_text::TranscriptText {
+                    value: inline.text.clone(),
+                    code: false,
+                    highlighting: None,
+                    paint: None,
+                    observe: observe_inline(&inline.text),
+                    spans: bold_spans(inline),
+                    size: Some(size),
+                    accent: Some(palette.brand_ink),
+                    fade_tail,
+                    fade_alphas,
+                })
+        }
+        crate::markdown::MdBlock::Paragraph(inline) => {
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
+            div().w_full().child(transcript_text::TranscriptText {
+                value: inline.text.clone(),
+                code: false,
+                highlighting: None,
+                paint: None,
+                observe: observe_inline(&inline.text),
+                spans: inline.spans.clone(),
+                size: None,
+                accent: Some(palette.brand_ink),
+                fade_tail,
+                fade_alphas,
+            })
+        }
+        crate::markdown::MdBlock::Item {
+            depth,
+            marker,
+            body,
+        } => {
+            let (fade_tail, fade_alphas) = fade_for(&body.text);
+            row()
+                .w_full()
+                .items_start()
+                .pl(px(16. * *depth as f32))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(18.))
+                        .flex_none()
+                        .text_size(px(landing::CHAT_TEXT))
+                        .line_height(px(landing::CHAT_LINE))
+                        .text_color(palette.muted)
+                        .child(marker.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(transcript_text::TranscriptText {
+                            value: body.text.clone(),
+                            code: false,
+                            highlighting: None,
+                            paint: None,
+                            observe: observe_inline(&body.text),
+                            spans: body.spans.clone(),
+                            size: None,
+                            accent: Some(palette.brand_ink),
+                            fade_tail,
+                            fade_alphas,
+                        }),
+                )
+        }
+        crate::markdown::MdBlock::Quote(inline) => {
+            let (fade_tail, fade_alphas) = fade_for(&inline.text);
+            div()
+                .w_full()
+                .border_l_2()
+                .border_color(palette.line)
+                .pl(px(12.))
+                .text_color(palette.ink.opacity(0.8))
+                .child(transcript_text::TranscriptText {
+                    value: inline.text.clone(),
+                    code: false,
+                    highlighting: None,
+                    paint: None,
+                    observe: observe_inline(&inline.text),
+                    spans: inline.spans.clone(),
+                    size: None,
+                    accent: Some(palette.brand_ink),
+                    fade_tail,
+                    fade_alphas,
+                })
+        }
+        crate::markdown::MdBlock::Code { lang, text } => {
+            let (fade_tail, fade_alphas) = fade_for(text);
+            render_transcript_block_with_fade(
+                Block::Code {
+                    text,
+                    language: lang,
+                },
+                palette,
+                probe,
+                highlighting,
+                fade_tail,
+                fade_alphas,
+            )
+        }
+        crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
+    }
+}
+
+fn render_stream_message(
+    visible: &str,
+    fade: bool,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+) -> Div {
+    if visible.is_empty() {
+        return div();
+    }
+    let blocks = crate::markdown::parse(visible);
+    if blocks.is_empty() {
+        return div();
+    }
+    let last_text = fade.then(|| {
+        blocks
+            .iter()
+            .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule))
+    }).flatten();
+    column()
+        .w_full()
+        .gap(px(10.))
+        .children(blocks.iter().enumerate().map(|(ix, block)| {
+            render_md_block(block, palette, probe, highlighting, last_text == Some(ix))
+        }))
 }
 
 fn render_message(
     message: &Message,
+    cached_blocks: Option<&[crate::markdown::MdBlock]>,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     running: bool,
 ) -> Div {
-    let text = message.text();
-    if text.is_empty() {
+    let text = if cached_blocks.is_some() {
+        String::new()
+    } else {
+        message.text()
+    };
+    if cached_blocks.is_none() && text.is_empty() {
         return div();
     }
     match message.role.as_str() {
-        "user" => row()
-            .justify_end()
-            .py(px(if running || palette.classic {
-                1.
-            } else {
-                landing::PROMPT_CLEARANCE
-            }))
-            .child(
-                div()
-                    .max_w(relative(0.60))
-                    .when(palette.classic, |bubble| {
-                        bubble
-                            .w_full()
-                            .max_w_full()
-                            .border_1()
-                            .border_color(palette.line)
-                    })
-                    .px(px(10.))
-                    .py(px(6.))
-                    .bg(palette.bubble)
-                    .rounded(px(6.))
-                    .text_size(px(landing::CHAT_TEXT))
-                    .line_height(px(landing::CHAT_LINE))
-                    .child(text),
-            ),
-        "assistant" => {
-            let blocks = transcript::blocks(&text);
+        "user" => {
+            let owned;
+            let blocks = match cached_blocks {
+                Some(blocks) => blocks,
+                None => {
+                    owned = crate::markdown::parse(&text);
+                    &owned
+                }
+            };
             if blocks.is_empty() {
                 return div();
             }
-            let body = column().w_full().gap(px(12.)).children(
+            row()
+                .justify_end()
+                .py(px(if running || palette.classic {
+                    1.
+                } else {
+                    landing::PROMPT_CLEARANCE
+                }))
+                .child(
+                    column()
+                        .max_w(relative(0.60))
+                        .when(palette.classic, |bubble| {
+                            bubble
+                                .w_full()
+                                .max_w_full()
+                                .border_1()
+                                .border_color(palette.line)
+                        })
+                        .px(px(10.))
+                        .py(px(6.))
+                        .gap(px(10.))
+                        .bg(palette.bubble)
+                        .rounded(px(6.))
+                        .text_size(px(landing::CHAT_TEXT))
+                        .line_height(px(landing::CHAT_LINE))
+                        .children(blocks.iter().map(|block| {
+                            render_md_block(block, palette, None, highlighting, false)
+                        })),
+                )
+        }
+        "assistant" => {
+            let owned;
+            let blocks = match cached_blocks {
+                Some(blocks) => blocks,
+                None => {
+                    owned = crate::markdown::parse(&text);
+                    &owned
+                }
+            };
+            if blocks.is_empty() {
+                return div();
+            }
+            let body = column().w_full().gap(px(10.)).children(
                 blocks
-                    .into_iter()
-                    .map(|block| render_transcript_block(block, palette, probe, highlighting)),
+                    .iter()
+                    .map(|block| render_md_block(block, palette, probe, highlighting, false)),
             );
             column()
                 .w_full()
@@ -2106,6 +2362,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _frame = crate::frame_stats::Frame::begin();
         let palette = self.palette_for(window.appearance());
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
@@ -2520,13 +2777,30 @@ pub(crate) struct ThreadView {
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key;
-        let appearance = window.appearance();
-        self.workspace.clone().update(cx, |app, cx| {
-            let palette = app.palette_for(appearance);
-            match app.tabs.iter().find(|tile| tile.key == key) {
-                Some(tile) => app.thread_column(tile, palette, cx).size_full().into_any_element(),
+        let mut need_frame = false;
+        let element = self.workspace.clone().update(cx, |app, cx| {
+            let mut deferred_resume = false;
+            let element = match app.tabs.iter_mut().find(|tile| tile.key == key) {
+                Some(tile) => {
+                    need_frame = tile.advance_reveal(std::time::Instant::now());
+                    deferred_resume = tile.take_deferred_resume();
+                    tile.sync_list_tail();
+                    let list_state = tile.list.clone();
+                    let pane_focus = tile.pane_focus.clone();
+                    app.thread_column(key, list_state, pane_focus, cx)
+                        .size_full()
+                        .into_any_element()
+                }
                 None => div().into_any_element(),
+            };
+            if deferred_resume {
+                app.resume(key, cx);
             }
-        })
+            element
+        });
+        if need_frame {
+            window.request_animation_frame();
+        }
+        element
     }
 }

@@ -3,8 +3,10 @@ use crate::{
     probe::{self, Probe},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::markdown::Style as MdStyle;
 use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest};
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Uses the same shaped fragments for painting and observation.
@@ -14,19 +16,135 @@ pub struct TranscriptText {
     pub highlighting: Option<(Entity<Highlighting>, HighlightRequest)>,
     pub paint: Option<Arc<CodePaint>>,
     pub observe: Option<(Probe, String)>,
+    pub spans: Vec<(Range<usize>, MdStyle)>,
+    pub size: Option<f32>,
+    pub accent: Option<Hsla>,
+    pub fade_tail: usize,
+    pub fade_alphas: Vec<f32>,
 }
 
 struct Lines {
     fragments: Vec<WrappedLine>,
+    width: Pixels,
     height: Pixels,
+}
+
+fn build_styled_runs(
+    len: usize,
+    spans: &[(Range<usize>, MdStyle)],
+    base_font: &Font,
+    base_color: Hsla,
+    accent_color: Hsla,
+) -> Vec<TextRun> {
+    let make_run = |run_len: usize, md: MdStyle| {
+        let mut font = base_font.clone();
+        if md.bold {
+            font.weight = FontWeight::BOLD;
+        }
+        if md.italic {
+            font.style = FontStyle::Italic;
+        }
+        let mut background_color = None;
+        if md.code {
+            font.family = "JetBrains Mono".into();
+            background_color = Some(base_color.opacity(0.06));
+        }
+        let color = if md.link { accent_color } else { base_color };
+        let underline = md.link.then(|| UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        });
+        let strikethrough = md.strike.then(|| StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        });
+        TextRun {
+            len: run_len,
+            font,
+            color,
+            background_color,
+            underline,
+            strikethrough,
+        }
+    };
+
+    let mut runs = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut cursor = 0;
+    for (range, md) in spans {
+        let start = range.start.clamp(cursor, len);
+        let end = range.end.clamp(start, len);
+        if start > cursor {
+            runs.push(make_run(start - cursor, MdStyle::default()));
+        }
+        if end > start {
+            runs.push(make_run(end - start, *md));
+        }
+        cursor = end;
+    }
+    if cursor < len || runs.is_empty() {
+        runs.push(make_run(len - cursor, MdStyle::default()));
+    }
+    debug_assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), len);
+    runs
+}
+
+fn apply_fade_tail(
+    text: &str,
+    runs: Vec<TextRun>,
+    fade_tail: usize,
+    fade_alphas: &[f32],
+) -> Vec<TextRun> {
+    if fade_tail == 0 || fade_alphas.is_empty() || text.is_empty() {
+        return runs;
+    }
+    let mut tail_start = text.len().saturating_sub(fade_tail);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if tail_start >= text.len() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + fade_alphas.len());
+    let mut pos = 0;
+    let mut alpha_ix = 0;
+    for run in runs {
+        let run_end = pos + run.len;
+        if run_end <= tail_start {
+            out.push(run);
+        } else {
+            if pos < tail_start {
+                out.push(TextRun {
+                    len: tail_start - pos,
+                    ..run.clone()
+                });
+            }
+            let slice_start = pos.max(tail_start);
+            for ch in text[slice_start..run_end].chars() {
+                let alpha = fade_alphas.get(alpha_ix).copied().unwrap_or(1.);
+                alpha_ix += 1;
+                let mut faded = run.clone();
+                faded.len = ch.len_utf8();
+                faded.color.a *= alpha;
+                if let Some(bg) = &mut faded.background_color {
+                    bg.a *= alpha;
+                }
+                out.push(faded);
+            }
+        }
+        pos = run_end;
+    }
+    debug_assert_eq!(out.iter().map(|r| r.len).sum::<usize>(), text.len());
+    out
 }
 
 impl TranscriptText {
     fn shape(&self, width: Pixels, window: &Window) -> Lines {
         let style = window.text_style();
+        let base_font = style.font();
         let run = |len, color| TextRun {
             len,
-            font: style.font(),
+            font: base_font.clone(),
             color,
             background_color: None,
             underline: None,
@@ -37,8 +155,20 @@ impl TranscriptText {
                 .iter()
                 .map(|&(len, color)| run(len, color.map_or(style.color, |color| rgb(color).into())))
                 .collect(),
-            _ => vec![run(self.value.len(), style.color)],
+            _ => {
+                let accent = self
+                    .accent
+                    .unwrap_or_else(|| Hsla::from(rgb(0x4b8bff)).opacity(style.color.a));
+                build_styled_runs(
+                    self.value.len(),
+                    &self.spans,
+                    &base_font,
+                    style.color,
+                    accent,
+                )
+            }
         };
+        let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);
         let fragments: Vec<_> = window
             .text_system()
             .shape_text(
@@ -50,20 +180,33 @@ impl TranscriptText {
             )
             .map(|lines| lines.into_iter().collect())
             .unwrap_or_default();
-        let height = fragments
-            .iter()
-            .map(|line| line.size(self.line_height()).height)
-            .fold(px(0.), |sum, line| sum + line);
-        Lines { fragments, height }
+        let line_height = self.line_height();
+        let (max_width, height) = fragments.iter().fold((px(0.), px(0.)), |(w, h), line| {
+            let sz = line.size(line_height);
+            (w.max(sz.width), h + sz.height)
+        });
+        Lines {
+            fragments,
+            width: max_width,
+            height,
+        }
     }
+
     fn font_size(&self) -> Pixels {
+        if let Some(size) = self.size {
+            return px(size);
+        }
         px(if self.code {
             11.2
         } else {
             hermes_desktop_gpui::landing::CHAT_TEXT
         })
     }
+
     fn line_height(&self) -> Pixels {
+        if let Some(size) = self.size {
+            return px((size * 1.35).max(hermes_desktop_gpui::landing::CHAT_LINE));
+        }
         px(if self.code {
             11.2 * 1.625
         } else {
@@ -102,16 +245,25 @@ impl Element for TranscriptText {
             highlighting: None,
             paint: self.paint.clone(),
             observe: None,
+            spans: self.spans.clone(),
+            size: self.size,
+            accent: self.accent,
+            fade_tail: self.fade_tail,
+            fade_alphas: self.fade_alphas.clone(),
         };
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         (
             window.request_measured_layout(style, move |known, available, window, _| {
-                let width = known.width.unwrap_or(match available.width {
+                let wrap_width = known.width.unwrap_or(match available.width {
                     AvailableSpace::Definite(width) => width,
                     _ => px(320.),
                 });
-                size(width, text.shape(width, window).height)
+                let shaped = text.shape(wrap_width, window);
+                let width = known
+                    .width
+                    .unwrap_or_else(|| (shaped.width.ceil() + px(1.)).min(wrap_width));
+                size(width, shaped.height)
             }),
             (),
         )
@@ -179,5 +331,70 @@ impl Element for TranscriptText {
             }
             probe.record(key.clone(), bounds, None, text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_fade_tail, build_styled_runs};
+    use gpui::{FontStyle, FontWeight, Hsla, font, rgb};
+    use hermes_desktop_gpui::markdown::Style as MdStyle;
+    use hermes_desktop_gpui::reveal::Reveal;
+
+    #[test]
+    fn fade_tail_splits_multibyte_tail_runs_and_scales_alpha() {
+        let text = "hello café🎉";
+        let (fade_tail, alphas) = Reveal::tail_fade(text);
+        let base_font = font("Mona Sans");
+        let base_color: Hsla = rgb(0xffffff).into();
+        let runs = build_styled_runs(text.len(), &[], &base_font, base_color, base_color);
+        let faded = apply_fade_tail(text, runs, fade_tail, &alphas);
+        assert_eq!(faded.iter().map(|r| r.len).sum::<usize>(), text.len());
+        assert_eq!(faded.len(), text.chars().count());
+        assert!(faded.last().unwrap().color.a < faded.first().unwrap().color.a);
+    }
+
+    #[test]
+    fn styled_runs_fill_gaps_and_apply_attributes() {
+        let text = "some bold and code and link";
+        let spans = vec![
+            (
+                5..9,
+                MdStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                14..18,
+                MdStyle {
+                    code: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                23..27,
+                MdStyle {
+                    link: true,
+                    italic: true,
+                    strike: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let base_font = font("Mona Sans");
+        let base_color: Hsla = rgb(0xffffff).into();
+        let accent: Hsla = rgb(0x4b8bff).into();
+        let runs = build_styled_runs(text.len(), &spans, &base_font, base_color, accent);
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+        assert_eq!(runs.len(), 6);
+        assert_eq!(runs[0].len, 5);
+        assert_eq!(runs[1].font.weight, FontWeight::BOLD);
+        assert_eq!(runs[3].font.family.as_ref(), "JetBrains Mono");
+        assert!(runs[3].background_color.is_some());
+        assert_eq!(runs[5].color, accent);
+        assert_eq!(runs[5].font.style, FontStyle::Italic);
+        assert!(runs[5].underline.is_some());
+        assert!(runs[5].strikethrough.is_some());
     }
 }
