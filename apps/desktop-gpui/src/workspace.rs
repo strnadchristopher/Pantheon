@@ -93,6 +93,47 @@ pub struct PastedImage {
     pub staged: Option<Attachment>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ThreadTail {
+    has_updates: bool,
+    visible_len: usize,
+    has_pending: bool,
+    has_stream: bool,
+    outbox: Vec<u8>,
+    has_working: bool,
+    tool: Option<String>,
+}
+
+impl ThreadTail {
+    fn prefix_len(&self) -> usize {
+        self.has_updates as usize + self.visible_len
+    }
+
+    fn tail_len(&self) -> usize {
+        self.has_pending as usize
+            + self.has_stream as usize
+            + self.outbox.len()
+            + self.has_working as usize
+    }
+
+    fn total(&self) -> usize {
+        self.prefix_len() + self.tail_len()
+    }
+
+    fn stream_index(&self) -> usize {
+        self.prefix_len() + self.has_pending as usize
+    }
+}
+
+pub(crate) enum ThreadItem {
+    Updates,
+    Message(usize),
+    PendingSubmission,
+    Stream,
+    Outbox(usize),
+    Working,
+}
+
 pub struct Tile {
     pub key: u64,
     pub images: Vec<PastedImage>,
@@ -107,7 +148,10 @@ pub struct Tile {
     pub stop_focus: FocusHandle,
     pub send_focus: FocusHandle,
     pub clarify: Entity<Editor>,
-    pub scroll: ScrollHandle,
+    pub list: ListState,
+    visible_messages: Vec<usize>,
+    list_tail: ThreadTail,
+    list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
     pub session: Option<Snapshot>,
     // The workspace label stays visible while the transport reattaches.
@@ -187,7 +231,10 @@ impl Tile {
             stop_focus: cx.focus_handle(),
             send_focus: cx.focus_handle(),
             clarify: cx.new(|cx| Editor::new(cx, "Your answer", true)),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            visible_messages: Vec::new(),
+            list_tail: ThreadTail::default(),
+            list_stream_dirty: false,
             thread: std::cell::OnceCell::new(),
             session: None,
             cwd: None,
@@ -253,26 +300,154 @@ impl Tile {
         self.session = Some(snapshot);
         self.draft_effort = None;
         self.refreshing = false;
+        self.reset_list();
     }
 
     pub fn submission_completed(&self) -> bool {
         matches!(self.submission, Submission::CompletedBeforeReceipt(_))
     }
 
+    fn has_pending_submission(&self) -> bool {
+        self.submission.pending().is_some() && !self.submission_completed()
+    }
+
+    fn has_stream_item(&self) -> bool {
+        !self.stream.is_empty()
+    }
+
+    fn has_working_item(&self) -> bool {
+        self.running && (self.stream.is_empty() || self.tool.is_some())
+    }
+
+    fn current_thread_tail(&self) -> ThreadTail {
+        ThreadTail {
+            has_updates: self.is_updates(),
+            visible_len: self.visible_messages.len(),
+            has_pending: self.has_pending_submission(),
+            has_stream: self.has_stream_item(),
+            outbox: self
+                .outbox
+                .iter()
+                .map(|entry| match entry.delivery {
+                    OutboxDelivery::Queued => 0,
+                    OutboxDelivery::Sending => 1,
+                    OutboxDelivery::Sent => 2,
+                    OutboxDelivery::Failed { .. } => 3,
+                })
+                .collect(),
+            has_working: self.has_working_item(),
+            tool: self.tool.clone(),
+        }
+    }
+
+    fn reset_list(&mut self) {
+        self.visible_messages = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| (item.display_kind.as_deref() != Some("hidden")).then_some(ix))
+            .collect();
+        self.list_tail = self.current_thread_tail();
+        self.list_stream_dirty = false;
+        self.list.reset(self.list_tail.total());
+    }
+
+    fn push_message(&mut self, message: Message) {
+        let msg_ix = self.messages.len();
+        let visible = message.display_kind.as_deref() != Some("hidden");
+        self.messages.push(message);
+        if visible {
+            let insert_at = self.list_tail.prefix_len();
+            self.visible_messages.push(msg_ix);
+            self.list.splice(insert_at..insert_at, 1);
+            self.list_tail.visible_len = self.visible_messages.len();
+        }
+    }
+
+    pub(crate) fn mark_stream_changed(&mut self) {
+        if self.list_tail.has_stream && self.has_stream_item() {
+            let stream_ix = self.list_tail.stream_index();
+            self.list.splice(stream_ix..stream_ix + 1, 1);
+            self.list_stream_dirty = false;
+        } else {
+            self.list_stream_dirty = true;
+        }
+    }
+
+    pub(crate) fn sync_list_tail(&mut self) {
+        let has_updates = self.is_updates();
+        if has_updates != self.list_tail.has_updates
+            || self.list.item_count() != self.list_tail.total()
+        {
+            self.reset_list();
+            return;
+        }
+        let next = self.current_thread_tail();
+        if next != self.list_tail {
+            let prefix = self.list_tail.prefix_len();
+            let old_total = self.list_tail.total();
+            self.list.splice(prefix..old_total, next.tail_len());
+            self.list_tail = next;
+            self.list_stream_dirty = false;
+        } else if self.list_stream_dirty {
+            if self.list_tail.has_stream {
+                let stream_ix = self.list_tail.stream_index();
+                self.list.splice(stream_ix..stream_ix + 1, 1);
+            }
+            self.list_stream_dirty = false;
+        }
+    }
+
+    pub(crate) fn thread_item_at(&self, mut ix: usize) -> Option<ThreadItem> {
+        if self.is_updates() {
+            if ix == 0 {
+                return Some(ThreadItem::Updates);
+            }
+            ix -= 1;
+        }
+        if ix < self.visible_messages.len() {
+            return Some(ThreadItem::Message(self.visible_messages[ix]));
+        }
+        ix -= self.visible_messages.len();
+        if self.has_pending_submission() {
+            if ix == 0 {
+                return Some(ThreadItem::PendingSubmission);
+            }
+            ix -= 1;
+        }
+        if self.has_stream_item() {
+            if ix == 0 {
+                return Some(ThreadItem::Stream);
+            }
+            ix -= 1;
+        }
+        if ix < self.outbox.len() {
+            return Some(ThreadItem::Outbox(ix));
+        }
+        ix -= self.outbox.len();
+        if self.has_working_item() && ix == 0 {
+            return Some(ThreadItem::Working);
+        }
+        None
+    }
+
+    pub(crate) fn scroll_to_bottom(&self) {
+        self.list.scroll_to(ListOffset {
+            item_ix: self.list.item_count(),
+            offset_in_item: px(0.),
+        });
+    }
+
     fn clear_stream(&mut self) {
         self.stream.clear();
         self.stream_utf16 = 0;
+        self.list_stream_dirty = true;
     }
 
     fn set_stream(&mut self, text: String) {
         self.stream_utf16 = text.encode_utf16().count();
         self.stream = text;
-    }
-
-    fn follow(&self) {
-        if self.scroll.max_offset().height + self.scroll.offset().y < px(80.) {
-            self.scroll.scroll_to_bottom();
-        }
+        self.list_stream_dirty = true;
     }
 }
 
@@ -1222,8 +1397,11 @@ impl Workspace {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
             tile.install(snapshot);
-            if first && !tile.is_updates() {
-                tile.scroll.scroll_to_bottom();
+            if first && tile.is_updates() {
+                tile.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
             }
         } else {
             self.call(
@@ -1321,7 +1499,7 @@ impl Workspace {
             {
                 // The terminal event can beat its admission receipt.
                 if !completed {
-                    tile.messages.push(Message::plain("user", sent.text));
+                    tile.push_message(Message::plain("user", sent.text));
                 }
                 if tile.sequence <= sent.sequence {
                     tile.running = ack.status == "started";
@@ -1329,7 +1507,6 @@ impl Workspace {
                         tile.generation = generation;
                     }
                 }
-                tile.follow();
                 if completed {
                     self.resume(key, cx);
                 }
@@ -1428,13 +1605,14 @@ impl Workspace {
             }
             "message.delta" => {
                 if let Some(text) = event.text("text") {
-                    push_stream_delta(
+                    if push_stream_delta(
                         &mut tile.stream,
                         &mut tile.stream_utf16,
                         event.payload["offset"].as_u64(),
                         text,
-                    );
-                    tile.follow();
+                    ) {
+                        tile.mark_stream_changed();
+                    }
                 } else if event
                     .payload
                     .get("text")
@@ -1445,8 +1623,7 @@ impl Workspace {
             }
             "message.interim" => {
                 if let Some(text) = event.text("text") {
-                    tile.messages
-                        .push(Message::plain("assistant", text.to_owned()));
+                    tile.push_message(Message::plain("assistant", text.to_owned()));
                 }
                 tile.clear_stream();
             }
@@ -1462,8 +1639,7 @@ impl Workspace {
                 // Keep the user row ahead of a completion that arrived before admission receipt.
                 if let Submission::AwaitingReceipt(sent) = &tile.submission {
                     let sent = sent.clone();
-                    tile.messages
-                        .push(Message::plain("user", sent.text.clone()));
+                    tile.push_message(Message::plain("user", sent.text.clone()));
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                 }
                 let text = event
@@ -1476,13 +1652,12 @@ impl Workspace {
                         .as_u64()
                         .filter(|&id| id > 0);
                     message.duration_s = duration;
-                    tile.messages.push(message);
+                    tile.push_message(message);
                 }
                 tile.clear_stream();
                 if event.text("status") == Some("error") {
                     tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
-                tile.follow();
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
                 if tile.submission.pending().is_none() {
@@ -2106,7 +2281,7 @@ impl Workspace {
             });
             tile.transition_submission(Submission::AwaitingReceipt(Sent { text, sequence }));
             tile.notice = None;
-            tile.scroll.scroll_to_bottom();
+            tile.scroll_to_bottom();
             true
         } else {
             false
