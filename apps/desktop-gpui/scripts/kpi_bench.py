@@ -30,6 +30,7 @@ bridges as ``OUT/bridge-LABEL.py``)
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -176,9 +177,10 @@ def seed(backend, gateway_cls, out: Path) -> dict:
     backend.stop()
     (out / "seed.json").write_text(json.dumps(spec))
     env = {**os.environ, "PYTHONPATH": os.environ["REAL_PAIR_TREE"]}
-    subprocess.run([os.environ["REAL_PAIR_PYTHON"], "-B", str(SCRIPTS / "kpi_seed.py"), os.environ["HERMES_HOME"],
-                    str(out / "seed.json")], check=True, env=env, cwd=os.environ["REAL_PAIR_TREE"],
-                   stdout=open(out / "seed.log", "w"), stderr=subprocess.STDOUT)
+    with open(out / "seed.log", "w", encoding="utf-8") as log:
+        subprocess.run([os.environ["REAL_PAIR_PYTHON"], "-B", str(SCRIPTS / "kpi_seed.py"), os.environ["HERMES_HOME"],
+                        str(out / "seed.json")], check=True, env=env, cwd=os.environ["REAL_PAIR_TREE"],
+                       stdout=log, stderr=subprocess.STDOUT, timeout=600)
     backend.start()
     return made
 
@@ -384,7 +386,7 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         frames = marks.frames_between(t0, t1 + int(3e8))
         cpu = [us / 1000 for _, us in frames]
         starts = [ns for ns, _ in frames]
-        gaps = [(b - a) / 1e6 for a, b in zip(starts, starts[1:]) if (b - a) < 250e6]
+        gaps = [(b - a) / 1e6 for a, b in itertools.pairwise(starts) if (b - a) < 250e6]
         r["scroll"] = {"frames": len(frames), "wheel_ms": ms(t1 - t0), "frame_cpu_ms": dist(cpu), "frame_interval_ms": dist(gaps),
                        "over_8ms": sum(c > 8.33 for c in cpu), "over_16ms": sum(c > 16.67 for c in cpu)}
 
@@ -506,7 +508,7 @@ def compare_shots(out: Path, labels: list[str]) -> dict:
                 continue
             diff = out / "shots" / f"diff-{first}-{label}-{name}.png"
             run = subprocess.run(["magick", "compare", "-metric", "AE", "-fuzz", "2%", str(a), str(b), str(diff)],
-                                 capture_output=True, text=True, timeout=60)
+                                 capture_output=True, text=True, timeout=60, check=False)
             try:
                 result[f"{label}:{name}"] = int(float(run.stderr.split()[0]))
             except (ValueError, IndexError):

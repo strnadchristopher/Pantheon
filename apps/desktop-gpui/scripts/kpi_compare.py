@@ -48,7 +48,8 @@ HEADLINE = [
 def main(argv):
     show_all = "--all" in argv
     argv = [a for a in argv if a != "--all"]
-    report = json.load(open(argv[0]))
+    with open(argv[0], encoding="utf-8") as handle:
+        report = json.load(handle)
     summary = report.get("summary") or {}
     labels = argv[1:3] if len(argv) >= 3 else list(summary)[:2]
     before, after = (summary[label] for label in labels)

@@ -1506,30 +1506,6 @@ def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> d
     return out
 
 
-def session_project_and_unread_batch(
-    holder: StoreHolder, session_ids: Sequence[str],
-) -> dict[str, tuple[Optional[str], bool]]:
-    """Return ``{session_id: (project_id, unread)}`` in one batched read instead of per-row rich-row CTEs."""
-    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
-    if not unique:
-        return {}
-    from persistence.sqlite.conversation._store.sql_common import _id_chunks
-
-    out: dict[str, tuple[Optional[str], bool]] = {}
-    for chunk in _id_chunks(unique):
-        rows = holder._read_all(
-            f"SELECT s.id, s.project_id, s.last_read_at, s.started_at, "
-            f"{_sql_session_last_active('s')} AS last_active "
-            f"FROM sessions s WHERE s.id IN ({_session_ids_placeholders(chunk)})",
-            list(chunk),
-        )
-        for row in rows:
-            last_read = row["last_read_at"]
-            unread = False if last_read is None else float((row["last_active"] or row["started_at"]) or 0) > float(last_read)
-            out[str(row["id"])] = (row["project_id"] or None, unread)
-    return out
-
-
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
     """``{session_id: status}`` from each session's LAST message row (``'empty'`` when none); one
     query, MAX(id) per session joined back — never scans transcripts."""
