@@ -757,19 +757,14 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        handled = self.composer_request(method, p)
-        if handled is not None:
-            return handled
+        for handler in (self.composer_request, self.shell_request, self.r5_request):  # None: not theirs
+            handled = handler(method, p)
+            if handled is not None:
+                return handled
         sid = p.get("session_id")
-        shell = self.shell_request(method, p)
-        if shell is not None:
-            return shell
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
             return {}
-        r5 = self.r5_request(method, p)
-        if r5 is not None:
-            return r5
         if method == "runtime.describe":
             self.r5_on = not self.r5_flag("r5-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
