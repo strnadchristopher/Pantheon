@@ -37,6 +37,9 @@ jobs:
     # changes.
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: '-C linker=clang -C link-arg=-fuse-ld=lld'
     defaults:
       run:
         working-directory: apps/bootstrap-installer/src-tauri
@@ -50,14 +53,16 @@ jobs:
       - name: Install Tauri system dependencies
         working-directory: .
         run: |
-          sudo apt-get update
+          sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
             libxdo-dev \
             libssl-dev \
-            patchelf
+            patchelf \
+            clang \
+            lld
 
       # Keyed on Cargo.toml, not Cargo.lock: apps/bootstrap-installer/.gitignore
       # excludes the lockfile (a create-tauri-app scaffold default), so there is
@@ -72,10 +77,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             apps/bootstrap-installer/src-tauri/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('apps/bootstrap-installer/src-tauri/Cargo.toml') }}
+          key: cargo-v2-${{ runner.os }}-${{ hashFiles('apps/bootstrap-installer/src-tauri/Cargo.toml') }}
 
       # --lib only: the integration/bin targets would need a built frontend
       # (vite dist) that this lane deliberately does not produce.
