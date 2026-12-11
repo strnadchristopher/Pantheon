@@ -727,41 +727,19 @@ impl Workspace {
             RowChange::Delete => {}
         }
         self.pantheon.notes.remove(&sid);
-        // An open chat knows its revision; a closed one asks first.
-        let open = self.tabs.iter().find_map(|tile| {
-            (tile.stored.as_deref() == Some(sid.as_str()))
-                .then(|| tile.session.as_ref())
-                .flatten()
-                .and_then(|session| {
-                    session
-                        .revision
-                        .map(|revision| (session.session_id.clone(), revision, tile.generation))
-                })
-        });
-        let sent = if let Some((session_id, revision, generation)) = open {
-            self.send_mutation(
-                sid.clone(),
-                session_id,
-                change.clone(),
-                revision,
-                Some(generation),
+        // Ask for the current revision first, open chat or not: an open tile's copy goes stale as
+        // soon as the gateway edits the chat itself (a project set, another window's rename).
+        let sent = self.call(
+            Operation::Pantheon(PantheonOp::Revision {
+                sid: sid.clone(),
+                change: change.clone(),
                 token,
-                None,
-                cx,
-            )
-        } else {
-            self.call(
-                Operation::Pantheon(PantheonOp::Revision {
-                    sid: sid.clone(),
-                    change: change.clone(),
-                    token,
-                }),
-                ReadRevision {
-                    session_id: sid.clone(),
-                },
-                cx,
-            )
-        };
+            }),
+            ReadRevision {
+                session_id: sid.clone(),
+            },
+            cx,
+        );
         if !sent {
             self.change_failed(&sid, &change, token, "Offline".into(), cx);
         }
@@ -1654,9 +1632,33 @@ impl Workspace {
                         self.change_failed(&sid, &change, token, "Offline".into(), cx);
                     }
                 }
-                // Not live here: attach briefly for the revision.
+                // A gateway whose `session.info` has no revision: an open tile's copy, else
+                // attach briefly for it.
                 _ => {
-                    if !self.call(
+                    let open = self.tabs.iter().find_map(|tile| {
+                        (tile.stored.as_deref() == Some(sid.as_str()))
+                            .then(|| tile.session.as_ref())
+                            .flatten()
+                            .and_then(|session| {
+                                session.revision.map(|revision| {
+                                    (session.session_id.clone(), revision, tile.generation)
+                                })
+                            })
+                    });
+                    if let Some((session_id, revision, generation)) = open {
+                        if !self.send_mutation(
+                            sid.clone(),
+                            session_id,
+                            change.clone(),
+                            revision,
+                            Some(generation),
+                            token,
+                            None,
+                            cx,
+                        ) {
+                            self.change_failed(&sid, &change, token, "Offline".into(), cx);
+                        }
+                    } else if !self.call(
                         Operation::Pantheon(PantheonOp::Attach {
                             sid: sid.clone(),
                             change: change.clone(),
@@ -1810,10 +1812,17 @@ impl Workspace {
                 "options": h.options.len()})),
             "rows": self.rows.iter().take(60).map(|row| {
                 let view = self.row_view(row);
-                serde_json::json!({"id": super::shell_state::session_id(row), "title": view.title,
+                let sid = super::shell_state::session_id(row);
+                let working = self.activity.get(&sid).map(|(activity, _)| activity.summary.state)
+                    .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
+                    .map_or(row.running, |state| state != hermes_desktop_gpui::wire::ActivityState::Idle);
+                serde_json::json!({"id": sid, "title": view.title,
                     "project": view.project.map(|p| p.name), "pinned": view.pinned,
-                    "unread": view.unread})
+                    "unread": view.unread, "running": working})
             }).collect::<Vec<_>>(),
+            "tiles": self.tabs.iter().map(|tile| serde_json::json!({
+                "sid": tile.stored, "title": self.tile_title(tile),
+                "project": self.tile_project(tile).map(|p| p.name)})).collect::<Vec<_>>(),
             "notes": pantheon.notes.iter().filter(|(_, (_, at))| at.elapsed() < NOTE_FOR)
                 .map(|(sid, (note, _))| (sid.clone(), note.clone())).collect::<BTreeMap<_, _>>(),
             "menu": pantheon.menu.as_ref().map(|menu| serde_json::json!({
@@ -1829,6 +1838,25 @@ impl Workspace {
             "readMarks": pantheon.read_marks.keys().collect::<Vec<_>>(),
         })
     }
+}
+
+/// Whether a turn started or finished between two `session.active_list` polls. A chat out of sight,
+/// or open in another window, has no stream here: its row's order, running dot and unread ink are
+/// stale until the list is read again.
+pub(crate) fn turns_changed(
+    before: &BTreeMap<String, hermes_desktop_gpui::wire::ActivitySummary>,
+    after: &BTreeMap<String, hermes_desktop_gpui::wire::ActivitySummary>,
+) -> bool {
+    use hermes_desktop_gpui::wire::ActivityState;
+    let busy = |rows: &BTreeMap<String, hermes_desktop_gpui::wire::ActivitySummary>,
+                sid: &String| {
+        rows.get(sid)
+            .is_some_and(|activity| activity.state != ActivityState::Idle)
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .any(|sid| busy(before, sid) != busy(after, sid))
 }
 
 /// The first line of a refusal, short enough for a row note.
@@ -1864,6 +1892,42 @@ mod tests {
 
     fn row(json: serde_json::Value) -> SessionRow {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn the_list_is_read_again_when_a_turn_starts_or_finishes_elsewhere() {
+        use hermes_desktop_gpui::wire::{ActivityState, ActivitySummary};
+        let polled = |rows: &[(&str, ActivityState)]| -> BTreeMap<String, ActivitySummary> {
+            rows.iter()
+                .map(|(sid, state)| {
+                    (
+                        (*sid).to_owned(),
+                        ActivitySummary {
+                            state: *state,
+                            name: String::new(),
+                            reason: String::new(),
+                            last_activity_at: None,
+                        },
+                    )
+                })
+                .collect()
+        };
+        let idle = polled(&[("a", ActivityState::Idle)]);
+        let working = polled(&[("a", ActivityState::Working)]);
+        assert!(turns_changed(&idle, &working), "a turn started");
+        assert!(turns_changed(&working, &idle), "a turn finished");
+        assert!(
+            turns_changed(&working, &polled(&[])),
+            "a running chat left the feed"
+        );
+        assert!(
+            !turns_changed(&working, &working),
+            "still running: no refresh every poll"
+        );
+        assert!(
+            !turns_changed(&idle, &polled(&[])),
+            "an idle chat closing changes nothing"
+        );
     }
 
     #[test]

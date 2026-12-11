@@ -210,8 +210,11 @@ impl Workspace {
                                 .text_size(px(13.))
                                 .text_color(palette.error)
                                 .children(probe::region(&self.probe, "project-delete-confirm", None))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.delete_project(id.clone(), cx)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.delete_project(id.clone(), cx);
+                                    // The editor (and whatever field had focus) goes with the
+                                    // project: keep the sheet focused so Escape still closes it.
+                                    app.overlay_focus.focus(window);
                                 })),
                         )
                         .child(
