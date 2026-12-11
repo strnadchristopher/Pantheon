@@ -1557,7 +1557,8 @@ _FINGERPRINT_COLUMNS = (
 
 def display_fingerprint(holder: StoreHolder, session_id: str) -> tuple:
     """``(lineage ids, summed transcript_revision, digest)``: a fingerprint of what every conversation read of
-    *session_id* (live, display, with or without its resume lineage) would load. The digest covers every row
+    *session_id* (live, display, with or without its resume lineage) would load, comparable within one process
+    (the digest is the interpreter's hash; never persist it). The digest covers every row
     of the lineage in every visibility, with each column an in-place write can change that no
     ``transcript_revision`` trigger covers; together they move on any append, rewind, undo, compaction,
     repair, reorder or rewrite. One read transaction, no message bodies."""
@@ -1572,8 +1573,8 @@ def display_fingerprint(holder: StoreHolder, session_id: str) -> tuple:
         return revision, rows
 
     revision, rows = _in_one_read(holder, read)
-    digest = hashlib.blake2b(repr([tuple(row) for row in rows]).encode(), digest_size=16).hexdigest()
-    return (tuple(ids), int(revision or 0), len(rows), digest)
+    # Compared only within one process (a cache's key), so the interpreter's tuple hash serves.
+    return (tuple(ids), int(revision or 0), len(rows), hash(tuple(map(tuple, rows))))
 
 
 def _dedupe_replayed_user(holder: StoreHolder, messages, msg, exact_user_clones) -> tuple[bool, Any]:
