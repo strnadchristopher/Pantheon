@@ -1,7 +1,7 @@
 """Disposable subprocess/tee probe; never invokes an actual update.
 
-Run with the checkout's Python. --step drives the native Windows hand-off
-watchdog fixture; otherwise print a live before/after JSON receipt.
+Run with the checkout's Python. --step runs one logged update step (the
+hang-up protection around a child); otherwise print a live before/after JSON receipt.
 """
 import argparse
 import io

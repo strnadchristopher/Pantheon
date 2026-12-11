@@ -5,10 +5,9 @@ name: Sandbox desktop image
 # the bot's browser run inside it when terminal.backend is docker/ssh/etc.
 # It contains NO Hermes code, so it does not need to track main.
 #
-# Triggers: a PR that edits the Dockerfile/smoke (build + smoke, no push),
-# a successful Stable Release (publish :<tag>-desktop and roll :desktop), a
+# Triggers: a PR that edits the Dockerfile/smoke (build + smoke, no push), a
 # weekly rebuild (roll :desktop from main's Dockerfile, so a Dockerfile change on
-# main reaches users within a week, not at the next release), and manual dispatch.
+# main reaches users within a week), and manual dispatch.
 # Deliberately NOT on every main push: two 4 GB multi-arch builds per commit.
 # Its CVEs come from the floating base tag and the apt packages, so freshness
 # is a rebuild on a clock, not a Dockerfile change: every publishing run
@@ -20,11 +19,6 @@ on:
       - docker/sandbox-desktop.Dockerfile
       - docker/sandbox-desktop-smoke.sh
       - .github/workflows/sandbox-image.yml
-  # Not `release: published`: release automation creates releases with
-  # GITHUB_TOKEN, which starts no workflows, so it has not fired since v0.21.7.
-  workflow_run:
-    workflows: ['Stable Release']
-    types: [completed]
   schedule:
     - cron: '23 4 * * 1'
   workflow_dispatch:
@@ -38,10 +32,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Every Stable Release completion gets its own group: a skipped one can't replace a green
-  # release's pending run, and a weekly or dispatch run can't replace a pending release run.
-  # A release run may race a weekly one to move :desktop; both build main's Dockerfile.
-  group: sandbox-image-${{ github.event.pull_request.number || (github.event_name == 'workflow_run' && github.run_id) || github.ref }}
+  group: sandbox-image-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -50,12 +41,7 @@ env:
 jobs:
   # PR code: secret-free build + smoke per arch.
   build:
-    if: >-
-      github.repository == 'NousResearch/hermes-agent' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.display_title, 'Stable release ')))
+    if: github.repository == 'NousResearch/hermes-agent'
     strategy:
       fail-fast: false
       matrix:
@@ -184,12 +170,6 @@ jobs:
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
-        env:
-          # Stable Release's run-name is "Stable release rc.<N>-v<version>" (claim_run_title in
-          # scripts/releases/stable.py; the tag grammar is _ATTEMPT_REF_RE in
-          # scripts/releases/versioning.py + STABLE_TAG_RE in hermes_cli/update_channel.py);
-          # the release is v<version>.
-          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -201,17 +181,8 @@ jobs:
             echo "::error::want 2 digests, found ${#args[@]} (a publish leg failed)"
             exit 1
           fi
-          # :desktop is the stable tag docker_image points at. A green Stable Release also gets
-          # :v<version>-desktop, built from main's Dockerfile when that run completes, which can be
-          # before the sequencer publishes the GitHub release.
+          # :desktop is the stable tag docker_image points at.
           tags=(-t "${IMAGE_NAME}:desktop")
-          if [ "${GITHUB_EVENT_NAME}" = workflow_run ]; then
-            if [[ ! "${RUN_TITLE}" =~ ^Stable\ release\ rc\.[1-9][0-9]*-(v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
-              echo "::error::no release tag in Stable Release run title: ${RUN_TITLE}"
-              exit 1
-            fi
-            tags+=(-t "${IMAGE_NAME}:${BASH_REMATCH[1]}-desktop")
-          fi
           for i in 1 2 3; do
             if docker buildx imagetools create "${tags[@]}" "${args[@]}"; then
               break

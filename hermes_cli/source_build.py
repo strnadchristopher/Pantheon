@@ -41,12 +41,6 @@ def source_build_env(base_env: dict | None = None, *, explicit: bool = False, ve
     python = str(project_python(root)) if running_from_selected_environment(root) else sys.executable
     env = {**os.environ, **(base_env or {}), "CI": "1", "HERMES_PYTHON": python,
            "PYTHON": python}
-    # Electron's installer unpacks its binary with a native module that imports
-    # VCRUNTIME140.dll, which a fresh Windows lacks. Our Python ships one, and
-    # scripts/build/electron-runtime.mjs copies it beside that module.
-    vc_runtime = Path(sys.base_prefix) / "vcruntime140.dll"
-    if vc_runtime.is_file():
-        env["HERMES_VC_RUNTIME"] = str(vc_runtime)
     env.pop("ESBUILD_BINARY_PATH", None)
     npmrc = user_npmrc(env)
     twins = [name for name in env if name.upper() == "NPM_CONFIG_USERCONFIG"]
@@ -59,8 +53,8 @@ def source_build_env(base_env: dict | None = None, *, explicit: bool = False, ve
         env["NPM_CONFIG_USERCONFIG"] = str(npmrc)
     # pnpm reads the npmrc that user_npmrc selects (an explicit userconfig, else Hermes's, else
     # ~/.npmrc) only for its registry and auth. npm also handed every other key to the processes it
-    # spawned as npm_config_<key>; keep doing that, since it is how node-pre-gyp (run by
-    # stage-native-deps.mjs) finds a binary mirror (node_get_windows_binary_host_mirror).
+    # spawned as npm_config_<key>; keep doing that, since it is how native-module installers
+    # (node-pre-gyp, prebuild-install) find a binary mirror (node_get_windows_binary_host_mirror).
     inherited = {name.upper() for name in env}
     for key, value in _npmrc_script_settings(npmrc, env):
         name = f"npm_config_{key.replace('-', '_').lower()}"

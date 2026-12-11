@@ -157,7 +157,7 @@ function getTemplate() {
       'packages:',
       '  - ui-tui',
       '  - web',
-      '  - apps/desktop',
+      '  - apps/shared',
       'sideEffectsCache: false',
       'allowBuilds:',
       "  'web-only@file:vendor/web-only-1.0.0.tgz': true",
@@ -174,9 +174,9 @@ function getTemplate() {
     name: 'web',
     version: '1.0.0'
   })
-  json(join(source, 'apps/desktop/package.json'), {
-    name: 'desktop',
-    scripts: { postinstall: 'node -e "require(\'fs\').writeFileSync(\'electron-provisioned\',\'yes\')"' },
+  json(join(source, 'apps/shared/package.json'), {
+    name: 'shared',
+    scripts: { postinstall: 'node -e "require(\'fs\').writeFileSync(\'provisioned\',\'yes\')"' },
     version: '1.0.0'
   })
   execFileSync(pnpmCommand(), ['install', '--lockfile-only'], { cwd: source, env, stdio: 'pipe' })
