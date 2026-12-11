@@ -1,0 +1,21 @@
+{
+  "router": [
+    {
+      "id": "trivia",
+      "ok": true,
+      "problems": [],
+      "seconds": 1.76,
+      "tier": "quick",
+      "reason": "Simple factual question, no repeated project work",
+      "project": [
+        "none",
+        ""
+      ],
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 1761
+      }
+    }
+  ]
+}

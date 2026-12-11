@@ -1681,6 +1681,42 @@
       }
     },
     {
+      "name": "helper.options",
+      "summary": "The desktop helper model (Auto routing, project detection, prompt enhancement) and its choices.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HelperOptions"
+        }
+      }
+    },
+    {
+      "name": "helper.set",
+      "summary": "Choose the desktop helper model; provider 'auto' follows quota availability.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HelperSetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HelperOptions"
+        }
+      }
+    },
+    {
       "name": "i18n.catalog",
       "summary": "Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog.",
       "params": [
@@ -3009,6 +3045,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProjectsPayload"
+        }
+      }
+    },
+    {
+      "name": "projects.palette",
+      "summary": "The curated project colors (readable on dark, light and glass backgrounds).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsPaletteResult"
         }
       }
     },
@@ -11434,6 +11488,29 @@
             ],
             "default": null,
             "title": "Pinned"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionProjectBadge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread"
           }
         },
         "required": [
@@ -12188,6 +12265,61 @@
             ],
             "default": null,
             "title": "Config Warning"
+          },
+          "auto_routed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Auto Routed"
+          },
+          "route_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "quick",
+                  "everyday",
+                  "visual",
+                  "design",
+                  "hard",
+                  "frontier"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route Tier"
+          },
+          "route_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route Reason"
+          },
+          "session_project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionProjectBadge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -12410,6 +12542,11 @@
           "typed_style": {
             "default": false,
             "title": "Typed Style",
+            "type": "boolean"
+          },
+          "enhance": {
+            "default": false,
+            "title": "Enhance",
             "type": "boolean"
           }
         },
@@ -23249,6 +23386,113 @@
         "title": "HeartbeatSnapshot",
         "type": "object"
       },
+      "HelperModel": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "HelperModel",
+        "type": "object"
+      },
+      "HelperOption": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "label"
+        ],
+        "title": "HelperOption",
+        "type": "object"
+      },
+      "HelperOptions": {
+        "additionalProperties": false,
+        "description": "``agent/helper_model.py::options``: the setting, what Automatic resolves to now, the choices.",
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/HelperModel"
+          },
+          "effective": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HelperModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/HelperOption"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "current",
+          "options"
+        ],
+        "title": "HelperOptions",
+        "type": "object"
+      },
+      "HelperSetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "HelperSetParams",
+        "type": "object"
+      },
       "I18nCatalogParams": {
         "additionalProperties": false,
         "properties": {
@@ -33260,6 +33504,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -35014,6 +35259,16 @@
             },
             "title": "Folders",
             "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "title": "Instructions",
+            "type": "string"
+          },
+          "auto_created": {
+            "default": false,
+            "title": "Auto Created",
+            "type": "boolean"
           }
         },
         "required": [
@@ -35901,6 +36156,18 @@
             "default": false,
             "title": "Use",
             "type": "boolean"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Instructions"
           }
         },
         "required": [
@@ -36022,6 +36289,23 @@
           "cwd"
         ],
         "title": "ProjectsForCwdResult",
+        "type": "object"
+      },
+      "ProjectsPaletteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "colors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Colors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "colors"
+        ],
+        "title": "ProjectsPaletteResult",
         "type": "object"
       },
       "ProjectsPayload": {
@@ -36375,7 +36659,7 @@
       },
       "ProjectsUpdateParams": {
         "additionalProperties": false,
-        "description": "Absent keys are left untouched; ``''`` clears ``color`` / ``icon``.",
+        "description": "Absent keys are left untouched; ``''`` clears ``color`` / ``icon`` / ``instructions``.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -36452,6 +36736,18 @@
             ],
             "default": null,
             "title": "Board Slug"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Instructions"
           }
         },
         "required": [
@@ -43275,6 +43571,31 @@
         "title": "SessionParams",
         "type": "object"
       },
+      "SessionProjectBadge": {
+        "additionalProperties": false,
+        "description": "The project a session belongs to, as a session row or info shows it.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "color": {
+            "title": "Color",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color"
+        ],
+        "title": "SessionProjectBadge",
+        "type": "object"
+      },
       "SessionPruneParams": {
         "additionalProperties": false,
         "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
@@ -43398,6 +43719,25 @@
           "deleted"
         ],
         "title": "SessionPruneResult",
+        "type": "object"
+      },
+      "SessionReadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "unread"
+        ],
+        "title": "SessionReadResult",
         "type": "object"
       },
       "SessionReclaimedPayload": {
@@ -43982,6 +44322,69 @@
           "session_key"
         ],
         "title": "SessionSetHiddenResult",
+        "type": "object"
+      },
+      "SessionSetProjectParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "project_id"
+        ],
+        "title": "SessionSetProjectParams",
+        "type": "object"
+      },
+      "SessionSetProjectResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionProjectBadge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionSetProjectResult",
         "type": "object"
       },
       "SessionStats": {
@@ -55490,6 +55893,24 @@
       }
     },
     {
+      "name": "session.read",
+      "summary": "Mark the session read now (its lineage's shared last_read_at watermark).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionReadResult"
+        }
+      }
+    },
+    {
       "name": "session.redirect",
       "summary": "",
       "params": [
@@ -55522,6 +55943,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalSnapshot"
+        }
+      }
+    },
+    {
+      "name": "session.set_project",
+      "summary": "Put the session in a project (or none) by hand; automatic detection never overrides it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionSetProjectParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionSetProjectResult"
         }
       }
     },

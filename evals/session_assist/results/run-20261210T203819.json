@@ -1,0 +1,87 @@
+{
+  "enhancer": [
+    {
+      "id": "vague-bug",
+      "ok": true,
+      "problems": [],
+      "rewritten": false,
+      "skipped": "kept",
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 2602
+      },
+      "seconds": 2.6,
+      "sent": "yeah fix that bug and the other one too"
+    },
+    {
+      "id": "resolve-reference",
+      "ok": true,
+      "problems": [],
+      "rewritten": true,
+      "skipped": "",
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 2219
+      },
+      "seconds": 2.22,
+      "sent": "Add a loading skeleton to the Profile screen in Gimme, the same way you did for the Feed screen (show a skeleton while the profile loads instead of a blank page)."
+    }
+  ],
+  "router": [
+    {
+      "id": "scoped-bug",
+      "ok": true,
+      "problems": [],
+      "seconds": 1.83,
+      "tier": "everyday",
+      "reason": "Scoped bug fix in an existing repo",
+      "project": [
+        "new",
+        "Gimme"
+      ],
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 1831
+      }
+    },
+    {
+      "id": "architecture",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 2.25,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    },
+    {
+      "id": "workouts",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 0.0,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    },
+    {
+      "id": "research",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 0.0,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    }
+  ]
+}

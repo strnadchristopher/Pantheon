@@ -121,6 +121,14 @@ class CanonicalPendingPrompt(Result):
     timeout_s: int | None = None
 
 
+class SessionProjectBadge(Result):
+    """The project a session belongs to, as a session row or info shows it."""
+
+    id: str
+    name: str
+    color: str
+
+
 class CanonicalSnapshotInfo(SessionInventoryFields):
     desktop_protocol: Literal['hermes-gateway-v1']
     source: str | None = None
@@ -148,6 +156,13 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     credential_hint: str | None = None
     # ``session.info``'s session-start notice: ``session.create`` returns the same projection.
     config_warning: str | None = None
+    # Desktop Auto mode (``gateway/session_assist.py``): the pinned model came from first-prompt routing.
+    auto_routed: bool | None = None
+    route_tier: Literal['quick', 'everyday', 'visual', 'design', 'hard', 'frontier'] | None = None
+    route_reason: str | None = None
+    # The session's own project (``session.set_project`` / detection). ``project`` above is the folder
+    # project its cwd falls in, a different thing.
+    session_project: SessionProjectBadge | None = None
 
 
 class CanonicalSnapshot(Result):
@@ -225,6 +240,10 @@ class CanonicalSessionListRow(Result):
     workspace: str | None = None
     last_active_at: float | None = None
     pinned: bool | None = None
+    # The session's project (null: none, detached, or deleted) and read state (activity newer than the
+    # shared ``last_read_at`` watermark). Absent from an owner that predates them.
+    project: SessionProjectBadge | None = None
+    unread: bool | None = None
 
 
 class CanonicalListResult(Result):
@@ -285,6 +304,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     clarify_batch: bool = False
     # Set only for an unchanged, directly typed composer draft. Never recorded in the turn ledger.
     typed_style: bool = False
+    # The composer's prompt-enhancement toggle: the helper model may rewrite the prompt before admission.
+    enhance: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -392,6 +413,28 @@ for _name, _params, _result in (
     ('approval.respond', CanonicalApprovalParams, PromptResponseResult),
 ):
     canonical_method(_name, params=_params, result=_result)
+
+class SessionReadResult(Result):
+    session_id: str
+    unread: bool
+
+
+canonical_method('session.read', params=CanonicalSessionParams, result=SessionReadResult,
+                 doc="Mark the session read now (its lineage's shared last_read_at watermark).")
+
+
+class SessionSetProjectParams(CanonicalSessionParams):
+    #: null detaches. Either way the choice is manual and project detection never changes it.
+    project_id: str | None
+
+
+class SessionSetProjectResult(Result):
+    session_id: str
+    project: SessionProjectBadge | None = None
+
+
+canonical_method('session.set_project', params=SessionSetProjectParams, result=SessionSetProjectResult,
+                 doc="Put the session in a project (or none) by hand; automatic detection never overrides it.")
 
 canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
                  doc="Hand a still-queued admission's text to the running turn's agent as a steer. "

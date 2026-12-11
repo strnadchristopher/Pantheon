@@ -1,0 +1,90 @@
+{
+  "enhancer": [
+    {
+      "id": "vague-bug",
+      "ok": true,
+      "problems": [],
+      "rewritten": false,
+      "skipped": "unavailable",
+      "helper": {},
+      "seconds": 4.0,
+      "sent": "yeah fix that bug and the other one too"
+    },
+    {
+      "id": "resolve-reference",
+      "ok": false,
+      "problems": [
+        "padded"
+      ],
+      "rewritten": true,
+      "skipped": "",
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 1878
+      },
+      "seconds": 1.88,
+      "sent": "Add a loading skeleton to the Profile screen in Gimme, the same way the Feed screen now shows FeedSkeleton while it loads."
+    }
+  ],
+  "router": [
+    {
+      "id": "scoped-bug",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 3.5,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    },
+    {
+      "id": "screenshot",
+      "ok": true,
+      "problems": [],
+      "seconds": 2.11,
+      "tier": "visual",
+      "reason": "Reading a screenshot to spot a chart error",
+      "project": [
+        "none",
+        ""
+      ],
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 2112
+      }
+    },
+    {
+      "id": "polish",
+      "ok": true,
+      "problems": [],
+      "seconds": 3.15,
+      "tier": "design",
+      "reason": "UI polish: onboarding spacing and typography",
+      "project": [
+        "new",
+        "Gimme"
+      ],
+      "helper": {
+        "provider": "claude-max",
+        "model": "claude-haiku-5-5[1m]",
+        "ms": 3145
+      }
+    },
+    {
+      "id": "research",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 2.55,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    }
+  ]
+}
