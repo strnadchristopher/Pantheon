@@ -34,7 +34,57 @@ def run_git(cwd: str, *args: str) -> str:
     return bounded_git_probe(["git", "-C", cwd, *args], timeout=_GIT_TIMEOUT)
 
 
+def _find_git_dir(cwd: str) -> str | None:
+    """Walk up from *cwd* to find ``.git`` (directory or worktree file), or ``None``."""
+    cur = os.path.abspath(cwd)
+    while True:
+        dot_git = os.path.join(cur, ".git")
+        if os.path.isdir(dot_git):
+            return dot_git
+        if os.path.isfile(dot_git):
+            try:
+                with open(dot_git, "r", encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if first.startswith("gitdir:"):
+                    target = first[7:].strip()
+                    return target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
+            except OSError:
+                return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _fast_head_branch(cwd: str) -> str | None:
+    """Read ``.git/HEAD`` directly (~20µs) instead of spawning 1-2 ``git`` subprocesses.
+    Returns ``None`` if the path needs the ``git`` subprocess fallback."""
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    git_dir = _find_git_dir(cwd)
+    if git_dir is None:
+        return ""
+    head_path = os.path.join(git_dir, "HEAD")
+    try:
+        with open(head_path, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.readline().strip()
+    except OSError:
+        return None
+    if head.startswith("ref: "):
+        ref = head[5:].strip()
+        if ref.startswith("refs/heads/"):
+            return ref[len("refs/heads/"):]
+        return None
+    if len(head) >= 7 and all(c in "0123456789abcdefABCDEF" for c in head):
+        # Detached HEAD: verify short SHA isn't ambiguous only via fallback if unusual, else 7-char hash
+        return head[:7]
+    return None
+
+
 def branch(cwd: str) -> str:
+    fast = _fast_head_branch(cwd)
+    if fast is not None:
+        return fast
     return run_git(cwd, "branch", "--show-current") or run_git(cwd, "rev-parse", "--short", "HEAD")
 
 

@@ -375,6 +375,9 @@ impl Workspace {
                     }
                     Reply::Result(_) => Err("The gateway rejected the change".into()),
                     Reply::Refused(message) => Err(message),
+                    Reply::HydratedSnapshot(_) | Reply::HydratedTranscript(_) => {
+                        Err("Unexpected gateway response".into())
+                    }
                 };
                 if result.is_ok() {
                     self.management.form = None;

@@ -232,6 +232,7 @@ impl Workspace {
         // Re-read on every selection so a regenerated wallpaper palette applies.
         self.archie = walglass.then(ArchieColors::load).flatten();
         self.shell.walglass_missing = walglass && self.archie.is_none();
+        self.palette_version = self.palette_version.wrapping_add(1);
     }
 
     pub(crate) fn set_look(&mut self, look: WindowLook, cx: &mut Context<Self>) {

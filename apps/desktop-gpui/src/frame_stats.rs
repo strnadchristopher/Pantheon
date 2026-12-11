@@ -7,12 +7,20 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
 const WINDOW: usize = 120;
 /// Gaps longer than this are idle time between bursts, not frames.
 const IDLE: Duration = Duration::from_millis(250);
+
+static ENABLED: OnceLock<bool> = OnceLock::new();
+
+#[inline]
+pub fn enabled() -> bool {
+    *ENABLED.get_or_init(|| std::env::var_os("PANTHEON_FRAME_LOG").is_some())
+}
 
 #[derive(Default)]
 struct Series {
@@ -34,7 +42,9 @@ impl Frame {
     }
 
     pub fn begin_named(label: &'static str) -> Option<Self> {
-        std::env::var_os("PANTHEON_FRAME_LOG")?;
+        if !enabled() {
+            return None;
+        }
         let start = Instant::now();
         SERIES.with(|series| {
             let mut series = series.borrow_mut();
@@ -51,6 +61,20 @@ impl Frame {
             entry.last = Some(start);
         });
         Some(Frame { label, start })
+    }
+
+    pub fn record_sample(label: &'static str, took: Duration) {
+        if !enabled() {
+            return;
+        }
+        SERIES.with(|series| {
+            let mut series = series.borrow_mut();
+            let entry = series.entry(label).or_default();
+            entry.render.push(took);
+            if entry.render.len() >= WINDOW {
+                report(label, entry);
+            }
+        });
     }
 }
 

@@ -78,6 +78,10 @@ class PipeOutput:
         await self.finished.wait()
 
 
+_SID_RE = re.compile(r'"session_id"\s*:\s*"([^"]+)"')
+_RUNNING_RE = re.compile(r'"running"\s*:\s*(true|false)')
+
+
 class ConnectionStats:
     def __init__(self):
         self.started = self.last_frame = time.monotonic()
@@ -87,6 +91,29 @@ class ConnectionStats:
     def observe(self, message):
         self.last_frame = time.monotonic()
         self.messages += 1
+        # Fast-path: avoid parsing multi-megabyte transcript frames just to update disconnect stats.
+        has_start = '"message.start"' in message
+        has_complete = '"message.complete"' in message
+        has_running = '"running"' in message
+        if not (has_start or has_complete or has_running):
+            return
+        if len(message) > 8192:
+            sid_m = _SID_RE.search(message)
+            if not sid_m:
+                return
+            sid = sid_m.group(1)
+            if has_start:
+                self.running.add(sid)
+            elif has_complete:
+                self.running.discard(sid)
+            elif has_running:
+                run_m = _RUNNING_RE.search(message)
+                if run_m:
+                    if run_m.group(1) == "true":
+                        self.running.add(sid)
+                    else:
+                        self.running.discard(sid)
+            return
         frame = json.loads(message)
         payload = frame.get("params") if frame.get("method") == "event" else frame.get("result")
         if not isinstance(payload, dict):
@@ -152,6 +179,10 @@ async def receive_input(ws, reads, output, endpoint):
             line = incoming.get_nowait()
             if not line:
                 return
+            # Fast-path: plain JSON-RPC frames go straight to the WebSocket without a JSON parse round-trip.
+            if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
+                await ws.send(line.rstrip(b"\n").decode("utf-8"))
+                continue
             frame = json.loads(line)
             if "native_plugin" in frame:
                 try:
@@ -174,7 +205,14 @@ async def receive_input(ws, reads, output, endpoint):
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
 
 
+_PROFILE_CACHE = {}
+
+
 def endpoint_profile(endpoint):
+    key = str(endpoint.profile_id)
+    cached = _PROFILE_CACHE.get(key)
+    if cached is not None:
+        return cached
     from hermes_cli.profiles import get_active_profile_name, profile_matches_home
     from agent.runtime_scope import bind_state, scope_for_profile
 
@@ -186,9 +224,11 @@ def endpoint_profile(endpoint):
     # Custom HERMES_HOME has no registry label. The native ticket binds the
     # discovered home and resolves "current" there, never in the launch home.
     if profile == "custom":
+        _PROFILE_CACHE[key] = "current"
         return "current"
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
+    _PROFILE_CACHE[key] = profile
     return profile
 
 

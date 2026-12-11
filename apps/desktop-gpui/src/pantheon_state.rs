@@ -1667,6 +1667,7 @@ impl Workspace {
                         hermes_desktop_gpui::wire::Resume {
                             session_id: sid.clone(),
                             display_projection: false,
+                            omit_messages: true,
                         },
                         cx,
                     ) {
