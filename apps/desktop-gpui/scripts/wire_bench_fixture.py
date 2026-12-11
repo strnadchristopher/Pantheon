@@ -15,10 +15,11 @@ import socket
 import sys
 import threading
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 # BENCH_GATEWAY_TREE runs another checkout's gateway (a mixed-version pair: this client, that backend).
-ROOT = Path(os.environ.get('BENCH_GATEWAY_TREE') or Path(__file__).resolve().parents[3]).resolve()
+ROOT = Path(os.environ.get('BENCH_GATEWAY_TREE') or Path(__file__).resolve().parents[3]).resolve()  # health: allow HX005 -- a one-shot bench process; the gateway tree must be on sys.path before the imports below
 sys.path.insert(0, str(ROOT))
 
 import httpx
@@ -49,8 +50,23 @@ _REASONING_CHUNKS = [
 ]
 
 
+class OIDCServer(ThreadingHTTPServer):
+    issuer: str
+    key: Any
+    jwk: dict
+    codes: dict
+    logins: list
+
+
+class ModelServer(ThreadingHTTPServer):
+    calls: int
+    sample_file: Path
+
+
 class BenchmarkStreamingModel(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    server: ModelServer
+
+    def log_message(self, format, *args):
         pass
 
     def do_POST(self):
@@ -328,7 +344,7 @@ def _seed_transcript(db, sid: str, turns: int, with_tools: bool, base_ts: float)
                 ts += 0.5
                 db.append_message(sid, 'tool', json.dumps({'ok': t % 6 != 0}), tool_name='deliverable', tool_call_id=tc5_id, timestamp=ts)
                 ts += 0.5
-                db.append_message(sid, 'tool', _realistic_terminal_output(t) + f"\nMEDIA:/tmp/wire-chart-{t}.png", tool_name='terminal',
+                db.append_message(sid, 'tool', _realistic_terminal_output(t) + f"\nMEDIA:/srv/charts/wire-chart-{t}.png", tool_name='terminal',
                                   tool_call_id=tc6_id, timestamp=ts)
 
         ts += 2.0
@@ -445,14 +461,14 @@ def main():
     proxy = CountingFaultProxy(host)
     base = f'http://{host}:{proxy.port}'
 
-    oidc = ThreadingHTTPServer(('127.0.0.1', 0), AutomaticOIDC)
+    oidc = OIDCServer(('127.0.0.1', 0), AutomaticOIDC)
     oidc.issuer = f'http://127.0.0.1:{oidc.server_port}'
     oidc.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     oidc.jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(oidc.key.public_key()))
     oidc.jwk.update(kid='room-key', use='sig', alg='RS256')
     oidc.codes, oidc.logins = {}, []
 
-    model = ThreadingHTTPServer(('127.0.0.1', 0), BenchmarkStreamingModel)
+    model = ModelServer(('127.0.0.1', 0), BenchmarkStreamingModel)
     model.calls = 0
     model.sample_file = sample_file
 
@@ -467,16 +483,16 @@ def main():
         'platform_toolsets': {'gui': ['file']},
         'terminal': {'cwd': str(home)},
     }
+    # BENCH_WIRE_COMPRESSION=0 makes the gateway refuse deflate-stream (the payload-only measurement).
+    if os.environ.get('BENCH_WIRE_COMPRESSION') == '0':
+        config['dashboard']['ws_wire_compression'] = False
     (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
     env = child_env() | dict(
         HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
         PYTHONPATH=str(ROOT), OPENAI_API_KEY='bench-fixture-only',
         OPENAI_BASE_URL=model_base, PYTHONUNBUFFERED='1',
     )
-    # BENCH_WIRE_COMPRESSION=0 makes the gateway refuse deflate-stream (the payload-only measurement).
-    if os.environ.get('BENCH_WIRE_COMPRESSION') == '0':
-        env['HERMES_WS_WIRE_COMPRESSION'] = '0'
-    
+
 
     def browser(url):
         with httpx.Client(follow_redirects=True, trust_env=False, timeout=20) as client:

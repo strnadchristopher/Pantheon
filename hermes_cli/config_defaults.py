@@ -994,6 +994,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.
         "ws_orphan_reap_grace_s": 20.0,
+        # Answer a client's `X-Hermes-Wire-Compression: deflate-stream` request (stateful raw-deflate
+        # WebSocket frames; the Pantheon GPUI asks). false = every client stays on plain text frames.
+        "ws_wire_compression": True,
         # A detached RUNNING turn is only interrupted once its activity clock (API waits, stream
         # tokens, tool heartbeats) has been idle this many seconds; an active turn runs to
         # completion. Default = agent.turn_liveness.timeout_s. 0 = interrupt at grace.
