@@ -217,9 +217,30 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
 app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+
+
+class _SseSafeGZipMiddleware(GZipMiddleware):
+    """Compress JSON/API HTTP responses for clients sending ``Accept-Encoding: gzip``, while
+    bypassing Server-Sent Events streams so live chunks flush immediately."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path") or ""
+            accept = ""
+            for key, value in scope.get("headers") or ():
+                if key == b"accept":
+                    accept = value.decode("latin1").lower()
+                    break
+            if "text/event-stream" in accept or path.endswith(("/events", "/stream")):
+                await self.app(scope, receive, send)
+                return
+        await super().__call__(scope, receive, send)
+
 
 # Register first (innermost): auth gates run before this, JSON parsing after it.
 app.add_middleware(AuthBodyLimitMiddleware)
+app.add_middleware(_SseSafeGZipMiddleware, minimum_size=256, compresslevel=6)
 
 
 # Memory-provider OAuth connect routes live in the memory layer, not here.

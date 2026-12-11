@@ -271,6 +271,7 @@ method("session.most_recent", params=SessionMostRecentParams, result=SessionMost
 
 class SessionActiveListParams(ProfileParams):
     current_session_id: str | None = None
+    if_none_match: str | None = None
 
 
 class SessionActivitySummary(Result):
@@ -331,6 +332,8 @@ class SessionActiveItem(Result):
 
 class SessionActiveListResult(Result):
     sessions: list[SessionActiveItem]
+    etag: str | None = None
+    not_modified: bool | None = None
 
 
 method("session.active_list", params=SessionActiveListParams, result=SessionActiveListResult,

@@ -231,8 +231,11 @@ def _project(params, policy, cfg):
 
 async def model_options(connection, ref, params):
     flags = {'explicit_only', 'include_unconfigured', 'refresh'}
-    if (set(params) - flags - {'profile', 'session_id'}
-            or any(type(params[k]) is not bool for k in flags & params.keys())):
+    has_inm = 'if_none_match' in params
+    if_none_match = params.get('if_none_match')
+    if (set(params) - flags - {'profile', 'session_id', 'if_none_match'}
+            or any(type(params[k]) is not bool for k in flags & params.keys())
+            or (if_none_match is not None and not isinstance(if_none_match, str))):
         raise AuthorityRefusal('invalid_params')
     policy = _authorize(connection, ref, params)
     agent = connection.authority.agent(ref) if ref.session_id else None
@@ -259,4 +262,11 @@ async def model_options(connection, ref, params):
                                                      requested=getattr(agent, 'requested_provider', None)) or selected
             return build_model_options_payload(ctx.with_overrides(current_provider=selected,
                 current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
-    return await asyncio.to_thread(discover)
+    result = await asyncio.to_thread(discover)
+    if has_inm and isinstance(result, dict):
+        from gateway.session_controls import _wire_etag
+        etag = _wire_etag(result)
+        if if_none_match and if_none_match == etag:
+            return {'providers': [], 'etag': etag, 'not_modified': True}
+        result = {**result, 'etag': etag}
+    return result

@@ -148,7 +148,13 @@ pub struct Session {
 }
 impl Session {
     pub fn new(base: String, store: Arc<dyn TokenStore>) -> Result<Self, Failure> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("gzip"),
+        );
         let http = reqwest::Client::builder()
+            .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
             .build()
@@ -369,10 +375,16 @@ impl Session {
 
 pub async fn response_json(response: reqwest::Response) -> Result<Value, Failure> {
     use futures_util::StreamExt;
+    use std::io::Read;
     let status = response.status();
     if !status.is_success() {
         return Err(Failure::Http(status.as_u16()));
     }
+    let is_gzip = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("gzip")));
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -382,7 +394,19 @@ pub async fn response_json(response: reqwest::Response) -> Result<Value, Failure
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| Failure::InvalidResponse)
+    if is_gzip {
+        let mut decoded = Vec::new();
+        let mut decoder = flate2::read::GzDecoder::new(body.as_slice()).take(8 * 1024 * 1024 + 1);
+        decoder
+            .read_to_end(&mut decoded)
+            .map_err(|_| Failure::InvalidResponse)?;
+        if decoded.len() > 8 * 1024 * 1024 {
+            return Err(Failure::InvalidResponse);
+        }
+        serde_json::from_slice(&decoded).map_err(|_| Failure::InvalidResponse)
+    } else {
+        serde_json::from_slice(&body).map_err(|_| Failure::InvalidResponse)
+    }
 }
 
 pub struct Pkce {
@@ -706,6 +730,43 @@ pub mod tests {
         });
         assert_eq!(one.unwrap(), "one");
         assert_eq!(two.unwrap(), "two");
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn response_json_decompresses_gzip_payloads() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head_str = String::from_utf8(head).unwrap().to_lowercase();
+            assert!(head_str.contains("accept-encoding: gzip"));
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder
+                .write_all(br#"{"ok":true,"payload":"compressed-http-json"}"#)
+                .unwrap();
+            let body = encoder.finish().unwrap();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let mut session = Session::new(base, store).unwrap();
+        let reply = session
+            .request(reqwest::Method::GET, "/api/test-gzip", None)
+            .await
+            .unwrap();
+        assert_eq!(reply["payload"], "compressed-http-json");
         peer.await.unwrap();
     }
 }

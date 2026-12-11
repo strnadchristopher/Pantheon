@@ -150,6 +150,8 @@ struct ListArchived {
     limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compact: bool,
 }
 
 impl Method for ListArchived {
@@ -333,6 +335,12 @@ impl Workspace {
     /// can list archived chats, without showing anything if it can't.
     pub(crate) fn probe_archived(&mut self, cx: &mut Context<Self>) {
         if self.shell.archived.supported.is_none() && !self.shell.archived.loading {
+            if self.compact_wire_supported() {
+                // Backends advertising compact-wire-v1 support archived listing natively;
+                // defer fetching archived rows until the user opens the Archived section.
+                self.shell.archived.supported = Some(true);
+                return;
+            }
             self.list_archived(false, cx);
         }
     }
@@ -356,6 +364,7 @@ impl Workspace {
                 archived: "only",
                 limit: 80,
                 cursor,
+                compact: self.compact_wire_supported(),
             },
             cx,
         );
@@ -564,6 +573,7 @@ mod tests {
             archived: "only",
             limit: 80,
             cursor: None,
+            compact: false,
         })
         .unwrap();
         assert_eq!(params["archived"], "only");

@@ -54,6 +54,10 @@ impl Project {
 pub(crate) struct ProjectPage {
     #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,7 +121,10 @@ macro_rules! r5_method {
     };
 }
 
-r5_method!(ListProjects, "projects.list", ProjectPage, {});
+r5_method!(ListProjects, "projects.list", ProjectPage, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+});
 r5_method!(ProjectPalette, "projects.palette", PaletteReply, {});
 r5_method!(CreateProject, "projects.create", ProjectReply, {
     pub name: String,
@@ -293,6 +300,7 @@ pub(crate) struct ProjectEdit {
 pub(crate) struct Pantheon {
     pub supported: bool,
     pub projects: Vec<Project>,
+    pub projects_etag: Option<String>,
     pub projects_loaded: bool,
     pub projects_error: Option<String>,
     projects_stale: bool,
@@ -412,11 +420,13 @@ impl Workspace {
         });
         if self.pantheon.supported {
             self.load_projects(cx);
-            self.call(
-                Operation::Pantheon(PantheonOp::Palette),
-                ProjectPalette {},
-                cx,
-            );
+            if self.pantheon.palette.is_empty() {
+                self.call(
+                    Operation::Pantheon(PantheonOp::Palette),
+                    ProjectPalette {},
+                    cx,
+                );
+            }
             self.load_helper(cx);
         }
         cx.notify();
@@ -433,9 +443,12 @@ impl Workspace {
             self.pantheon.projects_stale = self.pantheon.supported;
             return;
         }
+        let if_none_match = self
+            .compact_wire_supported()
+            .then(|| self.pantheon.projects_etag.clone().unwrap_or_default());
         self.call(
             Operation::Pantheon(PantheonOp::Projects),
-            ListProjects {},
+            ListProjects { if_none_match },
             cx,
         );
     }
@@ -1435,16 +1448,21 @@ impl Workspace {
         match op {
             PantheonOp::Projects => match reply.decode::<ListProjects>() {
                 Ok(page) => {
-                    // Keep projects still being created, so their editor stays.
-                    let pending: Vec<Project> = self
-                        .pantheon
-                        .projects
-                        .iter()
-                        .filter(|project| project.id.starts_with("new-"))
-                        .cloned()
-                        .collect();
-                    self.pantheon.projects = page.projects;
-                    self.pantheon.projects.extend(pending);
+                    if page.etag.is_some() {
+                        self.pantheon.projects_etag = page.etag;
+                    }
+                    if page.not_modified != Some(true) {
+                        // Keep projects still being created, so their editor stays.
+                        let pending: Vec<Project> = self
+                            .pantheon
+                            .projects
+                            .iter()
+                            .filter(|project| project.id.starts_with("new-"))
+                            .cloned()
+                            .collect();
+                        self.pantheon.projects = page.projects;
+                        self.pantheon.projects.extend(pending);
+                    }
                     self.pantheon.projects_loaded = true;
                     self.pantheon.projects_error = None;
                     if std::mem::take(&mut self.pantheon.projects_stale) {
@@ -1667,6 +1685,10 @@ impl Workspace {
                         hermes_desktop_gpui::wire::Resume {
                             session_id: sid.clone(),
                             display_projection: false,
+                            omit_messages: true,
+                            display_only: false,
+                            include_inventory: self.compact_wire_supported().then_some(false),
+                            after_row_id: None,
                         },
                         cx,
                     ) {

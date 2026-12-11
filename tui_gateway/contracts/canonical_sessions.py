@@ -77,6 +77,15 @@ class CanonicalResumeParams(ProfileParams):
     # A renderer (the Ink TUI) asks for main's display projection of the same rows
     # (``tui_gateway.session_history._history_to_messages``) as ``display_messages``.
     display_projection: bool = False
+    # Omit raw ``messages`` when ``display_projection`` is true (saves sending the transcript twice
+    # and skips raw multi-KB tool outputs while still populating ``display_messages`` and ``todo_state``).
+    display_only: bool = False
+    # Set false to omit CLI/Ink banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``)
+    # from ``info`` for clients that only render session metadata.
+    include_inventory: bool = True
+    # Incremental hydration: when the caller already holds rows through this ``row_id`` and the row
+    # is still in the transcript, return only rows strictly after it (``incremental: true``).
+    after_row_id: int | None = None
 
 
 class CanonicalSessionHandle(Result):
@@ -173,6 +182,8 @@ class CanonicalSnapshot(Result):
     messages_omitted: bool | None = None
     # Present only when ``display_projection`` was asked: the rows as main's TUI rendered them.
     display_messages: list[TranscriptMessage] | None = None
+    # True when ``after_row_id`` matched and ``display_messages`` / ``messages`` carries only newer rows.
+    incremental: bool | None = None
     message_count: int
     running: bool
     authority_epoch: int
@@ -214,15 +225,19 @@ class CanonicalListParams(ProfileParams):
     query: str | None = None
     cursor: str | None = None
     archived: Literal['exclude', 'only', 'include'] = 'exclude'
+    # Omit redundant/unused row fields (``id``, ``last_reply``, ``cwd``, ``git_branch``, ``workspace``, nulls).
+    compact: bool = False
+    # Conditional list read: when this matches the page's ``etag``, ``sessions`` is empty and ``not_modified`` is true.
+    if_none_match: str | None = None
 
 
 class CanonicalSessionListRow(Result):
     session_id: str
-    id: str
+    id: str | None = None
     title: str
-    source: str | None
-    started_at: float | None
-    message_count: int
+    source: str | None = None
+    started_at: float | None = None
+    message_count: int | None = None
     running: bool
     archived: bool = False
     model: str | None = None
@@ -251,6 +266,8 @@ class CanonicalListResult(Result):
     scope: Literal['stored', 'live']
     # Stored scope: null once the listing is exhausted (a last page may be empty). Live scope: absent.
     next_cursor: str | None = None
+    etag: str | None = None
+    not_modified: bool | None = None
 
 
 class CanonicalAttachment(Params):

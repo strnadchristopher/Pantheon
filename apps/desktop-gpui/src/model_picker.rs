@@ -15,6 +15,7 @@ use hermes_desktop_gpui::{
 
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
+    pub catalog_etag: Option<String>,
     pub quotas: Vec<QuotaAccount>,
     pub(super) requested: Option<std::time::Instant>,
     opened: std::cell::Cell<Option<std::time::Instant>>,
@@ -31,6 +32,7 @@ impl Picker {
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
         Self {
             catalog: None,
+            catalog_etag: None,
             quotas: Vec::new(),
             requested: None,
             opened: std::cell::Cell::new(None),
@@ -45,6 +47,7 @@ impl Picker {
     pub(super) fn bind_scope(&mut self, scope: String) {
         if self.scope.as_ref() != Some(&scope) {
             self.catalog = None;
+            self.catalog_etag = None;
             self.selections.clear();
             self.scope = Some(scope);
         }
@@ -64,10 +67,14 @@ impl Workspace {
             return;
         }
         self.models.requested = Some(std::time::Instant::now());
+        let if_none_match = self
+            .compact_wire_supported()
+            .then(|| self.models.catalog_etag.clone().unwrap_or_default());
         if !self.call(
             Operation::ReadModelCatalog,
             ReadModelCatalog {
                 explicit_only: true,
+                if_none_match,
             },
             cx,
         ) {
@@ -90,6 +97,14 @@ impl Workspace {
         }
         match result {
             Ok(mut catalog) => {
+                if catalog.etag.is_some() {
+                    self.models.catalog_etag = catalog.etag.clone();
+                }
+                if catalog.not_modified == Some(true) && matches!(self.models.catalog, Some(Ok(_))) {
+                    self.models.refresh_error = None;
+                    cx.notify();
+                    return;
+                }
                 // Preserve familiar row positions when a connection refresh discovers new models.
                 if let Some(Ok(previous)) = &self.models.catalog {
                     catalog.providers.sort_by_key(|p| {

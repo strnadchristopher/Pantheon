@@ -4,6 +4,7 @@ The packaged Hermes interpreter supplies the canonical attach client and its
 WebSocket dependency. The GPUI process owns all RPC, state, and presentation.
 """
 import asyncio
+import gzip
 from http.client import HTTPConnection, HTTPException
 import json
 import logging
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 from urllib.parse import urlsplit
+import zlib
 # Embedded builds already define these doors. Direct module imports use the
 # same pure sibling modules, making this source independently testable too.
 if "native_plugin_request" not in globals():
@@ -25,6 +27,29 @@ if "workflow_request" not in globals():
 FRAME_LIMIT = 8 * 1024 * 1024
 OUTPUT_LIMIT = 64 * 1024 * 1024
 OUTPUT_FRAMES = 8192
+_WIRE_COMPRESSION_HEADER = "X-Hermes-Wire-Compression"
+_WIRE_COMPRESSION_ALGO = "deflate-stream"
+_DEFLATE_SYNC_TAIL = b"\x00\x00\xff\xff"
+
+
+class _DeflateCodec:
+    def __init__(self):
+        self._enc = zlib.compressobj(6, zlib.DEFLATED, -15)
+        self._dec = zlib.decompressobj(-15)
+
+    def encode(self, text: str) -> bytes:
+        raw = self._enc.compress(text.encode("utf-8")) + self._enc.flush(zlib.Z_SYNC_FLUSH)
+        if raw.endswith(_DEFLATE_SYNC_TAIL):
+            raw = raw[:-4]
+        return b"\x01" + raw
+
+    def decode(self, data: bytes) -> str:
+        if not data or data[0] != 1:
+            raise ValueError("unsupported binary ws frame")
+        plain = self._dec.decompress(data[1:] + _DEFLATE_SYNC_TAIL, FRAME_LIMIT)
+        if self._dec.unconsumed_tail:
+            raise ValueError("frame_limit")
+        return plain.decode("utf-8")
 
 
 class OutputBacklogFull(Exception):
@@ -124,7 +149,7 @@ def read():
     return line
 
 
-async def receive_input(ws, reads, output, endpoint):
+async def receive_input(ws, reads, output, endpoint, codec=None):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
     incoming = queue.Queue(maxsize=1)
@@ -160,7 +185,8 @@ async def receive_input(ws, reads, output, endpoint):
                     output.send(workflow_reply(frame["id"], error="plugin_request_refused"))
                     continue
                 if isinstance(native, dict):
-                    await ws.send(json.dumps(native))
+                    payload = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
+                    await ws.send(codec.encode(payload) if codec is not None else payload)
                     continue
             if "http_get" in frame or "http_post" in frame or "native_plugin" in frame:
                 try:
@@ -171,7 +197,8 @@ async def receive_input(ws, reads, output, endpoint):
                         "error": {"code": -32603, "message": "gateway_busy"},
                     })
             else:
-                await ws.send(line.rstrip(b"\n").decode("utf-8"))
+                text = line.rstrip(b"\n").decode("utf-8")
+                await ws.send(codec.encode(text) if codec is not None else text)
 
 
 def endpoint_profile(endpoint):
@@ -209,7 +236,7 @@ def read_workflow(frame, endpoint):
         if "native_plugin" in frame:
             connection.timeout = frame["native_plugin"].get("timeout_secs", 30)
         ticket = mint_ticket(home, endpoint, purpose="native-http")
-        headers = {"X-Hermes-Gateway-Ticket": ticket}
+        headers = {"X-Hermes-Gateway-Ticket": ticket, "Accept-Encoding": "gzip"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         connection.request(method, path, body=body, headers=headers)
@@ -222,8 +249,13 @@ def read_workflow(frame, endpoint):
                     error = "board_unavailable"
                 return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
+            encoding = (response.getheader("Content-Encoding") or "").lower()
         if len(body) > FRAME_LIMIT:
             return workflow_reply(frame["id"], error="page_response_too_large")
+        if "gzip" in encoding:
+            body = gzip.decompress(body)
+            if len(body) > FRAME_LIMIT:
+                return workflow_reply(frame["id"], error="page_response_too_large")
         reply = workflow_reply(frame["id"], result=json.loads(body))
         if len(json.dumps(reply, ensure_ascii=False).encode("utf-8", errors="backslashreplace")) + 1 > FRAME_LIMIT:
             return workflow_reply(frame["id"], error="page_response_too_large")
@@ -239,9 +271,16 @@ async def receive_reads(reads, endpoint, output):
         output.send(await asyncio.to_thread(read_workflow, await reads.get(), endpoint))
 
 
-async def receive_gateway(ws, output, stats):
+async def receive_gateway(ws, output, stats, codec=None):
     async for message in ws:
-        if isinstance(message, str):
+        if isinstance(message, bytes) and codec is not None:
+            text = codec.decode(message)
+            for item in text.splitlines():
+                if not item:
+                    continue
+                stats.observe(item)
+                output.send_text(item + "\n")
+        elif isinstance(message, str):
             stats.observe(message)
             # Keep the pipe framing independent of WebSocket whitespace.
             if "\n" in message:
@@ -250,13 +289,13 @@ async def receive_gateway(ws, output, stats):
                 output.send_text(message + "\n")
 
 
-async def relay(ws, endpoint, output, logger):
+async def relay(ws, endpoint, output, logger, codec=None):
     stats = ConnectionStats()
     reason = "gateway_closed"
     reads = asyncio.Queue(maxsize=4)
     tasks = {
-        asyncio.create_task(receive_input(ws, reads, output, endpoint)): "ui_input_closed",
-        asyncio.create_task(receive_gateway(ws, output, stats)): "gateway_closed",
+        asyncio.create_task(receive_input(ws, reads, output, endpoint, codec=codec)): "ui_input_closed",
+        asyncio.create_task(receive_gateway(ws, output, stats, codec=codec)): "gateway_closed",
         **{asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed" for _ in range(4)},
         asyncio.create_task(output.finished.wait()): "ui_output_closed",
     }
@@ -318,13 +357,18 @@ async def connect(start, output):
         output.send({"bridge": "error", "reason": "local_endpoint_required"})
         return
     async with LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5,
-                         close_timeout=1, max_size=FRAME_LIMIT) as ws:
+                         close_timeout=1, max_size=FRAME_LIMIT, compression=None,
+                         additional_headers={_WIRE_COMPRESSION_HEADER: _WIRE_COMPRESSION_ALGO}) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             output.send({"bridge": "error", "reason": "protocol_mismatch"})
             return
+        resp_headers = getattr(getattr(ws, "response", None), "headers", None) or {}
+        codec = (_DeflateCodec()
+                 if str(resp_headers.get(_WIRE_COMPRESSION_HEADER, "")).strip().lower() == _WIRE_COMPRESSION_ALGO
+                 else None)
         output.send({"bridge": "connected", "instance_id": endpoint.instance_id,
                      "profile_id": endpoint.profile_id})
-        await relay(ws, endpoint, output, connection_log(endpoint.profile_id))
+        await relay(ws, endpoint, output, connection_log(endpoint.profile_id), codec=codec)
 
 
 async def main():

@@ -360,8 +360,8 @@ impl Tile {
     }
 
     fn install(&mut self, mut snapshot: Snapshot) {
-        self.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts(&snapshot.messages);
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
+        let incremental = same_session && snapshot.incremental;
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
         if !same_session {
@@ -375,11 +375,51 @@ impl Tile {
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| self.title.clone());
-        let mut messages = snapshot
+        let raw_messages = std::mem::take(&mut snapshot.messages);
+        let incoming = snapshot
             .display_messages
             .take()
-            .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
-        if same_session {
+            .unwrap_or_else(|| raw_messages.clone());
+        if !incremental {
+            let artifact_source = if !raw_messages.is_empty() {
+                &raw_messages
+            } else {
+                &incoming
+            };
+            self.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts(artifact_source);
+        }
+        let mut messages = if incremental {
+            // Merge new tail rows onto the already-hydrated transcript without re-sending older turns.
+            let mut merged = std::mem::take(&mut self.messages);
+            // Drop synthetic unsaved live rows at the tail (row_id == None) that the committed rows replace.
+            while merged.last().is_some_and(|m| m.row_id.is_none()) {
+                merged.pop();
+            }
+            for row in incoming {
+                if let Some(id) = row.row_id
+                    && merged.iter().any(|existing| existing.row_id == Some(id))
+                {
+                    continue;
+                }
+                for mut artifact in
+                    hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&row))
+                {
+                    if artifact.id.starts_with("code:") {
+                        artifact.id = format!("inc:{}:{}", merged.len(), artifact.id);
+                    }
+                    if let Some(existing) = self.artifacts.iter_mut().find(|a| a.id == artifact.id) {
+                        *existing = artifact;
+                    } else if self.artifacts.len() < 200 {
+                        self.artifacts.push(artifact);
+                    }
+                }
+                merged.push(row);
+            }
+            merged
+        } else {
+            incoming
+        };
+        if same_session && !incremental {
             retain_elapsed(&self.messages, &mut messages);
             busy_input::retain_busy_inputs(&self.messages, &mut messages);
         }
@@ -790,8 +830,11 @@ pub struct Workspace {
     pub close_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
+    rows_etag: Option<String>,
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
+    active_list_etag: Option<String>,
+    activity_tick: u64,
     pub activity_open: Option<u64>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
@@ -926,8 +969,11 @@ impl Workspace {
             close_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
+            rows_etag: None,
             activity: BTreeMap::new(),
             activity_rows: BTreeMap::new(),
+            active_list_etag: None,
+            activity_tick: 0,
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
@@ -1066,6 +1112,8 @@ impl Workspace {
         self.configured = false;
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
+        self.activity_tick = 0;
         self.activity_open = None;
         for tile in &mut self.tabs {
             tile.live_activity.unsupported.clear();
@@ -1150,6 +1198,8 @@ impl Workspace {
         self.banner = Some(reason);
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
+        self.activity_tick = 0;
         self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
@@ -1543,6 +1593,12 @@ impl Workspace {
             }
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
+                    if page.etag.is_some() {
+                        self.active_list_etag = page.etag;
+                    }
+                    if page.not_modified == Some(true) {
+                        return;
+                    }
                     let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
                         .into_iter()
@@ -1562,11 +1618,24 @@ impl Workspace {
                     && self.configured
                     && !append
                 {
-                    let fresh = result.as_ref().is_ok_and(|page| page.sessions.is_empty());
+                    let fresh = result.as_ref().is_ok_and(|page| {
+                        page.not_modified != Some(true) && page.sessions.is_empty()
+                    });
                     self.finish_startup(fresh, cx);
                 }
                 match result {
                     Ok(mut page) => {
+                        if !append && page.etag.is_some() {
+                            self.rows_etag = page.etag.take();
+                        }
+                        if !append && page.not_modified == Some(true) {
+                            self.pantheon_listed(cx);
+                            self.probe_archived(cx);
+                            if self.shell.auto_archive.supported.is_none() {
+                                self.read_auto_archive(cx);
+                            }
+                            return;
+                        }
                         if !append {
                             self.rows.clear();
                         }
@@ -1581,7 +1650,9 @@ impl Workspace {
                         self.cursor = page.next_cursor;
                         if !append {
                             self.probe_archived(cx);
-                            self.read_auto_archive(cx);
+                            if self.shell.auto_archive.supported.is_none() {
+                                self.read_auto_archive(cx);
+                            }
                         }
                     }
                     Err(reason) => self.banner = Some(reason),
@@ -2342,7 +2413,39 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn compact_wire_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == COMPACT_WIRE_CAPABILITY)
+        })
+    }
+
+    pub(crate) fn poll_session_activity(&mut self, session_id: String, cx: &mut Context<Self>) {
+        if !self
+            .requests
+            .values()
+            .any(|operation| matches!(operation, Operation::Activity(id) if id == &session_id))
+        {
+            self.call(
+                Operation::Activity(session_id.clone()),
+                ReadActivity { session_id },
+                cx,
+            );
+        }
+    }
+
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
+        self.activity_tick = self.activity_tick.wrapping_add(1);
+        let idle_backstop = self.activity_tick % 10 == 0;
+        let active_list_tick = self.activity_tick % 3 == 0;
+        let any_running = self.tabs.iter().any(|tile| tile.running)
+            || self
+                .activity_rows
+                .values()
+                .any(|a| a.state != ActivityState::Idle);
+
         let session_ids: Vec<_> = self
             .tabs
             .iter()
@@ -2352,35 +2455,59 @@ impl Workspace {
                     .map(|session| session.session_id.clone())
             })
             .collect();
-        let visible_keys: Vec<_> = self
+        let poll_status_keys: Vec<_> = self
             .tabs
             .iter()
             .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| {
+                tile.running
+                    || !tile.live_activity.subagents.is_empty()
+                    || !tile.live_activity.processes.is_empty()
+                    || tile.live_activity.expanded.contains("review")
+                    || idle_backstop
+            })
             .map(|tile| tile.key)
             .collect();
-        for key in visible_keys {
-            self.refresh_status_stack(key, cx);
+        let mut polled_git_cwds = BTreeSet::new();
+        for key in poll_status_keys {
+            let skip_git = self
+                .tabs
+                .iter()
+                .find(|t| t.key == key)
+                .and_then(|t| t.cwd.as_ref())
+                .is_some_and(|cwd| !polled_git_cwds.insert(cwd.clone()));
+            self.refresh_status_stack_opts(key, !skip_git, cx);
         }
         self.activity.retain(|id, _| session_ids.contains(id));
-        for session_id in session_ids {
-            if !self
+        let activity_targets: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tile| {
+                tile.running || self.activity_open == Some(tile.key) || idle_backstop
+            })
+            .filter_map(|tile| {
+                tile.session
+                    .as_ref()
+                    .map(|session| session.session_id.clone())
+            })
+            .collect();
+        for session_id in activity_targets {
+            self.poll_session_activity(session_id, cx);
+        }
+        if (any_running || active_list_tick || self.active_list_etag.is_none())
+            && !self
                 .requests
                 .values()
-                .any(|operation| matches!(operation, Operation::Activity(id) if id == &session_id))
-            {
-                self.call(
-                    Operation::Activity(session_id.clone()),
-                    ReadActivity { session_id },
-                    cx,
-                );
-            }
-        }
-        if !self
-            .requests
-            .values()
-            .any(|operation| matches!(operation, Operation::ActiveList))
+                .any(|operation| matches!(operation, Operation::ActiveList))
         {
-            self.call(Operation::ActiveList, ReadActiveList {}, cx);
+            let if_none_match = self
+                .compact_wire_supported()
+                .then(|| self.active_list_etag.clone().unwrap_or_default());
+            self.call(
+                Operation::ActiveList,
+                ReadActiveList { if_none_match },
+                cx,
+            );
         }
     }
 
@@ -2389,6 +2516,10 @@ impl Workspace {
             return;
         }
         let cursor = if append { self.cursor.clone() } else { None };
+        let compact = self.compact_wire_supported();
+        let if_none_match = (!append && compact)
+            .then(|| self.rows_etag.clone())
+            .flatten();
         self.listing = self.call(
             Operation::List(append),
             List {
@@ -2398,6 +2529,8 @@ impl Workspace {
                 limit: 80,
                 cursor,
                 query: None,
+                compact,
+                if_none_match,
             },
             cx,
         );
@@ -2438,6 +2571,8 @@ impl Workspace {
                 limit: 80,
                 cursor: self.history_cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
+                compact: self.compact_wire_supported(),
+                if_none_match: None,
             },
             cx,
         );
@@ -2659,12 +2794,22 @@ impl Workspace {
         let Some(session_id) = tile.stored.clone() else {
             return;
         };
+        let last_row_id = tile
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| message.row_id);
         tile.turn_clock = TurnClock::default();
+        let compact = self.compact_wire_supported();
         let accepted = self.call(
             Operation::Resume(key),
             Resume {
                 session_id,
                 display_projection: true,
+                omit_messages: false,
+                display_only: compact,
+                include_inventory: compact.then_some(false),
+                after_row_id: compact.then_some(last_row_id).flatten(),
             },
             cx,
         );

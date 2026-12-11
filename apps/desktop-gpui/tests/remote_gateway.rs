@@ -199,6 +199,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         typed_style: None,
         queued: None,
         attachments: Vec::new(),
+        enhance: None,
     };
     rpc(&mut gateway, &inbox, submit());
     loop {
@@ -233,6 +234,10 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         Resume {
             session_id: sid.clone(),
             display_projection: true,
+            omit_messages: false,
+            display_only: false,
+            include_inventory: None,
+            after_row_id: None,
         },
     );
     assert!(recovered.running || recovered.messages.iter().any(|m| m.role == "assistant"));
@@ -251,6 +256,10 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         Resume {
             session_id: sid,
             display_projection: true,
+            omit_messages: false,
+            display_only: false,
+            include_inventory: None,
+            after_row_id: None,
         },
     );
     assert_eq!(
@@ -363,6 +372,8 @@ fn remote_stored_listing_shows_the_chats_not_just_cron_runs() {
             limit: 80,
             cursor: None,
             query: None,
+            compact: false,
+            if_none_match: None,
         },
     );
     let titles: Vec<_> = page.sessions.iter().map(|row| row.title.as_str()).collect();
