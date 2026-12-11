@@ -5,17 +5,20 @@ model (``agent.helper_model.set_backend``); no subscription is contacted.
 """
 import asyncio
 import json
+import threading
 import time
 
 import pytest
 
 from agent import auto_route, helper_model, prompt_enhancer
+from gateway import session_assist
 from gateway.session_persistence import authority_persistence
 from hermes_cli import fork_subscriptions as subscriptions
 from hermes_cli import projects_db as pdb
 from hermes_cli import session_assist_db as assist
 from tests.gateway.test_fork_subscriptions import quota_snapshot
 from tests.gateway.test_session_create_tier_cwd import _owner
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
@@ -30,15 +33,16 @@ class FakeHelper:
     def __init__(self):
         self.route = {'tier': 'everyday', 'reason': 'Scoped work', 'project': {'match': 'none', 'name': ''}}
         self.enhance = {'keep': True}
-        self.delay = 0.0
+        self.hang = False  # a helper that never answers: blocks until teardown releases it
+        self.released = threading.Event()
         self.fail = False
         self.calls = {'route': 0, 'enhance': 0}
 
     def __call__(self, route, model, config, messages, max_tokens):
         kind = 'enhance' if messages[0]['content'] == prompt_enhancer.SYSTEM_PROMPT else 'route'
         self.calls[kind] += 1
-        if self.delay:
-            time.sleep(self.delay)
+        if self.hang:
+            self.released.wait(timeout=60)
         if self.fail:
             raise RuntimeError('helper down')
         return json.dumps(self.route if kind == 'route' else self.enhance)
@@ -68,6 +72,7 @@ def env(tmp_path, monkeypatch):
     runner._set_session_reasoning_override = lambda route, value: None
     ctx = {'owner': owner, 'authority': authority, 'store': store, 'home': home, 'fake': fake}
     yield ctx
+    fake.released.set()
     helper_model.set_backend(None)
     store.close_all_db_handles()
 
@@ -93,9 +98,21 @@ async def create(env, request_id='c1', **extra):
 
 
 async def submit(env, sid, text, input_id, **extra):
+    """Submit and return the admitted text, once the turn it started has settled.
+
+    The test owner's turn fails at once (no live route), but it is still ``running`` for a moment
+    after admission; a prompt sent then is a follow-up the gateway sends as typed. Waiting here makes
+    each test prompt one typed after the previous turn finished, which is what the tests mean."""
     receipt = await rpc(env, 'prompt.submit', session_id=sid, text=text, input_id=input_id, **extra)
-    record = authority_persistence(env['authority']).admissions.get(admission_id=receipt['admission_id'])
+    admissions = authority_persistence(env['authority']).admissions
+    record = admissions.get(admission_id=receipt['admission_id'])
+    await async_wait_until(lambda: not admissions.list(session_id=sid), what=f'{input_id} settled')
     return record.payload['text']
+
+
+async def rechecks_done():
+    """A later prompt's project re-check runs off the submit path; wait for it to finish."""
+    await async_wait_until(lambda: not session_assist._RECHECKS, what='project re-checks finished')
 
 
 def persist_turn(env, sid, user, reply, at=None):
@@ -123,7 +140,7 @@ def test_first_prompt_routes_and_pins_and_later_prompts_never_reroute(env):
         routed_calls = env['fake'].calls['route']
         env['fake'].route = {'tier': 'frontier', 'reason': 'x', 'project': {'match': 'none', 'name': ''}}
         await submit(env, sid, 'now prove the Riemann hypothesis and refactor the whole repo', 'i2')
-        await asyncio.sleep(0.2)
+        await rechecks_done()
         second = await info(env, sid)
         assert second['model'] == 'claude-sonnet-5-5' and second['route_tier'] == 'quick'
         # Only project re-checks may call the helper after the first prompt; none of them routes.
@@ -148,7 +165,7 @@ def test_a_manual_pick_wins_over_auto(env):
 
 def test_a_slow_helper_falls_back_to_the_creation_pin_without_holding_the_turn(env, monkeypatch):
     monkeypatch.setattr(auto_route, 'HELPER_TIMEOUT_S', 0.3)
-    env['fake'].delay = 3.0
+    env['fake'].hang = True
     env['fake'].route = {'tier': 'quick', 'reason': 'x', 'project': {'match': 'none', 'name': ''}}
 
     async def go():
@@ -224,7 +241,7 @@ def test_a_manual_project_sticks_and_delete_detaches_without_touching_files(env,
         await submit(env, sid, 'work on Gimme release notes please', 'i1')
         persist_turn(env, sid, 'work on Gimme release notes please', 'Sure.')
         await submit(env, sid, 'and the Gimme changelog too', 'i2')
-        await asyncio.sleep(0.2)
+        await rechecks_done()
         assert (await info(env, sid))['session_project']['id'] == mine
         with pdb.connect_closing(env['home'] / 'projects.db') as conn:
             pdb.delete_project(conn, mine)
@@ -276,6 +293,11 @@ def test_enhancer_passes_through_rewrites_and_fails_open(env):
     run(go(), env)
 
 
+async def clock_passes(mark: float) -> None:
+    """Unread compares wall-clock stamps (``last_active > last_read_at``): wait until the clock moves past ``mark``."""
+    await async_wait_until(lambda: time.time() > mark, what='the clock to tick')
+
+
 def test_unread_flips_on_activity_and_clears_on_read(env):
     from persistence.conversation.messages import NewMessage
 
@@ -286,11 +308,11 @@ def test_unread_flips_on_activity_and_clears_on_read(env):
         await rpc(env, 'session.read', session_id=sid)
         listing = lambda: rpc(env, 'session.list', scope='live', limit=50)
         assert next(r for r in (await listing())['sessions'] if r['session_id'] == sid)['unread'] is False
-        await asyncio.sleep(0.05)
+        await clock_passes(time.time())  # the new activity must postdate the read watermark
         authority_persistence(env['authority']).messages.append(sid, NewMessage.from_live(
             {'role': 'assistant', 'content': 'Done: here is the report.', 'timestamp': time.time()}))
         assert next(r for r in (await listing())['sessions'] if r['session_id'] == sid)['unread'] is True
-        await asyncio.sleep(0.05)
+        await clock_passes(time.time())  # and the next read's watermark postdates the activity
         assert await rpc(env, 'session.read', session_id=sid) == {'session_id': sid, 'unread': False}
         assert next(r for r in (await listing())['sessions'] if r['session_id'] == sid)['unread'] is False
     run(go(), env)
