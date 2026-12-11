@@ -45,20 +45,18 @@ else
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
   gh run download "$run_id" -R "$repo" -p 'fork-*' -D "$dir"
-  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' -o -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' -o -name 'install-gpui.sh' \))
-  ((${#files[@]} == 6)) || { echo "expected 4 build archives and both native bootstraps (install-gpui.ps1, install-gpui.sh), found ${#files[@]}" >&2; exit 1; }
+  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' -o -name 'install-gpui.sh' \))
+  ((${#files[@]} == 4)) || { echo "expected 2 native archives and both native bootstraps (install-gpui.ps1, install-gpui.sh), found ${#files[@]}" >&2; exit 1; }
   cd "$dir"
   for f in "${files[@]}"; do mv -- "$f" .; done
-  linux=$(ls Hermes-fork-*-linux-x64.tar.gz)
-  windows=$(ls Hermes-fork-*-win32-x64.zip)
-  build_id=${linux#Hermes-fork-}; build_id=${build_id%-linux-x64.tar.gz}
-  [[ $windows == "Hermes-fork-$build_id-win32-x64.zip" && $build_id == *"-${sha:0:12}" ]] ||
+  native_linux=$(ls Hermes-gpui-*-linux-x64.tar.gz)
+  build_id=${native_linux#Hermes-gpui-}; build_id=${build_id%-linux-x64.tar.gz}
+  native_windows="Hermes-gpui-$build_id-win32-x64.zip"
+  [[ -s $native_windows && $build_id == *"-${sha:0:12}" ]] ||
     { echo "archive names do not match build $build_id for $sha" >&2; exit 1; }
   tag="fork-$build_id"
   base="https://github.com/$repo/releases/download/$tag"
   python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo"
-  native_linux="Hermes-gpui-$build_id-linux-x64.tar.gz"
-  native_windows="Hermes-gpui-$build_id-win32-x64.zip"
   # A release without BOTH native archives (and their installers) must never be published.
   for required in "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh; do
     [[ -s $required ]] || { echo "missing required native asset $required for $build_id" >&2; exit 1; }
@@ -66,7 +64,7 @@ else
   jq -e '.assets["linux-x64-gpui"].sha256 and .assets["win32-x64-gpui"].sha256 and .assets["linux-x64-gpui"].size > 0 and .assets["win32-x64-gpui"].size > 0' latest.json >/dev/null ||
     { echo "latest.json lacks linux-x64-gpui / win32-x64-gpui entries" >&2; exit 1; }
   cat > notes.md <<EOF
-Desktop build for $sha. Electron and native Pantheon GPUI archives are separate installs.
+Pantheon GPUI desktop build for $sha.
 
 First native Linux x64 install (one command; verifies SHA-256, installs to ~/.local/share/pantheon-gpui):
 \`\`\`sh
@@ -87,7 +85,7 @@ EOF
   if [[ $tag < $newest ]]; then latest=false; fi
   [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during download."; exit 0; }
   gh release create "$tag" -R "$repo" --target "$sha" --latest="$latest" \
-    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$linux" "$windows" "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh latest.json
+    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh latest.json
   tags=$(jq -c --arg t "$tag" '. + [$t]' <<< "$tags")
   echo "Published $tag."
 fi
