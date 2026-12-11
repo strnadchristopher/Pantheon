@@ -55,7 +55,7 @@ use hermes_desktop_gpui::workspace_lifecycle::{
     OverlayAction, OverlaySurface, Recovery, Sent, Submission,
 };
 use hermes_desktop_gpui::{
-    gateway::{Gateway, Incoming, Launch, Mode, Reply},
+    gateway::{Gateway, HydratedSnapshot, HydratedTranscript, Incoming, Launch, Mode, Reply},
     markdown::{self, MdBlock},
     reveal::Reveal,
     transcript::{TurnClock, retain_elapsed},
@@ -156,6 +156,19 @@ impl ThreadTail {
     }
 }
 
+const SESSION_CACHE_CAP: usize = 16;
+const MAX_PREFETCH_INFLIGHT: usize = 3;
+
+struct CachedSession {
+    stored_id: String,
+    title: String,
+    cwd: Option<String>,
+    messages: Vec<Message>,
+    parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
+    artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+    partial_tail: bool,
+}
+
 pub(crate) enum ThreadItem {
     Updates,
     Message(usize),
@@ -168,6 +181,8 @@ pub(crate) enum ThreadItem {
 pub struct Tile {
     pub artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
     pub key: u64,
+    pub(crate) thread_version: u64,
+    pub(crate) stream_cache: markdown::StreamingCache,
     pub images: Vec<PastedImage>,
     pub next_image: u64,
     /// Images are uploading ahead of a submit; further sends wait.
@@ -295,6 +310,8 @@ impl Tile {
         Self {
             artifacts: Vec::new(),
             key,
+            thread_version: 0,
+            stream_cache: markdown::StreamingCache::default(),
             images: Vec::new(),
             next_image: 0,
             staging: false,
@@ -359,8 +376,18 @@ impl Tile {
         }
     }
 
-    fn install(&mut self, mut snapshot: Snapshot) {
-        self.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts(&snapshot.messages);
+    #[inline]
+    pub(crate) fn bump_thread(&mut self) {
+        self.thread_version = self.thread_version.wrapping_add(1);
+    }
+
+    fn install_hydrated(&mut self, hydrated: HydratedSnapshot) {
+        let HydratedSnapshot {
+            mut snapshot,
+            mut messages,
+            parsed_tail,
+            artifacts,
+        } = hydrated;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
@@ -375,10 +402,6 @@ impl Tile {
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| self.title.clone());
-        let mut messages = snapshot
-            .display_messages
-            .take()
-            .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
         if same_session {
             retain_elapsed(&self.messages, &mut messages);
             busy_input::retain_busy_inputs(&self.messages, &mut messages);
@@ -396,14 +419,62 @@ impl Tile {
                 self.images.clear();
             }
         }
+        // Preserve already-parsed Markdown blocks for unchanged messages (avoiding
+        // full re-parse on reconnect, turn settlement, or cache revalidation!).
+        let old_messages = std::mem::take(&mut self.messages);
+        let old_parsed = std::mem::take(&mut self.parsed_messages);
+        let mut unchanged_list = same_session
+            && old_messages.len() == messages.len()
+            && !messages.is_empty()
+            && old_messages
+                .first()
+                .zip(messages.first())
+                .is_some_and(|(a, b)| a.role == b.role && a.text_str() == b.text_str())
+            && old_messages
+                .last()
+                .zip(messages.last())
+                .is_some_and(|(a, b)| a.role == b.role && a.text_str() == b.text_str());
+        let mut next_parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
+            (0..messages.len()).map(|_| OnceCell::new()).collect();
+        if same_session && !old_messages.is_empty() && old_messages.len() <= messages.len() {
+            // Fast prefix match (common for revalidation or appended turn) AND tail match
+            // (common when ColdTail cached the newest N rows and full Resume arrives!).
+            let tail_shift = messages.len() - old_messages.len();
+            for (old_idx, (old_msg, cell)) in
+                old_messages.into_iter().zip(old_parsed).enumerate()
+            {
+                if cell.get().is_none() {
+                    continue;
+                }
+                if let Some(new_msg) = messages.get(old_idx)
+                    && new_msg.role == old_msg.role
+                    && new_msg.text_str() == old_msg.text_str()
+                {
+                    next_parsed[old_idx] = cell;
+                } else if tail_shift > 0
+                    && let Some(new_msg) = messages.get(old_idx + tail_shift)
+                    && new_msg.role == old_msg.role
+                    && new_msg.text_str() == old_msg.text_str()
+                {
+                    next_parsed[old_idx + tail_shift] = cell;
+                }
+            }
+        }
+        for (idx, blocks) in parsed_tail {
+            if let Some(cell) = next_parsed.get(idx) {
+                let _ = cell.set(blocks);
+            }
+        }
+        self.artifacts = artifacts;
         self.messages = messages;
-        self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
+        self.parsed_messages = next_parsed;
         self.animated_from = self.messages.len();
         self.turn_clock = TurnClock::default();
         self.completing = None;
         self.resume_after_reveal = false;
         if let Some(text) = snapshot.stream_text.take() {
             self.set_stream(text);
+            unchanged_list = false;
         } else if !same_session
             || !snapshot.running
             || self.generation != snapshot.execution_generation
@@ -414,6 +485,7 @@ impl Tile {
         if !same_session || !snapshot.running || self.generation != snapshot.execution_generation {
             self.interrupting = false;
         }
+        let running_changed = self.running != snapshot.running;
         self.running = snapshot.running;
         self.generation = snapshot.execution_generation;
         self.sequence = snapshot.last_sequence;
@@ -424,17 +496,59 @@ impl Tile {
             self.live_activity.files = None;
         }
         self.cwd = snapshot.info.cwd.take();
+        let was_updates = self.is_updates();
         self.session = Some(snapshot);
         if !self.editing_effort {
             self.draft_effort = None;
         }
         self.refreshing = false;
-        self.reset_list();
-        // Settling a streamed turn hydrates durable row IDs. Keep the reader's
-        // position rather than letting ListState::reset silently resume follow.
-        if let Some(position) = scroll_position {
-            self.list.scroll_to(position);
+        if unchanged_list && !running_changed && was_updates == self.is_updates() {
+            self.sync_list_tail();
+        } else {
+            self.reset_list();
+            // Settling a streamed turn hydrates durable row IDs. Keep the reader's
+            // position rather than letting ListState::reset silently resume follow.
+            if let Some(position) = scroll_position {
+                self.list.scroll_to(position);
+            }
         }
+        self.bump_thread();
+    }
+
+    fn install_cached(&mut self, cached: CachedSession) {
+        self.stored = Some(cached.stored_id);
+        if !cached.title.trim().is_empty() {
+            self.title = cached.title;
+        }
+        if cached.cwd.is_some() {
+            self.cwd = cached.cwd;
+        }
+        self.artifacts = cached.artifacts;
+        self.messages = cached.messages;
+        self.parsed_messages = cached.parsed_messages;
+        self.animated_from = self.messages.len();
+        self.reset_list();
+        self.bump_thread();
+    }
+
+    fn install_cold_tail(&mut self, hydrated: HydratedTranscript) {
+        // Only apply a fast cold-tail preview if the authoritative snapshot hasn't already landed.
+        if self.session.is_some() || !self.messages.is_empty() {
+            return;
+        }
+        let parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
+            (0..hydrated.messages.len()).map(|_| OnceCell::new()).collect();
+        for (idx, blocks) in hydrated.parsed_tail {
+            if let Some(cell) = parsed.get(idx) {
+                let _ = cell.set(blocks);
+            }
+        }
+        self.artifacts = hydrated.artifacts;
+        self.messages = hydrated.messages;
+        self.parsed_messages = parsed;
+        self.animated_from = self.messages.len();
+        self.reset_list();
+        self.bump_thread();
     }
 
     pub fn submission_completed(&self) -> bool {
@@ -489,6 +603,7 @@ impl Tile {
         self.list_tail = self.current_thread_tail();
         self.list_stream_dirty = false;
         self.list.reset(self.list_tail.total());
+        self.bump_thread();
     }
 
     fn push_message(&mut self, message: Message) {
@@ -515,10 +630,11 @@ impl Tile {
             self.list.splice(insert_at..insert_at, 1);
             self.list_tail.visible_len = self.visible_messages.len();
         }
+        self.bump_thread();
     }
 
     pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
-        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text()));
+        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text_str()));
         match self.parsed_messages.get(msg_ix) {
             Some(cell) => cell.get_or_init(parse).clone(),
             None => parse(),
@@ -533,6 +649,7 @@ impl Tile {
         } else {
             self.list_stream_dirty = true;
         }
+        self.bump_thread();
     }
 
     pub(crate) fn sync_list_tail(&mut self) {
@@ -604,12 +721,12 @@ impl Tile {
         count > 0 && self.list.logical_scroll_top().item_ix < count
     }
 
-    pub(crate) fn revealed_stream(&self) -> &str {
+    pub(crate) fn parse_revealed_stream(&mut self) -> Arc<Vec<MdBlock>> {
         let mut end = self.reveal.shown().min(self.stream.len());
         while end > 0 && !self.stream.is_char_boundary(end) {
             end -= 1;
         }
-        &self.stream[..end]
+        self.stream_cache.parse_streaming(&self.stream[..end])
     }
 
     pub(crate) fn flush_completing(&mut self) {
@@ -665,15 +782,19 @@ impl Tile {
         self.stream.clear();
         self.stream_utf16 = 0;
         self.reveal.reset();
+        self.stream_cache.clear();
         self.completing = None;
         self.list_stream_dirty = true;
+        self.bump_thread();
     }
 
     fn set_stream(&mut self, text: String) {
         self.stream_utf16 = text.encode_utf16().count();
         self.stream = text;
         self.reveal.skip_to_end(&self.stream);
+        self.stream_cache.clear();
         self.list_stream_dirty = true;
+        self.bump_thread();
     }
 }
 
@@ -728,6 +849,8 @@ enum Operation {
     Read,
     Create(u64),
     Resume(u64),
+    ColdTail(u64, String),
+    PrefetchTranscript(String),
     Submit(u64),
     Transcribe(u64),
     BusyInput {
@@ -863,6 +986,11 @@ pub struct Workspace {
     refresh_after_snapshot: BTreeSet<u64>,
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
+    session_cache: VecDeque<CachedSession>,
+    prefetch_inflight: BTreeSet<String>,
+    transcript_supported: bool,
+    pending_setup: Option<Readiness>,
+    pub(crate) palette_version: u64,
 }
 
 impl Workspace {
@@ -876,7 +1004,11 @@ impl Workspace {
     ) -> Self {
         let highlighting = Some({
             let model = cx.new(|cx| crate::highlighting::Highlighting::new(highlight_worker, cx));
-            cx.observe(&model, |_, _, cx| cx.notify()).detach();
+            cx.observe(&model, |app: &mut Workspace, _, cx| {
+                app.palette_version = app.palette_version.wrapping_add(1);
+                cx.notify();
+            })
+            .detach();
             model
         });
         let machines = machines::Machines::new(
@@ -1001,6 +1133,11 @@ impl Workspace {
             refresh_after_snapshot: BTreeSet::new(),
             route_back: Vec::new(),
             route_forward: Vec::new(),
+            session_cache: VecDeque::new(),
+            prefetch_inflight: BTreeSet::new(),
+            transcript_supported: true,
+            pending_setup: None,
+            palette_version: 0,
         };
         app.adopt_cached_look();
         let draft = app.tabs[0].draft.clone();
@@ -1063,6 +1200,10 @@ impl Workspace {
         self.updates.opening = false;
         self.held.clear();
         self.refresh_after_snapshot.clear();
+        self.session_cache.clear();
+        self.prefetch_inflight.clear();
+        self.transcript_supported = !matches!(self.launch.mode, Mode::Fixture { .. });
+        self.pending_setup = None;
         self.configured = false;
         self.activity.clear();
         self.activity_rows.clear();
@@ -1104,7 +1245,28 @@ impl Workspace {
                             if app.connection != generation {
                                 return false;
                             }
-                            app.frame(frame, cx);
+                            let mut non_stream_dirty = false;
+                            let mut stream_threads: Vec<Entity<crate::ui::ThreadView>> = Vec::new();
+                            let mut apply =
+                                |app: &mut Workspace, frame: Incoming, cx: &mut Context<Workspace>| {
+                                    if app.probe.is_none()
+                                        && let Incoming::Event(event, received_at) = frame
+                                    {
+                                        if let Some(thread) = app.try_fast_stream_delta(&event) {
+                                            if !stream_threads.iter().any(|existing| existing == &thread) {
+                                                stream_threads.push(thread);
+                                            }
+                                            return;
+                                        }
+                                        app.event(event, Some(received_at), cx);
+                                        non_stream_dirty = true;
+                                        return;
+                                    }
+                                    if app.frame(frame, cx) {
+                                        non_stream_dirty = true;
+                                    }
+                                };
+                            apply(app, frame, cx);
                             for _ in 0..255 {
                                 if app.connection != generation {
                                     break;
@@ -1112,10 +1274,16 @@ impl Workspace {
                                 let Ok(frame) = frames.try_recv() else {
                                     break;
                                 };
-                                app.frame(frame, cx);
+                                apply(app, frame, cx);
                             }
-                            app.scan_native(cx);
-                            cx.notify();
+                            if non_stream_dirty {
+                                app.scan_native(cx);
+                                cx.notify();
+                            } else {
+                                for thread in stream_threads {
+                                    thread.update(cx, |_, cx| cx.notify());
+                                }
+                            }
                             app.connection == generation
                         });
                         if !matches!(result, Ok(true)) {
@@ -1143,6 +1311,9 @@ impl Workspace {
         self.cleanup.reset();
         self.held.clear();
         self.refresh_after_snapshot.clear();
+        self.session_cache.clear();
+        self.prefetch_inflight.clear();
+        self.pending_setup = None;
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
@@ -1235,11 +1406,36 @@ impl Workspace {
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
+        self.call_inner(operation, params, false, cx)
+    }
+
+    fn call_hydrated<M: Method>(
+        &mut self,
+        operation: Operation,
+        params: M,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.call_inner(operation, params, true, cx)
+    }
+
+    fn call_inner<M: Method>(
+        &mut self,
+        operation: Operation,
+        params: M,
+        hydrate: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let result = self
             .gateway
             .as_mut()
             .ok_or_else(|| "Gateway disconnected".to_string())
-            .and_then(|gateway| gateway.request(params));
+            .and_then(|gateway| {
+                if hydrate {
+                    gateway.request_hydrated(params)
+                } else {
+                    gateway.request(params)
+                }
+            });
         match result {
             Ok(id) => {
                 let timeout_secs = match &operation {
@@ -1278,6 +1474,10 @@ impl Workspace {
                                 this.call(Operation::Setup, SetupStatus {}, cx);
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(Operation::PrefetchTranscript(sid)) => {
+                                this.prefetch_inflight.remove(&sid);
+                            }
+                            Some(Operation::ColdTail(..)) => {}
                             Some(Operation::ReadUpstream) => {
                                 this.updates.error =
                                     Some("Upstream briefing request timed out".into());
@@ -1303,11 +1503,13 @@ impl Workspace {
                                 }
                                 this.resume(key, cx);
                             }
-                            Some(operation) => this.response(
-                                operation,
-                                Reply::Refused(format!("Gateway did not answer {}", M::NAME)),
-                                cx,
-                            ),
+                            Some(operation) => {
+                                let _ = this.response(
+                                    operation,
+                                    Reply::Refused(format!("Gateway did not answer {}", M::NAME)),
+                                    cx,
+                                );
+                            }
                             None => return,
                         }
                         cx.notify();
@@ -1331,6 +1533,8 @@ impl Workspace {
                         | Operation::Manage(..)
                         | Operation::Activity(_)
                         | Operation::ActiveList
+                        | Operation::PrefetchTranscript(_)
+                        | Operation::ColdTail(..)
                         | Operation::Cleanup(..)
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
@@ -1343,7 +1547,7 @@ impl Workspace {
         }
     }
 
-    fn frame(&mut self, frame: Incoming, cx: &mut Context<Self>) {
+    fn frame(&mut self, frame: Incoming, cx: &mut Context<Self>) -> bool {
         match frame {
             Incoming::Connected(identity) => {
                 if self
@@ -1352,10 +1556,12 @@ impl Workspace {
                     .is_some_and(|old| old.profile_id != identity.profile_id)
                 {
                     self.disconnected("The selected profile changed. Open a new native window to switch profiles.".into());
-                    return;
+                    return true;
                 }
                 self.identity = Some(identity);
                 self.bind_native(cx);
+                // Pipeline startup handshake over the ordered stream instead of waiting
+                // 3 sequential RPC round-trips (Capabilities -> Describe -> Setup).
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
@@ -1363,14 +1569,21 @@ impl Workspace {
                     },
                     cx,
                 );
+                self.call(Operation::Describe, Describe {}, cx);
+                self.call(Operation::Setup, SetupStatus {}, cx);
                 self.call(Operation::ReadUiSettings, ReadUiSettings {}, cx);
+                true
             }
             Incoming::Reply { id, reply } => {
                 if let Some(operation) = self.requests.remove(&id) {
-                    self.response(operation, reply, cx);
+                    return self.response(operation, reply, cx);
                 }
+                false
             }
-            Incoming::Event(event, received_at) => self.event(event, Some(received_at), cx),
+            Incoming::Event(event, received_at) => {
+                self.event(event, Some(received_at), cx);
+                true
+            }
             Incoming::ServerRequest { id, method } => {
                 if let Some(gateway) = &self.gateway {
                     let _ = gateway.unsupported_request(&id);
@@ -1379,18 +1592,24 @@ impl Workspace {
                     self.banner = Some(
                         "This request needs a supported Hermes client for the same session.".into(),
                     );
+                    return true;
                 }
+                false
             }
-            Incoming::Disconnected(reason) => self.transport_lost(reason, cx),
+            Incoming::Disconnected(reason) => {
+                self.transport_lost(reason, cx);
+                true
+            }
             Incoming::SignInRequired => {
                 self.disconnected("Sign-in required. Open Machines to sign in.".into());
                 self.machines.sign_in_required = true;
                 self.boot_recovery.reset();
+                true
             }
         }
     }
 
-    fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
+    fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) -> bool {
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
@@ -1413,9 +1632,9 @@ impl Workspace {
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
-                    return;
+                    return true;
                 }
-                self.call(Operation::Describe, Describe {}, cx);
+                return false;
             }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
@@ -1423,6 +1642,7 @@ impl Workspace {
                     self.ui_settings_revision = Some(doc.revision);
                     self.status_open = self.ui_settings.status_open;
                     self.adopt_saved_look();
+                    self.palette_version = self.palette_version.wrapping_add(1);
                     if let Some(width) = self.ui_settings.sidebar_width.filter(|w| w.is_finite()) {
                         self.sidebar_width =
                             width.clamp(crate::theme::SIDEBAR_MIN, crate::theme::SIDEBAR_MAX);
@@ -1450,23 +1670,11 @@ impl Workspace {
             }
             Operation::Setup => match reply.decode::<SetupStatus>() {
                 Ok(status) => {
-                    self.configured = status.provider_configured;
-                    if !self.configured {
-                        self.transition_boot(Boot::Setup);
+                    if self.runtime.is_none() {
+                        self.pending_setup = Some(status);
+                        return false;
                     }
-                    self.call(
-                        Operation::LandingProfile,
-                        Profiles {
-                            include_sessions: false,
-                        },
-                        cx,
-                    );
-                    self.refresh_list(false, cx);
-                    self.refresh_inbox(cx);
-                    self.check_backend_update(false, cx);
-                    if self.configured {
-                        self.load_chrome_controls(cx);
-                    }
+                    self.apply_setup_status(status, cx);
                 }
                 Err(reason) => self.disconnected(reason),
             },
@@ -1536,9 +1744,19 @@ impl Workspace {
             }
             Operation::Activity(session_id) => {
                 if let Ok(activity) = reply.decode::<ReadActivity>() {
+                    let prev_state = self
+                        .activity
+                        .get(&session_id)
+                        .map(|(old, _)| (old.summary.state, old.summary.name.clone(), old.summary.reason.clone()));
+                    let next_state = (
+                        activity.summary.state,
+                        activity.summary.name.clone(),
+                        activity.summary.reason.clone(),
+                    );
                     self.activity.insert(session_id, (activity, Instant::now()));
+                    return prev_state.as_ref() != Some(&next_state) || self.activity_open.is_some();
                 } else {
-                    self.activity.remove(&session_id);
+                    return self.activity.remove(&session_id).is_some();
                 }
             }
             Operation::ActiveList => {
@@ -1549,11 +1767,18 @@ impl Workspace {
                         .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
                         .collect();
                     let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
+                    let map_changed = self.activity_rows.len() != next.len()
+                        || self.activity_rows.iter().any(|(k, v)| {
+                            next.get(k)
+                                .is_none_or(|nv| nv.state != v.state || nv.name != v.name)
+                        });
                     self.activity_rows = next;
                     if changed {
                         self.refresh_list(false, cx);
                     }
+                    return changed || map_changed;
                 }
+                return false;
             }
             Operation::List(append) => {
                 self.listing = false;
@@ -1582,6 +1807,7 @@ impl Workspace {
                         if !append {
                             self.probe_archived(cx);
                             self.read_auto_archive(cx);
+                            self.prefetch_top_sessions(cx);
                         }
                     }
                     Err(reason) => self.banner = Some(reason),
@@ -1589,7 +1815,7 @@ impl Workspace {
             }
             Operation::History { append, revision } => {
                 if self.history_revision != revision {
-                    return;
+                    return false;
                 }
                 self.history_loading = false;
                 match reply.decode::<List>() {
@@ -1609,8 +1835,74 @@ impl Workspace {
                     Err(reason) => self.history_error = Some(reason),
                 }
             }
-            Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
-            Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
+            Operation::Create(key) => {
+                self.snapshot(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
+            }
+            Operation::Resume(key) => {
+                self.snapshot(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
+            }
+            Operation::ColdTail(key, sid) => {
+                match reply.into_hydrated_transcript() {
+                    Ok(hydrated) => {
+                        if let Some(tile) = self.tile_mut(key)
+                            && tile.stored.as_deref() == Some(sid.as_str())
+                            && tile.session.is_none()
+                            && tile.messages.is_empty()
+                            && !hydrated.messages.is_empty()
+                        {
+                            tile.install_cold_tail(hydrated);
+                            return true;
+                        }
+                        return false;
+                    }
+                    Err(reason) => {
+                        if reason.contains("unknown") {
+                            self.transcript_supported = false;
+                        }
+                        return false;
+                    }
+                }
+            }
+            Operation::PrefetchTranscript(sid) => {
+                self.prefetch_inflight.remove(&sid);
+                match reply.into_hydrated_transcript() {
+                    Ok(hydrated) => {
+                        if !hydrated.messages.is_empty() {
+                            let title = self
+                                .rows
+                                .iter()
+                                .find(|r| {
+                                    r.session_id == sid || r.resolved_id.as_deref() == Some(&sid)
+                                })
+                                .map(SessionRow::display_title)
+                                .unwrap_or_default();
+                            let parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
+                                (0..hydrated.messages.len()).map(|_| OnceCell::new()).collect();
+                            for (idx, blocks) in hydrated.parsed_tail {
+                                if let Some(cell) = parsed.get(idx) {
+                                    let _ = cell.set(blocks);
+                                }
+                            }
+                            self.store_session_cache(CachedSession {
+                                stored_id: sid,
+                                title,
+                                cwd: None,
+                                messages: hydrated.messages,
+                                parsed_messages: parsed,
+                                artifacts: hydrated.artifacts,
+                                partial_tail: hydrated.next_cursor.is_some(),
+                            });
+                        }
+                    }
+                    Err(reason) => {
+                        if reason.contains("unknown") {
+                            self.transcript_supported = false;
+                        }
+                    }
+                }
+                // Background prefetch is completely invisible until the user clicks.
+                return false;
+            }
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::BusyInput {
                 tile,
@@ -1690,7 +1982,28 @@ impl Workspace {
                 }
                 Err(reason) => self.inbox_error = Some(reason),
             },
-            Operation::Detach => {}
+            Operation::Detach => return false,
+        }
+        true
+    }
+
+    fn apply_setup_status(&mut self, status: Readiness, cx: &mut Context<Self>) {
+        self.configured = status.provider_configured;
+        if !self.configured {
+            self.transition_boot(Boot::Setup);
+        }
+        self.call(
+            Operation::LandingProfile,
+            Profiles {
+                include_sessions: false,
+            },
+            cx,
+        );
+        self.refresh_list(false, cx);
+        self.refresh_inbox(cx);
+        self.check_backend_update(false, cx);
+        if self.configured {
+            self.load_chrome_controls(cx);
         }
     }
 
@@ -1726,7 +2039,15 @@ impl Workspace {
                 self.runtime = Some(runtime);
                 self.pantheon_connected(cx);
                 self.refresh_upstream(cx);
-                self.call(Operation::Setup, SetupStatus {}, cx);
+                if let Some(status) = self.pending_setup.take() {
+                    self.apply_setup_status(status, cx);
+                } else if !self
+                    .requests
+                    .values()
+                    .any(|op| matches!(op, Operation::Setup))
+                {
+                    self.call(Operation::Setup, SetupStatus {}, cx);
+                }
             }
             Ok(_) => self.disconnected("Gateway identity changed during attachment".into()),
             Err(reason) => self.disconnected(reason),
@@ -1736,13 +2057,13 @@ impl Workspace {
     fn snapshot(
         &mut self,
         key: u64,
-        result: Result<Snapshot, String>,
+        result: Result<HydratedSnapshot, String>,
         created: bool,
         cx: &mut Context<Self>,
     ) {
         let replay_overflowed = self.refresh_after_snapshot.remove(&key);
-        let snapshot = match result {
-            Ok(snapshot) => snapshot,
+        let hydrated = match result {
+            Ok(hydrated) => hydrated,
             Err(reason) => {
                 if let Some(tile) = self.tile_mut(key) {
                     tile.refreshing = false;
@@ -1751,6 +2072,7 @@ impl Workspace {
                         send.fail(false);
                     }
                     tile.notice = Some(reason);
+                    tile.bump_thread();
                 }
                 if !self.tabs.iter().any(|tile| tile.refreshing) {
                     self.held.clear();
@@ -1758,7 +2080,7 @@ impl Workspace {
                 return;
             }
         };
-        if let Some(profile) = &snapshot.info.profile_id
+        if let Some(profile) = &hydrated.snapshot.info.profile_id
             && self
                 .identity
                 .as_ref()
@@ -1767,18 +2089,18 @@ impl Workspace {
             self.disconnected("Gateway returned a session outside the attached profile".into());
             return;
         }
-        let sid = snapshot.session_id.clone();
+        let sid = hydrated.snapshot.session_id.clone();
         if let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
             && let Some(choice) = &tile.draft_model
         {
             self.models
                 .selections
-                .insert(snapshot.stored_session_id.clone(), choice.clone());
+                .insert(hydrated.snapshot.stored_session_id.clone(), choice.clone());
         }
         if let Some(tile) = self.tile_mut(key) {
             let first =
                 tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
-            if tile.stored.as_deref() != Some(&snapshot.stored_session_id) {
+            if tile.stored.as_deref() != Some(&hydrated.snapshot.stored_session_id) {
                 tile.editing_message = None;
                 tile.selection.update(cx, |s, _| {
                     s.anchor = None;
@@ -1787,7 +2109,7 @@ impl Workspace {
                     s.texts.clear();
                 });
             }
-            tile.install(snapshot);
+            tile.install_hydrated(hydrated);
             if let Some(text) = tile
                 .messages
                 .iter()
@@ -1818,7 +2140,7 @@ impl Workspace {
                 Operation::Detach,
                 Detach {
                     session_id: sid,
-                    subscription_id: snapshot.subscription_id,
+                    subscription_id: hydrated.snapshot.subscription_id,
                 },
                 cx,
             );
@@ -1931,6 +2253,79 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Fast path for steady-state `message.delta` frames on an already-streaming tile:
+    /// updates only the tile's stream buffer and returns its `ThreadView` entity so
+    /// the caller can notify just the transcript instead of rebuilding the entire `Workspace`.
+    fn try_fast_stream_delta(&mut self, event: &Event) -> Option<Entity<crate::ui::ThreadView>> {
+        if event.kind != "message.delta" {
+            return None;
+        }
+        let sid = event.session_id.as_deref()?;
+        let text = event.text("text")?;
+        let key = self
+            .tabs
+            .iter()
+            .find(|tile| {
+                tile.session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id == sid)
+            })?
+            .key;
+        let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
+        let tile = self.tile_mut(key)?;
+        if tile.refreshing
+            || !tile.running
+            || tile.stream.is_empty()
+            || !tile.live_activity.deferred_tools.is_empty()
+            || tile
+                .messages
+                .last()
+                .is_some_and(|m| m.thinking_started_at.is_some())
+        {
+            return None;
+        }
+        let thread = tile.thread.get()?.clone();
+        let session = tile.session.as_ref()?;
+        if event
+            .replay_epoch
+            .as_ref()
+            .is_some_and(|epoch| epoch != &session.replay_epoch)
+            || event
+                .authority_epoch
+                .is_some_and(|epoch| epoch != session.authority_epoch)
+        {
+            return None;
+        }
+        if let Some(seq) = event.seq.filter(|_| event.replay_epoch.is_some()) {
+            if seq <= tile.sequence {
+                return Some(thread);
+            }
+            if seq != tile.sequence + 1 {
+                return None;
+            }
+        }
+        if let Some(generation) = event.generation()
+            && generation != tile.generation
+        {
+            return None;
+        }
+        if let Some(seq) = event.seq.filter(|_| event.replay_epoch.is_some()) {
+            tile.sequence = seq;
+        }
+        if push_stream_delta(
+            &mut tile.stream,
+            &mut tile.stream_utf16,
+            event.payload["offset"].as_u64(),
+            text,
+        ) {
+            if tile_hidden || tile.is_scrolled_up() {
+                tile.reveal.skip_to_end(&tile.stream);
+            }
+            tile.mark_stream_changed();
+        }
+        Some(thread)
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
@@ -2224,9 +2619,11 @@ impl Workspace {
                     .text("tool")
                     .or_else(|| event.text("name"))
                     .map(str::to_owned);
+                tile.bump_thread();
             }
             "tool.complete" => {
                 tile.tool = None;
+                tile.bump_thread();
                 if key == self.active {
                     self.refresh_right_sidebar(cx);
                 }
@@ -2330,7 +2727,6 @@ impl Workspace {
                     }
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
-                        cx.notify();
                     }
                     true
                 });
@@ -2542,31 +2938,124 @@ impl Workspace {
         self.select(key, window, cx);
     }
 
+    fn store_session_cache(&mut self, entry: CachedSession) {
+        if let Some(pos) = self
+            .session_cache
+            .iter()
+            .position(|existing| existing.stored_id == entry.stored_id)
+        {
+            // Never overwrite a full closed-session cache entry with a partial tail prefetch.
+            if entry.partial_tail && !self.session_cache[pos].partial_tail {
+                return;
+            }
+            self.session_cache.remove(pos);
+        }
+        self.session_cache.push_front(entry);
+        while self.session_cache.len() > SESSION_CACHE_CAP {
+            self.session_cache.pop_back();
+        }
+    }
+
+    fn take_session_cache(&mut self, id: &str) -> Option<CachedSession> {
+        let pos = self
+            .session_cache
+            .iter()
+            .position(|existing| existing.stored_id == id)?;
+        self.session_cache.remove(pos)
+    }
+
+    pub(crate) fn prefetch_session(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if !self.transcript_supported
+            || self.boot != Boot::Ready
+            || self.prefetch_inflight.len() >= MAX_PREFETCH_INFLIGHT
+            || self.prefetch_inflight.contains(sid)
+            || self
+                .tabs
+                .iter()
+                .any(|tile| tile.stored.as_deref() == Some(sid))
+            || self
+                .session_cache
+                .iter()
+                .any(|entry| entry.stored_id == sid)
+        {
+            return;
+        }
+        let sid_owned = sid.to_owned();
+        if self.call_hydrated(
+            Operation::PrefetchTranscript(sid_owned.clone()),
+            Transcript {
+                session_id: sid_owned.clone(),
+                order: "latest",
+                limit: 60,
+                cursor: None,
+                inline_images: false,
+            },
+            cx,
+        ) {
+            self.prefetch_inflight.insert(sid_owned);
+        }
+    }
+
+    fn prefetch_top_sessions(&mut self, cx: &mut Context<Self>) {
+        if !self.transcript_supported || self.boot != Boot::Ready {
+            return;
+        }
+        let candidates: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| !shell_state::is_blank(row))
+            .map(shell_state::session_id)
+            .filter(|sid| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|tile| tile.stored.as_deref() == Some(sid.as_str()))
+                    && !self
+                        .session_cache
+                        .iter()
+                        .any(|entry| entry.stored_id == *sid)
+            })
+            .take(MAX_PREFETCH_INFLIGHT)
+            .collect();
+        for sid in candidates {
+            self.prefetch_session(&sid, cx);
+        }
+    }
+
     fn stored_tile(&mut self, id: String, title: String, cx: &mut Context<Self>) -> u64 {
-        self.tabs
+        if let Some(key) = self
+            .tabs
             .iter()
             .find(|tile| tile.stored.as_deref() == Some(id.as_str()))
             .map(|tile| tile.key)
-            .unwrap_or_else(|| {
-                self.next_tile += 1;
-                if let Some(index) = self
-                    .parked_drafts
-                    .iter()
-                    .position(|draft| draft.stored.as_deref() == Some(&id))
-                {
-                    let saved = self.parked_drafts.remove(index);
-                    let key = saved.key;
-                    self.tabs.push(Self::restore_tile(saved, cx));
-                    return key;
-                }
-                let mut tile = Tile::new(self.next_tile, cx);
-                tile.title = title;
-                tile.draft_model = self.models.selections.get(&id).cloned();
-                tile.stored = Some(id);
-                Self::watch_draft(&tile.draft, cx);
-                self.tabs.push(tile);
-                self.next_tile
-            })
+        {
+            return key;
+        }
+        self.next_tile += 1;
+        if let Some(index) = self
+            .parked_drafts
+            .iter()
+            .position(|draft| draft.stored.as_deref() == Some(&id))
+        {
+            let saved = self.parked_drafts.remove(index);
+            let key = saved.key;
+            let mut tile = Self::restore_tile(saved, cx);
+            if let Some(cached) = self.take_session_cache(&id) {
+                tile.install_cached(cached);
+            }
+            self.tabs.push(tile);
+            return key;
+        }
+        let mut tile = Tile::new(self.next_tile, cx);
+        tile.title = title;
+        tile.draft_model = self.models.selections.get(&id).cloned();
+        tile.stored = Some(id.clone());
+        if let Some(cached) = self.take_session_cache(&id) {
+            tile.install_cached(cached);
+        }
+        Self::watch_draft(&tile.draft, cx);
+        self.tabs.push(tile);
+        self.next_tile
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -2613,6 +3102,19 @@ impl Workspace {
             }
             self.parked_drafts.push(saved);
         }
+        if let Some(stored_id) = tile.stored.clone()
+            && !tile.messages.is_empty()
+        {
+            self.store_session_cache(CachedSession {
+                stored_id,
+                title: tile.title.clone(),
+                cwd: tile.cwd.clone(),
+                messages: tile.messages,
+                parsed_messages: tile.parsed_messages,
+                artifacts: tile.artifacts,
+                partial_tail: false,
+            });
+        }
         if let Some(snapshot) = tile.session {
             self.call(
                 Operation::Detach,
@@ -2650,6 +3152,7 @@ impl Workspace {
     }
 
     pub(crate) fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
+        let transcript_supported = self.transcript_supported;
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -2659,12 +3162,30 @@ impl Workspace {
         let Some(session_id) = tile.stored.clone() else {
             return;
         };
+        let needs_cold_tail =
+            tile.messages.is_empty() && tile.session.is_none() && transcript_supported;
         tile.turn_clock = TurnClock::default();
-        let accepted = self.call(
+        if needs_cold_tail {
+            // Fire a tiny ~5ms tail page in parallel with full `session.resume` so huge cold
+            // sessions paint their visible viewport almost immediately while the full resume attaches!
+            self.call_hydrated(
+                Operation::ColdTail(key, session_id.clone()),
+                Transcript {
+                    session_id: session_id.clone(),
+                    order: "latest",
+                    limit: 80,
+                    cursor: None,
+                    inline_images: false,
+                },
+                cx,
+            );
+        }
+        let accepted = self.call_hydrated(
             Operation::Resume(key),
             Resume {
                 session_id,
                 display_projection: true,
+                omit_messages: false,
             },
             cx,
         );
@@ -3081,7 +3602,7 @@ impl Workspace {
             .draft_model
             .clone()
             .filter(|_| self.model_choice_supported());
-        let accepted = self.call(
+        let accepted = self.call_hydrated(
             Operation::Create(key),
             Create {
                 source: "gui",

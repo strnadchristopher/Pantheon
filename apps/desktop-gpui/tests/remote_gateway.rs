@@ -199,6 +199,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         typed_style: None,
         queued: None,
         attachments: Vec::new(),
+        enhance: None,
     };
     rpc(&mut gateway, &inbox, submit());
     loop {
@@ -233,6 +234,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         Resume {
             session_id: sid.clone(),
             display_projection: true,
+            omit_messages: false,
         },
     );
     assert!(recovered.running || recovered.messages.iter().any(|m| m.role == "assistant"));
@@ -251,6 +253,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         Resume {
             session_id: sid,
             display_projection: true,
+            omit_messages: false,
         },
     );
     assert_eq!(

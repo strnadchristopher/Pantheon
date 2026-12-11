@@ -416,6 +416,7 @@ class AuthorityConnection:
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+        from tui_gateway.contracts import registry as _contract_registry
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -461,10 +462,13 @@ class AuthorityConnection:
                 else:
                     result = await handlers[method](ref, params)
                     if isinstance(result, DeferredReply):  # answered off the serial dispatch
-                        check_params_accepted(contract, original_params)
-                        return result.start(self, rid, partial(check_result, contract))
-            check_params_accepted(contract, original_params)
-            check_result(contract, result)
+                        if _contract_registry.STRICT:
+                            check_params_accepted(contract, original_params)
+                            return result.start(self, rid, partial(check_result, contract))
+                        return result.start(self, rid, lambda _res: None)
+            if _contract_registry.STRICT:
+                check_params_accepted(contract, original_params)
+                check_result(contract, result)
             return {'jsonrpc': '2.0', 'id': rid, 'result': result}
         except AuthorityRefusal as exc:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
@@ -876,21 +880,30 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
+            from gateway.session_assist import annotate_history_and_display
+            want_display = bool(params.get('display_projection'))
+
+            def _build_history():
+                raw = list(snapshot.history)
+                builder = (
+                    (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
+                    if want_display else None
+                )
+                return annotate_history_and_display(self.authority, ref.session_id, raw, builder)
+
+            info, (history, projected_display) = await asyncio.gather(
+                self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect),
+                asyncio.to_thread(_build_history),
+            )
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
-        from gateway.session_assist import annotate_history
-        history, display = await asyncio.to_thread(
-            annotate_history, self.authority, ref.session_id, list(snapshot.history)), {}
-        if params.get('display_projection'):
-            # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = await asyncio.to_thread(
-                annotate_history, self.authority, ref.session_id,
-                display_projection([row for row in history if not model_only(row)], self.authority.profile_id))
+        display = {}
+        if want_display:
+            display['display_messages'] = projected_display
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)

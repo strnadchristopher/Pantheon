@@ -223,6 +223,7 @@ impl Workspace {
                         Resume {
                             session_id,
                             display_projection: true,
+                            omit_messages: false,
                         },
                         cx,
                     );
@@ -272,7 +273,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let result = reply.decode::<Resume>();
+        let result = reply.into_hydrated_snapshot("session.resume");
         let ok = result.is_ok();
         self.snapshot(key, result, false, cx);
         let submitted = ok && self.submit_text(key, text.clone(), typed, cx);

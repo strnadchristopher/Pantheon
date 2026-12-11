@@ -5,7 +5,9 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::markdown::Style as MdStyle;
 use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest};
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,10 +27,77 @@ pub struct TranscriptText {
     pub fade_alphas: Vec<f32>,
 }
 
+const SHAPE_CACHE_CAP: usize = 1024;
+
+#[derive(Clone)]
 struct Lines {
-    fragments: Vec<WrappedLine>,
+    fragments: Arc<Vec<WrappedLine>>,
     width: Pixels,
     height: Pixels,
+}
+
+struct CachedShaped {
+    lines: Lines,
+    value_len: usize,
+    width_bits: u32,
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct ShapeCache {
+    entries: HashMap<u64, CachedShaped>,
+    clock: u64,
+}
+
+impl ShapeCache {
+    fn get(&mut self, key: u64, value_len: usize, width_bits: u32) -> Option<Lines> {
+        let clock = self.clock.wrapping_add(1);
+        self.clock = clock;
+        let entry = self.entries.get_mut(&key)?;
+        if entry.value_len == value_len && entry.width_bits == width_bits {
+            entry.stamp = clock;
+            Some(entry.lines.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, key: u64, value_len: usize, width_bits: u32, lines: Lines) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        self.entries.insert(
+            key,
+            CachedShaped {
+                lines,
+                value_len,
+                width_bits,
+                stamp,
+            },
+        );
+        if self.entries.len() > SHAPE_CACHE_CAP {
+            let drop_count = self.entries.len() - SHAPE_CACHE_CAP * 3 / 4;
+            let mut stamps: Vec<(u64, u64)> = self
+                .entries
+                .iter()
+                .map(|(&k, v)| (v.stamp, k))
+                .collect();
+            stamps.sort_unstable_by_key(|&(s, _)| s);
+            for (_, k) in stamps.into_iter().take(drop_count) {
+                self.entries.remove(&k);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SHAPE_CACHE: RefCell<ShapeCache> = RefCell::new(ShapeCache::default());
+}
+
+fn hash_hsla(c: Hsla, h: &mut DefaultHasher) {
+    c.h.to_bits().hash(h);
+    c.s.to_bits().hash(h);
+    c.l.to_bits().hash(h);
+    c.a.to_bits().hash(h);
 }
 
 fn build_styled_runs(
@@ -173,6 +242,86 @@ impl TranscriptText {
     fn shape(&self, width: Pixels, window: &Window, selected: Range<usize>) -> Lines {
         let style = window.text_style();
         let base_font = style.font();
+        let clamped_width = width.max(px(1.));
+        let width_bits = f32::from(clamped_width).to_bits();
+        let font_size = self.font_size();
+        let line_height = self.line_height();
+        let hovered = if self.links.is_empty() {
+            None
+        } else {
+            self.selection
+                .as_ref()
+                .and_then(|b| b.hovered_link.as_ref())
+        };
+        let accent = self
+            .accent
+            .unwrap_or_else(|| Hsla::from(rgb(0x4b8bff)).opacity(style.color.a));
+        let sel_accent = self
+            .selection
+            .as_ref()
+            .map(|b| b.accent)
+            .or(self.accent)
+            .unwrap_or_else(|| rgb(0x8585ff).into())
+            .opacity(0.24);
+
+        // Compute cache key over every input that affects shaped glyphs/wrapping/colors.
+        let mut h = DefaultHasher::new();
+        width_bits.hash(&mut h);
+        f32::from(font_size).to_bits().hash(&mut h);
+        f32::from(line_height).to_bits().hash(&mut h);
+        self.code.hash(&mut h);
+        base_font.family.hash(&mut h);
+        base_font.weight.hash(&mut h);
+        base_font.style.hash(&mut h);
+        hash_hsla(style.color, &mut h);
+        hash_hsla(accent, &mut h);
+        self.value.hash(&mut h);
+        match self.paint.as_deref() {
+            None => 0u8.hash(&mut h),
+            Some(CodePaint::Plain) => 1u8.hash(&mut h),
+            Some(CodePaint::Prose) => 2u8.hash(&mut h),
+            Some(CodePaint::Tokens(spans)) => {
+                3u8.hash(&mut h);
+                (spans.as_ptr() as usize).hash(&mut h);
+                spans.len().hash(&mut h);
+            }
+        }
+        self.spans.len().hash(&mut h);
+        for (range, md) in &self.spans {
+            range.start.hash(&mut h);
+            range.end.hash(&mut h);
+            let bits = (md.bold as u8)
+                | ((md.italic as u8) << 1)
+                | ((md.code as u8) << 2)
+                | ((md.strike as u8) << 3)
+                | ((md.link as u8) << 4);
+            bits.hash(&mut h);
+        }
+        selected.start.hash(&mut h);
+        selected.end.hash(&mut h);
+        if !selected.is_empty() {
+            hash_hsla(sel_accent, &mut h);
+        }
+        if let Some(hr) = hovered {
+            1u8.hash(&mut h);
+            hr.start.hash(&mut h);
+            hr.end.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        self.fade_tail.hash(&mut h);
+        for a in &self.fade_alphas {
+            a.to_bits().hash(&mut h);
+        }
+        let cache_key = h.finish();
+
+        if let Some(hit) =
+            SHAPE_CACHE.with(|cache| cache.borrow_mut().get(cache_key, self.value.len(), width_bits))
+        {
+            return hit;
+        }
+
+        let t_shape = crate::frame_stats::enabled().then(std::time::Instant::now);
         let run = |len, color| TextRun {
             len,
             font: base_font.clone(),
@@ -186,25 +335,16 @@ impl TranscriptText {
                 .iter()
                 .map(|&(len, color)| run(len, color.map_or(style.color, |color| rgb(color).into())))
                 .collect(),
-            _ => {
-                let accent = self
-                    .accent
-                    .unwrap_or_else(|| Hsla::from(rgb(0x4b8bff)).opacity(style.color.a));
-                build_styled_runs(
-                    self.value.len(),
-                    &self.spans,
-                    &base_font,
-                    style.color,
-                    accent,
-                )
-            }
+            _ => build_styled_runs(
+                self.value.len(),
+                &self.spans,
+                &base_font,
+                style.color,
+                accent,
+            ),
         };
         let mut runs = runs;
         if !self.links.is_empty() {
-            let hovered = self
-                .selection
-                .as_ref()
-                .and_then(|b| b.hovered_link.as_ref());
             let mut offset = 0;
             for run in &mut runs {
                 if !hovered.is_some_and(|range| range.contains(&offset)) {
@@ -214,37 +354,39 @@ impl TranscriptText {
             }
         }
         let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);
-        let runs = selection_runs(
-            runs,
-            selected,
-            self.selection
-                .as_ref()
-                .map(|b| b.accent)
-                .or(self.accent)
-                .unwrap_or_else(|| rgb(0x8585ff).into())
-                .opacity(0.24),
-        );
+        let runs = selection_runs(runs, selected, sel_accent);
         let fragments: Vec<_> = window
             .text_system()
             .shape_text(
                 self.value.clone().into(),
-                self.font_size(),
+                font_size,
                 &runs,
-                Some(width.max(px(1.))),
+                Some(clamped_width),
                 None,
             )
             .map(|lines| lines.into_iter().collect())
             .unwrap_or_default();
-        let line_height = self.line_height();
         let (max_width, height) = fragments.iter().fold((px(0.), px(0.)), |(w, h), line| {
             let sz = line.size(line_height);
             (w.max(sz.width), h + sz.height)
         });
-        Lines {
-            fragments,
+        let result = Lines {
+            fragments: Arc::new(fragments),
             width: max_width,
             height,
+        };
+        if let Some(t0) = t_shape {
+            crate::frame_stats::Frame::record_sample("text_shape_miss", t0.elapsed());
         }
+        // Don't pollute the cache with ephemeral per-frame streaming tail-fade variants.
+        if self.fade_tail == 0 {
+            SHAPE_CACHE.with(|cache| {
+                cache
+                    .borrow_mut()
+                    .insert(cache_key, self.value.len(), width_bits, result.clone());
+            });
+        }
+        result
     }
 
     fn font_size(&self) -> Pixels {
@@ -279,7 +421,7 @@ impl IntoElement for TranscriptText {
 
 impl Element for TranscriptText {
     type RequestLayoutState = ();
-    type PrepaintState = (Vec<WrappedLine>, Hitbox);
+    type PrepaintState = (Arc<Vec<WrappedLine>>, Hitbox);
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -424,7 +566,7 @@ impl Element for TranscriptText {
             let index = move |pos: Point<Pixels>| {
                 let mut top = bounds.top();
                 let mut offset = 0;
-                for line in &source_lines {
+                for line in source_lines.iter() {
                     let height = line.size(line_height).height;
                     if pos.y < top + height {
                         return (offset
@@ -464,13 +606,22 @@ impl Element for TranscriptText {
             let moved = binding.clone();
             let move_index = index.clone();
             let move_links = self.links.clone();
+            let had_hovered_link = Cell::new(binding.hovered_link.is_some());
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if !phase.bubble() {
                     return;
                 }
                 let inside = bounds.contains(&event.position);
+                // Fast-path: skip entity update when pointer is outside this block and
+                // neither dragging nor clearing a previously hovered link here.
+                if !inside && !had_hovered_link.get() && event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                if inside && move_links.is_empty() && event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
                 moved.state.update(cx, |s, cx| {
-                    let hovered = if inside {
+                    let hovered = if inside && !move_links.is_empty() {
                         let i = move_index(event.position);
                         move_links
                             .iter()
@@ -479,6 +630,7 @@ impl Element for TranscriptText {
                     } else {
                         None
                     };
+                    had_hovered_link.set(hovered.is_some());
                     if (inside
                         || s.hovered_link
                             .as_ref()

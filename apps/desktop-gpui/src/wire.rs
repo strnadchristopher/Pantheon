@@ -229,6 +229,16 @@ method!(Create, "session.create", Snapshot, {
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_messages: bool,
+});
+method!(Transcript, "session.transcript", TranscriptPage, {
+    pub session_id: String,
+    pub order: &'static str,
+    pub limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub inline_images: bool,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -698,11 +708,35 @@ pub struct ActiveSession {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct TranscriptPage {
+    pub session_id: String,
+    #[serde(default)]
+    pub rows: Vec<TranscriptRow>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub reset: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TranscriptRow {
+    #[serde(default)]
+    pub row_kind: Option<String>,
+    #[serde(flatten)]
+    pub message: Message,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Snapshot {
     pub session_id: String,
     pub stored_session_id: String,
+    #[serde(default)]
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub messages_omitted: Option<bool>,
     pub display_messages: Option<Vec<Message>>,
+    #[serde(default)]
+    pub message_count: Option<usize>,
     #[serde(default)]
     pub todo_state: Value,
     pub stream_text: Option<String>,
@@ -814,15 +848,27 @@ impl Message {
             })
     }
 
+    /// Zero-copy borrow of the message's displayed words when stored as a plain string.
+    pub fn text_str(&self) -> std::borrow::Cow<'_, str> {
+        if self.role == "user"
+            && let Some(original) = self.original_text.as_deref().filter(|text| !text.is_empty())
+        {
+            return std::borrow::Cow::Borrowed(original);
+        }
+        if let Some(text) = self.text.as_deref() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        match &self.content {
+            Some(Value::String(text)) => std::borrow::Cow::Borrowed(text.as_str()),
+            Some(Value::Array(_)) => std::borrow::Cow::Owned(self.sent_text()),
+            _ => std::borrow::Cow::Borrowed(""),
+        }
+    }
+
     /// The words shown for this message. A user row whose stored text was
     /// rewritten (an enhanced prompt, a project block) shows what was typed.
     pub fn text(&self) -> String {
-        if self.role == "user"
-            && let Some(original) = self.original_text.as_ref().filter(|text| !text.is_empty())
-        {
-            return original.clone();
-        }
-        self.sent_text()
+        self.text_str().into_owned()
     }
 
     /// The text the agent actually received (enhanced prompt included).
