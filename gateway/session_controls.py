@@ -363,6 +363,9 @@ class AuthorityConnection:
         handlers.update(stored_read_handlers(self))
         from gateway.session_inbox import handlers as inbox_handlers
         handlers.update(inbox_handlers(self))
+        from gateway import session_assist
+        handlers['session.read'] = partial(session_assist.read, self)
+        handlers['session.set_project'] = partial(session_assist.set_project, self)
         from gateway.session_upstream import handlers as upstream_handlers
         handlers.update(upstream_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
@@ -593,6 +596,8 @@ class AuthorityConnection:
         hidden = params.pop('hidden', False)
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
+        from gateway.session_subscriptions import wants_auto
+        desktop_auto = params.get('source') == 'gui' and wants_auto(params) and not hidden and not title
         ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
@@ -641,6 +646,9 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
+            if desktop_auto:
+                from gateway.session_assist import mark_auto
+                await asyncio.to_thread(mark_auto, self.authority, ref.session_id)
         return await self.resume(ref, {})
 
     async def ping(self, ref, params):
@@ -661,7 +669,8 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1'],
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
+                                 'pantheon-r5-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -693,10 +702,13 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params')
         from gateway.session_listing import check_page_params, stored_picker_sessions
         check_page_params(params)
+        from gateway.session_assist import decorate_rows
         if params.get('scope') == 'stored':
-            return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
+            page = await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
+            page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
+            return page
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here
@@ -760,8 +772,8 @@ class AuthorityConnection:
                              'running': entry.handle.execution_state == 'running'})
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page
-        return {'sessions': await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker),
-                'scope': 'live'}
+        rows = await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
+        return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
         if live.source is None or live.source.platform != Platform.LOCAL:
@@ -867,11 +879,14 @@ class AuthorityConnection:
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
-        history, display = list(snapshot.history), {}
+        from gateway.session_assist import annotate_history
+        history, display = await asyncio.to_thread(
+            annotate_history, self.authority, ref.session_id, list(snapshot.history)), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+            display['display_messages'] = await asyncio.to_thread(
+                annotate_history, self.authority, ref.session_id,
+                display_projection([row for row in history if not model_only(row)], self.authority.profile_id))
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
@@ -950,6 +965,14 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
+        if ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
+            # Desktop assists (Auto routing, project detection, enhancement) run before admission,
+            # on an attached viewer's input only; a stranger is refused by ``submission`` below.
+            from gateway.session_assist import prepare_submit
+            self.authority.authorize(self.actor, ref, 'session:submit')
+            params = await prepare_submit(self, ref, dict(params))
+        elif 'enhance' in params:
+            params = {key: value for key, value in params.items() if key != 'enhance'}
         submission = self.submission(ref, params)  # an attached viewer's well-formed input only
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
@@ -965,6 +988,8 @@ class AuthorityConnection:
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True)
+        from gateway.session_assist import after_admission
+        await asyncio.to_thread(after_admission, self, ref)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
@@ -1081,6 +1106,9 @@ class AuthorityConnection:
                 if row is not None:
                     exc.revision, exc.execution_generation = row.runtime_revision, row.runtime_generation
             raise
+        if params.get('operation') == 'model':
+            from gateway.session_assist import mark_manual
+            await asyncio.to_thread(mark_manual, self.authority, ref.session_id)
         # The branching viewer navigates straight into its new child; attach it
         # here (create parity) so the first submit is not refused as a stranger.
         child = result.get('branched_session_id') if isinstance(result, dict) else None

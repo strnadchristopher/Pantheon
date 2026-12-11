@@ -1,0 +1,16 @@
+{
+  "router": [
+    {
+      "id": "trivia",
+      "ok": false,
+      "problems": [
+        "helper unavailable"
+      ],
+      "seconds": 2.5,
+      "tier": null,
+      "reason": null,
+      "project": null,
+      "helper": null
+    }
+  ]
+}

@@ -1490,6 +1490,26 @@ export interface DesktopUiSettingsSetParams {
   settings: Record<string, unknown>
   base_revision?: number | null
 }
+/** ``agent/helper_model.py::options``: the setting, what Automatic resolves to now, the choices. */
+export interface HelperOptions {
+  current: HelperModel
+  effective?: HelperModel | null
+  options: HelperOption[]
+}
+export interface HelperModel {
+  provider: string
+  model: string
+}
+export interface HelperOption {
+  provider: string
+  model: string
+  label: string
+}
+export interface HelperSetParams {
+  profile?: string | null
+  provider: string
+  model: string
+}
 /** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
 export interface DisplayStatus {
   profile: string
@@ -2752,6 +2772,8 @@ export interface ProjectInfo {
   archived?: boolean
   created_at: number
   folders?: ProjectFolder[]
+  instructions?: string
+  auto_created?: boolean
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -2780,11 +2802,12 @@ export interface ProjectsCreateParams {
   color?: string | null
   board_slug?: string | null
   use?: boolean
+  instructions?: string | null
 }
 export interface OptionalProjectResult {
   project?: ProjectInfo | null
 }
-/** Absent keys are left untouched; ``''`` clears ``color`` / ``icon``. */
+/** Absent keys are left untouched; ``''`` clears ``color`` / ``icon`` / ``instructions``. */
 export interface ProjectsUpdateParams {
   profile?: string | null
   id: string
@@ -2793,6 +2816,10 @@ export interface ProjectsUpdateParams {
   icon?: string | null
   color?: string | null
   board_slug?: string | null
+  instructions?: string | null
+}
+export interface ProjectsPaletteResult {
+  colors: string[]
 }
 export interface ProjectsAddFolderParams {
   profile?: string | null
@@ -5731,6 +5758,16 @@ export interface CanonicalSnapshotInfo {
   tool_count?: number | null
   credential_hint?: string | null
   config_warning?: string | null
+  auto_routed?: boolean | null
+  route_tier?: 'quick' | 'everyday' | 'visual' | 'design' | 'hard' | 'frontier' | null
+  route_reason?: string | null
+  session_project?: SessionProjectBadge | null
+}
+/** The project a session belongs to, as a session row or info shows it. */
+export interface SessionProjectBadge {
+  id: string
+  name: string
+  color: string
 }
 export interface CanonicalResumeParams {
   profile?: string | null
@@ -5783,6 +5820,8 @@ export interface CanonicalSessionListRow {
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
+  project?: SessionProjectBadge | null
+  unread?: boolean | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -5867,6 +5906,7 @@ export interface CanonicalSubmitParams {
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
   typed_style?: boolean
+  enhance?: boolean
 }
 export interface CanonicalAttachment {
   path: string
@@ -5892,14 +5932,27 @@ export interface CanonicalApprovalParams {
   prompt_id: string
   choice: string
 }
+export interface CanonicalSessionParams {
+  profile?: string | null
+  session_id: string
+}
+export interface SessionReadResult {
+  session_id: string
+  unread: boolean
+}
+export interface SessionSetProjectParams {
+  profile?: string | null
+  session_id: string
+  project_id: string | null
+}
+export interface SessionSetProjectResult {
+  session_id: string
+  project?: SessionProjectBadge | null
+}
 export interface CanonicalSteerQueuedParams {
   profile?: string | null
   session_id: string
   admission_id: string
-}
-export interface CanonicalSessionParams {
-  profile?: string | null
-  session_id: string
 }
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
@@ -7109,6 +7162,10 @@ export interface RpcMethods {
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
   'handoff.state': { params: SessionParams; result: HandoffStateResult }
+  /** The desktop helper model (Auto routing, project detection, prompt enhancement) and its choices. */
+  'helper.options': { params: ProfileParams; result: HelperOptions }
+  /** Choose the desktop helper model; provider 'auto' follows quota availability. */
+  'helper.set': { params: HelperSetParams; result: HelperOptions }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
@@ -7257,6 +7314,8 @@ export interface RpcMethods {
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProfileParams; result: ProjectsPayload }
+  /** The curated project colors (readable on dark, light and glass backgrounds). */
+  'projects.palette': { params: ProfileParams; result: ProjectsPaletteResult }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */
   'projects.project_sessions': { params: ProjectsProjectSessionsParams; result: ProjectsProjectSessionsResult }
   /** Persist repo roots found by the client's (desktop-side) scan; return the merged list. */
@@ -7567,6 +7626,8 @@ export const RPC_METHODS = [
   'handoff.fail',
   'handoff.request',
   'handoff.state',
+  'helper.options',
+  'helper.set',
   'i18n.catalog',
   'i18n.languages',
   'image.attach',
@@ -7641,6 +7702,7 @@ export const RPC_METHODS = [
   'projects.for_cwd',
   'projects.get',
   'projects.list',
+  'projects.palette',
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
@@ -7838,8 +7900,12 @@ export interface CanonicalRpcMethods {
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
+  /** Mark the session read now (its lineage's shared last_read_at watermark). */
+  'session.read': { params: CanonicalSessionParams; result: SessionReadResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
+  /** Put the session in a project (or none) by hand; automatic detection never overrides it. */
+  'session.set_project': { params: SessionSetProjectParams; result: SessionSetProjectResult }
   /** The session.usage dict on demand: what main's classic CLI read off its agent. */
   'session.stats': { params: SessionStatsParams; result: SessionStats }
   'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
@@ -7915,8 +7981,10 @@ export const CANONICAL_RPC_METHODS = [
   'session.list',
   'session.mutate',
   'session.prune',
+  'session.read',
   'session.redirect',
   'session.resume',
+  'session.set_project',
   'session.stats',
   'session.steer',
   'session.transcript',
