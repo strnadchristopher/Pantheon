@@ -202,3 +202,13 @@ def test_a_real_conflict_next_to_a_pruned_test_is_still_reported(fork):
 
     [group] = intake.scan(use_llm=False)
     assert (group.category, group.conflict) == (State.CONFLICTS, True)
+
+
+def test_take_points_at_new_upstream_tests_for_scoring(fork):
+    intake, remote, repo = fork
+    commit(repo, "scripts/run_tests.sh", "#!/bin/sh\nexit 0\n", "Fixture test runner")
+    commit(remote, "tests/example/test_new_upstream.py", "def test_x(): pass\n", "fix: add a test")
+    [group] = intake.scan(use_llm=False)
+    reason = intake.decide(group.id, State.TAKEN)["groups"][0]["reason"]
+    assert "Adds 1 upstream test file(s)" in reason
+    assert "scripts/test_value_audit.py --paths tests/example/test_new_upstream.py" in reason
