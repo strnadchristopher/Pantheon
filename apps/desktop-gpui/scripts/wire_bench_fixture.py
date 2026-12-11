@@ -9,6 +9,7 @@ TCP byte-counting proxy measuring exact on-the-wire TX/RX bytes per workflow pha
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -16,7 +17,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[3]
+# BENCH_GATEWAY_TREE runs another checkout's gateway (a mixed-version pair: this client, that backend).
+ROOT = Path(os.environ.get('BENCH_GATEWAY_TREE') or Path(__file__).resolve().parents[3]).resolve()
 sys.path.insert(0, str(ROOT))
 
 import httpx
@@ -309,6 +311,25 @@ def _seed_transcript(db, sid: str, turns: int, with_tools: bool, base_ts: float)
             db.append_message(sid, 'tool', _realistic_patch_output(t), tool_name='patch', tool_call_id=tc4_id, timestamp=ts)
             ts += 0.5
             db.append_message(sid, 'tool', _realistic_terminal_output(t), tool_name='terminal', tool_call_id=tc3_id, timestamp=ts)
+            if t % 3 == 0:
+                # Artifact-bearing rows (a deliverable, failing every other time, and a MEDIA: chart) so
+                # the bench's lossless check covers what the artifact panel reads from raw rows.
+                tc5_id, tc6_id = f"call_{sid}_{t}_deliverable", f"call_{sid}_{t}_chart"
+                ts += 1.0
+                db.append_message(
+                    sid, 'assistant', "Publishing the metric and rendering the chart.",
+                    tool_calls=[
+                        {'id': tc5_id, 'type': 'function', 'function': {'name': 'deliverable', 'arguments': json.dumps(
+                            {'id': f'metric-{t}', 'label': f'Wire bytes turn {t}', 'value': 90 + t % 10, 'unit': '%', 'status': 'done'})}},
+                        {'id': tc6_id, 'type': 'function', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'python plot.py'})}},
+                    ],
+                    timestamp=ts,
+                )
+                ts += 0.5
+                db.append_message(sid, 'tool', json.dumps({'ok': t % 6 != 0}), tool_name='deliverable', tool_call_id=tc5_id, timestamp=ts)
+                ts += 0.5
+                db.append_message(sid, 'tool', _realistic_terminal_output(t) + f"\nMEDIA:/tmp/wire-chart-{t}.png", tool_name='terminal',
+                                  tool_call_id=tc6_id, timestamp=ts)
 
         ts += 2.0
         db.append_message(
@@ -452,6 +473,10 @@ def main():
         PYTHONPATH=str(ROOT), OPENAI_API_KEY='bench-fixture-only',
         OPENAI_BASE_URL=model_base, PYTHONUNBUFFERED='1',
     )
+    # BENCH_WIRE_COMPRESSION=0 makes the gateway refuse deflate-stream (the payload-only measurement).
+    if os.environ.get('BENCH_WIRE_COMPRESSION') == '0':
+        env['HERMES_WS_WIRE_COMPRESSION'] = '0'
+    
 
     def browser(url):
         with httpx.Client(follow_redirects=True, trust_env=False, timeout=20) as client:

@@ -1,13 +1,19 @@
-//! Reproducible wire-bytes benchmark exercising the real Pantheon GPUI transport
-//! against a real Hermes gateway daemon across a realistic 6-phase user workflow.
+//! Reproducible wire-bytes benchmark: the real Pantheon GPUI remote transport against a real
+//! Hermes gateway daemon (isolated home, seeded sessions, mock model) through a byte-counting TCP
+//! proxy, over a scripted 6-phase workflow that issues the requests the GPUI workspace issues.
 //!
-//! Run on Archie via:
-//!   cd apps/desktop-gpui && HERMES_PYTHON=/home/christopher/.cache/pantheon-ship-venv/bin/python \
+//! The file deliberately uses only bench-local request structs, so the same source builds against
+//! an older tree (origin/main) for the "before" number.
+//!
+//!   cd apps/desktop-gpui && HERMES_PYTHON=$HOME/.cache/pantheon-ship-venv/bin/python \
 //!     cargo test --no-default-features --test wire_bytes_bench -- --ignored --nocapture
+//!
+//! Knobs: BENCH_LEGACY=1 (pre-compact-wire request pattern), BENCH_WIRE_COMPRESSION=0 (gateway
+//! refuses deflate-stream), BENCH_GATEWAY_TREE=<checkout> (run that checkout's gateway).
 use hermes_desktop_gpui::{
     activity_state::{ReadGit, ReadProcesses, ReadSubagents},
     gateway::{Gateway, Incoming, Launch, Mode, Reply},
-    model_catalog::{ReadForkQuotas, ReadModelCatalog},
+    model_catalog::ReadForkQuotas,
     remote::{
         Remote,
         auth::{Failure, Session, TokenStore, Tokens},
@@ -81,7 +87,15 @@ impl BenchFixture {
         let mut command =
             Command::new(std::env::var_os("HERMES_PYTHON").unwrap_or_else(|| "python3".into()));
         command.env_clear();
-        for key in ["PATH", "LANG", "TZ", "TEMP", "TMP"] {
+        for key in [
+            "PATH",
+            "LANG",
+            "TZ",
+            "TEMP",
+            "TMP",
+            "BENCH_WIRE_COMPRESSION",
+            "BENCH_GATEWAY_TREE",
+        ] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
@@ -119,7 +133,12 @@ impl BenchFixture {
     }
 
     fn command(&mut self, command: &str) -> Value {
-        writeln!(self.input.lock().unwrap(), "{}", json!({"command": command})).unwrap();
+        writeln!(
+            self.input.lock().unwrap(),
+            "{}",
+            json!({"command": command})
+        )
+        .unwrap();
         self.read()
     }
 
@@ -203,6 +222,8 @@ struct ListArchived {
     chats_only: bool,
     archived: &'static str,
     limit: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compact: bool,
 }
 impl Method for ListArchived {
     const NAME: &'static str = "session.list";
@@ -217,16 +238,93 @@ impl Method for ConfigGet {
     type Reply = Value;
 }
 
+// Session/list/catalog requests with the compact-wire fields, local so this file builds on any tree.
+#[derive(Serialize)]
+struct BList {
+    scope: &'static str,
+    picker: bool,
+    chats_only: bool,
+    limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    if_none_match: Option<String>,
+}
+impl Method for BList {
+    const NAME: &'static str = "session.list";
+    type Reply = Value;
+}
+#[derive(Serialize)]
+struct BResume {
+    session_id: String,
+    display_projection: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    display_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_inventory: Option<bool>,
+}
+impl Method for BResume {
+    const NAME: &'static str = "session.resume";
+    type Reply = Value;
+}
+#[derive(Serialize)]
+struct BActiveList {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    if_none_match: Option<String>,
+}
+impl Method for BActiveList {
+    const NAME: &'static str = "session.active_list";
+    type Reply = Value;
+}
+#[derive(Serialize)]
+struct BModelCatalog {
+    explicit_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    if_none_match: Option<String>,
+}
+impl Method for BModelCatalog {
+    const NAME: &'static str = "model.options";
+    type Reply = Value;
+}
+
+impl ClientCache {
+    fn resume(&self, sid: &str) -> BResume {
+        BResume {
+            session_id: sid.to_owned(),
+            display_projection: true,
+            display_only: self.compact,
+            include_inventory: self.compact.then_some(false),
+        }
+    }
+
+    fn list(&self, cursor: Option<String>, conditional: bool) -> BList {
+        BList {
+            scope: "stored",
+            picker: true,
+            chats_only: true,
+            limit: 80,
+            cursor,
+            compact: self.compact,
+            if_none_match: (self.compact && conditional)
+                .then(|| self.rows_etag.clone())
+                .flatten(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct ClientCache {
+    /// This branch's client (palette cache, git read per cwd); false = the origin/main request pattern.
+    new_client: bool,
+    /// `new_client` and the gateway advertises `compact-wire-v1`.
     compact: bool,
     rows_etag: Option<String>,
     projects_etag: Option<String>,
     catalog_etag: Option<String>,
     active_list_etag: Option<String>,
     palette_loaded: bool,
-    auto_archive_loaded: bool,
-    last_row_ids: BTreeMap<String, u64>,
 }
 
 fn next_frame(rx: &async_channel::Receiver<Incoming>) -> Incoming {
@@ -280,13 +378,26 @@ fn run_startup_handshake(
     legacy: bool,
 ) -> (Option<String>, usize) {
     let first = next_frame(rx);
-    assert!(matches!(first, Incoming::Connected(_)), "expected Connected, got {first:?}");
-    let _ = call_raw(gateway, rx, Capabilities { desktop_local: false }, meter);
+    assert!(
+        matches!(first, Incoming::Connected(_)),
+        "expected Connected, got {first:?}"
+    );
+    let _ = call_raw(
+        gateway,
+        rx,
+        Capabilities {
+            desktop_local: false,
+        },
+        meter,
+    );
     let _ = call_raw(gateway, rx, ReadUiSettings {}, meter);
     let (desc, _) = call_raw(gateway, rx, Describe {}, meter);
     let desc_val = desc.expect("runtime.describe failed");
-    let runtime: Runtime = serde_json::from_value(desc_val).unwrap();
-    cache.compact = !legacy && runtime.capabilities.iter().any(|c| c == COMPACT_WIRE_CAPABILITY);
+    cache.new_client = !legacy;
+    cache.compact = !legacy
+        && desc_val["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "compact-wire-v1"));
     let (proj_val, _) = call_raw(
         gateway,
         rx,
@@ -302,7 +413,7 @@ fn run_startup_handshake(
     {
         cache.projects_etag = Some(etag.to_owned());
     }
-    if legacy || !cache.palette_loaded {
+    if !cache.new_client || !cache.palette_loaded {
         let _ = call_raw(gateway, rx, ProjectPalette {}, meter);
         cache.palette_loaded = true;
     }
@@ -310,57 +421,53 @@ fn run_startup_handshake(
     let _ = call_raw(gateway, rx, ReadUpstream {}, meter);
     let (setup, _) = call_raw(gateway, rx, SetupStatus {}, meter);
     assert!(setup.is_ok(), "setup.status failed: {setup:?}");
-    let _ = call_raw(gateway, rx, Profiles { include_sessions: false }, meter);
-    let (list_val, _) = call_raw(
+    let _ = call_raw(
         gateway,
         rx,
-        List {
-            scope: "stored",
-            picker: true,
-            chats_only: true,
-            limit: 80,
-            cursor: None,
-            query: None,
-            compact: cache.compact,
-            if_none_match: cache.compact.then(|| cache.rows_etag.clone()).flatten(),
+        Profiles {
+            include_sessions: false,
         },
         meter,
     );
-    let page: SessionPage = serde_json::from_value(list_val.unwrap()).unwrap();
-    if let Some(etag) = page.etag {
-        cache.rows_etag = Some(etag);
+    let (list_val, _) = call_raw(gateway, rx, cache.list(None, true), meter);
+    let page = list_val.expect("session.list failed");
+    if let Some(etag) = page["etag"].as_str() {
+        cache.rows_etag = Some(etag.to_owned());
     }
-    let count = if page.not_modified == Some(true) {
+    let count = if page["not_modified"] == true {
         80
     } else {
-        page.sessions.len()
+        page["sessions"].as_array().map_or(0, Vec::len)
     };
-    let cursor = page.next_cursor;
-    if !cache.compact {
-        let _ = call_raw(
-            gateway,
-            rx,
-            ListArchived {
-                scope: "stored",
-                picker: true,
-                chats_only: true,
-                archived: "only",
-                limit: 80,
-            },
-            meter,
-        );
-    }
-    if legacy || !cache.auto_archive_loaded {
-        let _ = call_raw(gateway, rx, ConfigGet { key: "sessions.auto_archive" }, meter);
-        cache.auto_archive_loaded = true;
-    }
+    let cursor = page["next_cursor"].as_str().map(str::to_owned);
+    let _ = call_raw(
+        gateway,
+        rx,
+        ListArchived {
+            scope: "stored",
+            picker: true,
+            chats_only: true,
+            archived: "only",
+            limit: 80,
+            compact: cache.compact,
+        },
+        meter,
+    );
+    let _ = call_raw(
+        gateway,
+        rx,
+        ConfigGet {
+            key: "sessions.auto_archive",
+        },
+        meter,
+    );
     let _ = call_raw(gateway, rx, Inbox { limit: 30 }, meter);
     let _ = call_raw(gateway, rx, BackendUpdateCheck { force: false }, meter);
     let _ = call_raw(gateway, rx, ReadForkQuotas {}, meter);
     let (cat_val, _) = call_raw(
         gateway,
         rx,
-        ReadModelCatalog {
+        BModelCatalog {
             explicit_only: true,
             if_none_match: cache
                 .compact
@@ -373,9 +480,89 @@ fn run_startup_handshake(
     {
         cache.catalog_etag = Some(etag.to_owned());
     }
-    let _ = call_raw(gateway, rx, ReadApprovalMode { key: ApprovalKey::Mode }, meter);
-    let _ = call_raw(gateway, rx, ReadReasoning { key: ReasoningKey::Reasoning }, meter);
+    let _ = call_raw(
+        gateway,
+        rx,
+        ReadApprovalMode {
+            key: ApprovalKey::Mode,
+        },
+        meter,
+    );
+    let _ = call_raw(
+        gateway,
+        rx,
+        ReadReasoning {
+            key: ReasoningKey::Reasoning,
+        },
+        meter,
+    );
     (cursor, count)
+}
+
+/// One `refresh_activity` tick (workspace.rs, every 3 s) with three idle tabs open in split view,
+/// all in the same working directory.
+fn poll_tick(
+    gateway: &mut Gateway,
+    rx: &async_channel::Receiver<Incoming>,
+    meter: &mut PayloadMeter,
+    cache: &mut ClientCache,
+    open: &[String],
+    cwd: &str,
+) {
+    for (index, sid) in open.iter().enumerate() {
+        let _ = call_raw(
+            gateway,
+            rx,
+            ReadSubagents {
+                session_id: sid.clone(),
+            },
+            meter,
+        );
+        let _ = call_raw(
+            gateway,
+            rx,
+            ReadProcesses {
+                session_id: sid.clone(),
+            },
+            meter,
+        );
+        // The new client sends one git read per working directory.
+        if !cache.new_client || index == 0 {
+            let _ = call_raw(
+                gateway,
+                rx,
+                ReadGit {
+                    path: cwd.to_owned(),
+                },
+                meter,
+            );
+        }
+    }
+    for sid in open {
+        let _ = call_raw(
+            gateway,
+            rx,
+            ReadActivity {
+                session_id: sid.clone(),
+            },
+            meter,
+        );
+    }
+    let (al, _) = call_raw(
+        gateway,
+        rx,
+        BActiveList {
+            if_none_match: cache
+                .compact
+                .then(|| cache.active_list_etag.clone().unwrap_or_default()),
+        },
+        meter,
+    );
+    if let Ok(v) = al
+        && let Some(etag) = v["etag"].as_str()
+    {
+        cache.active_list_etag = Some(etag.to_owned());
+    }
 }
 
 #[test]
@@ -392,7 +579,8 @@ fn benchmark_gpui_wire_bytes_workflow() {
     let input = fixture.input.clone();
     runtime
         .block_on(session.sign_in(move |url| {
-            writeln!(input.lock().unwrap(), "{}", json!({"open": url})).map_err(|_| Failure::Network)
+            writeln!(input.lock().unwrap(), "{}", json!({"open": url}))
+                .map_err(|_| Failure::Network)
         }))
         .expect("PKCE login");
     let session = Arc::new(tokio::sync::Mutex::new(session));
@@ -411,7 +599,7 @@ fn benchmark_gpui_wire_bytes_workflow() {
     let mut cache = ClientCache::default();
     let mut phases: Vec<(&'static str, WireStats)> = Vec::new();
 
-    // Baseline snapshot right after OIDC login, before GPUI Gateway connects
+    // Baseline snapshot right after OIDC login, before the GPUI gateway connects.
     let mut prev = fixture.stats();
     let start_stats = prev;
 
@@ -424,88 +612,60 @@ fn benchmark_gpui_wire_bytes_workflow() {
     phases.push(("1. Startup / Connect", now.delta(prev)));
     prev = now;
 
-    // ── Phase 2: Session List Pagination (page 2 of 123 chats) ─────────────────
+    // ── Phase 2: Session list page 2 (scrolling the sidebar) ───────────────────
     assert!(cursor.is_some(), "expected next_cursor for >80 chats");
-    let (page2_val, _) = call_raw(
-        &mut gateway,
-        &inbox,
-        List {
-            scope: "stored",
-            picker: true,
-            chats_only: true,
-            limit: 80,
-            cursor,
-            query: None,
-            compact: cache.compact,
-            if_none_match: None,
-        },
-        &mut meter,
+    let (page2_val, _) = call_raw(&mut gateway, &inbox, cache.list(cursor, false), &mut meter);
+    let page2 = page2_val.unwrap();
+    let page2_len = page2["sessions"].as_array().map_or(0, Vec::len);
+    assert!(
+        page2_len >= 40,
+        "expected >=40 chats on page 2, got {page2_len}"
     );
-    let page2: SessionPage = serde_json::from_value(page2_val.unwrap()).unwrap();
-    assert!(page2.sessions.len() >= 40, "expected >=40 chats on page 2, got {}", page2.sessions.len());
     let now = fixture.stats();
     phases.push(("2. Session List Page 2", now.delta(prev)));
     prev = now;
 
-    // ── Phase 3: Open Small, Medium, Large Sessions & Switch ───────────────────
+    // ── Phase 3: Open small, medium and large sessions ─────────────────────────
     let mut open_ids = Vec::new();
     for sid in ["bench-small", "bench-medium", "bench-large"] {
-        let (val, _) = call_raw(
+        let (val, _) = call_raw(&mut gateway, &inbox, cache.resume(sid), &mut meter);
+        let snap = val.unwrap();
+        let display = &snap["display_messages"];
+        assert!(
+            display.as_array().is_some_and(|rows| !rows.is_empty()),
+            "expected display_messages for {sid}"
+        );
+        let active_sid = snap["session_id"].as_str().unwrap().to_owned();
+        open_ids.push(active_sid.clone());
+        let _ = call_raw(
             &mut gateway,
             &inbox,
-            Resume {
-                session_id: sid.into(),
-                display_projection: true,
-                omit_messages: false,
-                display_only: cache.compact,
-                include_inventory: cache.compact.then_some(false),
-                after_row_id: None,
+            ReadSubagents {
+                session_id: active_sid.clone(),
             },
             &mut meter,
         );
-        let snap: Snapshot = serde_json::from_value(val.unwrap()).unwrap();
-        let display = snap.display_messages.as_ref().unwrap();
-        assert!(!display.is_empty(), "expected display_messages for {sid}");
-        if let Some(last_id) = display.iter().rev().find_map(|m| m.row_id) {
-            cache.last_row_ids.insert(sid.to_owned(), last_id);
-            cache.last_row_ids.insert(snap.session_id.clone(), last_id);
-        }
-        let active_sid = snap.session_id.clone();
-        open_ids.push((active_sid.clone(), snap.subscription_id.clone(), snap.last_sequence, snap.replay_epoch.clone()));
-        let _ = call_raw(&mut gateway, &inbox, ReadSubagents { session_id: active_sid.clone() }, &mut meter);
-        let _ = call_raw(&mut gateway, &inbox, ReadProcesses { session_id: active_sid }, &mut meter);
-        let _ = call_raw(&mut gateway, &inbox, ReadGit { path: home.clone() }, &mut meter);
-    }
-    // Simulate switching back & forth (re-attaching/refreshing with known row_id watermark)
-    for sid in ["bench-medium", "bench-large"] {
-        let (val, _) = call_raw(
+        let _ = call_raw(
             &mut gateway,
             &inbox,
-            Resume {
-                session_id: sid.into(),
-                display_projection: true,
-                omit_messages: false,
-                display_only: cache.compact,
-                include_inventory: cache.compact.then_some(false),
-                after_row_id: cache
-                    .compact
-                    .then(|| cache.last_row_ids.get(sid).copied())
-                    .flatten(),
+            ReadProcesses {
+                session_id: active_sid,
             },
             &mut meter,
         );
-        let snap: Snapshot = serde_json::from_value(val.unwrap()).unwrap();
-        if cache.compact {
-            assert!(snap.incremental, "expected incremental resume on unchanged tab switch for {sid}");
-            assert!(snap.display_messages.as_ref().unwrap().is_empty());
-        }
+        let _ = call_raw(
+            &mut gateway,
+            &inbox,
+            ReadGit { path: home.clone() },
+            &mut meter,
+        );
     }
     let now = fixture.stats();
-    phases.push(("3. Open Small/Med/Large + Switch", now.delta(prev)));
+    phases.push(("3. Open Small/Med/Large", now.delta(prev)));
     prev = now;
 
-    // ── Phase 4: Stream Assistant Response with Tool Call + Post-Turn Refresh ──
-    let large_sid = open_ids[2].0.clone();
+    // ── Phase 4: Stream a reply with a tool call, then the turn-settle refresh ──
+    let large_sid = open_ids[2].clone();
     let (sub_res, mut turn_events) = call_raw(
         &mut gateway,
         &inbox,
@@ -535,49 +695,13 @@ fn benchmark_gpui_wire_bytes_workflow() {
             other => panic!("unexpected frame while streaming: {other:?}"),
         }
     }
-    // Post-turn refresh that GPUI workspace.rs executes on message.complete
-    let (post_snap, _) = call_raw(
-        &mut gateway,
-        &inbox,
-        Resume {
-            session_id: large_sid.clone(),
-            display_projection: true,
-            omit_messages: false,
-            display_only: cache.compact,
-            include_inventory: cache.compact.then_some(false),
-            after_row_id: cache
-                .compact
-                .then(|| cache.last_row_ids.get(&large_sid).copied())
-                .flatten(),
-        },
-        &mut meter,
-    );
-    let post: Snapshot = serde_json::from_value(post_snap.unwrap()).unwrap();
-    let post_display = post.display_messages.as_ref().unwrap();
-    assert!(!post_display.is_empty(), "expected new rows after turn");
-    if cache.compact {
-        assert!(post.incremental, "expected incremental post-turn resume");
-        assert!(post_display.len() <= 10, "expected only new turn rows, got {}", post_display.len());
-    }
-    if let Some(last_id) = post_display.iter().rev().find_map(|m| m.row_id) {
-        cache.last_row_ids.insert("bench-large".to_owned(), last_id);
-        cache.last_row_ids.insert(large_sid.clone(), last_id);
-    }
-    let (list_after, _) = call_raw(
-        &mut gateway,
-        &inbox,
-        List {
-            scope: "stored",
-            picker: true,
-            chats_only: true,
-            limit: 80,
-            cursor: None,
-            query: None,
-            compact: cache.compact,
-            if_none_match: cache.compact.then(|| cache.rows_etag.clone()).flatten(),
-        },
-        &mut meter,
-    );
+    // workspace.rs on message.complete: resume the tile, refresh the list.
+    let (post_snap, _) = call_raw(&mut gateway, &inbox, cache.resume(&large_sid), &mut meter);
+    let post = post_snap.unwrap();
+    let post_display = &post["display_messages"];
+    let post_rows = post_display.as_array().map_or(0, Vec::len);
+    assert!(post_rows > 0, "expected new rows after turn");
+    let (list_after, _) = call_raw(&mut gateway, &inbox, cache.list(None, true), &mut meter);
     if let Ok(v) = list_after
         && let Some(etag) = v["etag"].as_str()
     {
@@ -587,41 +711,22 @@ fn benchmark_gpui_wire_bytes_workflow() {
     phases.push(("4. Stream + Tool Call + Turn Settle", now.delta(prev)));
     prev = now;
 
-    // ── Phase 5: Periodic Activity / Status Refreshes (5 cycles = 15s) ─────────
-    // Mirrors workspace.rs::refresh_activity: idle tabs skip 3s status-stack/activity polls
-    // (backstopped every 30s = tick 10) and active_list uses ETag + 9s cadence when idle.
-    for cycle in 1u64..=5 {
-        if legacy {
-            for (sid, _, _, _) in &open_ids {
-                let _ = call_raw(&mut gateway, &inbox, ReadSubagents { session_id: sid.clone() }, &mut meter);
-                let _ = call_raw(&mut gateway, &inbox, ReadProcesses { session_id: sid.clone() }, &mut meter);
-                let _ = call_raw(&mut gateway, &inbox, ReadGit { path: home.clone() }, &mut meter);
-                let _ = call_raw(&mut gateway, &inbox, ReadActivity { session_id: sid.clone() }, &mut meter);
-            }
-            let _ = call_raw(&mut gateway, &inbox, ReadActiveList { if_none_match: None }, &mut meter);
-        } else if cycle % 3 == 0 || cache.active_list_etag.is_none() {
-            let (al, _) = call_raw(
-                &mut gateway,
-                &inbox,
-                ReadActiveList {
-                    if_none_match: cache
-                        .compact
-                        .then(|| cache.active_list_etag.clone().unwrap_or_default()),
-                },
-                &mut meter,
-            );
-            if let Ok(v) = al
-                && let Some(etag) = v["etag"].as_str()
-            {
-                cache.active_list_etag = Some(etag.to_owned());
-            }
-        }
+    // ── Phase 5: 30 s idle with three tabs open (ten 3 s activity ticks) ────────
+    for _ in 0..10 {
+        poll_tick(
+            &mut gateway,
+            &inbox,
+            &mut meter,
+            &mut cache,
+            &open_ids,
+            &home,
+        );
     }
     let now = fixture.stats();
-    phases.push(("5. Periodic Polling (5x 3s cycles)", now.delta(prev)));
+    phases.push(("5. Idle Polling (10 ticks = 30 s)", now.delta(prev)));
     prev = now;
 
-    // ── Phase 6: Disconnect & Reconnect ────────────────────────────────────────
+    // ── Phase 6: Disconnect & reconnect, re-attach the three tabs ──────────────
     assert_eq!(fixture.command("drop")["dropped"], true);
     loop {
         if matches!(next_frame(&inbox), Incoming::Disconnected(_)) {
@@ -633,29 +738,59 @@ fn benchmark_gpui_wire_bytes_workflow() {
     let (mut gateway, inbox) = Gateway::launch(&launch).unwrap();
     let _ = run_startup_handshake(&mut gateway, &inbox, &mut meter, &mut cache, legacy);
     for sid in ["bench-small", "bench-medium", "bench-large"] {
-        let (val, _) = call_raw(
-            &mut gateway,
-            &inbox,
-            Resume {
-                session_id: sid.into(),
-                display_projection: true,
-                omit_messages: false,
-                display_only: cache.compact,
-                include_inventory: cache.compact.then_some(false),
-                after_row_id: cache
-                    .compact
-                    .then(|| cache.last_row_ids.get(sid).copied())
-                    .flatten(),
-            },
-            &mut meter,
+        let (val, _) = call_raw(&mut gateway, &inbox, cache.resume(sid), &mut meter);
+        let snap = val.expect("reconnect resume failed");
+        assert!(
+            snap["display_messages"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "expected display_messages after reconnect for {sid}"
         );
-        let snap: Snapshot = serde_json::from_value(val.expect("reconnect resume failed")).unwrap();
-        if cache.compact {
-            assert!(snap.incremental, "expected incremental reconnect resume for {sid}");
-        }
     }
     let now = fixture.stats();
     phases.push(("6. Reconnect + Re-attach 3 tabs", now.delta(prev)));
+
+    // Lossless check (not counted above): a compact resume renders the same transcript and the
+    // same artifact panel as the full reply the pre-compact client received.
+    if cache.compact {
+        let mut scratch = PayloadMeter::default();
+        for sid in ["bench-small", "bench-medium", "bench-large"] {
+            let compact = call_raw(&mut gateway, &inbox, cache.resume(sid), &mut scratch)
+                .0
+                .unwrap();
+            let full = call_raw(
+                &mut gateway,
+                &inbox,
+                BResume {
+                    session_id: sid.to_owned(),
+                    display_projection: true,
+                    display_only: false,
+                    include_inventory: None,
+                },
+                &mut scratch,
+            )
+            .0
+            .unwrap();
+            assert_eq!(
+                compact["display_messages"], full["display_messages"],
+                "display rows differ for {sid}"
+            );
+            let artifacts = |snap: &Value| {
+                let rows: Vec<Message> = serde_json::from_value(snap["messages"].clone()).unwrap();
+                hermes_desktop_gpui::right_sidebar::collect_artifacts(&rows)
+            };
+            assert_eq!(
+                artifacts(&compact),
+                artifacts(&full),
+                "artifacts differ for {sid}"
+            );
+            assert_eq!(compact["message_count"], full["message_count"]);
+            assert_eq!(compact["todo_state"], full["todo_state"]);
+        }
+        println!(
+            "lossless check: display rows, artifacts, counts and todo state match a full resume"
+        );
+    }
 
     let total_wire = now.delta(start_stats);
     let total_rpc_tx: u64 = meter.by_method.values().map(|v| v.1).sum();
@@ -663,10 +798,29 @@ fn benchmark_gpui_wire_bytes_workflow() {
     let total_ev_rx: u64 = meter.by_event.values().map(|v| v.1).sum();
 
     println!("\n==================== WIRE BYTES BENCHMARK ====================");
-    println!("{:<38} {:>10} {:>10} {:>11}", "Phase", "TCP TX", "TCP RX", "TCP Total");
+    println!(
+        "request pattern: {} | BENCH_WIRE_COMPRESSION={} | gateway tree: {}",
+        if cache.compact {
+            "compact-wire-v1"
+        } else {
+            "legacy"
+        },
+        std::env::var("BENCH_WIRE_COMPRESSION").unwrap_or_else(|_| "default".into()),
+        std::env::var("BENCH_GATEWAY_TREE").unwrap_or_else(|_| "this tree".into())
+    );
+    println!(
+        "{:<38} {:>10} {:>10} {:>11}",
+        "Phase", "TCP TX", "TCP RX", "TCP Total"
+    );
     println!("{}", "-".repeat(73));
     for (name, st) in &phases {
-        println!("{:<38} {:>10} {:>10} {:>11}", name, st.tx, st.rx, st.total());
+        println!(
+            "{:<38} {:>10} {:>10} {:>11}",
+            name,
+            st.tx,
+            st.rx,
+            st.total()
+        );
     }
     println!("{}", "-".repeat(73));
     println!(
@@ -687,9 +841,19 @@ fn benchmark_gpui_wire_bytes_workflow() {
     println!("\n--- Uncompressed JSON Breakdown by RPC Method ---");
     let mut methods: Vec<_> = meter.by_method.iter().collect();
     methods.sort_by(|a, b| (b.1.1 + b.1.2).cmp(&(a.1.1 + a.1.2)));
-    println!("{:<32} {:>6} {:>10} {:>10} {:>11}", "Method", "Calls", "JSON TX", "JSON RX", "JSON Total");
+    println!(
+        "{:<32} {:>6} {:>10} {:>10} {:>11}",
+        "Method", "Calls", "JSON TX", "JSON RX", "JSON Total"
+    );
     for (m, (calls, tx, rx)) in methods {
-        println!("{:<32} {:>6} {:>10} {:>10} {:>11}", m, calls, tx, rx, tx + rx);
+        println!(
+            "{:<32} {:>6} {:>10} {:>10} {:>11}",
+            m,
+            calls,
+            tx,
+            rx,
+            tx + rx
+        );
     }
 
     println!("\n--- Uncompressed JSON Breakdown by Event Kind ---");
