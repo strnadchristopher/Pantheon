@@ -420,8 +420,11 @@ async def _prepare(connection, ref, params, text, input_id, enhance):
     route_now = first and state == 'pending'
     stored_pid = record.project_id  # None: never set; "": detached by hand; else assigned
     detect_now = stored_pid is None and (facts['assist'].get('project_checks') or 0) < assist.PROJECT_CHECK_LIMIT
-    running = ref.session_id in authority.sessions and getattr(
-        authority.sessions[ref.session_id], 'running', False)
+    # A prompt sent while a turn runs is a follow-up to it (it queues or steers): sent as typed.
+    running = False
+    with contextlib.suppress(Exception):
+        running = authority._handle(ref).execution_state == 'running'
+    running = running or bool(params.get('queued'))
     quota = await asyncio.to_thread(_quota, config)
     current = None
     if stored_pid:
