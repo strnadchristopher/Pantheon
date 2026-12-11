@@ -16,11 +16,14 @@ measured clients replay those points; every step checks the mark names the expec
 layout difference fails loudly instead of measuring the wrong thing.
 
 Runs: each binary runs ``KPI_RUNS`` times (default 3), interleaved A B A B ..., each run against a
-freshly restarted gateway (cold gateway, warm OS cache). Results: ``kpi-report.json`` (every
+freshly restarted gateway (cold gateway caches, warm OS cache) once it has settled (``settle``). Results: ``kpi-report.json`` (every
 sample) and ``kpi-summary.json`` (medians across runs) in the artifact directory.
 
 Each label's runs use the gateway and embedded bridge of that label's source tree (both sides of the
 wire change between a before and an after); seeding and calibration use the first label's.
+
+With ``KPI_SHOTS=1``, each label then captures the main surfaces at the same states (``shots/LABEL``) and
+every capture is compared with the first label's (``shots_diff``: differing pixels, plus diff images).
 
 Usage: kpi_bench.py OUT LABEL=BINARY:TREE [LABEL=BINARY:TREE ...]  (``run-kpi-bench`` builds the
 bridges as ``OUT/bridge-LABEL.py``)
@@ -434,6 +437,81 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
     return r
 
 
+SHOTS = ["01-start", "02-transcript", "03-transcript-scrolled", "04-right-sidebar", "05-composer",
+         "06-palette", "07-sidebar-closed"]
+
+
+def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) -> list[str]:
+    """The main surfaces of one client, captured from Gamescope at the same states for every label:
+    the sidebar and landing, the very large transcript (markdown, tables, code) at its end and scrolled,
+    the right sidebar, a typed composer, the command palette popover and the closed sidebar."""
+    directory = out / "shots" / label
+    directory.mkdir(parents=True, exist_ok=True)
+    proc, window, marks, t_launch = launch(binary, out, f"shots-{label}", x11)
+    drive = Driver(x11, window)
+    taken = []
+
+    def shot(name, settle=1.2):
+        time.sleep(settle)
+        marks.idle(0.8)
+        data = subprocess.check_output([sys.executable, str(SCRIPTS / "real_pair_acceptance.py"), "--capture",
+                                        str(out), str(out / "frame.png")], timeout=15)
+        (directory / f"{name}.png").write_bytes(data)
+        taken.append(name)
+
+    try:
+        marks.paint_after(t_launch, lambda s: s.get("boot") == "Ready" and int(s.get("rows", 0)) >= BACKGROUND,
+                          what="ready with rows")
+        x11.resize(window, *VIEWPORT)
+        drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])  # park the pointer where it hovers nothing
+        shot("01-start")
+        t0 = drive.click(points["row:xlarge"])
+        marks.paint_after(t0, lambda s: s.get("sid") == sids["xlarge"] and s["attached"] == "true", what="xlarge")
+        drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
+        shot("02-transcript", settle=2.5)  # highlighting settles
+        drive.wheel(points["transcript"], 25, 4, 0.02)
+        drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
+        shot("03-transcript-scrolled", settle=2.5)
+        drive.key("b", "Control_L", "Alt_L")
+        shot("04-right-sidebar")
+        drive.key("b", "Control_L", "Alt_L")
+        drive.click(points["draft"])
+        x11.type_ascii("A draft typed for the capture")
+        drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
+        shot("05-composer")
+        x11.key("a", "Control_L")
+        x11.key("BackSpace")
+        drive.key("k", "Control_L")
+        shot("06-palette")
+        drive.key("Escape")
+        drive.key("b", "Control_L")
+        shot("07-sidebar-closed")
+    except Exception as exc:  # health: allow BLE001 -- the captures taken so far still compare
+        print(f"SHOTS {label} stopped: {type(exc).__name__}: {exc}", flush=True)
+    finally:
+        stop(proc)
+    return taken
+
+
+def compare_shots(out: Path, labels: list[str]) -> dict:
+    """Differing pixels (ImageMagick AE, fuzz 2%) of every capture against the first label's, and a diff image."""
+    first, result = labels[0], {}
+    for label in labels[1:]:
+        for name in SHOTS:
+            a, b = out / "shots" / first / f"{name}.png", out / "shots" / label / f"{name}.png"
+            if not (a.exists() and b.exists()):
+                result[f"{label}:{name}"] = None
+                continue
+            diff = out / "shots" / f"diff-{first}-{label}-{name}.png"
+            run = subprocess.run(["magick", "compare", "-metric", "AE", "-fuzz", "2%", str(a), str(b), str(diff)],
+                                 capture_output=True, text=True, timeout=60)
+            try:
+                result[f"{label}:{name}"] = int(float(run.stderr.split()[0]))
+            except (ValueError, IndexError):
+                result[f"{label}:{name}"] = run.stderr.strip()[:200]
+    return result
+
+
 def rpc_bench(gateway_cls, sids: dict) -> dict:
     """The gateway alone (warm, after a journey): the client's sidebar listing and session resume,
     timed through the same bridge, with reply sizes."""
@@ -489,6 +567,24 @@ def summarize(runs: dict) -> dict:
     return summary
 
 
+def settle(gateway_cls, timeout=90.0) -> float:
+    """After a restart the gateway finishes its own start-up work on its loop for a few seconds (a client
+    attaching then can time out). Wait until two sidebar listings in a row answer within 250 ms, so a run
+    measures the client and the open path, not the gateway's boot. Returns the seconds waited."""
+    began = time.monotonic()
+    quick = 0
+    while quick < 2 and time.monotonic() - began < timeout:
+        gw = gateway_cls()
+        try:
+            t0 = time.monotonic()
+            gw.call("session.list", scope="stored", picker=True, chats_only=True, limit=80)
+            quick = quick + 1 if time.monotonic() - t0 < 0.25 else 0
+        finally:
+            gw.close()
+        time.sleep(0.5)
+    return round(time.monotonic() - began, 1)
+
+
 def use_tree(out: Path, label: str, tree: Path) -> None:
     """The gateway (re)started next, and the clients launched next, run *label*'s source tree."""
     os.environ["REAL_PAIR_TREE"] = str(tree)
@@ -525,10 +621,12 @@ def main(out: Path, binaries: dict, trees: dict) -> int:
                 backend.stop()
                 use_tree(out, label, trees[label])
                 backend.start()
+                settled = settle(Gateway)
                 began = time.monotonic()
                 load = os.getloadavg()[0]
                 result = journey(binaries[label], out, f"{label}-{run}", x11, sids, points)
                 result["load_before"], result["load_after"] = round(load, 1), round(os.getloadavg()[0], 1)
+                result["gateway_settle_s"] = settled
                 try:
                     result["gateway"] = rpc_bench(Gateway, sids)
                 except Exception as exc:  # health: allow BLE001 -- the client numbers stand without it
@@ -536,6 +634,15 @@ def main(out: Path, binaries: dict, trees: dict) -> int:
                 report["runs"][label].append(result)
                 print(f"STEP run {run} {label}: ok={result.get('ok')} in {time.monotonic() - began:.0f}s", flush=True)
                 (out / "kpi-report.json").write_text(json.dumps(report, indent=1))
+        if os.environ.get("KPI_SHOTS"):
+            for label in labels:
+                backend.stop()
+                use_tree(out, label, trees[label])
+                backend.start()
+                settle(Gateway)
+                report.setdefault("shots", {})[label] = shots(binaries[label], out, label, x11, sids, points)
+            report["shots_diff"] = compare_shots(out, labels)
+            print("SHOTS " + json.dumps(report["shots_diff"]), flush=True)
     finally:
         backend.stop()
         x11.close()
