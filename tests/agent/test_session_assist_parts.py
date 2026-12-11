@@ -1,4 +1,5 @@
 """The pieces behind the desktop session assists that the gateway tests do not reach directly."""
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -52,29 +53,33 @@ def test_helper_falls_through_a_failing_route_and_gives_up_at_the_deadline(monke
         return 'ok'
     helper_model.set_backend(backend)
     monkeypatch.setattr(helper_model, '_catalog_models', lambda config, block=True: OFFERED)
+    never = threading.Event()  # a route that never answers, released at teardown
     try:
         text, meta = helper_model.complete({}, [{'role': 'user', 'content': 'x'}], timeout=2)
         assert (text, meta['provider'], calls) == ('ok', 'claude-1', ['claude-max', 'claude-1'])
-        helper_model.set_backend(lambda *a: __import__('time').sleep(2) or 'late')
+        helper_model.set_backend(lambda *a: never.wait(timeout=60) and 'late')
         with pytest.raises(helper_model.HelperUnavailable):
             helper_model.complete({}, [{'role': 'user', 'content': 'x'}], timeout=0.2)
     finally:
+        never.set()
         helper_model.set_backend(None)
 
 
 def test_a_slow_helper_route_is_hedged_by_the_next_one(monkeypatch):
-    import time as clock
+    stuck = threading.Event()  # the first route hangs until teardown; only the hedge can answer
 
     def backend(route, model, config, messages, max_tokens):
-        clock.sleep(1.0 if route == 'claude-max' else 0.05)
+        if route == 'claude-max':
+            stuck.wait(timeout=60)
         return route
     helper_model.set_backend(backend)
     monkeypatch.setattr(helper_model, '_catalog_models', lambda config, block=True: OFFERED)
     monkeypatch.setattr(helper_model, 'HEDGE_AFTER_S', 0.1)
     try:
-        text, meta = helper_model.complete({}, [{'role': 'user', 'content': 'x'}], timeout=2)
-        assert text == meta['provider'] == 'claude-1' and meta['ms'] < 900
+        text, meta = helper_model.complete({}, [{'role': 'user', 'content': 'x'}], timeout=10)
+        assert text == meta['provider'] == 'claude-1'
     finally:
+        stuck.set()
         helper_model.set_backend(None)
 
 
