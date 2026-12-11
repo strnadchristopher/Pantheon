@@ -74,7 +74,7 @@ def test_failed_preparation_never_runs_web_compilation(source_products):
 
 
 @pytest.mark.platforms("linux")
-def test_web_rebuild_reuses_the_existing_union(source_products):
+def test_web_rebuild_reuses_the_existing_union(source_products):  # health: allow F811 -- pytest injects the imported source_products fixture by parameter name
     from hermes_cli.source_build import build_update_products
 
     root, acquired = source_products
