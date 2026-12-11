@@ -730,7 +730,7 @@ class TestPathCanonicalization:
 
 
 class TestReadOnlyTerminalParallelAdmission:
-    """Strictly read-only terminal commands join parallel segments as path-scoped readers."""
+    """Allowlisted read-only terminal commands share parallel runs with other pure reads only."""
 
     def test_readonly_terminal_batch_and_mixed_reads_share_one_parallel_segment(self, tmp_path):
         calls = [
@@ -745,40 +745,40 @@ class TestReadOnlyTerminalParallelAdmission:
         assert _kinds(segments) == ["parallel"]
         assert _flatten_ids(segments) == ["t1", "t2", "r1", "s1", "t3", "t4"]
 
-    def test_readonly_terminal_after_overlapping_writer_splits(self, tmp_path):
-        """A patch in cwd followed by `git diff` must not share a parallel segment."""
+    @pytest.mark.parametrize(
+        "neighbour",
+        [
+            ("patch", {"path": "a.py", "old_string": "x", "new_string": "y"}),
+            # Outside the terminal's cwd: a path-scoped reservation would have missed it.
+            ("write_file", {"path": "/tmp/nor-shared/out.txt", "content": "x"}),
+            ("image_generate", {"prompt": "a cat"}),
+            ("connectors__execute", {"calls": []}),
+        ],
+    )
+    @pytest.mark.parametrize("terminal_first", [True, False])
+    def test_readonly_terminal_never_shares_a_run_with_side_effects(self, tmp_path, neighbour, terminal_first):
+        """``cat /tmp/nor-shared/out.txt`` after ``write_file`` of that path must see the write:
+        a shell reader's read set is unbounded, so any writer or side-effecting tool splits."""
+        name, args = neighbour
+        reader = _tc("terminal", json.dumps({"command": "cat /tmp/nor-shared/out.txt"}), call_id="t1")
+        other = _tc(name, json.dumps(args), call_id="w1")
+        calls = [reader, other] if terminal_first else [other, reader]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+        assert _flatten_ids(segments) == [c.id for c in calls]
+        assert not any(k == "parallel" and {"w1", "t1"} <= {c.id for c in seg} for k, seg in segments)
+
+    def test_readonly_terminal_keeps_parallel_reads_after_a_writer_split(self, tmp_path):
         calls = [
+            _tc("terminal", '{"command":"git status"}', call_id="t1"),
+            _tc("read_file", '{"path":"a.py"}', call_id="r1"),
             _tc("patch", '{"path":"a.py","old_string":"x","new_string":"y"}', call_id="w1"),
-            _tc("terminal", '{"command":"git diff"}', call_id="t1"),
+            _tc("terminal", '{"command":"git diff"}', call_id="t2"),
+            _tc("terminal", '{"command":"git diff --stat"}', call_id="t3"),
         ]
         segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
-        assert _flatten_ids(segments) == ["w1", "t1"]
-        assert not any(k == "parallel" and {"w1", "t1"} <= {c.id for c in seg} for k, seg in segments)
-
-    def test_git_dash_c_reserves_target_repo_against_writer(self, tmp_path):
-        repo_a = tmp_path / "repo_a"
-        repo_b = tmp_path / "repo_b"
-        repo_a.mkdir()
-        repo_b.mkdir()
-        calls = [
-            _tc("write_file", json.dumps({"path": str(repo_a / "f.py"), "content": "x"}), call_id="w1"),
-            _tc("terminal", json.dumps({"command": f"git -C {repo_a} status", "workdir": str(repo_b)}), call_id="t1"),
+        assert [(k, [c.id for c in seg]) for k, seg in segments] == [
+            ("parallel", ["t1", "r1"]), ("sequential", ["w1"]), ("parallel", ["t2", "t3"]),
         ]
-        segments = _plan_tool_batch_segments(calls, execution_cwd=repo_b)
-        assert not any(k == "parallel" and {"w1", "t1"} <= {c.id for c in seg} for k, seg in segments)
-
-    def test_disjoint_writer_and_readonly_terminal_workdir_stay_parallel(self, tmp_path):
-        docs = tmp_path / "docs"
-        src = tmp_path / "src"
-        docs.mkdir()
-        src.mkdir()
-        calls = [
-            _tc("write_file", json.dumps({"path": str(docs / "note.md"), "content": "hi"}), call_id="w1"),
-            _tc("terminal", json.dumps({"command": "git status", "workdir": str(src)}), call_id="t1"),
-        ]
-        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
-        assert _kinds(segments) == ["parallel"]
-        assert _flatten_ids(segments) == ["w1", "t1"]
 
     @pytest.mark.parametrize(
         "args",
@@ -796,13 +796,39 @@ class TestReadOnlyTerminalParallelAdmission:
             {"command": "sort -o out.txt in.txt"},
             {"command": "tail -f app.log"},
             {"command": "git status && touch x"},
-            {"command": "git status; pwd"},
+            {"command": "git status; pwd; touch x"},
             {"command": "cat $(whoami)"},
             {"command": "git status", "background": True},
             {"command": "git status", "pty": True},
+            {"command": "git status", "notify": True},
+            {"command": "git status", "timeout": 900},
             {"command": "FOO=1 git status"},
             {"command": "pytest tests/"},
             {"command": "echo hi"},
+            # Holes in the first allowlist (each wrote, ran a program, or never returned):
+            {"command": "cat a |& tee out.txt"},
+            {"command": "cat a &> out.txt"},
+            {"command": "cat a#; touch pwned"},
+            {"command": "cat $'\\'' ; touch pwned ; # '"},
+            {"command": "sort -uo out.txt in.txt"},
+            {"command": "tail -fn5 app.log"},
+            {"command": "uniq in.txt out.txt"},
+            {"command": "tree -o out.txt"},
+            {"command": "xxd in.bin out.hex"},
+            {"command": "rg --pre ./script pattern"},
+            {"command": "fd -HIx rm"},
+            {"command": "git remote -v add evil https://example.invalid/x"},
+            {"command": "git branch -v new-branch"},
+            {"command": "git branch -uorigin/main"},
+            {"command": "git grep -Ovim pattern"},
+            {"command": "git ls-remote --upload-pack='touch pwned' origin"},
+            {"command": "git config --edit"},
+            {"command": "gh pr view 1 --web"},
+            {"command": "gh pr checks --watch"},
+            {"command": "journalctl -fu hermes"},
+            {"command": "systemctl -t status restart hermes"},
+            {"command": "cargo tree"},
+            {"command": "./cat a"},
         ],
     )
     def test_unsafe_or_mutating_terminal_stays_sequential_barrier(self, tmp_path, args):
@@ -834,8 +860,9 @@ class TestReadOnlyTerminalParallelAdmission:
         assert [m["tool_call_id"] for m in messages] == ["t1", "t2"]
 
 
-class TestConcurrentBatchAtomicFlushAndWorkerReuse:
-    """Concurrent batches commit in one atomic DB flush; sequential calls reuse their worker pool."""
+class TestConcurrentBatchSingleFlush:
+    """A concurrent batch's results (all workers already finished) commit in one session-DB flush
+    before any ``tool.completed`` projection, in call order."""
 
     def test_concurrent_batch_flushes_session_db_once_before_projections(self, agent):
         calls = [
@@ -880,22 +907,3 @@ class TestConcurrentBatchAtomicFlushAndWorkerReuse:
 
         assert getattr(agent, "_incremental_persistence_failed", False) is True
         assert completed == []
-
-    def test_sequential_worker_pool_reused_and_released_on_close(self, agent):
-        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
-            agent._execute_tool_calls(
-                SimpleNamespace(content="", tool_calls=[_tc("terminal", '{"command":"echo 1"}', call_id="s1")]),
-                [],
-                "task-pool",
-            )
-            pool_first = getattr(agent, "_sequential_tool_executor", None)
-            assert pool_first is not None
-            agent._execute_tool_calls(
-                SimpleNamespace(content="", tool_calls=[_tc("terminal", '{"command":"echo 2"}', call_id="s2")]),
-                [],
-                "task-pool",
-            )
-            pool_second = getattr(agent, "_sequential_tool_executor", None)
-            assert pool_second is not None and pool_second[0] is pool_first[0]
-        agent.close()
-        assert getattr(agent, "_sequential_tool_executor", None) is None

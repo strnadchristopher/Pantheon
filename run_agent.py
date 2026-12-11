@@ -986,8 +986,6 @@ class AIAgent(
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
-        from agent.tool_executor import close_sequential_tool_executor
-        _quietly(close_sequential_tool_executor, self)
 
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
@@ -1000,8 +998,6 @@ class AIAgent(
         self._close_active_children(soft=False)
         from agent.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
-        from agent.tool_executor import close_sequential_tool_executor
-        _quietly(close_sequential_tool_executor, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
         _quietly(self._close_codex_session)
