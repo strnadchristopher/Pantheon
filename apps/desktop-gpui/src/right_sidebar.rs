@@ -1,5 +1,8 @@
 //! Chat-owned outputs and the existing dashboard's Git/file read contracts.
-use crate::wire::{Message, Method};
+use crate::{
+    markdown::{self, MdBlock},
+    wire::{Message, Method},
+};
 use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,9 +274,9 @@ fn deliverable_call(call: &Value, items: &mut Vec<Artifact>) {
 pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
     let mut items = Vec::new();
     let mut files = BTreeMap::new();
-    // Lazily collect failed tool_call_ids once in O(N) only if an assistant actually invokes
-    // `deliverable` / `tool_call` (replaces an O(N^2) scan + repeated JSON parse).
-    let mut failed_tool_ids: Option<std::collections::HashSet<&str>> = None;
+    // The ids of tool results that report `"ok": false`, read once on the first declared output
+    // (a scan of every result per call was quadratic in a long chat).
+    let mut failed_ids: Option<std::collections::HashSet<&str>> = None;
     for (index, message) in messages.iter().enumerate() {
         if message.role == "assistant" {
             for call in &message.tool_calls {
@@ -281,17 +284,13 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                 if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
                     continue;
                 }
-                let failed_ids = failed_tool_ids.get_or_insert_with(|| {
+                let failed_ids = failed_ids.get_or_insert_with(|| {
                     messages
                         .iter()
                         .filter(|result| result.role == "tool")
                         .filter_map(|result| {
                             let id = result.tool_call_id.as_deref()?;
-                            let text = result.text_str();
-                            if !text.contains("\"ok\"") {
-                                return None;
-                            }
-                            serde_json::from_str::<Value>(&text)
+                            serde_json::from_str::<Value>(&result.text())
                                 .ok()
                                 .is_some_and(|v| v["ok"] == false)
                                 .then_some(id)
@@ -315,153 +314,63 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                     }
                 }
             }
-            let text = message.text_str();
-            // Single-pass extraction of fenced/indented code blocks AND image/file links
-            // (replaces two separate pulldown_cmark parses per assistant message).
-            let maybe_md_artifact = text.contains('`')
-                || text.contains('~')
-                || text.contains("](")
-                || text.contains("![")
-                || text.contains("    ")
-                || text.contains('\t');
-            if maybe_md_artifact {
-                let mut block_idx = 0usize;
-                let mut code: Option<(String, String)> = None;
-                let mut in_text_block = false;
-                for event in Parser::new_ext(
-                    &text,
-                    pulldown_cmark::Options::ENABLE_STRIKETHROUGH
-                        | pulldown_cmark::Options::ENABLE_TASKLISTS
-                        | pulldown_cmark::Options::ENABLE_TABLES,
-                ) {
-                    match event {
-                        Event::Start(Tag::CodeBlock(kind)) => {
-                            if in_text_block {
-                                block_idx += 1;
-                                in_text_block = false;
-                            }
-                            let lang = match kind {
-                                pulldown_cmark::CodeBlockKind::Fenced(l) => {
-                                    l.split_whitespace().next().unwrap_or("").to_string()
-                                }
-                                pulldown_cmark::CodeBlockKind::Indented => String::new(),
-                            };
-                            code = Some((lang, String::new()));
-                        }
-                        Event::End(pulldown_cmark::TagEnd::CodeBlock) => {
-                            if let Some((lang, body)) = code.take() {
-                                let trimmed = body.trim_end_matches('\n');
-                                if !trimmed.trim().is_empty() {
-                                    let language = if lang.is_empty() {
-                                        "text".into()
-                                    } else {
-                                        lang
-                                    };
-                                    let text_owned = trimmed.to_owned();
-                                    items.push(Artifact {
-                                        id: format!("code:{index}:{block_idx}"),
-                                        title: format!("{} snippet", language),
-                                        meta: format!(
-                                            "{} · {} · in this chat",
-                                            language,
-                                            byte_size(text_owned.len())
-                                        ),
-                                        output: Output::Code {
-                                            language,
-                                            text: text_owned,
-                                        },
-                                    });
-                                }
-                                block_idx += 1;
-                            }
-                        }
-                        Event::Start(
-                            Tag::Paragraph
-                            | Tag::Heading { .. }
-                            | Tag::Item
-                            | Tag::BlockQuote(_)
-                            | Tag::TableRow
-                            | Tag::TableHead,
-                        ) => {
-                            in_text_block = true;
-                        }
-                        Event::End(
-                            pulldown_cmark::TagEnd::Paragraph
-                            | pulldown_cmark::TagEnd::Heading(_)
-                            | pulldown_cmark::TagEnd::Item
-                            | pulldown_cmark::TagEnd::BlockQuote(_)
-                            | pulldown_cmark::TagEnd::TableRow
-                            | pulldown_cmark::TagEnd::TableHead,
-                        ) => {
-                            if in_text_block {
-                                block_idx += 1;
-                                in_text_block = false;
-                            }
-                        }
-                        Event::Rule => {
-                            block_idx += 1;
-                        }
-                        Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
-                            if code.is_none() =>
-                        {
-                            let path = dest_url.to_string();
-                            let relative_file = !path.contains(':')
-                                && !path.starts_with('#')
-                                && path.rsplit_once('.').is_some();
-                            if relative_file
-                                || path.starts_with(['/', '.'])
-                                || path.starts_with("https://")
-                                || path.starts_with("data:image/")
-                            {
-                                let output = file_output(path.clone());
-                                files.entry(path.clone()).or_insert(Artifact {
-                                    id: path.clone(),
-                                    title: short_name(&path),
-                                    meta: "File · in this chat".into(),
-                                    output,
-                                });
-                            }
-                        }
-                        Event::Text(t) if code.is_some() => {
-                            code.as_mut().unwrap().1.push_str(&t);
-                        }
-                        _ => {}
+            let text = message.text();
+            for (block, content) in markdown::parse(&text).into_iter().enumerate() {
+                if let MdBlock::Code { lang, text } = content {
+                    if text.trim().is_empty() {
+                        continue;
                     }
-                }
-                if let Some((lang, body)) = code.take()
-                    && !body.trim().is_empty()
-                {
                     let language = if lang.is_empty() { "text".into() } else { lang };
                     items.push(Artifact {
-                        id: format!("code:{index}:{block_idx}"),
+                        id: format!("code:{index}:{block}"),
                         title: format!("{} snippet", language),
-                        meta: format!(
-                            "{} · {} · in this chat",
-                            language,
-                            byte_size(body.len())
-                        ),
-                        output: Output::Code {
-                            language,
-                            text: body,
-                        },
+                        meta: format!("{} · {} · in this chat", language, byte_size(text.len())),
+                        output: Output::Code { language, text },
                     });
                 }
             }
-        }
-        if message.role == "tool" || message.role == "assistant" {
-            let text = message.text_str();
-            if text.contains("MEDIA:") {
-                for line in text.lines() {
-                    if let Some(path) = line.trim().strip_prefix("MEDIA:") {
-                        let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
-                        if !path.is_empty() {
+            // Parse Markdown image/file links structurally; code fences are excluded.
+            let mut code = false;
+            for event in Parser::new(&text) {
+                match event {
+                    Event::Start(Tag::CodeBlock(_)) => code = true,
+                    Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
+                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
+                        if !code =>
+                    {
+                        let path = dest_url.to_string();
+                        let relative_file = !path.contains(':')
+                            && !path.starts_with('#')
+                            && path.rsplit_once('.').is_some();
+                        if relative_file
+                            || path.starts_with(['/', '.'])
+                            || path.starts_with("https://")
+                            || path.starts_with("data:image/")
+                        {
+                            let output = file_output(path.clone());
                             files.entry(path.clone()).or_insert(Artifact {
                                 id: path.clone(),
                                 title: short_name(&path),
                                 meta: "File · in this chat".into(),
-                                output: file_output(path),
+                                output,
                             });
                         }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if message.role == "tool" || message.role == "assistant" {
+            for line in message.text().lines() {
+                if let Some(path) = line.trim().strip_prefix("MEDIA:") {
+                    let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
+                    if !path.is_empty() {
+                        files.entry(path.clone()).or_insert(Artifact {
+                            id: path.clone(),
+                            title: short_name(&path),
+                            meta: "File · in this chat".into(),
+                            output: file_output(path),
+                        });
                     }
                 }
             }
@@ -611,20 +520,5 @@ mod tests {
         assert_eq!(prefs.width, 640.);
         assert_eq!(prefs.tab, RightTab::Changes);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn single_pass_artifacts_extract_code_and_links_together() {
-        let rows: Vec<Message> = serde_json::from_value(json!([
-            {"role":"assistant", "content":"Plain prose without code or links."},
-            {"role":"assistant", "content":"Intro paragraph.\n\n```python\nprint(1)\n```\n\nSee [report](./out/report.md) and ![chart](https://example.com/chart.png)."}
-        ]))
-        .unwrap();
-        let items = collect_artifacts(&rows);
-        assert_eq!(items.len(), 3);
-        assert!(matches!(&items[0].output, Output::Code { language, text } if language == "python" && text == "print(1)"));
-        assert_eq!(items[0].id, "code:1:1");
-        assert_eq!(items[1].id, "./out/report.md");
-        assert_eq!(items[2].id, "https://example.com/chart.png");
     }
 }

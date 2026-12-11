@@ -480,7 +480,6 @@ impl Workspace {
         };
         let action_id = SharedString::from(format!("{}:{sid}", icon));
         let open_sid = sid.clone();
-        let hover_sid = sid.clone();
         let open_title = view.title.clone();
         let menu_open = self
             .pantheon
@@ -680,11 +679,6 @@ impl Workspace {
                         }),
                 )
             })
-            .on_hover(cx.listener(move |app, hovered: &bool, _, cx| {
-                if *hovered {
-                    app.prefetch_session(&hover_sid, cx);
-                }
-            }))
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.open_stored(open_sid.clone(), open_title.clone(), window, cx)
             }))

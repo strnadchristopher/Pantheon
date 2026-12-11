@@ -416,7 +416,6 @@ class AuthorityConnection:
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
-        from tui_gateway.contracts import registry as _contract_registry
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -462,13 +461,10 @@ class AuthorityConnection:
                 else:
                     result = await handlers[method](ref, params)
                     if isinstance(result, DeferredReply):  # answered off the serial dispatch
-                        if _contract_registry.STRICT:
-                            check_params_accepted(contract, original_params)
-                            return result.start(self, rid, partial(check_result, contract))
-                        return result.start(self, rid, lambda _res: None)
-            if _contract_registry.STRICT:
-                check_params_accepted(contract, original_params)
-                check_result(contract, result)
+                        check_params_accepted(contract, original_params)
+                        return result.start(self, rid, partial(check_result, contract))
+            check_params_accepted(contract, original_params)
+            check_result(contract, result)
             return {'jsonrpc': '2.0', 'id': rid, 'result': result}
         except AuthorityRefusal as exc:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
@@ -880,30 +876,25 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            from gateway.session_assist import annotate_history_and_display
-            want_display = bool(params.get('display_projection'))
-
-            def _build_history():
-                raw = list(snapshot.history)
-                builder = (
-                    (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
-                    if want_display else None
-                )
-                return annotate_history_and_display(self.authority, ref.session_id, raw, builder)
-
-            info, (history, projected_display) = await asyncio.gather(
-                self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect),
-                asyncio.to_thread(_build_history),
-            )
+            # The transcript's annotation and display rows are storage reads and CPU only: a worker
+            # builds them while the launch-policy info is gathered.
+            transcript = asyncio.ensure_future(asyncio.to_thread(
+                self._resume_rows, ref.session_id, list(snapshot.history), bool(params.get('display_projection'))))
+            try:
+                info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
+            except BaseException:
+                transcript.cancel()
+                raise
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
+        history, shown = await transcript
         display = {}
-        if want_display:
-            display['display_messages'] = projected_display
+        if shown is not None:
+            display['display_messages'] = shown
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
@@ -921,6 +912,16 @@ class AuthorityConnection:
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
+
+    def _resume_rows(self, session_id, history, display_projection_wanted):
+        """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
+        was typed carry ``original_text``; the prompt submissions are read once for both lists. A
+        micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows."""
+        from gateway.session_assist import annotate_history_and_display
+        return annotate_history_and_display(
+            self.authority, session_id, history,
+            (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
+            if display_projection_wanted else None)
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""

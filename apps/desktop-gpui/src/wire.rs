@@ -232,14 +232,6 @@ method!(Resume, "session.resume", Snapshot, {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub omit_messages: bool,
 });
-method!(Transcript, "session.transcript", TranscriptPage, {
-    pub session_id: String,
-    pub order: &'static str,
-    pub limit: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-    pub inline_images: bool,
-});
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
     pub last_sequence: u64,
@@ -708,25 +700,6 @@ pub struct ActiveSession {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TranscriptPage {
-    pub session_id: String,
-    #[serde(default)]
-    pub rows: Vec<TranscriptRow>,
-    #[serde(default)]
-    pub next_cursor: Option<String>,
-    #[serde(default)]
-    pub reset: bool,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct TranscriptRow {
-    #[serde(default)]
-    pub row_kind: Option<String>,
-    #[serde(flatten)]
-    pub message: Message,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct Snapshot {
     pub session_id: String,
     pub stored_session_id: String,
@@ -851,7 +824,10 @@ impl Message {
     /// Zero-copy borrow of the message's displayed words when stored as a plain string.
     pub fn text_str(&self) -> std::borrow::Cow<'_, str> {
         if self.role == "user"
-            && let Some(original) = self.original_text.as_deref().filter(|text| !text.is_empty())
+            && let Some(original) = self
+                .original_text
+                .as_deref()
+                .filter(|text| !text.is_empty())
         {
             return std::borrow::Cow::Borrowed(original);
         }

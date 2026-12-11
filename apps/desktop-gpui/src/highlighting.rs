@@ -57,11 +57,8 @@ impl Highlighting {
                         }
                         if model.cache.len() > CACHE_ENTRIES {
                             let drop_count = model.cache.len() - CACHE_ENTRIES * 3 / 4;
-                            let mut stamps: Vec<(u64, u64)> = model
-                                .cache
-                                .iter()
-                                .map(|(&k, &(_, _, s))| (s, k))
-                                .collect();
+                            let mut stamps: Vec<(u64, u64)> =
+                                model.cache.iter().map(|(&k, &(_, _, s))| (s, k)).collect();
                             stamps.sort_unstable_by_key(|&(s, _)| s);
                             for (_, k) in stamps.into_iter().take(drop_count) {
                                 model.cache.remove(&k);
