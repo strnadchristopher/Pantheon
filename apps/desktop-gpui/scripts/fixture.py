@@ -270,101 +270,131 @@ class Fixture:
         """Round 5 verbs. None for anything else (and for all of them on a legacy backend)."""
         if not self.r5_on:
             return None
+        entry = self.R5_VERBS.get(method)
+        if entry is None:
+            return None
+        handler, needs_row = entry
         sid = p.get("session_id")
         row = self.sessions.get(sid)
-        if method == "projects.list":
-            return {"projects": list(self.projects.values()), "active_id": None}
-        if method == "projects.palette":
-            return {"colors": self.R5_PALETTE}
-        if method == "projects.create":
-            self.r5_refuse()
-            name = (p.get("name") or "").strip()
-            if not name:
-                raise ValueError("invalid_params")
-            return {"project": self.r5_project(name, p.get("color"), instructions=p.get("instructions") or "")}
-        if method == "projects.update":
-            self.r5_refuse()
-            project = self.projects.get(p.get("id"))
-            if project is None:
-                raise ValueError("not_found")
-            for key in ("name", "color", "instructions"):
-                if key in p:
-                    project[key] = p[key]
-            return {"project": project}
-        if method == "projects.delete":
-            self.r5_refuse()
-            if self.projects.pop(p.get("id"), None) is None:
-                raise ValueError("not_found")
-            for session in self.sessions.values():
-                if session.get("project_id") == p["id"]:
-                    session["project_id"] = None
-            return {"projects": list(self.projects.values()), "active_id": None}
-        if method == "session.set_project" and row is not None:
-            self.r5_refuse()
-            pid = p.get("project_id")
-            if pid is not None and pid not in self.projects:
-                raise ValueError("not_found")
-            row.update(project_id=pid, project_manual=True)
-            return {"session_id": sid, "project": self.r5_ref(pid)}
-        if method == "session.read" and row is not None:
-            row["unread"] = False
-            return {"session_id": sid, "unread": False}
-        if method == "helper.options":
-            return self.r5_helper()
-        if method == "helper.set":
-            self.r5_refuse()
-            choice = {"provider": p.get("provider"), "model": p.get("model", "")}
-            if choice not in [{"provider": o["provider"], "model": o["model"]} for o in self.r5_helper()["options"]]:
-                raise ValueError("invalid_params")
-            self.helper = choice
-            return self.r5_helper()
-        if method == "session.info":
-            # As the real gateway: any chat this client may read, attached here or not, with the fence
-            # a session.mutate needs (session-list-open-v1). An older gateway's info has no revision.
-            if row is None:
-                raise ValueError("not_found")
-            info = self.snapshot_info(sid)
-            if self.r5_on:
-                info.update(revision=row.get("revision", 0), execution_generation=row["generation"])
-            return info
-        if method == "session.title" and row is not None:
-            self.r5_refuse()
-            if sid not in self.subscriptions:
-                raise ValueError("not_found")
-            row["title"] = p["title"]
-            return {"title": row["title"]}
-        if method == "session.delete" and row is not None:
-            self.r5_refuse()
-            if row["running"]:
-                raise ValueError("session_busy")
+        if needs_row and row is None:
+            return None
+        return handler(self, p, sid, row)
+
+    def r5_projects_list(self, p, sid, row):
+        return {"projects": list(self.projects.values()), "active_id": None}
+
+    def r5_projects_palette(self, p, sid, row):
+        return {"colors": self.R5_PALETTE}
+
+    def r5_projects_create(self, p, sid, row):
+        self.r5_refuse()
+        name = (p.get("name") or "").strip()
+        if not name:
+            raise ValueError("invalid_params")
+        return {"project": self.r5_project(name, p.get("color"), instructions=p.get("instructions") or "")}
+
+    def r5_projects_update(self, p, sid, row):
+        self.r5_refuse()
+        project = self.projects.get(p.get("id"))
+        if project is None:
+            raise ValueError("not_found")
+        for key in ("name", "color", "instructions"):
+            if key in p:
+                project[key] = p[key]
+        return {"project": project}
+
+    def r5_projects_delete(self, p, sid, row):
+        self.r5_refuse()
+        if self.projects.pop(p.get("id"), None) is None:
+            raise ValueError("not_found")
+        for session in self.sessions.values():
+            if session.get("project_id") == p["id"]:
+                session["project_id"] = None
+        return {"projects": list(self.projects.values()), "active_id": None}
+
+    def r5_set_project(self, p, sid, row):
+        self.r5_refuse()
+        pid = p.get("project_id")
+        if pid is not None and pid not in self.projects:
+            raise ValueError("not_found")
+        row.update(project_id=pid, project_manual=True)
+        return {"session_id": sid, "project": self.r5_ref(pid)}
+
+    def r5_read(self, p, sid, row):
+        row["unread"] = False
+        return {"session_id": sid, "unread": False}
+
+    def r5_helper_options(self, p, sid, row):
+        return self.r5_helper()
+
+    def r5_helper_set(self, p, sid, row):
+        self.r5_refuse()
+        choice = {"provider": p.get("provider"), "model": p.get("model", "")}
+        if choice not in [{"provider": o["provider"], "model": o["model"]} for o in self.r5_helper()["options"]]:
+            raise ValueError("invalid_params")
+        self.helper = choice
+        return self.r5_helper()
+
+    def r5_info(self, p, sid, row):
+        # As the real gateway: any chat this client may read, attached here or not, with the fence
+        # a session.mutate needs (session-list-open-v1). An older gateway's info has no revision.
+        if row is None:
+            raise ValueError("not_found")
+        info = self.snapshot_info(sid)
+        info.update(revision=row.get("revision", 0), execution_generation=row["generation"])
+        return info
+
+    def r5_title(self, p, sid, row):
+        self.r5_refuse()
+        if sid not in self.subscriptions:
+            raise ValueError("not_found")
+        row["title"] = p["title"]
+        return {"title": row["title"]}
+
+    def r5_delete(self, p, sid, row):
+        self.r5_refuse()
+        if row["running"]:
+            raise ValueError("session_busy")
+        del self.sessions[sid]
+        self.subscriptions.discard(sid)
+        return {"deleted": True}
+
+    def r5_mutate(self, p, sid, row):
+        if p.get("operation") not in ("rename", "sidebar", "delete"):
+            return None
+        self.r5_refuse()
+        if "request_id" not in p or p.get("expected_revision") != row.get("revision", 0):
+            raise ValueError("revision_conflict")
+        payload = p.get("payload") or {}
+        if p["operation"] == "delete":
+            if p.get("expected_generation") != row["generation"] or row["running"]:
+                raise ValueError("stale_generation")
             del self.sessions[sid]
             self.subscriptions.discard(sid)
-            return {"deleted": True}
-        if method == "session.mutate" and row is not None and p.get("operation") in ("rename", "sidebar", "delete"):
-            self.r5_refuse()
-            if "request_id" not in p or p.get("expected_revision") != row.get("revision", 0):
-                raise ValueError("revision_conflict")
-            payload = p.get("payload") or {}
-            if p["operation"] == "rename":
-                title = (payload.get("title") or "").strip()
-                if not title:
-                    raise ValueError("invalid_params")
-                row["title"] = title
-            elif p["operation"] == "sidebar":
-                for key in ("pinned", "unread"):
-                    if key in payload:
-                        row[key] = bool(payload[key])
-            else:
-                if p.get("expected_generation") != row["generation"] or row["running"]:
-                    raise ValueError("stale_generation")
-                del self.sessions[sid]
-                self.subscriptions.discard(sid)
-                return {"session_id": sid, "operation": "delete", "revision": row.get("revision", 0) + 1,
-                        "execution_generation": row["generation"]}
-            row["revision"] = row.get("revision", 0) + 1
-            return {"session_id": sid, "operation": p["operation"], "revision": row["revision"],
+            return {"session_id": sid, "operation": "delete", "revision": row.get("revision", 0) + 1,
                     "execution_generation": row["generation"]}
-        return None
+        if p["operation"] == "rename":
+            title = (payload.get("title") or "").strip()
+            if not title:
+                raise ValueError("invalid_params")
+            row["title"] = title
+        else:
+            for key in ("pinned", "unread"):
+                if key in payload:
+                    row[key] = bool(payload[key])
+        row["revision"] = row.get("revision", 0) + 1
+        return {"session_id": sid, "operation": p["operation"], "revision": row["revision"],
+                "execution_generation": row["generation"]}
+
+    # method -> (handler, needs an existing row: without one the verb falls through to the base fixture)
+    R5_VERBS = {
+        "projects.list": (r5_projects_list, False), "projects.palette": (r5_projects_palette, False),
+        "projects.create": (r5_projects_create, False), "projects.update": (r5_projects_update, False),
+        "projects.delete": (r5_projects_delete, False), "session.set_project": (r5_set_project, True),
+        "session.read": (r5_read, True), "helper.options": (r5_helper_options, False),
+        "helper.set": (r5_helper_set, False), "session.info": (r5_info, False),
+        "session.title": (r5_title, True), "session.delete": (r5_delete, True), "session.mutate": (r5_mutate, True),
+    }
 
     def r5_helper(self):
         options = [{"provider": "auto", "model": "", "label": "Automatic (first available)"},
@@ -807,20 +837,7 @@ class Fixture:
             self.guide = False
             return {"run": False, "eligible": self.desktop}
         if method == "session.list" and p.get("scope") == "stored":
-            query = p.get("query", "").casefold()
-            now = time.time()
-            rows = [{"session_id": key, "title": row["title"], "running": row["running"],
-                     "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
-                     **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
-                        if self.r5_on else {})}
-                    for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                    if row["messages"] and not row.get("archived")
-                    and (query in key.casefold() or query in row["title"].casefold())]
-            start = int(p.get("cursor") or 0)
-            limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
-            end = start + limit
-            return {"sessions": rows[start:end], "scope": "stored",
-                    "next_cursor": str(end) if end < len(rows) else None}
+            return self.stored_list(p)
         if method == "session.create" and self.desktop and p.get("source") == "gui":
             effort = self.composer_creation_effort(p)
             if p["request_id"] in self.creates:
@@ -855,6 +872,23 @@ class Fixture:
             self.read = p["read"]
             return {"session_id": sid, "unread": not self.read}
         raise ValueError("unsupported_request")
+
+    def stored_list(self, p):
+        """``session.list {scope: "stored"}``: chats with messages, newest first, one page."""
+        query = p.get("query", "").casefold()
+        now = time.time()
+        rows = [{"session_id": key, "title": row["title"], "running": row["running"],
+                 "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
+                 **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
+                    if self.r5_on else {})}
+                for index, (key, row) in enumerate(reversed(self.sessions.items()))
+                if row["messages"] and not row.get("archived")
+                and (query in key.casefold() or query in row["title"].casefold())]
+        start = int(p.get("cursor") or 0)
+        limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
+        end = start + limit
+        return {"sessions": rows[start:end], "scope": "stored",
+                "next_cursor": str(end) if end < len(rows) else None}
 
     def composer_creation_effort(self, params):
         effort = params.get("reasoning", "medium")

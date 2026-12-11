@@ -54,9 +54,13 @@ def db_path(home: Path | str) -> Path:
     return Path(home) / "session_assist.db"
 
 
+def _initialize(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA_SQL)
+
+
 @contextlib.contextmanager
 def connect(home: Path | str):
-    conn = open_db(db_path(home), db_label="session_assist.db", initialize=lambda c: c.executescript(SCHEMA_SQL))
+    conn = open_db(db_path(home), db_label="session_assist.db", initialize=_initialize)
     try:
         yield conn
     finally:

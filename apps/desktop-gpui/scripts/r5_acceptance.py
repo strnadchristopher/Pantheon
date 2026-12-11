@@ -7,14 +7,16 @@ import json
 import time
 from pathlib import Path
 
-from parity_driver import apply_rect, require
+from parity_driver import Unavailable, apply_rect, require
 
 # The fixture's flag files live beside its quota log (set by `journey`).
 FLAGS = {"dir": None}
 
 
 def flag(name, on=True):
-    path = Path(FLAGS["dir"]) / name
+    directory = FLAGS["dir"]
+    assert directory is not None, "journey() sets the fixture's flag directory first"
+    path = Path(directory) / name
     if on:
         path.touch()
     else:
@@ -328,11 +330,11 @@ def session_list(window, out):
     window.ids.key("Return")
     try:
         window.wait(lambda f: f["state"]["pantheon"]["deleting"] == unread, "delete did not start")
-    except Exception:
+    except Unavailable as error:
         frame = window.read()
         (out / "r5-debug-delete.json").write_text(json.dumps(frame), encoding="utf-8")
         raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
-                             ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}")
+                             ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}") from error
     window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
     shot(window, out, "undo-delete", settle=0.1)
     window.click("undo-delete")
