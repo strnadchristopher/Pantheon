@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
+
+import pytest
 
 from scripts import test_value_audit as audit
 
@@ -187,9 +190,10 @@ def test_transitive_import_closure_protects_absolute_and_relative_helpers(tmp_pa
     by_path = {a.metrics.rel_path: a for a in audits}
     assert by_path["tests/pkg/test_suite.py"].decision == "keep"
     assert by_path["tests/pkg/test_helper_a.py"].decision == "keep"
-    assert by_path["tests/pkg/test_helper_a.py"].protection_reason == "transitive_test_import"
+    # named by an import in a kept file: protected by reference (the import closure agrees)
+    assert by_path["tests/pkg/test_helper_a.py"].protection_reason in {"repo_referenced", "transitive_test_import"}
     assert by_path["tests/pkg/test_helper_b.py"].decision == "keep"
-    assert by_path["tests/pkg/test_helper_b.py"].protection_reason == "transitive_test_import"
+    assert by_path["tests/pkg/test_helper_b.py"].protection_reason in {"repo_referenced", "transitive_test_import"}
 
 
 def test_pytest_plugins_declaration_protects_referenced_test_module(tmp_path: Path) -> None:
@@ -209,12 +213,14 @@ def test_pytest_plugins_declaration_protects_referenced_test_module(tmp_path: Pa
     by_path = {a.metrics.rel_path: a for a in audits}
     assert by_path["tests/pkg/test_consumer.py"].decision == "keep"
     assert by_path["tests/pkg/test_fixture_provider.py"].decision == "keep"
-    assert by_path["tests/pkg/test_fixture_provider.py"].protection_reason == "transitive_test_import"
+    assert by_path["tests/pkg/test_fixture_provider.py"].protection_reason in {
+        "repo_referenced", "transitive_test_import"}
 
 
 def test_cli_json_markdown_and_prune_dry_run_vs_apply(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"  # reports go outside the audited tree
     victim = _write(
-        tmp_path,
+        repo,
         "tests/pkg/test_banner_notice.py",
         (
             "from unittest.mock import MagicMock\n"
@@ -228,7 +234,7 @@ def test_cli_json_markdown_and_prune_dry_run_vs_apply(tmp_path: Path) -> None:
     md_out = tmp_path / "out" / "audit.md"
 
     rc = audit.main([
-        "--repo-root", str(tmp_path),
+        "--repo-root", str(repo),
         "--threshold", "4",
         "--json", str(json_out),
         "--markdown", str(md_out),
@@ -240,11 +246,106 @@ def test_cli_json_markdown_and_prune_dry_run_vs_apply(tmp_path: Path) -> None:
     assert payload["summary"]["pruned_files"] == 1
     assert "# Low-Value Test Audit Report" in md_out.read_text(encoding="utf-8")
 
+    with pytest.raises(SystemExit):  # static scores alone may not delete anything
+        audit.main(["--repo-root", str(repo), "--threshold", "4", "--prune", "--apply"])
+    assert victim.exists()
+
     rc2 = audit.main([
-        "--repo-root", str(tmp_path),
+        "--repo-root", str(repo),
         "--threshold", "4",
         "--prune",
         "--apply",
+        "--static-only",
     ])
     assert rc2 == 0
     assert not victim.exists(), "--apply must delete files marked prune"
+    assert audit.read_manifest(repo) == {"tests/pkg/test_banner_notice.py"}
+
+
+def test_repo_references_and_coverage_blind_kinds_are_never_pruned(tmp_path: Path) -> None:
+    weak = (
+        "from unittest.mock import MagicMock\n"
+        "def test_only_mock():\n"
+        "    m = MagicMock()\n"
+        "    m()\n"
+        "    m.assert_called_once()\n"
+    )
+    _write(tmp_path, "tests/pkg/test_named_contract.py", weak)
+    _write(tmp_path, "gateway/AGENTS.md", "The contract lives in tests/pkg/test_named_contract.py.\n")
+    _write(tmp_path, "tests/pkg/test_dotted_contract.py", weak)
+    _write(tmp_path, "tests/conftest.py", "# guarded by tests.pkg.test_dotted_contract\n")
+    _write(tmp_path, "tests/pkg/test_spawns_cli.py", "import subprocess\n" + weak
+           + "def test_cli():\n    assert subprocess.run(['hermes', '--version']).returncode == 0\n")
+    _write(tmp_path, "tests/pkg/test_windows_only.py", "import pytest\n"
+           "pytestmark = pytest.mark.platforms('windows')\n" + weak)
+    _write(tmp_path, "tests/pkg/test_unreferenced.py", weak)
+
+    audits, _ = audit.audit_repository(tmp_path, threshold=4, enforce_module_floor=False)
+    why = {a.metrics.rel_path: (a.decision, a.protection_reason) for a in audits}
+    assert why["tests/pkg/test_named_contract.py"] == ("keep", "repo_referenced")
+    assert why["tests/pkg/test_dotted_contract.py"] == ("keep", "repo_referenced")
+    assert why["tests/pkg/test_spawns_cli.py"] == ("keep", "subprocess_driven")
+    assert why["tests/pkg/test_windows_only.py"] == ("keep", "foreign_os_only")
+    assert why["tests/pkg/test_unreferenced.py"][0] == "prune"
+
+
+def _coverage_run(root: Path, runs: dict[str, tuple[str, list[tuple[str, int, int]]]]) -> Path:
+    """A ``test_value_coverage.py collect`` output dir: results.jsonl plus one arc DB per file."""
+    out = root / "cov"
+    (out / "data").mkdir(parents=True)
+    rows = []
+    for idx, (test, (tail, arcs)) in enumerate(runs.items()):
+        con = sqlite3.connect(out / "data" / f"c{idx:05d}")
+        con.executescript(
+            "create table file (id integer primary key, path text);"
+            "create table context (id integer primary key, context text);"
+            "create table arc (file_id integer, context_id integer, fromno integer, tono integer);"
+        )
+        con.execute("insert into context values (1, ''), (2, ?)", (f"{test}::test_x|run",))
+        paths = sorted({p for p, _, _ in arcs})
+        con.executemany("insert into file values (?, ?)", list(enumerate(paths, 1)))
+        for path, a, b in arcs:
+            con.execute("insert into arc values (?, 2, ?, ?)", (paths.index(path) + 1, a, b))
+        con.execute("insert into arc values (1, 1, 1, 2)" if paths else "select 1")  # import time
+        con.commit()
+        con.close()
+        rows.append(json.dumps({"file": test, "idx": idx, "rc": 0, "tail": tail, "failed": []}))
+    (out / "results.jsonl").write_text("\n".join(rows) + "\n")
+    return out
+
+
+def test_coverage_gate_keeps_the_fewest_candidates_that_hold_branch_coverage(tmp_path: Path) -> None:
+    weak = "from unittest.mock import MagicMock\ndef test_x():\n    m = MagicMock()\n    m()\n    m.assert_called_once()\n"
+    strong = "\n".join(f"def test_{i}():\n    assert {i} == {i}\n" for i in range(12))
+    for name in ("a_dup", "b_unique", "c_unique_too", "d_also_unique", "e_skipped"):
+        _write(tmp_path, f"tests/pkg/test_{name}.py", weak)
+    _write(tmp_path, "tests/pkg/test_strong.py", strong)
+    cov = _coverage_run(tmp_path, {
+        "tests/pkg/test_strong.py": ("12 passed in 0.1s", [("mod.py", 1, 2), ("mod.py", 2, 3)]),
+        # executes nothing the strong suite does not: prunable
+        "tests/pkg/test_a_dup.py": ("1 passed in 0.1s", [("mod.py", 1, 2)]),
+        # b and c both reach the 3->5 branch; c also reaches 5->6, so c alone suffices
+        "tests/pkg/test_b_unique.py": ("1 passed in 0.1s", [("mod.py", 3, 5)]),
+        "tests/pkg/test_c_unique_too.py": ("1 passed in 0.1s", [("mod.py", 3, 5), ("mod.py", 5, 6)]),
+        # the only test of other.py
+        "tests/pkg/test_d_also_unique.py": ("1 passed in 0.1s", [("other.py", 1, -1)]),
+        # all skipped on this host: the evidence cannot judge it
+        "tests/pkg/test_e_skipped.py": ("1 skipped in 0.1s", []),
+    })
+
+    audits, _ = audit.audit_repository(tmp_path, threshold=4, enforce_module_floor=False, coverage_dir=cov)
+    why = {a.metrics.rel_path: (a.decision, a.protection_reason) for a in audits}
+    assert why["tests/pkg/test_a_dup.py"] == ("prune", None)
+    assert why["tests/pkg/test_b_unique.py"] == ("prune", None)
+    assert why["tests/pkg/test_c_unique_too.py"] == ("keep", "coverage_unique")
+    assert why["tests/pkg/test_d_also_unique.py"] == ("keep", "coverage_unique")
+    assert why["tests/pkg/test_e_skipped.py"] == ("keep", "coverage_unmeasured")
+    assert why["tests/pkg/test_strong.py"][0] == "keep"
+
+
+def test_manifest_records_pruned_paths_and_drops_restored_ones(tmp_path: Path) -> None:
+    audit.write_manifest(tmp_path, {"tests/a/test_gone.py", "tests/a/test_back.py"})
+    _write(tmp_path, "tests/a/test_back.py", "def test_x():\n    assert 1\n")
+    audit.write_manifest(tmp_path, audit.read_manifest(tmp_path))
+    assert audit.read_manifest(tmp_path) == {"tests/a/test_gone.py"}
+    assert (tmp_path / audit.MANIFEST).read_text().startswith("# Test files Pantheon deleted")
