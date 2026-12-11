@@ -14,6 +14,9 @@ import hashlib
 import json
 import threading
 
+from session_rules.turns import is_compaction_summary_message
+from tools.skill_provenance import is_background_review
+
 _skill_view_tracker: dict[str, dict[tuple, tuple[str, str, int]]] = {}
 _skill_view_tracker_lock = threading.Lock()
 _SKILL_VIEW_DEDUP_CAP = 200
@@ -80,15 +83,12 @@ def release_replaced_skill_views(task_id, batch: list[dict], contents_before: li
 
 
 def _has_native_checkpoint(msg: dict) -> bool:
+    """Any ``compaction`` item in the Codex sidecar: a superset of
+    ``agent.native_compaction.has_compaction_checkpoint``, so doubt means a boundary."""
     items = msg.get("codex_reasoning_items")
-    if not items:
-        return False
-    try:
-        from agent.native_compaction import has_compaction_checkpoint
-
-        return has_compaction_checkpoint(items)
-    except Exception:
-        return True  # unknown sidecar shape: treat as a boundary (seed less, never stub wrongly)
+    if isinstance(items, str):  # an undecoded sidecar
+        return '"compaction"' in items
+    return isinstance(items, list) and any(isinstance(i, dict) and i.get("type") == "compaction" for i in items)
 
 
 def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | None) -> int:
@@ -103,15 +103,12 @@ def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | No
     seeds (its views never dedup either, see ``skills_tool._skill_view_with_bump``). Existing
     entries for the same key are preserved. Returns the number of entries seeded.
     """
-    if not task_id or not messages:
-        return 0
-    from tools.skill_provenance import is_background_review
-
-    if is_background_review():
+    if not task_id or not messages or is_background_review():
         return 0
     start = 0
     for idx, msg in enumerate(messages):
-        if isinstance(msg, dict) and (msg.get("_compressed_summary") or _has_native_checkpoint(msg)):
+        # is_compaction_summary_message also matches by content: the key does not survive every load.
+        if isinstance(msg, dict) and (is_compaction_summary_message(msg) or _has_native_checkpoint(msg)):
             start = idx + 1
     decoder = json.JSONDecoder()
     entries: list[tuple[tuple[str, str], str, str, int]] = []
@@ -125,7 +122,7 @@ def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | No
             continue
         try:
             payload, end_idx = decoder.raw_decode(raw)
-        except Exception:
+        except ValueError:
             continue
         if (
             not isinstance(payload, dict)

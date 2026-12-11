@@ -1188,20 +1188,20 @@ def _commit_tool_result(
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(data_use))
     messages.append(tool_message)
-    if flush:
+    if flush:  # False: a concurrent batch flushes and projects once for all its slots
         if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
             return None
-
-        if not blocked:
-            # ``tool.completed`` projects AFTER the canonical append + flush so resume can
-            # reconstruct the result even if the UI bridge dies mid-projection.
-            _safe_callback(
-                agent.tool_progress_callback, "Tool progress",
-                "tool.completed", function_name, None, None, duration=tool_duration, is_error=is_error, result=function_result,
-            )
+        _project_tool_completed(agent, function_name, tool_duration, is_error, blocked, function_result)
     if isinstance(function_result, str) and len(function_result) >= _LARGE_TOOL_RESULT_TRIM_CHARS:
         agent._trim_after_tool_batch = True
     return persisted_result, function_result, tool_message.get("_tool_output_risk")
+
+
+def _project_tool_completed(agent, name: str, duration: float, is_error: bool, blocked: bool, result) -> None:
+    """Projected AFTER the canonical append + flush so resume can rebuild a result the UI lost."""
+    if not blocked:
+        _safe_callback(agent.tool_progress_callback, "Tool progress", "tool.completed", name, None, None,
+                       duration=duration, is_error=is_error, result=result)
 
 
 def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig) -> dict:
@@ -1568,12 +1568,9 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
 
 
 def _append_batch_results(agent, messages: list, effective_task_id: str, batch: _ConcurrentBatch, budget: BudgetConfig) -> bool:
-    """Append every finished concurrent slot's result in original call order, persist the
-    whole batch in ONE atomic session-DB flush, then project ``tool.completed`` and UI
-    callbacks in emission order. Returns False if the flush failed (caller stops batch)."""
-    if not batch.parsed_calls:
-        return True
-    staged: list[tuple[int, _ToolCallRef, Any, Any, float, bool, bool]] = []
+    """Append every slot's result in call order, persist them in ONE session-DB flush (all workers
+    have finished), then project each in call order; False if that flush failed (caller stops)."""
+    staged = []
     for i, pc in enumerate(batch.parsed_calls):
         r = batch.results[i]
         # A worker may finish between the deadline snapshot and this loop;
@@ -1592,27 +1589,13 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
             agent, messages, ref, function_result,
             budget=budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
             effect_disposition=effect_disposition, observed=r is not None, data_use=r.data_use if r else frozenset(),
-            error_preview=lambda res: _multimodal_text_summary(res)[:200],
-            flush=False,
+            error_preview=lambda res: _multimodal_text_summary(res)[:200], flush=False,  # never None unflushed
         )
-        if committed is None:
-            return False
-        _persisted, display_function_result, risk_metadata = committed
-        staged.append((i, ref, display_function_result, risk_metadata, tool_duration, is_error, blocked))
-
-    # All concurrent workers in this batch have already finished — commit every row
-    # atomically in one SQLite transaction BEFORE projecting any UI completion callback.
-    if not _flush_session_db_after_tool_progress(
-        agent, messages, stage=f"concurrent tool batch ({len(staged)} tools)",
-    ):
+        staged.append((i, ref, tool_duration, is_error, blocked, *committed[1:]))
+    if staged and not _flush_session_db_after_tool_progress(agent, messages, stage=f"concurrent batch ({len(staged)} tools)"):
         return False
-
-    for i, ref, display_function_result, risk_metadata, tool_duration, is_error, blocked in staged:
-        if not blocked:
-            _safe_callback(
-                agent.tool_progress_callback, "Tool progress",
-                "tool.completed", ref.name, None, None, duration=tool_duration, is_error=is_error, result=display_function_result,
-            )
+    for i, ref, tool_duration, is_error, blocked, display_function_result, risk_metadata in staged:
+        _project_tool_completed(agent, ref.name, tool_duration, is_error, blocked, display_function_result)
         if agent._should_emit_quiet_tool_messages():
             cute_msg = _get_cute_tool_message_impl(ref.name, ref.args, tool_duration, result=display_function_result)
             agent._safe_print(f"  {cute_msg}")
