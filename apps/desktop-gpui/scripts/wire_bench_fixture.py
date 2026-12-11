@@ -475,16 +475,17 @@ def main():
         spawn_context_thread(srv.serve_forever, name='wire-bench-http').start()
 
     model_base = f'http://127.0.0.1:{model.server_port}/v1'
-    config: dict[str, Any] = {
-        'dashboard': {'public_url': base, 'oauth': {'self_hosted': {'issuer': oidc.issuer, 'client_id': 'room-fixture'}}},
+    dashboard: dict[str, Any] = {'public_url': base, 'oauth': {'self_hosted': {'issuer': oidc.issuer, 'client_id': 'room-fixture'}}}
+    # BENCH_WIRE_COMPRESSION=0 makes the gateway refuse deflate-stream (the payload-only measurement).
+    if os.environ.get('BENCH_WIRE_COMPRESSION') == '0':
+        dashboard['ws_wire_compression'] = False
+    config = {
+        'dashboard': dashboard,
         'model': {'provider': 'custom', 'default': 'remote-fixture', 'base_url': model_base},
         'auxiliary': {'title_generation': {'enabled': False}},
         'platform_toolsets': {'gui': ['file']},
         'terminal': {'cwd': str(home)},
     }
-    # BENCH_WIRE_COMPRESSION=0 makes the gateway refuse deflate-stream (the payload-only measurement).
-    if os.environ.get('BENCH_WIRE_COMPRESSION') == '0':
-        config['dashboard']['ws_wire_compression'] = False
     (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
     env = child_env() | dict(
         HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
