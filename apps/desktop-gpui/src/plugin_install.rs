@@ -152,6 +152,7 @@ impl Workspace {
                         typed_style: None,
                         queued: None,
                         attachments: Vec::new(),
+                        enhance: None,
                     },
                     cx,
                 );

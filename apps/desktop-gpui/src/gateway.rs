@@ -436,6 +436,7 @@ mod tests {
                 typed_style: None,
                 queued: None,
                 attachments: Vec::new(),
+                enhance: None,
             },
         );
         let SubmitReply::Admission(receipt) = receipt.unwrap() else {
@@ -469,6 +470,7 @@ mod tests {
                 typed_style: None,
                 queued: None,
                 attachments: Vec::new(),
+                enhance: None,
             },
         );
         assert!(replay.0.is_ok() && replay.1.is_empty());
@@ -525,6 +527,7 @@ mod tests {
                     typed_style: None,
                     queued: None,
                     attachments: Vec::new(),
+                    enhance: None,
                 }
             )
             .0
@@ -791,6 +794,7 @@ mod tests {
                 typed_style: None,
                 queued: None,
                 attachments: Vec::new(),
+                enhance: None,
             },
         );
         let prompt: PendingPrompt = serde_json::from_value(
@@ -839,6 +843,7 @@ mod tests {
                 typed_style: None,
                 queued: None,
                 attachments: Vec::new(),
+                enhance: None,
             },
         );
         let clarification: PendingPrompt = serde_json::from_value(
@@ -877,6 +882,7 @@ mod tests {
                 typed_style: None,
                 queued: None,
                 attachments: Vec::new(),
+                enhance: None,
             },
         )
         .0

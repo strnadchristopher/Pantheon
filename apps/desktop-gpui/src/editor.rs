@@ -257,6 +257,14 @@ impl Editor {
         cx.notify();
     }
 
+    /// Select the whole text (inline rename starts with the name selected).
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.caret = self.text.len();
+        self.preferred_x = None;
+        cx.notify();
+    }
+
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.replace(self.selection(), text, cx).is_ok() {
             self.typed_only = false;

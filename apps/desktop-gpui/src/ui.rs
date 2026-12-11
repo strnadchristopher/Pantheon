@@ -1,6 +1,8 @@
 use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
+#[path = "pantheon_ui.rs"]
+pub(crate) mod pantheon_ui;
 #[path = "settings_ui.rs"]
 mod settings_ui;
 #[path = "sidebar_ui.rs"]
@@ -183,9 +185,14 @@ pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
-fn session_group(session: &SessionRow, now: f64) -> &'static str {
-    if session.pinned == Some(true) {
+/// Pinned first (the user's own order), then Active: chats open in a
+/// tile right now, directly above Today.
+fn session_group(session: &SessionRow, pinned: bool, open: bool, now: f64) -> &'static str {
+    if pinned {
         return "Pinned";
+    }
+    if open {
+        return "Active";
     }
     match session.last_active_at.map(|at| (now - at) / 86_400.) {
         Some(days) if days < 1. => "Today",
@@ -712,13 +719,28 @@ impl Workspace {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0., |elapsed| elapsed.as_secs_f64());
-        // Pinned chats first, then by how recently they were active.
-        let mut ordered: Vec<_> = sessions.iter().collect();
+        // Pinned chats first, then those open in a tile, then the rest; each
+        // group keeps the list's activity order (the sort is stable).
+        let open = self.open_chats();
+        let mut ordered: Vec<_> = sessions
+            .iter()
+            .map(|session| (session, self.row_view(session)))
+            .collect();
         if !history {
-            ordered.sort_by_key(|session| session.pinned != Some(true));
+            ordered.sort_by_key(|(session, view)| {
+                let sid = crate::workspace::shell_state::session_id(session);
+                if view.pinned {
+                    0
+                } else if open.contains(&sid) || open.contains(&session.session_id) {
+                    1
+                } else {
+                    2
+                }
+            });
+            rows.extend(self.undo_row(palette, cx));
         }
         let mut group = "";
-        for session in ordered {
+        for (session, view) in ordered {
             // Chats with no title and no preview are noise ("Untitled"). Keep
             // one only while it is the chat on screen.
             if crate::workspace::shell_state::is_blank(session)
@@ -728,13 +750,17 @@ impl Workspace {
                 continue;
             }
             if !history {
-                let label = session_group(session, now);
+                let sid = crate::workspace::shell_state::session_id(session);
+                let is_open = open.contains(&sid) || open.contains(&session.session_id);
+                let label = session_group(session, view.pinned, is_open, now);
                 if label != group {
                     let first = group.is_empty();
                     group = label;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
                         muted(label, palette)
+                            .relative()
+                            .children(probe::region(&self.probe, format!("group-{label}"), None))
                             .flex_none()
                             .h(px(if first { 26. } else { 38. }))
                             .px(px(10.))
@@ -748,7 +774,6 @@ impl Workspace {
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let title = session.display_title();
             let state = self
                 .activity
                 .get(&sid)
@@ -776,7 +801,7 @@ impl Workspace {
             let control = self.native_session_control(&sid, palette, cx);
             rows.push(self.session_row(
                 sid,
-                title,
+                view,
                 Some(status),
                 control,
                 sidebar_ui::RowAction::Archive,
@@ -1799,6 +1824,21 @@ impl Workspace {
             .position(|other| other.key == self.active)
             .into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
+        state["pantheon"] = self.pantheon_observation();
+        state["modelPillLabel"] = {
+            let tile = self.tile();
+            let routed = tile.draft_model.is_none()
+                && tile
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.info.auto_routed == Some(true));
+            json!({
+                "routed": routed,
+                "model": tile.session.as_ref().and_then(|s| s.info.model.clone()),
+                "reason": tile.session.as_ref().and_then(|s| s.info.route_reason.clone()),
+                "manual": tile.draft_model.as_ref().map(|c| c.model.clone()),
+            })
+        };
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
@@ -2981,6 +3021,7 @@ impl Render for Workspace {
         self.sync_right_sidebar(cx);
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
+        self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
         let top_inset = px(window_chrome::titlebar_inset(
             cfg!(target_os = "macos"),
@@ -3161,7 +3202,16 @@ impl Render for Workspace {
                 {
                     return;
                 }
-                if a.current_overlay() == Some(Overlay::ModelPicker) {
+                if a.pantheon.renaming.is_some() {
+                    a.commit_rename(w, cx);
+                } else if a
+                    .pantheon
+                    .editing
+                    .as_ref()
+                    .is_some_and(|edit| edit.name.read(cx).focus.is_focused(w))
+                {
+                    a.save_project_edit(cx);
+                } else if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_first_model(w, cx);
                 } else if a.current_overlay() == Some(Overlay::Palette) {
                     a.select_palette(w, cx);
@@ -3375,6 +3425,7 @@ impl Render for Workspace {
                             }),
                     )
                 })
+                .children(self.row_menu(palette, cx))
                 .when_some(self.status_menu, |view, pos| {
                     view.child(
                         anchored()

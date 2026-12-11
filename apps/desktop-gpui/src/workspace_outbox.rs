@@ -128,6 +128,7 @@ impl Workspace {
             typed_style: (typed && attachments.is_empty()).then_some(true),
             queued: None,
             attachments,
+            enhance: self.enhance_flag(),
         };
         if self.call(Operation::DeliverOutbox(key, id), submit, cx)
             && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())

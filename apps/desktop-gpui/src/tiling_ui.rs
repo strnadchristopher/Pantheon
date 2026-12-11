@@ -273,14 +273,14 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active { palette.ink } else { palette.muted })
-                    .child(tile.title.clone()),
+                crate::ui::pantheon_ui::chat_name(
+                    self.tile_project(tile).as_ref(),
+                    self.tile_title(tile),
+                    if active { palette.ink } else { palette.muted },
+                    palette,
+                )
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM),
             )
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")

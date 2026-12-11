@@ -141,6 +141,10 @@ pub struct UiSettings {
         default = "yes"
     )]
     pub auto_archive_inactive: bool,
+    /// Prompt enhancement (the model picker's toggle): sent as
+    /// `prompt.submit { enhance }` when the backend offers it.
+    #[serde(default = "yes")]
+    pub enhance_prompts: bool,
 }
 
 impl Default for UiSettings {
@@ -155,6 +159,7 @@ impl Default for UiSettings {
             backdrop: Backdrop::Window,
             backdrop_veil: VEIL_DEFAULT,
             auto_archive_inactive: true,
+            enhance_prompts: true,
         }
     }
 }
@@ -241,6 +246,18 @@ impl UiSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_enhancement_is_on_by_default_and_round_trips() {
+        assert!(UiSettings::default().enhance_prompts);
+        // A document saved before the toggle existed keeps it on.
+        assert!(UiSettings::from_value(serde_json::json!({"statusOpen": false})).enhance_prompts);
+        let mut settings = UiSettings::default();
+        settings.enhance_prompts = false;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["enhancePrompts"], false);
+        assert!(!UiSettings::from_value(value).enhance_prompts);
+    }
 
     #[test]
     fn unknown_keys_and_garbage_fall_back() {
