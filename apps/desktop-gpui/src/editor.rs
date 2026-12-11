@@ -333,11 +333,40 @@ impl Editor {
                 layout.line_height
             };
             let next = local + point(px(0.), if down { distance } else { -distance });
-            self.move_to(layout.index(point(x, next.y)), extend, cx);
+            // Past the first or last visual row, as in every text editor: Up
+            // goes to the start of the text and Down to its end (aiming below
+            // the last row used to land on that row's start).
+            let target = match vertical_target(next.y, layout.height) {
+                Edge::Start => 0,
+                Edge::End => self.text.len(),
+                Edge::Inside => layout.index(point(x, next.y)),
+            };
+            self.move_to(target, extend, cx);
             self.preferred_x = Some(x);
         }
     }
+}
 
+/// Where a caret moved vertically to height `y` lands.
+#[derive(Debug, PartialEq)]
+enum Edge {
+    Start,
+    End,
+    Inside,
+}
+
+fn vertical_target(y: Pixels, height: Pixels) -> Edge {
+    // Half a pixel of slack: row tops are sums of fractional heights.
+    if y < px(-0.5) {
+        Edge::Start
+    } else if y > height - px(0.5) {
+        Edge::End
+    } else {
+        Edge::Inside
+    }
+}
+
+impl Editor {
     fn hit(&self, position: Point<Pixels>) -> usize {
         self.layout.as_ref().map_or(0, |layout| {
             let index = layout.index(position - layout.origin).min(self.text.len());
@@ -636,6 +665,26 @@ mod tests {
             })
             .detach();
         });
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::{Edge, vertical_target};
+    use gpui::px;
+
+    #[test]
+    fn down_past_the_last_row_ends_the_text_and_up_past_the_first_starts_it() {
+        // Three 26px rows: 78px of text.
+        let height = px(78.);
+        assert_eq!(vertical_target(px(78.), height), Edge::End);
+        assert_eq!(vertical_target(px(104.), height), Edge::End);
+        assert_eq!(vertical_target(px(-26.), height), Edge::Start);
+        // Between rows, and on fractional row tops, the caret stays in the text.
+        assert_eq!(vertical_target(px(52.), height), Edge::Inside);
+        assert_eq!(vertical_target(px(77.4), height), Edge::Inside);
+        assert_eq!(vertical_target(px(0.), height), Edge::Inside);
+        assert_eq!(vertical_target(px(-0.3), height), Edge::Inside);
     }
 }
 

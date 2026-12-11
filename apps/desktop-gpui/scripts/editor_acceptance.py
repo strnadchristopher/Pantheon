@@ -102,6 +102,66 @@ def stable_frames(window, count):
     return frames
 
 
+VERTICAL_CASES = {
+    # name: (draft, Down presses from the start of the last logical line)
+    'plain': ('First line\nSecond line\nThird line', 1),
+    'bullets': ('- one\n- two\n- three', 1),
+    'wrapped': ('Intro\n' + 'A long line that keeps going ' * 14 + 'to the end', None),
+    'nested': ('- top\n  - nested\n    - deeper', 1),
+    'fence': ('```\nlet a = 1;\nlet b = 2;\n```', 1),
+}
+
+
+def caret(window):
+    return editor_state(window)['caret']
+
+
+def press_until(window, key, wanted, presses):
+    """Press `key` up to `presses` times; return the carets seen."""
+    seen = [caret(window)]
+    for _ in range(presses):
+        if seen[-1] == wanted:
+            break
+        frame = editor_state(window)['frame']
+        window.ids.key(key)
+        window.wait(lambda f: f['anchors']['editor-state/draft']['text']['frame'] > frame, f'{key} did not repaint')
+        seen.append(caret(window))
+    return seen
+
+
+def editor_vertical(window, out):
+    """Up and Down at the text's edges, as in every editor: Down on the last
+    visual row ends the text, Up on the first starts it. The reported bug:
+    Down on the last line of a bulleted list went to that line's start."""
+    results = {}
+    for name, (text, presses) in VERTICAL_CASES.items():
+        draft(window, text)
+        window.ids.key('End', 'Control_L')
+        window.ids.key('Home')
+        window.wait(lambda f: 0 < f['anchors']['editor-state/draft']['text']['caret'] < len(text),
+                    f'{name}: Home did not leave the caret on the last line')
+        last = press_until(window, 'Down', len(text), 30)
+        require(last[-1] == len(text), f'{name}: Down from the last line stopped at {last}')
+        require(presses is None or len(last) == presses + 1, f'{name}: Down took {len(last) - 1} presses: {last}')
+        require(presses is not None or len(last) > 2, f'{name}: the long line did not wrap: {last}')
+        window.ids.key('Home', 'Control_L')
+        window.ids.key('End')
+        window.wait(lambda f: f['anchors']['editor-state/draft']['text']['caret'] > 0,
+                    f'{name}: End did not move along the first line')
+        window.ids.key('Up')
+        window.wait(lambda f: f['anchors']['editor-state/draft']['text']['caret'] == 0,
+                    f'{name}: Up on the first line did not reach the start')
+        # Walking the whole draft only moves one way and ends at the edge.
+        down = press_until(window, 'Down', len(text), 40)
+        require(down[-1] == len(text) and down == sorted(down), f'{name}: Down walk {down}')
+        up = press_until(window, 'Up', 0, 40)
+        require(up[-1] == 0 and up == sorted(up, reverse=True), f'{name}: Up walk {up}')
+        results[name] = {'lastLine': last, 'down': down, 'up': up}
+        if name == 'bullets':
+            window.png(out / 'r5-editor-down-bullets.png')
+    (out / 'r5-editor-vertical.json').write_text(json.dumps(results, indent=2))
+
+
 def editor_journey(window, out):
     from shell_acceptance import rightbar_theme, reset_journey_chat
     measurements = []

@@ -350,7 +350,15 @@ impl Layout {
             .rev()
             .find(|line| line.top <= position.y)
             .map_or(0, |line| {
-                let local = position - point(line.inset, line.top);
+                let mut local = position - point(line.inset, line.top);
+                // Below the row's last wrap row gpui answers "index 0", which
+                // put a click under the text at the start of the last line.
+                let rows = line
+                    .shaped
+                    .size(line.line_height)
+                    .height
+                    .max(line.line_height);
+                local.y = local.y.clamp(px(0.), rows - px(1.));
                 let display = line
                     .shaped
                     .closest_index_for_position(local, line.line_height)
