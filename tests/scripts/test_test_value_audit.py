@@ -349,3 +349,15 @@ def test_manifest_records_pruned_paths_and_drops_restored_ones(tmp_path: Path) -
     audit.write_manifest(tmp_path, audit.read_manifest(tmp_path))
     assert audit.read_manifest(tmp_path) == {"tests/a/test_gone.py"}
     assert (tmp_path / audit.MANIFEST).read_text().startswith("# Test files Pantheon deleted")
+
+
+def test_keep_list_protects_tests_kept_on_mutation_evidence(tmp_path: Path) -> None:
+    weak = "from unittest.mock import MagicMock\ndef test_x():\n    m = MagicMock()\n    m()\n    m.assert_called_once()\n"
+    _write(tmp_path, "tests/pkg/test_caught_a_seeded_bug.py", weak)
+    _write(tmp_path, "tests/pkg/test_other.py", weak)
+    _write(tmp_path, audit.KEEP_LIST, "# evidence\ntests/pkg/test_caught_a_seeded_bug.py  # mod.py:3 cmp_swap\n")
+
+    audits, _ = audit.audit_repository(tmp_path, threshold=4, enforce_module_floor=False)
+    why = {a.metrics.rel_path: (a.decision, a.protection_reason) for a in audits}
+    assert why["tests/pkg/test_caught_a_seeded_bug.py"] == ("keep", "evidence_keep")
+    assert why["tests/pkg/test_other.py"][0] == "prune"
