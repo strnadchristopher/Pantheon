@@ -1000,7 +1000,7 @@ impl Workspace {
 
     fn startup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let (title, subtitle) = match self.boot {
-            Boot::Connecting => ("Opening Hermes", "Connecting to the gateway…"),
+            Boot::Connecting => ("Lighting the altar…", "Connecting to the gateway…"),
             Boot::Offline => (
                 "Gateway disconnected",
                 "Reconnect to the gateway serving this profile.",
