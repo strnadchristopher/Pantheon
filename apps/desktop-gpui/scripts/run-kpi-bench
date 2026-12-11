@@ -13,6 +13,7 @@
 #
 # Environment: KPI_RUNS           runs per client (default 3; 0 with KPI_SHOTS=1 captures only)
 #              KPI_SHOTS          1: also capture and pixel-compare the main surfaces per client
+#              KPI_WIRE           1: log every request each client sends (private/<run>/wire-*.jsonl)
 #              REAL_PAIR_PYTHON   interpreter with the project's dependencies (default: pantheon-ship venv)
 #              REAL_PAIR_OUT      parent of the artifact directory (default: $LANE_DIR, else /tmp)
 #              REAL_PAIR_TOOLS    extra PATH entry for xwininfo/xprop if the host lacks them
@@ -41,7 +42,7 @@ for pair in "${pairs[@]}"; do  # the bridge exactly as each client embeds it (sr
   label=${pair%%=*}; source=${pair##*:}; s=$source/apps/desktop-gpui/scripts
   cat "$s/plugin_routes.py" <(echo) "$s/workflow_routes.py" <(echo) "$s/gateway_bridge.py" > "$out/bridge-$label.py"
 done
-export REAL_PAIR_PYTHON=$python REAL_PAIR_TREE=$tree KPI_RUNS=${KPI_RUNS:-3} KPI_SHOTS=${KPI_SHOTS:-}
+export REAL_PAIR_PYTHON=$python REAL_PAIR_TREE=$tree KPI_RUNS=${KPI_RUNS:-3} KPI_SHOTS=${KPI_SHOTS:-} KPI_WIRE=${KPI_WIRE:-}
 export REAL_PAIR_EXTRA_PATH=${REAL_PAIR_TOOLS:-}
 inner=$(cat <<'EOF'
 set -euo pipefail
