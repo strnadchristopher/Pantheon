@@ -593,6 +593,11 @@ def use_tree(out: Path, label: str, tree: Path) -> None:
     """The gateway (re)started next, and the clients launched next, run *label*'s source tree."""
     os.environ["REAL_PAIR_TREE"] = str(tree)
     os.environ["REAL_PAIR_BRIDGE"] = str(out / f"bridge-{label}.py")
+    # KPI_NOCOMP_LABELS: these labels' gateway refuses wire compression (real_pair_backend's knob).
+    if label in os.environ.get("KPI_NOCOMP_LABELS", "").split(","):
+        os.environ["REAL_PAIR_WS_WIRE_COMPRESSION"] = "0"
+    else:
+        os.environ.pop("REAL_PAIR_WS_WIRE_COMPRESSION", None)
 
 
 def main(out: Path, binaries: dict, trees: dict) -> int:
