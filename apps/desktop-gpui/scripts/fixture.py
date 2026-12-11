@@ -319,10 +319,14 @@ class Fixture:
             self.helper = choice
             return self.r5_helper()
         if method == "session.info":
-            if row is None or sid not in self.subscriptions:
+            # As the real gateway: any chat this client may read, attached here or not, with the fence
+            # a session.mutate needs (session-list-open-v1). An older gateway's info has no revision.
+            if row is None:
                 raise ValueError("not_found")
-            return {**self.snapshot_info(sid), "revision": row.get("revision", 0),
-                    "execution_generation": row["generation"]}
+            info = self.snapshot_info(sid)
+            if self.r5_on:
+                info.update(revision=row.get("revision", 0), execution_generation=row["generation"])
+            return info
         if method == "session.title" and row is not None:
             self.r5_refuse()
             if sid not in self.subscriptions:

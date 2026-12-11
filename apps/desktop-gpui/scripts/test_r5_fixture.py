@@ -57,8 +57,9 @@ class RoundFiveFixture(unittest.TestCase):
         state.request("session.read", {"session_id": "synthetic-004"})
         rows = {row["session_id"]: row for row in self.rows(state)}
         self.assertFalse(rows["synthetic-004"]["unread"])
-        with self.assertRaises(ValueError):
-            state.request("session.info", {"session_id": "synthetic-004"})
+        # As the real gateway: a chat not attached here still answers, with the mutation fence.
+        closed = state.request("session.info", {"session_id": "synthetic-004"})
+        self.assertIsInstance(closed["revision"], int)
         snapshot = state.request("session.resume", {"session_id": "synthetic-004"})
         self.assertIsNone(snapshot["info"]["session_project"])
         state.request("session.mutate", {"session_id": "synthetic-004", "request_id": "r1", "operation": "rename",

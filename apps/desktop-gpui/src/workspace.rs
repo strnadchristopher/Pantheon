@@ -1543,11 +1543,16 @@ impl Workspace {
             }
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
-                    self.activity_rows = page
+                    let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
                         .into_iter()
                         .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
                         .collect();
+                    let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
+                    self.activity_rows = next;
+                    if changed {
+                        self.refresh_list(false, cx);
+                    }
                 }
             }
             Operation::List(append) => {
