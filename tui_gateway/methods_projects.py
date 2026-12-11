@@ -76,7 +76,7 @@ def _register_project_mutator(suffix: str, fn_name: str, takes_path: bool, kwarg
 
 _register_project_mutator(
     "update", "update_project", False,
-    lambda p: _pick(p, "name", "description", "icon", "color", "board_slug"))
+    lambda p: _pick(p, "name", "description", "icon", "color", "board_slug", "instructions"))
 _register_project_mutator(
     "add_folder", "add_folder", True,
     lambda p: {"label": p.get("label"), "is_primary": bool(p.get("is_primary"))})
@@ -96,15 +96,22 @@ def _(rid, params, pdb, conn) -> dict:
 
 @_projects_method("projects.create")
 def _(rid, params, pdb, conn) -> dict:
-    pid = pdb.create_project(
-        conn, name=str(params.get("name") or ""), folders=params.get("folders") or [],
-        **_pick(params, "slug", "primary_path", "description", "icon", "color", "board_slug"))
+    fields = _pick(params, "slug", "primary_path", "description", "icon", "color", "board_slug", "instructions")
+    if not fields["color"] and "color" not in params and not params.get("folders") and not params.get("primary_path"):
+        # A folderless (Pantheon) project gets a palette color; folder projects keep the old shape.
+        fields["color"] = pdb.pick_color(conn)
+    pid = pdb.create_project(conn, name=str(params.get("name") or ""), folders=params.get("folders") or [], **fields)
     if params.get("use"):
         pdb.set_active(conn, pid)
     from hermes_cli.observability.shared_metrics_signals import record_feature_used
     record_feature_used("projects")
     proj = pdb.get_project(conn, pid)
     return _ok(rid, {"project": proj.to_dict() if proj else None})
+
+
+@_projects_method("projects.palette")
+def _(rid, params, pdb, conn) -> dict:
+    return _ok(rid, {"colors": list(pdb.PALETTE)})
 
 
 @_projects_method("projects.archive")

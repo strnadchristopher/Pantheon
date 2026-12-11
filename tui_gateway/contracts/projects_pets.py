@@ -43,6 +43,10 @@ class ProjectInfo(Result):
     archived: bool = False
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)
+    #: Special instructions the agent receives in this project's sessions ("" when none).
+    instructions: str = ""
+    #: Created by project detection rather than by hand.
+    auto_created: bool = False
 
 
 class ProjectsPayload(Result):
@@ -84,6 +88,7 @@ class ProjectsCreateParams(ProfileParams):
     color: str | None = None
     board_slug: str | None = None
     use: bool = False
+    instructions: str | None = None
 
 
 method("projects.create", params=ProjectsCreateParams, result=OptionalProjectResult,
@@ -91,17 +96,26 @@ method("projects.create", params=ProjectsCreateParams, result=OptionalProjectRes
 
 
 class ProjectsUpdateParams(ProjectIdParams):
-    """Absent keys are left untouched; ``''`` clears ``color`` / ``icon``."""
+    """Absent keys are left untouched; ``''`` clears ``color`` / ``icon`` / ``instructions``."""
 
     name: str | None = None
     description: str | None = None
     icon: str | None = None
     color: str | None = None
     board_slug: str | None = None
+    instructions: str | None = None
 
 
 method("projects.update", params=ProjectsUpdateParams, result=ProjectResult,
        doc="Patch a project's display fields; answers the refreshed project.")
+
+
+class ProjectsPaletteResult(Result):
+    colors: list[str]
+
+
+method("projects.palette", params=ProfileParams, result=ProjectsPaletteResult,
+       doc="The curated project colors (readable on dark, light and glass backgrounds).")
 
 
 class ProjectsAddFolderParams(ProjectIdParams):

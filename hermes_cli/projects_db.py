@@ -74,9 +74,13 @@ _BRANCH_SAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _INITIALIZED_PATHS: set[str] = set()
 # TEXT columns added to `projects` after v1; re-applied idempotently on every open so a legacy DB
 # upgrades in place.
-_OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
+_OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color", "instructions")
 # Nullable TEXT columns that may be absent from a legacy row.
-_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path")
+_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path", "instructions")
+# Desktop project colors: mid-lightness hues that keep contrast on dark, light and glass
+# backgrounds. ``pick_color`` hands out the first one no project uses yet.
+PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#fb7c3c", "#e879c9",
+           "#84cc16", "#94a3b8")
 _ACTIVE_META_KEY = "active_id"
 _DISCOVERY_POLICY_META_KEY = "repo_discovery_policy"
 
@@ -128,6 +132,8 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in _OPTIONAL_PROJECT_COLUMNS:
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        if "auto_created" not in cols:
+            _add_column_if_missing(conn, "projects", "auto_created", "auto_created INTEGER NOT NULL DEFAULT 0")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -169,10 +175,18 @@ class Project:
     primary_path: Optional[str] = None
     archived: bool = False
     folders: list[ProjectFolder] = field(default_factory=list)
+    instructions: Optional[str] = None
+    auto_created: bool = False
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
-        return {**d, "archived": bool(self.archived), "created_at": self.created_at, "folders": [f.to_dict() for f in self.folders]}
+        return {**d, "instructions": self.instructions or "", "auto_created": bool(self.auto_created),
+                "archived": bool(self.archived), "created_at": self.created_at,
+                "folders": [f.to_dict() for f in self.folders]}
+
+    def badge(self) -> dict:
+        """The ``{id, name, color}`` a session row carries."""
+        return {"id": self.id, "name": self.name, "color": self.color or PALETTE[-1]}
 
 
 def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
@@ -185,6 +199,7 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
+        auto_created=bool(row["auto_created"]) if "auto_created" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
     )
@@ -221,6 +236,7 @@ def create_project(
     conn: sqlite3.Connection, *, name: str, slug: Optional[str] = None, folders: Optional[Iterable[str]] = None,
     primary_path: Optional[str] = None, description: Optional[str] = None, icon: Optional[str] = None,
     color: Optional[str] = None, board_slug: Optional[str] = None, allow_duplicate_path: bool = False,
+    instructions: Optional[str] = None, auto_created: bool = False,
 ) -> str:
     """Create a project and return its id. ``folders`` are normalized to absolute paths; ``primary_path``
     is added to the folder set (if absent) and marked primary, else the first folder becomes primary."""
@@ -244,16 +260,31 @@ def create_project(
         )
     with write_txn(conn):
         conn.execute(
-            "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, archived) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, "
+            "archived, instructions, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
             (pid, _unique_slug(conn, slug_candidate), name, description, icon, color,
-             normalize_slug(board_slug) if board_slug else None, primary, now),
+             normalize_slug(board_slug) if board_slug else None, primary, now, (instructions or "").strip() or None,
+             int(bool(auto_created))),
         )
         conn.executemany(
             "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",
             [(pid, path, None, 1 if path == primary else 0, now) for path in folder_paths],
         )
     return pid
+
+
+def pick_color(conn: sqlite3.Connection) -> str:
+    """The first palette color no project uses; when all are taken, the least used one."""
+    used = [str(r["color"] or "").lower() for r in conn.execute("SELECT color FROM projects")]
+    return min(PALETTE, key=lambda c: (used.count(c), PALETTE.index(c)))
+
+
+def find_by_name(conn: sqlite3.Connection, name: str) -> Optional[Project]:
+    """The unarchived project whose name or slug matches ``name`` case-insensitively."""
+    key = str(name or "").strip().casefold()
+    if not key:
+        return None
+    return next((p for p in list_projects(conn) if key in (p.name.casefold(), p.slug.casefold())), None)
 
 
 def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:
@@ -297,9 +328,10 @@ def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
 def update_project(
     conn: sqlite3.Connection, project_id: str, *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, board_slug: Optional[str] = None,
+    instructions: Optional[str] = None,
 ) -> bool:
-    """Patch top-level project fields; only provided (non-None) fields change. ``icon``, ``color`` and
-    ``board_slug`` take ``""`` to clear (store NULL) — ``None`` leaves the field untouched."""
+    """Patch top-level project fields; only provided (non-None) fields change. ``icon``, ``color``,
+    ``board_slug`` and ``instructions`` take ``""`` to clear (store NULL); ``None`` leaves the field untouched."""
     if name is not None:
         name = str(name).strip()
         if not name:
@@ -311,6 +343,7 @@ def update_project(
         (col, given, stored) for col, given, stored in (
             ("name", name, name), ("description", description, description), ("icon", icon, icon or None),
             ("color", color, color or None), ("board_slug", board_slug, board_slug or None),
+            ("instructions", instructions, (instructions or "").strip() or None),
         ) if given is not None
     ]
     if not fields:

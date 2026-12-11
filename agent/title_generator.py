@@ -137,6 +137,9 @@ _TITLE_PROMPT_TEMPLATE = (
     'Reply with JSON only: {"title": "..."}'
 )
 
+_PROJECT_RULE = ("- This chat belongs to the user's \"{project}\" project, and the list already shows that name "
+                 "next to the title, so leave it out of the title.\n")
+
 _LANGUAGE_RULE_MATCH_USER = "- Write the title in the same language as the user's message."
 _LANGUAGE_RULE_PINNED = "- Write the title in {language}."
 
@@ -152,7 +155,9 @@ _TITLE_RESPONSE_FORMAT = {
 _CONTROL_WRAPPERS = tuple(
     (f"<{tag}>", f"</{tag}>")
     for tag in ("command-message", "command-name", "command-args", "local-command-caveat", "local-command-stderr",
-                "local-command-stdout", "task-notification", "system-reminder", "ide_opened_file", "ide_selection")
+                "local-command-stdout", "task-notification", "system-reminder", "ide_opened_file", "ide_selection",
+                # gateway/session_assist.py: a desktop project's context block ahead of the typed request.
+                "project")
 )
 
 # Hermes' own machine-authored openers: a compaction handoff or resumed session must not be titled after them.
@@ -381,6 +386,51 @@ def derive_title(user_message: str, title_preview: str | None = None) -> Optiona
 
 def _strip_title_prefix(text: str) -> str:
     return text[6:].strip() if text.lower().startswith("title:") else text
+
+
+def strip_project_prefix(title: str, project: Optional[str]) -> str:
+    """``title`` without a leading project name (``Gimme: Fix login``, ``Gimme / Fix login``, ``Gimme fix
+    login``): the desktop shows ``{project} / {title}``. A title that is only the name stays as it is."""
+    if not title or not project:
+        return title
+    name = project.strip()
+    match = re.match(rf"\s*{re.escape(name)}(?:'s)?\s*(?:[/:|\-\u2013\u2014>·]+\s*|\s+)(.+)$", title, re.IGNORECASE)
+    if not match:
+        return title
+    rest = match.group(1).strip()
+    if not rest:
+        return title
+    return rest[0].upper() + rest[1:]
+
+
+def session_project_name(session_id: str, *, persistence=None, session_db=None) -> Optional[str]:
+    """The name of the desktop project the session belongs to, or None. Never raises."""
+    try:
+        record = None
+        if persistence is not None:
+            record = persistence.sessions.get(session_id)
+            home = getattr(getattr(persistence, "scope", None), "profile_dir", None)
+        else:
+            home = None
+        project_id = getattr(record, "project_id", None) if record is not None else None
+        if project_id is None and session_db is not None and record is None:
+            row = session_db.get_session(session_id) if hasattr(session_db, "get_session") else None
+            project_id = (row or {}).get("project_id") if isinstance(row, dict) else None
+        if not project_id:
+            return None
+        from pathlib import Path
+
+        from hermes_cli import projects_db as pdb
+        from hermes_constants import get_hermes_home
+        db = Path(home or get_hermes_home()) / "projects.db"
+        if not db.exists():
+            return None
+        with pdb.connect_closing(db) as conn:
+            project = pdb.get_project(conn, project_id)
+        return project.name if project is not None and not project.archived else None
+    except Exception:
+        logger.debug("project lookup for the title failed", exc_info=True)
+        return None
 
 
 def _first_line(text: str) -> str:
@@ -613,6 +663,7 @@ def generate_title(
     main_runtime: dict | None = None,
     runtime_validator: Optional[RuntimeValidator] = None,
     title_preview: str | None = None,
+    project: str | None = None,
 ) -> Optional[str]:
     """Title from the opening message alone (waiting for the assistant made this slow and bought
     nothing). ``runtime_validator`` runs right before the request; False skips silently.
@@ -641,7 +692,9 @@ def generate_title(
     language = _title_language()
     # str.replace, not str.format: the prompt embeds literal JSON braces.
     prompt = _TITLE_PROMPT_TEMPLATE.replace(
-        "__LANGUAGE_RULE__", _LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER,
+        "__LANGUAGE_RULE__",
+        (_PROJECT_RULE.format(project=project) if project else "")
+        + (_LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER),
     )
     try:
         # Use the provider's default temperature instead of forcing 0.3.
@@ -670,6 +723,8 @@ def generate_title(
         message = response.choices[0].message
         raw_title = _extract_title_text(message.content or "") or _title_from_reasoning(message)
         title = _clean_title(raw_title, user_snippet)
+        if title is not None and project:
+            title = strip_project_prefix(title, project)
         if title is None and getattr(response.choices[0], "finish_reason", None) == "length":
             # e.g. thinking spent the output budget, or the cut left only text cleanup drops ("...");
             # without this the derived title just stays, unlogged.
@@ -787,6 +842,8 @@ def apply_instant_title(
         return None
     try:
         title = derive_title(user_message, title_preview) if is_titleable_user_message(user_message) else None
+        if title:
+            title = strip_project_prefix(title, session_project_name(session_id, persistence=persistence))
         persisted = _persist_session_title(
             session_db, session_id, title, source="derived", dedupe=False, persistence=persistence,
         ) if title else None
@@ -829,14 +886,16 @@ def auto_title_session(
         # Same for the accounting context, so the title call's token usage is recorded against this session
         # (task='title_generation', #23270).
         set_accounting_context(session_db, session_id, persistence=persistence)
+        project = session_project_name(session_id, persistence=persistence, session_db=session_db)
         title, source = generate_title(
             user_message, failure_callback=failure_callback, main_runtime=main_runtime,
-            runtime_validator=runtime_validator, title_preview=title_preview,
+            runtime_validator=runtime_validator, title_preview=title_preview, project=project,
         ), "llm"
         if title and _is_provisional_greeting_title(title):
             source = "derived"
         if not title:  # the inline attempt declined collisions; off the critical path the lineage scan is affordable
             title, source = derive_title(user_message, title_preview), "derived"
+            title = strip_project_prefix(title, project) if title else title
         if not title:
             return
         try:
