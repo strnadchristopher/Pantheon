@@ -452,10 +452,8 @@ impl Workspace {
         let previous = tile.model_rollback.take();
         let result = reply.decode::<SetModel>();
         let saved = matches!(&result, Ok(ModelReply::Applied(receipt)) if receipt.session_id == session && receipt.execution_generation == tile.generation);
-        if !saved {
-            if let Some(previous) = previous {
-                tile.draft_model = previous;
-            }
+        if !saved && let Some(previous) = previous {
+            tile.draft_model = previous;
         }
         match result {
             Ok(ModelReply::Confirm(ask)) => {
