@@ -184,7 +184,7 @@ def main():
            "PARITY_NATIVE_BOARD":str(board_path),
            "PARITY_NATIVE_PLUGIN_STATE": str(private / "board-state.json"),
            "PARITY_NATIVE_PLUGIN_FIXTURES": str(root / "apps/desktop-gpui/tests/fixtures"),
-           "PARITY_CONTENT": str(root / "tools/gpui-parity/fixtures/content.json")}
+           "PARITY_CONTENT": str(root / "apps/desktop-gpui/tests/fixtures/parity/content.json")}
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
     if args.on_private_gamescope:

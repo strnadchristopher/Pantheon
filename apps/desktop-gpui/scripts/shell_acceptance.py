@@ -1228,7 +1228,7 @@ def main():
            "PARITY_NATIVE_PLUGIN_STATE": str(private / "board-state.json"),
            "PARITY_NATIVE_QUOTA_LOG": str(log),
            "PARITY_SESSION_ROWS": str(SESSION_ROWS),
-           "PARITY_CONTENT": str(root / "tools/gpui-parity/fixtures/content.json")}
+           "PARITY_CONTENT": str(root / "apps/desktop-gpui/tests/fixtures/parity/content.json")}
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
