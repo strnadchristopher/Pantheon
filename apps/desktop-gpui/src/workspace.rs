@@ -23,6 +23,8 @@ mod message_actions;
 mod model_picker;
 #[path = "workspace_outbox.rs"]
 mod outbox;
+#[path = "pantheon_state.rs"]
+pub(crate) mod pantheon_state;
 #[path = "plugin_install.rs"]
 mod plugin_install;
 #[path = "plugin_render.rs"]
@@ -746,6 +748,7 @@ enum Operation {
     Answer(u64, PromptKind),
     Detach,
     Shell(shell_state::ShellOp),
+    Pantheon(pantheon_state::PantheonOp),
 }
 
 pub struct Workspace {
@@ -830,6 +833,7 @@ pub struct Workspace {
     pub status_menu: Option<Point<Pixels>>,
     pub ui_settings: UiSettings,
     pub(crate) shell: shell_state::Shell,
+    pub(crate) pantheon: pantheon_state::Pantheon,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
@@ -966,6 +970,7 @@ impl Workspace {
             status_menu: None,
             ui_settings: UiSettings::default(),
             shell: Default::default(),
+            pantheon: Default::default(),
             ui_settings_revision: None,
             ui_settings_save: None,
             sidebar_width_dirty: false,
@@ -1404,6 +1409,7 @@ impl Workspace {
             }
             Operation::Native(pending) => self.finish_native(pending, reply, cx),
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
+            Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
@@ -1566,6 +1572,7 @@ impl Workspace {
                                 .any(|existing| existing.session_id == row.session_id)
                         });
                         self.rows.extend(page.sessions);
+                        self.pantheon_listed(cx);
                         self.cursor = page.next_cursor;
                         if !append {
                             self.probe_archived(cx);
@@ -1712,6 +1719,7 @@ impl Workspace {
                 self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
+                self.pantheon_connected(cx);
                 self.refresh_upstream(cx);
                 self.call(Operation::Setup, SetupStatus {}, cx);
             }
@@ -1972,6 +1980,10 @@ impl Workspace {
                 return;
             }
             tile.sequence = seq;
+        }
+        if matches!(event.kind.as_str(), "session.updated" | "prompt.enhanced") {
+            self.pantheon_event(key, &event.kind, event.payload.clone(), cx);
+            return;
         }
         // Children and processes outlive parent turns. Ownership/replay fences above still apply,
         // but a parent starting another execution must not drop a child's terminal event.
@@ -2869,6 +2881,7 @@ impl Workspace {
                 .then_some(true),
                 attachments,
                 queued: None,
+                enhance: self.enhance_flag(),
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -3172,6 +3185,14 @@ impl Workspace {
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pantheon.menu.is_some() {
+            self.close_row_menu(window, cx);
+            return;
+        }
+        if self.cancel_rename(cx) {
+            self.focus_draft(window, cx);
+            return;
+        }
         if self.status_menu.take().is_some() {
             cx.notify();
             return;

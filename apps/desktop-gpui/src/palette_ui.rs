@@ -1,7 +1,7 @@
 use crate::{
     pages::Page,
     theme::Palette,
-    ui::{button, column, muted, row_title},
+    ui::{button, column, muted},
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
@@ -271,20 +271,24 @@ impl Workspace {
                 )
             })
             .collect();
-        let matching_sessions: Vec<(String, String)> = self
+        let matching_sessions: Vec<(String, crate::workspace::pantheon_state::RowView)> = self
             .rows
             .iter()
             .filter(|session| !crate::workspace::shell_state::is_blank(session))
             .filter_map(|session| {
-                let title = session.display_title();
-                if !matches(&title, &query) {
+                let view = self.row_view(session);
+                // "Gimme" finds every chat in the Gimme project.
+                let project = view.project.as_ref().map(|p| p.name.as_str()).unwrap_or("");
+                if !matches(&view.title, &query)
+                    && !(!project.is_empty() && matches(project, &query))
+                {
                     return None;
                 }
                 let sid = session
                     .resolved_id
                     .clone()
                     .unwrap_or_else(|| session.session_id.clone());
-                Some((sid, title))
+                Some((sid, view))
             })
             .collect();
         if !matching_sessions.is_empty() {
@@ -296,14 +300,19 @@ impl Workspace {
                             .py(px(4.))
                             .text_size(px(12.)),
                     )
-                    .children(matching_sessions.into_iter().map(|(sid, title)| {
+                    .children(matching_sessions.into_iter().map(|(sid, view)| {
                         let click_sid = sid.clone();
-                        let click_title = title.clone();
+                        let click_title = view.title.clone();
                         button(SharedString::from(format!("Sessions/{sid}")), "", palette)
                             .h(px(32.))
                             .w_full()
                             .pl(row_pad)
-                            .child(row_title(title))
+                            .child(super::pantheon_ui::chat_name(
+                                view.project.as_ref(),
+                                view.title.clone(),
+                                palette.ink,
+                                palette,
+                            ))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.dismiss(window, cx);
                                 app.open_stored(click_sid.clone(), click_title.clone(), window, cx);
@@ -345,14 +354,18 @@ impl Workspace {
             return;
         }
         if let Some((sid, title)) = self.rows.iter().find_map(|session| {
-            let title = session.display_title();
-            matches(&title, &query).then(|| {
-                let sid = session
-                    .resolved_id
-                    .clone()
-                    .unwrap_or_else(|| session.session_id.clone());
-                (sid, title)
-            })
+            let view = self.row_view(session);
+            let title = view.title;
+            let project = view.project.map(|p| p.name).unwrap_or_default();
+            (matches(&title, &query) || (!project.is_empty() && matches(&project, &query))).then(
+                || {
+                    let sid = session
+                        .resolved_id
+                        .clone()
+                        .unwrap_or_else(|| session.session_id.clone());
+                    (sid, title)
+                },
+            )
         }) {
             self.dismiss(window, cx);
             self.open_stored(sid, title, window, cx);

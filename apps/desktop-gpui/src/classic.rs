@@ -140,7 +140,13 @@ impl Workspace {
                     .w(relative(0.63))
                     .truncate()
                     .text_size(px(12.))
-                    .child(tile.title.clone()),
+                    .flex()
+                    .child(crate::ui::pantheon_ui::chat_name(
+                        self.tile_project(tile).as_ref(),
+                        self.tile_title(tile),
+                        palette.ink,
+                        palette,
+                    )),
             )
             .child(
                 button("classic-close", "", palette)

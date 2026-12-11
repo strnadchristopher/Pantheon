@@ -1,4 +1,4 @@
-use super::{Layout, SESSION_ROW_HEIGHT, button, column, muted, probe, row, row_title};
+use super::{Layout, SESSION_ROW_HEIGHT, button, column, muted, probe, row};
 use crate::{
     portal_background::sidebar_surface,
     shell_widgets::{tooltip, tooltip_with},
@@ -411,8 +411,8 @@ impl Workspace {
         ];
         for session in &archived.rows {
             let sid = shell_state::session_id(session);
-            let title = session.display_title();
-            rows.push(self.session_row(sid, title, None, None, RowAction::Restore, palette, cx));
+            let view = self.row_view(session);
+            rows.push(self.session_row(sid, view, None, None, RowAction::Restore, palette, cx));
         }
         let note = |text: SharedString| {
             muted(text, palette)
@@ -465,7 +465,7 @@ impl Workspace {
     pub(crate) fn session_row(
         &self,
         sid: String,
-        title: String,
+        view: crate::workspace::pantheon_state::RowView,
         status: Option<AnyElement>,
         control: Option<AnyElement>,
         action: RowAction,
@@ -480,7 +480,28 @@ impl Workspace {
         };
         let action_id = SharedString::from(format!("{}:{sid}", icon));
         let open_sid = sid.clone();
-        let open_title = title.clone();
+        let open_title = view.title.clone();
+        let menu_open = self
+            .pantheon
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.sid == sid);
+        let renaming = self
+            .pantheon
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.sid == sid);
+        // Only live chats get the menu; archived rows keep Restore alone.
+        let has_menu = archive;
+        let note = self.pantheon.note(&sid).map(str::to_owned);
+        let name = self.row_label(&sid, &view, selected, palette, cx);
+        let bounds_store = self.pantheon.row_bounds.clone();
+        let bounds_sid = sid.clone();
+        let menu_sid = sid.clone();
+        let key_sid = sid.clone();
+        let right_sid = sid.clone();
+        let more_id = SharedString::from(format!("more:{sid}"));
+        let has_control = control.is_some();
         button(SharedString::from(format!("stored:{sid}")), "", palette)
             // A scroll column has a definite height, so shrinkable rows with
             // overflow (min-height 0) collapsed once history outgrew it.
@@ -494,50 +515,170 @@ impl Workspace {
             .children(probe::region(&self.probe, format!("stored:{sid}"), None))
             .when(selected, |item| item.bg(palette.selected))
             .when(busy, |item| item.opacity(0.5))
-            .child(row_title(title))
-            .when_some(status, |item, status| {
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_store.borrow_mut().insert(bounds_sid, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            // Hover actions sit over the row's end: the title yields them room.
+            .child({
+                let room =
+                    px(6. + 26. * (1 + usize::from(has_menu) + usize::from(has_control)) as f32);
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .when(!renaming, |name| {
+                        name.group_hover(ROW_GROUP, move |style| style.pr(room))
+                    })
+                    .when(menu_open, move |name| name.pr(room))
+                    .child(name)
+            })
+            .when_some(note, |item, note| {
+                // A refused change: quiet, on the row it concerns, then gone.
+                item.child(
+                    div()
+                        .flex_shrink()
+                        .min_w_0()
+                        .max_w(relative(0.55))
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .text_size(px(11.5))
+                        .text_color(palette.error)
+                        .child(note),
+                )
+            })
+            .when_some(status.filter(|_| !renaming), |item, status| {
                 item.child(
                     row()
                         .flex_none()
                         .gap(px(8.))
                         .group_hover(ROW_GROUP, |style| style.invisible())
+                        .when(menu_open, |status| status.invisible())
                         .child(status),
                 )
             })
-            .child(
-                row()
-                    .absolute()
-                    .right(px(6.))
-                    .top_0()
-                    .bottom_0()
-                    .gap(px(2.))
-                    .invisible()
-                    .group_hover(ROW_GROUP, |style| style.visible())
-                    .children(control)
-                    .child(
-                        button(action_id.clone(), "", palette)
-                            .relative()
-                            .size(px(24.))
-                            .px(px(0.))
-                            .rounded(px(6.))
-                            .justify_center()
-                            .children(probe::region(&self.probe, action_id.to_string(), None))
-                            .child(crate::theme::icon(
-                                icon,
-                                "",
-                                palette.ink.opacity(0.8),
-                                ICON,
-                                true,
-                            ))
-                            .tooltip(tooltip(label, palette))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                cx.stop_propagation();
-                                app.archive_session(sid.clone(), archive, cx);
-                                // The row (and this button) leaves the list.
-                                app.focus_draft(window, cx);
-                            })),
-                    ),
-            )
+            .when(has_menu, |item| {
+                item.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        app.open_row_menu(right_sid.clone(), event.position, window, cx);
+                    }),
+                )
+                .on_key_down(cx.listener(
+                    move |app, event: &KeyDownEvent, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let shift = event.keystroke.modifiers.shift;
+                        match key {
+                            "f2" => app.start_rename(key_sid.clone(), window, cx),
+                            "f10" if shift => app.row_menu_from_keys(key_sid.clone(), window, cx),
+                            "menu" | "contextmenu" => {
+                                app.row_menu_from_keys(key_sid.clone(), window, cx)
+                            }
+                            "delete" => app.delete_row(key_sid.clone(), window, cx),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    },
+                ))
+            })
+            .when(!renaming, |item| {
+                item.child(
+                    row()
+                        .absolute()
+                        .right(px(6.))
+                        .top_0()
+                        .bottom_0()
+                        .gap(px(2.))
+                        .invisible()
+                        .group_hover(ROW_GROUP, |style| style.visible())
+                        .when(menu_open, |actions| actions.visible())
+                        .children(control)
+                        .child(
+                            button(action_id.clone(), "", palette)
+                                .relative()
+                                .size(px(24.))
+                                .px(px(0.))
+                                .rounded(px(6.))
+                                .justify_center()
+                                .children(probe::region(&self.probe, action_id.to_string(), None))
+                                .child(crate::theme::icon(
+                                    icon,
+                                    "",
+                                    palette.ink.opacity(0.8),
+                                    ICON,
+                                    true,
+                                ))
+                                .tooltip(tooltip(label, palette))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.archive_session(sid.clone(), archive, cx);
+                                    // The row (and this button) leaves the list.
+                                    app.focus_draft(window, cx);
+                                })),
+                        )
+                        .when(has_menu, |actions| {
+                            actions.child(
+                                button(more_id.clone(), "", palette)
+                                    .relative()
+                                    .size(px(24.))
+                                    .px(px(0.))
+                                    .rounded(px(6.))
+                                    .justify_center()
+                                    .when(menu_open, |button| button.bg(palette.hover))
+                                    .children(probe::region(&self.probe, more_id.to_string(), None))
+                                    .child(crate::theme::icon(
+                                        "more",
+                                        "",
+                                        palette.ink.opacity(0.8),
+                                        ICON,
+                                        true,
+                                    ))
+                                    .tooltip(tooltip_with(
+                                        "Chat actions",
+                                        Some("Shift F10"),
+                                        palette,
+                                    ))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(
+                                        move |app, event: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            if app
+                                                .pantheon
+                                                .menu
+                                                .as_ref()
+                                                .is_some_and(|m| m.sid == menu_sid)
+                                            {
+                                                app.close_row_menu(window, cx);
+                                            } else if event.is_keyboard() {
+                                                app.row_menu_from_keys(
+                                                    menu_sid.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                app.open_row_menu(
+                                                    menu_sid.clone(),
+                                                    event.position(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )),
+                            )
+                        }),
+                )
+            })
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.open_stored(open_sid.clone(), open_title.clone(), window, cx)
             }))

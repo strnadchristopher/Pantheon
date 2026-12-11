@@ -247,6 +247,9 @@ method!(Submit, "prompt.submit", SubmitReply, {
     /// Images staged with `image.attach_bytes`; generated input, so never with `typed_style`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Round 5: let the backend's helper model sharpen the prompt. Absent = off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<bool>,
 });
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -466,6 +469,22 @@ pub struct SessionRow {
     pub last_active_at: Option<f64>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// Round 5 (`pantheon-r5-v1`): the chat's project, if any.
+    #[serde(default)]
+    pub project: Option<ProjectRef>,
+    /// Round 5: activity no client has marked read. Absent on older backends.
+    #[serde(default)]
+    pub unread: Option<bool>,
+}
+
+/// A project as a session row or info carries it. `title` never contains
+/// the name; the client renders `{name} / {title}`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProjectRef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
 }
 
 fn null_default<'de, D, T>(de: D) -> Result<T, D::Error>
@@ -500,6 +519,7 @@ mod attachment_tests {
             typed_style: None,
             queued: None,
             attachments: Vec::new(),
+            enhance: None,
         };
         assert!(
             serde_json::to_value(&submit)
@@ -513,6 +533,74 @@ mod attachment_tests {
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
         );
+    }
+}
+
+#[cfg(test)]
+mod pantheon_wire_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rows_info_and_messages_read_round_five_fields_and_tolerate_their_absence() {
+        let row: SessionRow = serde_json::from_value(json!({
+            "session_id": "s", "title": "Add streak badges", "running": false, "resolved_id": null,
+            "project": {"id": "p_1", "name": "Gimme", "color": "#4f9dff"}, "unread": true}))
+        .unwrap();
+        assert_eq!(row.project.as_ref().unwrap().name, "Gimme");
+        assert_eq!(row.unread, Some(true));
+        let old: SessionRow = serde_json::from_value(
+            json!({"session_id": "s", "title": "x", "running": false, "resolved_id": null}),
+        )
+        .unwrap();
+        assert!(old.project.is_none() && old.unread.is_none());
+        let info: SessionInfo = serde_json::from_value(json!({
+            "source": null, "profile_id": null, "profile_name": null, "model": "claude-sonnet-5-5",
+            "cwd": null, "title": null, "reasoning_effort": "medium", "provider": "claude-max",
+            "auto_routed": true, "route_tier": "quick", "route_reason": "Quick factual question",
+            "project": {"name": "folder", "path": "/tmp/x"}, "session_project": null}))
+        .unwrap();
+        assert_eq!(info.auto_routed, Some(true));
+        assert!(info.session_project.is_none());
+        assert_eq!(info.route_reason.as_deref(), Some("Quick factual question"));
+        let user: Message = serde_json::from_value(json!({
+            "row_id": 4, "role": "user", "text": "In the Gimme app, fix the crash when ...",
+            "content": null, "name": null, "display_kind": null, "tool_call_id": null,
+            "tool_status": null, "tool_duration_s": null, "reasoning": null,
+            "reasoning_content": null, "reasoning_details": null,
+            "original_text": "fix that crash", "enhanced": true}))
+        .unwrap();
+        assert_eq!(user.text(), "fix that crash");
+        assert_eq!(
+            user.enhanced_text().as_deref(),
+            Some("In the Gimme app, fix the crash when ...")
+        );
+        // A project block alone is not an enhancement.
+        let mut block = user.clone();
+        block.enhanced = None;
+        assert_eq!(block.text(), "fix that crash");
+        assert!(block.enhanced_text().is_none());
+    }
+
+    #[test]
+    fn submit_sends_enhance_only_when_asked() {
+        let mut submit = Submit {
+            session_id: "s".into(),
+            input_id: "i".into(),
+            text: "t".into(),
+            typed_style: None,
+            queued: None,
+            attachments: Vec::new(),
+            enhance: None,
+        };
+        assert!(
+            serde_json::to_value(&submit)
+                .unwrap()
+                .get("enhance")
+                .is_none()
+        );
+        submit.enhance = Some(true);
+        assert_eq!(serde_json::to_value(&submit).unwrap()["enhance"], true);
     }
 }
 
@@ -645,6 +733,19 @@ pub struct SessionInfo {
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub reasoning_effort: Option<String>,
+    /// Round 5 Auto mode: the pinned route and whether Auto chose it.
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub auto_routed: Option<bool>,
+    #[serde(default)]
+    pub route_tier: Option<String>,
+    #[serde(default)]
+    pub route_reason: Option<String>,
+    /// The chat's project. `info.project` is an older, unrelated field (the
+    /// folder project the cwd falls in) and is not read.
+    #[serde(default)]
+    pub session_project: Option<ProjectRef>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -679,6 +780,12 @@ pub struct Message {
     pub thinking_duration_s: Option<u64>,
     #[serde(skip)]
     pub thinking_started_at: Option<std::time::Instant>,
+    /// Round 5: what the user typed, when the stored (sent) text differs.
+    #[serde(default)]
+    pub original_text: Option<String>,
+    /// Round 5: the difference is a prompt enhancement (not only a project block).
+    #[serde(default)]
+    pub enhanced: Option<bool>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -707,7 +814,19 @@ impl Message {
             })
     }
 
+    /// The words shown for this message. A user row whose stored text was
+    /// rewritten (an enhanced prompt, a project block) shows what was typed.
     pub fn text(&self) -> String {
+        if self.role == "user"
+            && let Some(original) = self.original_text.as_ref().filter(|text| !text.is_empty())
+        {
+            return original.clone();
+        }
+        self.sent_text()
+    }
+
+    /// The text the agent actually received (enhanced prompt included).
+    pub fn sent_text(&self) -> String {
         if let Some(text) = &self.text {
             return text.clone();
         }
@@ -756,7 +875,15 @@ impl Message {
             reasoning_details: None,
             thinking_duration_s: None,
             thinking_started_at: None,
+            original_text: None,
+            enhanced: None,
         }
+    }
+
+    /// The enhanced prompt behind a user row, when enhancement changed it.
+    pub fn enhanced_text(&self) -> Option<String> {
+        (self.role == "user" && self.enhanced == Some(true) && self.original_text.is_some())
+            .then(|| self.sent_text())
     }
 }
 

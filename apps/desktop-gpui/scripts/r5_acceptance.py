@@ -5,8 +5,87 @@ Each step drives the release binary the way Christopher does and saves
 """
 import json
 import time
+from pathlib import Path
 
 from parity_driver import apply_rect, require
+
+# The fixture's flag files live beside its quota log (set by `journey`).
+FLAGS = {"dir": None}
+
+
+def flag(name, on=True):
+    path = Path(FLAGS["dir"]) / name
+    if on:
+        path.touch()
+    else:
+        path.unlink(missing_ok=True)
+
+
+def r5(window):
+    return window.read()["state"]["pantheon"]
+
+
+def rows_by_id(window):
+    return {row["id"]: row for row in r5(window)["rows"]}
+
+
+def hover(window, name, settle=0.25):
+    frame = window.wait(lambda f: name in f["anchors"], f"{name} not painted")
+    left, top, right, bottom = apply_rect(frame["anchors"][name])
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    time.sleep(settle)
+
+
+def wheel(window, name, clicks, button=5):
+    hover(window, name, settle=0.05)
+    for _ in range(clicks):
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, True, 0)
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, False, 0)
+        window.ids.lib.XFlush(window.ids.display)
+        time.sleep(0.04)
+
+
+def in_view(frame, name):
+    if name not in frame["anchors"]:
+        return False
+    _, top, _, bottom = apply_rect(frame["anchors"][name])
+    # The Settings sheet ends ~75px above the window's bottom edge.
+    return top >= 130 and bottom <= frame["viewport"][1] - 90
+
+
+def scroll_to(window, name, over):
+    """Wheel the settings sheet until `name` sits inside the window."""
+    for _ in range(16):
+        frame = window.read()
+        if in_view(frame, name):
+            return
+        down = name not in frame["anchors"] or apply_rect(frame["anchors"][name])[1] > frame["viewport"][1] / 2
+        # Wheel at mid-height over the sheet's column (whatever anchor is still known).
+        known = next((n for n in (name, over, "appearance-dark", "project-new") if n in frame["anchors"]), None)
+        left, _, right, _ = apply_rect(frame["anchors"][known]) if known else (600, 0, 700, 0)
+        window.ids.move_in_client(window.window, round((left + right) / 2), round(frame["viewport"][1] / 2))
+        for _ in range(3):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5 if down else 4, True, 0)
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5 if down else 4, False, 0)
+            window.ids.lib.XFlush(window.ids.display)
+            time.sleep(0.04)
+        time.sleep(0.1)
+    raise AssertionError(f"{name} never scrolled into view")
+
+
+def visible_row(window, predicate, reason):
+    """A painted chat row (sid) whose round 5 view matches."""
+    frame = window.read()
+    for row in frame["state"]["pantheon"]["rows"]:
+        if in_view(frame, f"stored:{row['id']}") and predicate(row):
+            return row["id"]
+    raise AssertionError(reason)
+
+
+def open_menu(window, sid):
+    hover(window, f"stored:{sid}")
+    window.click(f"more:{sid}")
+    window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
 
 
 STEPS = {}
@@ -17,8 +96,9 @@ def step(function):
     return function
 
 
-def shot(window, out, name, settle=0.3):
-    window.ids.move(0, 0)
+def shot(window, out, name, settle=0.3, park=True):
+    if park:
+        window.ids.move(0, 0)
     time.sleep(settle)
     window.png(out / f"r5-{name}.png")
     (out / f"r5-{name}.json").write_text(json.dumps(window.read()), encoding="utf-8")
@@ -131,6 +211,270 @@ def tile_keys(window, out):
     reset_journey_chat(window)
 
 
+@step
+def session_list(window, out):
+    """Projects, read ink, the Active group and the row menu, with the hostile cases."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+    window.wait(lambda f: f["state"]["pantheon"]["supported"], "fixture did not offer pantheon-r5-v1")
+    window.wait(lambda f: any(row["project"] for row in f["state"]["pantheon"]["rows"]), "no row carries a project")
+    unread = visible_row(window, lambda row: row["unread"] and not row["pinned"], "no visible unread chat")
+    gimme = visible_row(window, lambda row: row["id"] != unread and not row["pinned"], "no visible chat to file")
+    # File a chat under Gimme from its menu: the label changes everywhere at once.
+    open_menu(window, gimme)
+    window.click("menu-project")
+    window.wait(lambda f: f["state"]["pantheon"]["menu"]["page"] == "Projects", "project page did not open")
+    shot(window, out, "row-menu-projects", settle=0.1)
+    window.click("menu-project-p_gimme")
+    window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[gimme]["project"] == "Gimme",
+                "the chosen project did not show at once")
+    shot(window, out, "sidebar-dark")
+    # Opening an unread chat marks it read (focused window, visible tile) and files it under Active.
+    window.click(f"stored:{unread}")
+    window.wait(lambda f: f["state"].get("session") == unread, "unread chat did not open")
+    window.wait(lambda f: not {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[unread]["unread"],
+                "an open chat in a focused window stayed unread")
+    frame = window.wait(lambda f: "group-Active" in f["anchors"], "no Active group for the open chat")
+    anchors = frame["anchors"]
+    if "group-Today" in anchors:
+        require(apply_rect(anchors["group-Active"])[1] < apply_rect(anchors["group-Today"])[1],
+                "Active is not above Today")
+    if "group-Pinned" in anchors:
+        require(apply_rect(anchors["group-Pinned"])[1] < apply_rect(anchors["group-Active"])[1],
+                "Pinned is not above Active")
+    shot(window, out, "sidebar-active")
+
+    # The menu: Rename inline.
+    target = gimme
+    open_menu(window, target)
+    shot(window, out, "row-menu")
+    window.click("menu-rename")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] == target, "inline rename did not start")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("Streak badges")
+    shot(window, out, "rename-inline")
+    window.ids.key("Return")
+    window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["title"] == "Streak badges",
+                "rename did not show at once")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] is None, "rename field stayed open")
+    # Hostile: an empty name keeps the old one, with a note.
+    open_menu(window, target)
+    window.click("menu-rename")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] == target, "second rename did not start")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.ids.key("Return")
+    window.wait(lambda f: target in f["state"]["pantheon"]["notes"], "empty rename left no note")
+    require(rows_by_id(window)[target]["title"] == "Streak badges", "an empty rename changed the title")
+    # Hostile: a very long name is cut to the limit, not refused.
+    open_menu(window, target)
+    window.click("menu-rename")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] == target, "long rename did not start")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("Long " * 40)
+    window.ids.key("Return")
+    window.wait(lambda f: len({r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["title"]) <= 120
+                and {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["title"].startswith("Long Long"),
+                "a long rename was not trimmed to the limit")
+    shot(window, out, "rename-long")
+    # Escape cancels a rename.
+    open_menu(window, target)
+    window.click("menu-rename")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] == target, "rename for Escape did not start")
+    window.ids.key("Escape")
+    window.wait(lambda f: f["state"]["pantheon"]["renaming"] is None, "Escape did not cancel the rename")
+
+    # Change project twice quickly: the last choice wins.
+    open_menu(window, target)
+    window.click("menu-project")
+    window.wait(lambda f: f["state"]["pantheon"]["menu"]["page"] == "Projects", "project page did not open")
+    window.click("menu-project-p_fin")
+    open_menu(window, target)
+    window.click("menu-project")
+    window.click("menu-project-none")
+    time.sleep(0.6)
+    require(rows_by_id(window)[target]["project"] is None, "the second quick project change did not win")
+    # Pin from the menu, by keyboard: Down to Pin, Enter.
+    open_menu(window, target)
+    for _ in range(2):
+        window.ids.key("Down")
+    window.wait(lambda f: f["state"]["pantheon"]["menu"]["index"] == 2, "menu keyboard focus did not move")
+    window.ids.key("Return")
+    window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["pinned"],
+                "Pin from the keyboard did not pin")
+    # A refusing backend: the change shows, then reverts with a note on the row.
+    flag("r5-refuse")
+    try:
+        open_menu(window, target)
+        window.click("menu-project")
+        window.click("menu-project-p_gimme")
+        window.wait(lambda f: target in f["state"]["pantheon"]["notes"]
+                    and {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["project"] is None,
+                    "a refused project change did not revert with a note")
+        shot(window, out, "refused", settle=0.1)
+    finally:
+        flag("r5-refuse", False)
+    # Unpin again so later lanes see the list they expect.
+    open_menu(window, target)
+    window.click("menu-pin")
+    window.wait(lambda f: not {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[target]["pinned"], "Unpin failed")
+
+    # Delete the open chat, by keyboard: End, Enter. Undo brings it back.
+    open_menu(window, unread)
+    window.ids.key("End")
+    window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("index") == 4,
+                "End did not reach Delete: " + json.dumps(r5(window)["menu"]))
+    window.ids.key("Return")
+    try:
+        window.wait(lambda f: f["state"]["pantheon"]["deleting"] == unread, "delete did not start")
+    except Exception:
+        frame = window.read()
+        (out / "r5-debug-delete.json").write_text(json.dumps(frame), encoding="utf-8")
+        raise AssertionError("delete did not start: " + json.dumps({k: frame["state"]["pantheon"][k] for k in
+                             ("menu", "deleting", "notes", "renaming")}) + f" session={frame['state'].get('session')} unread={unread}")
+    window.wait(lambda f: f["state"].get("session") != unread, "the deleted chat stayed open")
+    shot(window, out, "undo-delete", settle=0.1)
+    window.click("undo-delete")
+    window.wait(lambda f: f["state"]["pantheon"]["deleting"] is None and unread in
+                {r["id"] for r in f["state"]["pantheon"]["rows"]}, "Undo did not restore the chat")
+    # Delete for real: the row goes and the backend forgets it after the undo window.
+    open_menu(window, unread)
+    window.click("menu-delete")
+    window.wait(lambda f: f["state"]["pantheon"]["deleting"] == unread, "second delete did not start")
+    time.sleep(6.6)
+    window.wait(lambda f: f["state"]["pantheon"]["deleting"] is None
+                and unread not in {r["id"] for r in f["state"]["pantheon"]["rows"]},
+                "the deleted chat came back after the undo window")
+    require(unread not in r5(window)["notes"], f"delete was refused: {r5(window)['notes']}")
+    reset_journey_chat(window)
+
+
+@step
+def projects_settings(window, out):
+    """Settings → Projects: create (40-character name), color, instructions, delete; Helper model."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    scroll_to(window, "project-new", "appearance-dark")
+    window.click("project-new")
+    window.wait(lambda f: (f["state"]["pantheon"]["editingProject"] or "") != "", "new project editor did not open")
+    name = "Quarterly planning for the north offices"  # 40 characters
+    require(len(name) == 40, "test name is not 40 characters")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii(name)
+    window.ids.key("Return")
+    window.wait(lambda f: any(p["name"] == name and not p["id"].startswith("new-")
+                              for p in f["state"]["pantheon"]["projects"]), "the new project was not saved")
+    project = next(p for p in r5(window)["projects"] if p["name"] == name)
+    scroll_to(window, "project-color-#f25f7a", "project-name")
+    window.click("project-color-#f25f7a")
+    window.wait(lambda f: any(p["name"] == name and p["color"] == "#f25f7a"
+                              for p in f["state"]["pantheon"]["projects"]), "color did not change")
+    scroll_to(window, "project-instructions", "project-name")
+    window.click("project-instructions")
+    window.ids.type_ascii("Use the staging data.")
+    window.wait(lambda f: any(p["name"] == name and p["instructions"] == "Use the staging data."
+                              for p in f["state"]["pantheon"]["projects"]), "instructions did not save")
+    scroll_to(window, "project-delete", "project-instructions")
+    shot(window, out, "settings-projects")
+    window.click("project-delete")
+    window.wait(lambda f: f["state"]["pantheon"]["confirmDelete"], "delete did not ask first")
+    shot(window, out, "project-delete-confirm", settle=0.1)
+    scroll_to(window, "project-delete-confirm", "project-name" if "project-name" in window.read()["anchors"] else "project-delete")
+    window.click("project-delete-confirm")
+    window.wait(lambda f: all(p["id"] != project["id"] for p in f["state"]["pantheon"]["projects"]),
+                "the project was not deleted")
+    scroll_to(window, "helper-mock-second-model", "project-new")
+    window.click("helper-mock-second-model")
+    window.wait(lambda f: (f["state"]["pantheon"]["helper"] or {}).get("model") == "second-model",
+                "helper model did not change")
+    shot(window, out, "settings-helper", settle=0.1)
+    scroll_to(window, "helper-auto-", "helper-mock-second-model")
+    window.click("helper-auto-")
+    window.wait(lambda f: (f["state"]["pantheon"]["helper"] or {}).get("provider") == "auto", "helper did not reset")
+    window.ids.key("Escape")
+    window.ready()
+
+
+@step
+def auto_enhance(window, out):
+    """Auto pill before and after routing, enhancement mark and the Enhanced affordance."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    flag("r5-live")
+    try:
+        window.wait(lambda f: "enhance-mark-" + str(f["state"].get("activeTileKey", "")) in f["anchors"]
+                    or any(k.startswith("enhance-mark-") for k in f["anchors"]), "no enhancement mark in the composer")
+        require(not window.read()["state"]["modelPillLabel"]["routed"], "a new chat already claims a route")
+        shot(window, out, "composer-auto")
+        window.click("draft")
+        typed = "fix the crash in the gimme app"
+        window.ids.type_ascii(typed)
+        window.state(draft=typed)
+        window.ids.key("Return")
+        window.wait(lambda f: f["state"]["modelPillLabel"]["routed"]
+                    and f["state"]["modelPillLabel"]["model"] == "second-model", "Auto did not show the routed model")
+        window.wait(lambda f: any(k.startswith("auto-mark-") for k in f["anchors"]), "no quiet Auto sign")
+        frame = window.wait(lambda f: any(k.startswith("message-enhanced/") for k in f["anchors"])
+                            and not f["state"]["running"], "no Enhanced affordance on the sent message")
+        users = [text for role, text in frame["state"]["messages"] if role == "user"]
+        require(users and users[-1] == typed, f"the bubble does not show what was typed: {users[-1:]}")
+        sid = frame["state"]["session"]
+        window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}.get(sid, {}).get("project") == "Gimme",
+                    "the detected project did not reach the row")
+        shot(window, out, "routed-enhanced")
+        hover(window, "model-pill", settle=1.0)
+        shot(window, out, "routed-tooltip", settle=0.1, park=False)
+        mark = next(k for k in window.read()["anchors"] if k.startswith("message-enhanced/"))
+        window.click(mark)
+        window.wait(lambda f: any(k.startswith("enhanced-text/") for k in f["anchors"]), "sent text did not unfold")
+        shot(window, out, "enhanced-open")
+        # After a reload the affordance is still there (history carries original_text).
+        reset_journey_chat(window)
+        window.click(f"stored:{sid}")
+        window.wait(lambda f: f["state"].get("session") == sid
+                    and any(k.startswith("message-enhanced/") for k in f["anchors"]),
+                    "Enhanced did not survive a reload")
+        # The picker's toggle turns it off (persisted) and the mark goes.
+        window.click("model-pill")
+        window.state(overlay="model-picker")
+        window.click("enhance-prompts")
+        window.wait(lambda f: not f["state"]["pantheon"]["enhance"], "enhancement toggle did not switch off")
+        shot(window, out, "picker-enhance-off", settle=0.2)
+        # A manual pick removes the Auto sign.
+        window.click("model-option-Mock Model")
+        window.wait(lambda f: f["state"]["modelPillLabel"]["manual"] == "mock-model"
+                    and not any(k.startswith("auto-mark-") for k in f["anchors"]), "manual pick kept the Auto sign")
+        require(not any(k.startswith("enhance-mark-") for k in window.read()["anchors"]), "enhance mark stayed while off")
+        window.click("model-pill")
+        window.state(overlay="model-picker")
+        window.click("enhance-prompts")
+        window.wait(lambda f: f["state"]["pantheon"]["enhance"], "enhancement toggle did not switch back on")
+        window.ids.key("Escape")
+        window.ready()
+    finally:
+        flag("r5-live", False)
+    reset_journey_chat(window)
+
+
+@step
+def looks(window, out):
+    """Glass, light and a narrow window with the round 5 labels."""
+    from shell_acceptance import reset_journey_chat, rightbar_theme, set_appearance
+    gimme = visible_row(window, lambda row: row["project"] is not None, "no project row to show")
+    window.click(f"stored:{gimme}")
+    window.wait(lambda f: f["state"].get("session") == gimme, "project chat did not open")
+    rightbar_theme(window, out, True)
+    shot(window, out, "glass")
+    set_appearance(window, "Light", False)
+    shot(window, out, "light")
+    set_appearance(window, "Dark", False)
+    window.resize("narrow")
+    shot(window, out, "narrow-dark")
+    window.resize("wide")
+    reset_journey_chat(window)
+
+
 def clear_tiles(window):
     """Empty every tile's composer so closing them parks no drafts."""
     for _ in range(window.read()["state"]["tabs"]):
@@ -143,12 +487,19 @@ def clear_tiles(window):
 
 
 def journey(window, out, log):
-    for function in STEPS.values():
+    FLAGS["dir"] = str(Path(log).parent)
+    print("r5 journey starts at " + time.strftime("%H:%M:%S"), flush=True)
+    for name, function in STEPS.items():
+        started = time.monotonic()
         function(window, out)
+        print(f"r5 {name}: {time.monotonic() - started:.1f}s", flush=True)
 
 
 def focused(window, out, log, names):
     """PARITY_R5_ONLY=1 runs every step; a comma list runs just those."""
+    FLAGS["dir"] = str(Path(log).parent)
     for name, function in STEPS.items():
         if names == "1" or name in names.split(","):
+            started = time.monotonic()
             function(window, out)
+            print(f"r5 {name}: {time.monotonic() - started:.1f}s", flush=True)

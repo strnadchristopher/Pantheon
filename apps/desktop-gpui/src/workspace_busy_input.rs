@@ -58,6 +58,7 @@ impl Workspace {
                     typed_style: None,
                     queued: Some(true),
                     attachments: Vec::new(),
+                    enhance: self.enhance_flag(),
                 },
                 cx,
             )

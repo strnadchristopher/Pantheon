@@ -88,6 +88,7 @@ class Fixture:
         self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3}
         self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
+        self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
@@ -220,6 +221,181 @@ class Fixture:
             return {"sessions": rows, "scope": "stored", "next_cursor": None}
         return None
     # --- end shell lane ------------------------------------------------------
+
+    # --- round 5 lane: projects, read state, Auto routing, enhancement -------
+    # Flag files beside the quota log: r5-legacy (describe without the
+    # capability), r5-refuse (refuse every round 5 change), r5-live (route,
+    # detect projects and enhance prompts on submit).
+    R5_PALETTE = ["#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#fb7c3c",
+                  "#e879c9", "#84cc16", "#94a3b8"]
+
+    def r5_flag(self, name):
+        return bool(self.quota_log_path) and (self.quota_log_path.parent / name).exists()
+
+    def r5_seed(self, count):
+        self.r5_on = True
+        self.projects: dict[str, dict[str, Any]] = {}
+        self.helper = {"provider": "auto", "model": ""}
+        if not count:
+            return
+        self.r5_project("Gimme", "#4f9dff", auto=True, pid="p_gimme",
+                        instructions="Flutter app. Run the widget tests before saying it works.")
+        self.r5_project("Finances", "#34c38f", pid="p_fin")
+        for index, pid in ((count, "p_gimme"), (count - 1, "p_fin"), (count - 3, "p_gimme")):
+            if index > 0:
+                self.sessions[f"synthetic-{index:03d}"]["project_id"] = pid
+        for index in (count - 2, count - 4):
+            if index > 0:
+                self.sessions[f"synthetic-{index:03d}"]["unread"] = True
+
+    def r5_project(self, name, color=None, auto=False, pid=None, instructions=""):
+        used = {project["color"] for project in self.projects.values()}
+        color = color or next((c for c in self.R5_PALETTE if c not in used), self.R5_PALETTE[0])
+        pid = pid or f"p_{len(self.projects) + 1:04d}{int(time.time() * 1000) % 10000:04d}"
+        self.projects[pid] = {"id": pid, "slug": name.casefold().replace(" ", "-"), "name": name,
+                              "color": color, "description": None, "icon": None, "archived": False,
+                              "created_at": time.time(), "folders": [], "instructions": instructions,
+                              "auto_created": auto}
+        return self.projects[pid]
+
+    def r5_ref(self, pid):
+        project = self.projects.get(pid) if pid else None
+        return {"id": project["id"], "name": project["name"], "color": project["color"]} if project else None
+
+    def r5_refuse(self):
+        if self.r5_flag("r5-refuse"):
+            raise ValueError("refused_by_fixture")
+
+    def r5_request(self, method, p):
+        """Round 5 verbs. None for anything else (and for all of them on a legacy backend)."""
+        if not self.r5_on:
+            return None
+        sid = p.get("session_id")
+        row = self.sessions.get(sid)
+        if method == "projects.list":
+            return {"projects": list(self.projects.values()), "active_id": None}
+        if method == "projects.palette":
+            return {"colors": self.R5_PALETTE}
+        if method == "projects.create":
+            self.r5_refuse()
+            name = (p.get("name") or "").strip()
+            if not name:
+                raise ValueError("invalid_params")
+            return {"project": self.r5_project(name, p.get("color"), instructions=p.get("instructions") or "")}
+        if method == "projects.update":
+            self.r5_refuse()
+            project = self.projects.get(p.get("id"))
+            if project is None:
+                raise ValueError("not_found")
+            for key in ("name", "color", "instructions"):
+                if key in p:
+                    project[key] = p[key]
+            return {"project": project}
+        if method == "projects.delete":
+            self.r5_refuse()
+            if self.projects.pop(p.get("id"), None) is None:
+                raise ValueError("not_found")
+            for session in self.sessions.values():
+                if session.get("project_id") == p["id"]:
+                    session["project_id"] = None
+            return {"projects": list(self.projects.values()), "active_id": None}
+        if method == "session.set_project" and row is not None:
+            self.r5_refuse()
+            pid = p.get("project_id")
+            if pid is not None and pid not in self.projects:
+                raise ValueError("not_found")
+            row.update(project_id=pid, project_manual=True)
+            return {"session_id": sid, "project": self.r5_ref(pid)}
+        if method == "session.read" and row is not None:
+            row["unread"] = False
+            return {"session_id": sid, "unread": False}
+        if method == "helper.options":
+            return self.r5_helper()
+        if method == "helper.set":
+            self.r5_refuse()
+            choice = {"provider": p.get("provider"), "model": p.get("model", "")}
+            if choice not in [{"provider": o["provider"], "model": o["model"]} for o in self.r5_helper()["options"]]:
+                raise ValueError("invalid_params")
+            self.helper = choice
+            return self.r5_helper()
+        if method == "session.info":
+            if row is None or sid not in self.subscriptions:
+                raise ValueError("not_found")
+            return {**self.snapshot_info(sid), "revision": row.get("revision", 0),
+                    "execution_generation": row["generation"]}
+        if method == "session.title" and row is not None:
+            self.r5_refuse()
+            if sid not in self.subscriptions:
+                raise ValueError("not_found")
+            row["title"] = p["title"]
+            return {"title": row["title"]}
+        if method == "session.delete" and row is not None:
+            self.r5_refuse()
+            if row["running"]:
+                raise ValueError("session_busy")
+            del self.sessions[sid]
+            self.subscriptions.discard(sid)
+            return {"deleted": True}
+        if method == "session.mutate" and row is not None and p.get("operation") in ("rename", "sidebar", "delete"):
+            self.r5_refuse()
+            if "request_id" not in p or p.get("expected_revision") != row.get("revision", 0):
+                raise ValueError("revision_conflict")
+            payload = p.get("payload") or {}
+            if p["operation"] == "rename":
+                title = (payload.get("title") or "").strip()
+                if not title:
+                    raise ValueError("invalid_params")
+                row["title"] = title
+            elif p["operation"] == "sidebar":
+                for key in ("pinned", "unread"):
+                    if key in payload:
+                        row[key] = bool(payload[key])
+            else:
+                if p.get("expected_generation") != row["generation"] or row["running"]:
+                    raise ValueError("stale_generation")
+                del self.sessions[sid]
+                self.subscriptions.discard(sid)
+                return {"session_id": sid, "operation": "delete", "revision": row.get("revision", 0) + 1,
+                        "execution_generation": row["generation"]}
+            row["revision"] = row.get("revision", 0) + 1
+            return {"session_id": sid, "operation": p["operation"], "revision": row["revision"],
+                    "execution_generation": row["generation"]}
+        return None
+
+    def r5_helper(self):
+        options = [{"provider": "auto", "model": "", "label": "Automatic (first available)"},
+                   {"provider": "mock", "model": "mock-model", "label": "Mock Model · Mock"},
+                   {"provider": "mock", "model": "second-model", "label": "Second Model · Mock"}]
+        return {"current": dict(self.helper), "effective": {"provider": "mock", "model": "mock-model"},
+                "options": options}
+
+    def r5_before_turn(self, sid, row, p):
+        """What the agent gets. Routes the first Auto prompt, detects a project and enhances."""
+        text = p["text"]
+        if not self.r5_on or not self.r5_flag("r5-live"):
+            return text
+        update = {}
+        first = not any(m.get("role") == "user" for m in row["messages"])
+        if first and not row.get("manual_model") and row.get("model", "mock-model") == "mock-model":
+            reason = "Scoped feature work in an app" if "app" in text.casefold() else "Quick factual question"
+            row.update(model="second-model", auto_routed=True, route_tier="quick", route_reason=reason)
+            update.update(auto_routed=True, route_tier="quick", route_reason=reason, provider="mock",
+                          model="second-model", reasoning_effort=row.get("effort", "medium"))
+        if "gimme" in text.casefold() and not row.get("project_manual") and not row.get("project_id"):
+            existing = next((pr for pr in self.projects.values() if pr["name"] == "Gimme"), None)
+            created = existing is None
+            project = existing or self.r5_project("Gimme", auto=True)
+            row["project_id"] = project["id"]
+            update.update(project=self.r5_ref(project["id"]), project_created=created)
+        if update:
+            self.event(sid, "session.updated", update)
+        sent = text
+        if p.get("enhance") is True and text.casefold().startswith("fix "):
+            sent = f"{text}\n\nBe specific: name the files you change and confirm the result."
+            self.event(sid, "prompt.enhanced", {"session_id": sid, "input_id": p["input_id"],
+                                                "prompt_id": p["input_id"], "text": sent, "original_text": text})
+        return sent
+    # --- end round 5 lane ----------------------------------------------------
 
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
@@ -496,6 +672,8 @@ class Fixture:
 
     def finish_reply(self, sid, text, status, final_row_id):
         self.sessions[sid]["running"] = False
+        # New activity: unread until a client that shows it says otherwise.
+        self.sessions[sid]["unread"] = True
         payload = {"text": text, "status": status}
         if final_row_id is not None:
             payload["persisted_turn"] = {"row_ids": [final_row_id], "complete": False,
@@ -511,9 +689,20 @@ class Fixture:
                 "subscription_id": sid + "-subscription", "execution_generation": row["generation"],
                 "revision": row.get("revision", 0),
                 "pending": [], "prompts": row["prompts"], "todo_state": row.get("todo_state"),
-                "info": {"profile_id": PROFILE, "profile_name": "default",
-                         "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
-                         "reasoning_effort": row.get("effort", "medium")}}
+                "info": self.snapshot_info(sid)}
+
+    def snapshot_info(self, sid):
+        row = self.sessions[sid]
+        info = {"profile_id": PROFILE, "profile_name": "default",
+                "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
+                "reasoning_effort": row.get("effort", "medium")}
+        if getattr(self, "r5_on", False):
+            # `project` is the older folder field; the chat's project is `session_project`.
+            info.update(provider="mock", auto_routed=bool(row.get("auto_routed")),
+                        route_tier=row.get("route_tier"), route_reason=row.get("route_reason"),
+                        session_project=self.r5_ref(row.get("project_id")),
+                        project={"name": "home", "path": "/synthetic/home"})
+        return info
 
     def event(self, sid, kind, payload):
         row = self.sessions[sid]
@@ -544,9 +733,14 @@ class Fixture:
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
             return {}
+        r5 = self.r5_request(method, p)
+        if r5 is not None:
+            return r5
         if method == "runtime.describe":
+            self.r5_on = not self.r5_flag("r5-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
-                    "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"],
+                    "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
+                    + (["pantheon-r5-v1"] if self.r5_on else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -612,7 +806,9 @@ class Fixture:
             query = p.get("query", "").casefold()
             now = time.time()
             rows = [{"session_id": key, "title": row["title"], "running": row["running"],
-                     "last_active_at": now - index * 21600, "pinned": index < 2}
+                     "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
+                     **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
+                        if self.r5_on else {})}
                     for index, (key, row) in enumerate(reversed(self.sessions.items()))
                     if row["messages"] and not row.get("archived")
                     and (query in key.casefold() or query in row["title"].casefold())]
@@ -631,7 +827,8 @@ class Fixture:
             sid = f"fixture-chat-{len(self.sessions) + 1}"
             self.creates[p["request_id"]] = sid
             self.sessions[sid] = {"title": "New chat", "messages": [], "running": False,
-                                  "seq": 0, "generation": 0, "prompts": [], "effort": effort, "model": model}
+                                  "seq": 0, "generation": 0, "prompts": [], "effort": effort, "model": model,
+                                  "manual_model": "model" in p}
             return self.snapshot(sid)
         if method == "session.mutate" and self.desktop and sid in self.sessions:
             return self.mutate_fixture_session(sid, p)
@@ -688,7 +885,8 @@ class Fixture:
                 raise ValueError("invalid params")
             revision = row.get("revision", 0)
             assert isinstance(revision, int)
-            row.update(model="mock-model" if model == "reset" else model, revision=revision + 1)
+            row.update(model="mock-model" if model == "reset" else model, revision=revision + 1,
+                       manual_model=model != "reset", auto_routed=False)
             return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"]}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
@@ -817,7 +1015,10 @@ class Fixture:
         row["generation"] += 1
         row["running"] = True
         text = p["text"]
-        self.append_message(sid, "user", text)
+        sent = self.r5_before_turn(sid, row, p)
+        self.append_message(sid, "user", sent)
+        if sent != text:
+            row["messages"][-1].update(original_text=text, enhanced=True)
         if len(row["messages"]) == 1:
             row["title"] = text if self.parity else text[:60]
         receipt = {"status": "started", "authority_epoch": 1,
