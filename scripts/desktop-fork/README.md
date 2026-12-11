@@ -16,6 +16,28 @@ by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-
 hashes. GitHub keeps the latest five fork releases. After reviewing a candidate,
 publish it explicitly with `scripts/desktop-fork/publish-release`.
 
+### Build caches
+
+`fork-release.yml` reuses work between runs, and every reuse is checked again before
+anything ships:
+
+- **GPUI `target/`** is keyed on the toolchain, `Cargo.lock` and every Rust or embedded
+  input. Checkout gives every file a fresh mtime, so `scripts/ci/cargo_mtime_cache.py`
+  restores the old mtime only for files whose SHA-256 is unchanged. Any edited or new file
+  keeps the checkout time and Cargo rebuilds it.
+- **Build id.** The GPUI binary reads its build id from the packaged `fork-build.json`
+  beside the executable, so a commit that changes no Rust input reuses the cached binary.
+  On Windows the exe's `ProductVersion` is compiled as a fixed slot, then
+  `scripts/ci/stamp_windows_version.py` writes the real id into the packaged copy. The
+  packaging step re-reads the id to confirm it.
+- **Electron.** `node_modules` and `build/native-deps` are cached on Linux only. pnpm's
+  Windows junctions do not survive `actions/cache`, so Windows always installs.
+  `native-deps` and the cached `dist` renderer are reused only when their receipts still
+  match (`prepared-native-deps.mjs`, `scripts/build/freshness.mjs`). The main and preload
+  bundles are always rebuilt.
+- **Concurrency.** A newer run cancels older runs on feature branches. On `main` it
+  never does, because `publish-release` waits on the run for one exact commit.
+
 ## Client updates
 
 Fork releases also include native GPUI archives (`Hermes-gpui-…`) alongside
