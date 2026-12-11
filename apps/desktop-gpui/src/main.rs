@@ -268,6 +268,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Pin the installed build id while this release directory is certainly present: an
+    // update that runs while the app is open may later prune it from disk.
+    let _ = hermes_desktop_gpui::native_update::installed_build_id();
     let fixture_label = match launch.mode {
         Mode::Fixture { .. } => "Pantheon · Synthetic fixture",
         Mode::Attach { .. } => brand::NAME,
