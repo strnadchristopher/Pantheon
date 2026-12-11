@@ -243,8 +243,6 @@ method!(Resume, "session.resume", Snapshot, {
     pub display_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_inventory: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub after_row_id: Option<u64>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -475,7 +473,34 @@ pub struct SessionPage {
     pub not_modified: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+/// The page-1 `session.list` reply an etag names: (etag, rows, next_cursor).
+pub type ListedPage = (String, Vec<SessionRow>, Option<String>);
+
+/// Turns a page-1 `session.list` reply into the full page it stands for. A `not_modified` reply takes
+/// the cached rows and cursor it matched; a full reply replaces the cache. False when a
+/// `not_modified` matches nothing cached: the caller must list again without `if_none_match`.
+pub fn expand_listed_page(cache: &mut Option<ListedPage>, page: &mut SessionPage) -> bool {
+    if page.not_modified == Some(true) {
+        let Some((_, rows, cursor)) = cache
+            .as_ref()
+            .filter(|(etag, ..)| page.etag.as_ref() == Some(etag))
+        else {
+            *cache = None;
+            return false;
+        };
+        page.sessions = rows.clone();
+        page.next_cursor = cursor.clone();
+        page.not_modified = None;
+        return true;
+    }
+    *cache = page
+        .etag
+        .clone()
+        .map(|etag| (etag, page.sessions.clone(), page.next_cursor.clone()));
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct SessionRow {
     pub session_id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -730,8 +755,6 @@ pub struct Snapshot {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub display_messages: Option<Vec<Message>>,
-    #[serde(default)]
-    pub incremental: bool,
     #[serde(default)]
     pub todo_state: Value,
     #[serde(default)]
@@ -1140,5 +1163,56 @@ mod updates_tests {
                 serde_json::from_value(json!({"count": count, "groups": []})).unwrap();
             assert_eq!(status.badge().as_deref(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_page_tests {
+    use super::*;
+
+    fn page(value: serde_json::Value) -> SessionPage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn not_modified_reinstalls_exactly_the_page_its_etag_named() {
+        let mut cache = None;
+        let mut full = page(
+            serde_json::json!({"sessions": [{"session_id": "a", "title": "A", "running": false}],
+            "next_cursor": "c2", "etag": "e1"}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut full));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e1", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert_eq!(hit.sessions.len(), 1);
+        assert_eq!(hit.sessions[0].session_id, "a");
+        assert_eq!(hit.next_cursor.as_deref(), Some("c2"));
+        assert_eq!(hit.not_modified, None);
+        // An empty first page is a page too (the welcome screen depends on seeing it empty).
+        let mut empty =
+            page(serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0"}));
+        assert!(expand_listed_page(&mut cache, &mut empty));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert!(hit.sessions.is_empty());
+    }
+
+    #[test]
+    fn unmatched_not_modified_forces_an_unconditional_read() {
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut stray = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e9", "not_modified": true}),
+        );
+        assert!(!expand_listed_page(&mut cache, &mut stray));
+        assert!(cache.is_none());
+        // A gateway without etags leaves nothing to match later.
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut plain = page(serde_json::json!({"sessions": [], "next_cursor": null}));
+        assert!(expand_listed_page(&mut cache, &mut plain));
+        assert!(cache.is_none());
     }
 }

@@ -335,12 +335,6 @@ impl Workspace {
     /// can list archived chats, without showing anything if it can't.
     pub(crate) fn probe_archived(&mut self, cx: &mut Context<Self>) {
         if self.shell.archived.supported.is_none() && !self.shell.archived.loading {
-            if self.compact_wire_supported() {
-                // Backends advertising compact-wire-v1 support archived listing natively;
-                // defer fetching archived rows until the user opens the Archived section.
-                self.shell.archived.supported = Some(true);
-                return;
-            }
             self.list_archived(false, cx);
         }
     }

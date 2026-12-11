@@ -4,7 +4,6 @@ The packaged Hermes interpreter supplies the canonical attach client and its
 WebSocket dependency. The GPUI process owns all RPC, state, and presentation.
 """
 import asyncio
-import gzip
 from http.client import HTTPConnection, HTTPException
 import json
 import logging
@@ -49,6 +48,8 @@ class _DeflateCodec:
         plain = self._dec.decompress(data[1:] + _DEFLATE_SYNC_TAIL, FRAME_LIMIT)
         if self._dec.unconsumed_tail:
             raise ValueError("frame_limit")
+        if self._dec.eof:
+            raise ValueError("stream_ended")
         return plain.decode("utf-8")
 
 
@@ -253,8 +254,9 @@ def read_workflow(frame, endpoint):
         if len(body) > FRAME_LIMIT:
             return workflow_reply(frame["id"], error="page_response_too_large")
         if "gzip" in encoding:
-            body = gzip.decompress(body)
-            if len(body) > FRAME_LIMIT:
+            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            body = inflater.decompress(body, FRAME_LIMIT + 1)
+            if len(body) > FRAME_LIMIT or inflater.unconsumed_tail:
                 return workflow_reply(frame["id"], error="page_response_too_large")
         reply = workflow_reply(frame["id"], result=json.loads(body))
         if len(json.dumps(reply, ensure_ascii=False).encode("utf-8", errors="backslashreplace")) + 1 > FRAME_LIMIT:
@@ -275,7 +277,8 @@ async def receive_gateway(ws, output, stats, codec=None):
     async for message in ws:
         if isinstance(message, bytes) and codec is not None:
             text = codec.decode(message)
-            for item in text.splitlines():
+            # LF only: ``splitlines`` would also cut JSON strings holding a raw U+2028/U+2029/U+0085.
+            for item in text.split("\n"):
                 if not item:
                     continue
                 stats.observe(item)

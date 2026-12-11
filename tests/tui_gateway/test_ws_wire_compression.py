@@ -10,7 +10,7 @@ import zlib
 
 import pytest
 
-from gateway.session_controls import _compact_list_row, _slice_after_row_id, _wire_etag
+from gateway.session_controls import _artifact_scan_row, _compact_list_row, _wire_etag
 from tui_gateway.transport import serialize_frame
 from tui_gateway.ws import (
     _DEFLATE_SYNC_TAIL,
@@ -73,7 +73,7 @@ def test_ws_transport_batches_and_compresses_frames_with_sliding_window():
 
         decoder = zlib.decompressobj(-15)
         decoded_text = _decompress_wire_frame(decoder, ws.sent_bytes[0])
-        decoded_frames = [json.loads(line) for line in decoded_text.splitlines()]
+        decoded_frames = [json.loads(line) for line in decoded_text.split("\n")]
         assert decoded_frames == frames
 
     asyncio.run(_run())
@@ -90,6 +90,118 @@ def test_decompress_wire_frame_rejects_invalid_tag_and_oversized_payload():
         bomb = bomb[:-4]
     with pytest.raises(ValueError, match="exceeds limit"):
         _decompress_wire_frame(zlib.decompressobj(-15), b"\x01" + bomb)
+
+
+def _client_frame(encoder, text: str) -> bytes:
+    raw = encoder.compress(text.encode("utf-8")) + encoder.flush(zlib.Z_SYNC_FLUSH)
+    return b"\x01" + (raw[:-4] if raw.endswith(_DEFLATE_SYNC_TAIL) else raw)
+
+
+def _drive_handle_ws(monkeypatch, headers: dict[str, str], inbound: list[dict]) -> "_ScriptedWS":
+    from tui_gateway import server
+    from tui_gateway import ws as ws_mod
+
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    socket = _ScriptedWS(headers, inbound)
+    asyncio.run(ws_mod.handle_ws(socket))
+    return socket
+
+
+class _ScriptedWS:
+    """A Starlette-shaped socket: ``receive`` replays *inbound* ASGI events, then disconnects."""
+
+    def __init__(self, headers: dict[str, str], inbound: list[dict]):
+        self.headers = headers
+        self.inbound = list(inbound)
+        self.accept_headers = None
+        self.sent: list[str | bytes] = []
+
+    async def accept(self, subprotocol=None, headers=None):
+        self.accept_headers = headers
+
+    async def send_text(self, text: str) -> None:
+        self.sent.append(text)
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.sent.append(data)
+
+    async def receive_text(self) -> str:
+        from tui_gateway import ws as ws_mod
+
+        if not self.inbound:
+            raise ws_mod._WebSocketDisconnect()
+        return self.inbound.pop(0)["text"]
+
+    async def receive(self) -> dict:
+        return self.inbound.pop(0) if self.inbound else {"type": "websocket.disconnect", "code": 1000}
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        return None
+
+    def decoded(self) -> list[dict]:
+        decoder = zlib.decompressobj(-15)
+        out = []
+        for frame in self.sent:
+            text = _decompress_wire_frame(decoder, frame) if isinstance(frame, bytes) else frame
+            out.extend(json.loads(line) for line in text.split("\n") if line)
+        return out
+
+
+def test_handle_ws_compressed_batch_keeps_json_strings_with_unicode_line_separators(monkeypatch):
+    """A raw U+2028/U+2029/U+0085 inside a JSON string must not split an NDJSON batch: serde_json and
+    ``ensure_ascii=False`` leave them unescaped, and ``str.splitlines`` treats them as line breaks."""
+    odd_id = "ping\u2028a\u2029b\x85c"
+    encoder = zlib.compressobj(6, zlib.DEFLATED, -15)
+    batch = "\n".join(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "gateway.ping", "params": {}},
+                                 ensure_ascii=False) for rid in (odd_id, "plain"))
+    socket = _drive_handle_ws(monkeypatch, {"x-hermes-wire-compression": "deflate-stream"},
+                              [{"type": "websocket.receive", "bytes": _client_frame(encoder, batch)}])
+    assert socket.accept_headers == [(b"x-hermes-wire-compression", b"deflate-stream")]
+    assert all(isinstance(frame, bytes) for frame in socket.sent)
+    frames = socket.decoded()
+    assert frames[0]["params"]["type"] == "gateway.ready"
+    assert [f["id"] for f in frames[1:]] == [odd_id, "plain"]
+    assert all(f["result"] == {"ok": True} for f in frames[1:])
+
+
+def test_operator_can_refuse_compression_and_the_client_stays_on_text(monkeypatch):
+    monkeypatch.setenv("HERMES_WS_WIRE_COMPRESSION", "off")
+    ping = json.dumps({"jsonrpc": "2.0", "id": "p", "method": "gateway.ping", "params": {}})
+    socket = _drive_handle_ws(monkeypatch, {"x-hermes-wire-compression": "deflate-stream"},
+                              [{"type": "websocket.receive", "text": ping}])
+    assert socket.accept_headers is None
+    assert all(isinstance(frame, str) for frame in socket.sent)
+    assert socket.decoded()[1]["id"] == "p"
+
+
+def test_handle_ws_without_the_header_stays_on_text_frames(monkeypatch):
+    ping = json.dumps({"jsonrpc": "2.0", "id": "p\u2028q", "method": "gateway.ping", "params": {}}, ensure_ascii=False)
+    socket = _drive_handle_ws(monkeypatch, {}, [{"type": "websocket.receive", "text": ping}])
+    assert socket.accept_headers is None
+    assert all(isinstance(frame, str) for frame in socket.sent)
+    frames = socket.decoded()
+    assert frames[0]["params"]["type"] == "gateway.ready"
+    assert frames[1] == {"jsonrpc": "2.0", "result": {"ok": True}, "id": "p\u2028q"}
+
+
+def test_handle_ws_drops_a_peer_whose_compressed_stream_is_corrupt(monkeypatch):
+    encoder = zlib.compressobj(6, zlib.DEFLATED, -15)
+    good = _client_frame(encoder, json.dumps({"jsonrpc": "2.0", "id": "a", "method": "gateway.ping", "params": {}}))
+    socket = _drive_handle_ws(monkeypatch, {"x-hermes-wire-compression": "deflate-stream"}, [
+        {"type": "websocket.receive", "bytes": good},
+        {"type": "websocket.receive", "bytes": b"\x01\xff\xff\xff\xff"},
+        {"type": "websocket.receive", "bytes": good},  # never read: the connection already ended
+    ])
+    ids = [f.get("id") for f in socket.decoded()[1:]]
+    assert ids == ["a"]
+    assert len(socket.inbound) == 1
+
+
+def test_decompress_wire_frame_rejects_a_finished_stream():
+    enc = zlib.compressobj(6, zlib.DEFLATED, -15)
+    final = enc.compress(b'{"a":1}') + enc.flush(zlib.Z_FINISH)
+    with pytest.raises(ValueError, match="ended"):
+        _decompress_wire_frame(zlib.decompressobj(-15), b"\x01" + final)
 
 
 def test_compact_list_row_drops_redundant_fields_but_preserves_display_fallbacks():
@@ -134,13 +246,6 @@ def test_compact_list_row_drops_redundant_fields_but_preserves_display_fallbacks
     assert untitled["project"]["id"] == "p_1"
 
 
-def test_slice_after_row_id_incremental_and_fallback_on_missing():
-    rows = [{"row_id": 10, "text": "a"}, {"row_id": 11, "text": "b"}, {"row_id": 12, "text": "c"}]
-    assert _slice_after_row_id(rows, 11) == ([{"row_id": 12, "text": "c"}], True)
-    assert _slice_after_row_id(rows, 12) == ([], True)
-    assert _slice_after_row_id(rows, 999) == (rows, False)
-
-
 def test_wire_etag_is_deterministic_and_sensitive_to_changes():
     e1 = _wire_etag({"b": 2, "a": 1})
     e2 = _wire_etag({"a": 1, "b": 2})
@@ -150,77 +255,77 @@ def test_wire_etag_is_deterministic_and_sensitive_to_changes():
     assert e1 != e3
 
 
-def test_history_to_messages_preserves_row_id_deliverables_and_media_lines():
-    from tui_gateway import server
-
-    history = [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {"id": "tc1", "function": {"name": "terminal", "arguments": '{"command":"ls"}'}},
-                {"id": "tc2", "function": {"name": "deliverable", "arguments": '{"id":"m1","label":"Metric","value":10}'}},
-            ],
-        },
-        {
-            "role": "tool",
-            "_row_id": 41,
-            "tool_call_id": "tc1",
-            "tool_name": "terminal",
-            "content": "noisy log line\n" * 50 + "MEDIA:/tmp/out.png\nmore noise",
-        },
-        {
-            "role": "tool",
-            "_row_id": 42,
-            "tool_call_id": "tc2",
-            "tool_name": "deliverable",
-            "content": '{"ok":true}',
-        },
-    ]
-    projected = server._history_to_messages(history)  # ty: ignore[missing-attribute]
-    assert len(projected) == 2
-    assert projected[0]["row_id"] == 41
-    assert projected[0]["content"] == "MEDIA:/tmp/out.png"
-    assert projected[1]["row_id"] == 42
-    assert projected[1]["content"] == '{"ok":true}'
+def test_display_only_tool_rows_keep_exactly_what_the_artifact_scan_reads():
+    """``display_only`` resumes keep every raw row; a tool result shrinks to its MEDIA: lines, or to
+    ``{"ok":false}`` for a failed result (the GPUI artifact panel drops failed deliverables)."""
+    noisy = "noisy log line\n" * 50
+    media = _artifact_scan_row({"role": "tool", "tool_call_id": "t1", "content": noisy + "  MEDIA:/tmp/out.png\nmore"})
+    assert media == {"role": "tool", "tool_call_id": "t1", "content": "  MEDIA:/tmp/out.png"}
+    failed = _artifact_scan_row({"role": "tool", "content": json.dumps({"ok": False, "error": "x" * 4000})})
+    assert json.loads(failed["content"]) == {"ok": False}
+    ok = _artifact_scan_row({"role": "tool", "content": json.dumps({"ok": True, "data": "y" * 4000})})
+    assert ok["content"] == ""
+    # NaN is not JSON to serde_json, so the client would not read this as a failure either.
+    assert _artifact_scan_row({"role": "tool", "content": '{"ok": false, "v": NaN}'})["content"] == ""
+    # A raw U+2028 must not split a MEDIA line (the client splits on LF only).
+    assert _artifact_scan_row({"role": "tool", "content": "MEDIA:/a\u2028b.png"})["content"] == "MEDIA:/a\u2028b.png"
+    # Non-tool rows and structured (list) tool content pass through untouched.
+    assistant = {"role": "assistant", "content": "```py\nx\n```", "tool_calls": [{"id": "t1"}]}
+    assert _artifact_scan_row(assistant) is assistant
+    parts = {"role": "tool", "content": [{"type": "text", "text": "MEDIA:/c.png"}]}
+    assert _artifact_scan_row(parts) == parts
 
 
-def test_sse_safe_gzip_middleware_compresses_json_and_skips_sse():
-    from hermes_cli.web_server import _SseSafeGZipMiddleware
+def _http(app, *, accept_encoding: str = "gzip") -> list[dict]:
+    from hermes_cli.web_server import _JsonGZipMiddleware
 
-    async def fake_app(scope, receive, send):
-        body = (b'{"data":"' + b"x" * 1024 + b'"}')
-        ctype = b"text/event-stream" if scope["path"].endswith("/events") else b"application/json"
-        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", ctype)]})
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/api/x",
+             "headers": [(b"accept-encoding", accept_encoding.encode())]}
+    asyncio.run(_JsonGZipMiddleware(app)(scope, receive, send))
+    return sent
+
+
+def _one_shot(content_type: bytes, body: bytes, status: int = 200):
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", content_type), (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
+    return app
 
-    mw = _SseSafeGZipMiddleware(fake_app, minimum_size=256, compresslevel=6)
 
-    async def call(path: str, accept: str):
-        sent = []
+def test_json_gzip_middleware_compresses_one_shot_json_only():
+    payload = b'{"data":"' + b"x" * 4096 + b'"}'
+    start, body = _http(_one_shot(b"application/json", payload))
+    headers = dict(start["headers"])
+    assert headers[b"content-encoding"] == b"gzip"
+    assert headers[b"content-length"] == str(len(body["body"])).encode()
+    assert b"Accept-Encoding" in headers[b"vary"]
+    assert gzip.decompress(body["body"]) == payload
 
-        async def receive():
-            return {"type": "http.request", "body": b""}
+    # A download keeps its bytes and its Content-Length; a client that did not ask gets identity.
+    for app, accept in ((_one_shot(b"application/pdf", payload), "gzip"), (_one_shot(b"application/json", payload), "identity"),
+                        (_one_shot(b"application/json", b'{"ok":true}'), "gzip"),
+                        (_one_shot(b"application/json", payload, status=206), "gzip")):
+        start, body = _http(app, accept_encoding=accept)
+        assert b"content-encoding" not in dict(start["headers"])
+        assert dict(start["headers"])[b"content-length"] == str(len(body["body"])).encode()
+        assert body["body"] in (payload, b'{"ok":true}')
 
-        async def send(msg):
-            sent.append(msg)
 
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": path,
-            "headers": [(b"accept-encoding", b"gzip"), (b"accept", accept.encode())],
-        }
-        await mw(scope, receive, send)
-        return sent
+def test_json_gzip_middleware_never_touches_streamed_bodies():
+    async def stream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b"x" * 4096, "more_body": True})
+        await send({"type": "http.response.body", "body": b"tail", "more_body": False})
 
-    json_msgs = asyncio.run(call("/api/test", "application/json"))
-    headers = {k.lower(): v for k, v in json_msgs[0]["headers"]}
-    assert headers.get(b"content-encoding") == b"gzip"
-    compressed_body = b"".join(m.get("body", b"") for m in json_msgs[1:])
-    assert len(compressed_body) < 100
-    assert gzip.decompress(compressed_body).startswith(b'{"data":"')
-
-    sse_msgs = asyncio.run(call("/api/events", "text/event-stream"))
-    sse_headers = {k.lower(): v for k, v in sse_msgs[0]["headers"]}
-    assert b"content-encoding" not in sse_headers
+    messages = _http(stream)
+    assert b"content-encoding" not in dict(messages[0]["headers"])
+    assert [m.get("body") for m in messages[1:]] == [b"x" * 4096, b"tail"]

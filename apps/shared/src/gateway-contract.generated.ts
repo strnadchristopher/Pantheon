@@ -5685,7 +5685,6 @@ export interface CanonicalSnapshot {
   messages: TranscriptMessage[]
   messages_omitted?: boolean | null
   display_messages?: TranscriptMessage[] | null
-  incremental?: boolean | null
   message_count: number
   running: boolean
   authority_epoch: number
@@ -5797,7 +5796,6 @@ export interface CanonicalResumeParams {
   display_projection?: boolean
   display_only?: boolean
   include_inventory?: boolean
-  after_row_id?: number | null
 }
 export interface CanonicalListParams {
   profile?: string | null

@@ -227,7 +227,6 @@ impl Workspace {
                             omit_messages: false,
                             display_only: compact,
                             include_inventory: compact.then_some(false),
-                            after_row_id: None,
                         },
                         cx,
                     );

@@ -77,15 +77,12 @@ class CanonicalResumeParams(ProfileParams):
     # A renderer (the Ink TUI) asks for main's display projection of the same rows
     # (``tui_gateway.session_history._history_to_messages``) as ``display_messages``.
     display_projection: bool = False
-    # Omit raw ``messages`` when ``display_projection`` is true (saves sending the transcript twice
-    # and skips raw multi-KB tool outputs while still populating ``display_messages`` and ``todo_state``).
+    # With ``display_projection``: the caller renders ``display_messages``, so ``messages`` keeps every row
+    # but each tool result carries only its ``MEDIA:`` lines or a failed result's ``{"ok":false}``.
     display_only: bool = False
     # Set false to omit CLI/Ink banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``)
     # from ``info`` for clients that only render session metadata.
     include_inventory: bool = True
-    # Incremental hydration: when the caller already holds rows through this ``row_id`` and the row
-    # is still in the transcript, return only rows strictly after it (``incremental: true``).
-    after_row_id: int | None = None
 
 
 class CanonicalSessionHandle(Result):
@@ -182,8 +179,6 @@ class CanonicalSnapshot(Result):
     messages_omitted: bool | None = None
     # Present only when ``display_projection`` was asked: the rows as main's TUI rendered them.
     display_messages: list[TranscriptMessage] | None = None
-    # True when ``after_row_id`` matched and ``display_messages`` / ``messages`` carries only newer rows.
-    incremental: bool | None = None
     message_count: int
     running: bool
     authority_epoch: int

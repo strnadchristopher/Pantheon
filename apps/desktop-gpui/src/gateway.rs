@@ -429,7 +429,6 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
-                after_row_id: None,
             },
         )
         .0
@@ -493,7 +492,6 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
-                after_row_id: None,
             },
         )
         .0
@@ -715,7 +713,6 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
-                after_row_id: None,
             },
         )
         .0

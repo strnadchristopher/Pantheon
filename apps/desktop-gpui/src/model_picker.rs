@@ -100,9 +100,15 @@ impl Workspace {
                 if catalog.etag.is_some() {
                     self.models.catalog_etag = catalog.etag.clone();
                 }
-                if catalog.not_modified == Some(true) && matches!(self.models.catalog, Some(Ok(_))) {
-                    self.models.refresh_error = None;
-                    cx.notify();
+                if catalog.not_modified == Some(true) {
+                    if matches!(self.models.catalog, Some(Ok(_))) {
+                        self.models.refresh_error = None;
+                        cx.notify();
+                    } else {
+                        // Nothing cached for that etag to stand for: read the catalog unconditionally.
+                        self.models.catalog_etag = None;
+                        self.warm_model_catalog(cx);
+                    }
                     return;
                 }
                 // Preserve familiar row positions when a connection refresh discovers new models.

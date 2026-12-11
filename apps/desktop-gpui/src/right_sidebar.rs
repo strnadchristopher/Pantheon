@@ -350,16 +350,6 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                 }
             }
         }
-        if message.role == "tool"
-            && message.name.as_deref() == Some("deliverable")
-            && message.tool_status.as_deref() != Some("error")
-            && serde_json::from_str::<Value>(&message.text())
-                .ok()
-                .is_none_or(|v| v["ok"] != false)
-            && let Some(args) = &message.tool_args
-        {
-            deliverable(args, &mut items);
-        }
         if message.role == "tool" || message.role == "assistant" {
             for line in message.text().lines() {
                 if let Some(path) = line.trim().strip_prefix("MEDIA:") {
@@ -502,19 +492,6 @@ mod tests {
         let items = collect_artifacts(&messages);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Checks");
-    }
-    #[test]
-    fn display_tool_deliverables_and_media_lines_produce_artifacts() {
-        let messages: Vec<Message> = serde_json::from_value(json!([
-            {"role":"tool","name":"deliverable","args":{"id":"wire","label":"Wire Bytes","value":98.9,"unit":"%","status":"done"},"content":"{\"ok\":true}"},
-            {"role":"tool","name":"deliverable","args":{"id":"bad","label":"Bad","value":0},"content":"{\"ok\":false}"},
-            {"role":"tool","name":"terminal","content":"MEDIA:/tmp/chart.png"}
-        ])).unwrap();
-        let items = collect_artifacts(&messages);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].title, "Wire Bytes");
-        assert_eq!(items[0].output, Output::Metric("98.9 %".into()));
-        assert_eq!(items[1].id, "/tmp/chart.png");
     }
     #[test]
     fn prefs_are_isolated_and_clamped_without_touching_shared_settings() {
