@@ -231,7 +231,7 @@ pub struct Tile {
     pub(super) effort_pill_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
     /// A guarded model pick the composer is asking about.
-    pub(super) model_confirm: Option<super::model_picker::ModelConfirm>,
+    pub(super) model_confirm: Option<model_picker::ModelConfirm>,
     create_id: String,
     creating: Option<(String, bool)>,
 }
