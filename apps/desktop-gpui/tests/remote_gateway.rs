@@ -237,7 +237,6 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
-            after_row_id: None,
         },
     );
     assert!(recovered.running || recovered.messages.iter().any(|m| m.role == "assistant"));
@@ -259,7 +258,6 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
-            after_row_id: None,
         },
     );
     assert_eq!(

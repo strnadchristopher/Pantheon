@@ -61,10 +61,7 @@ impl DeflateStreamCodec {
             let produced = (self.encoder.total_out() - before_out) as usize;
             offset += consumed;
             out.extend_from_slice(&buf[..produced]);
-            if offset >= input.len()
-                && produced < buf.len()
-                && status != flate2::Status::BufError
-            {
+            if offset >= input.len() && produced < buf.len() && status != flate2::Status::BufError {
                 break;
             }
             if consumed == 0 && produced == 0 {
@@ -101,10 +98,7 @@ impl DeflateStreamCodec {
                 return Err(Failure::InvalidResponse);
             }
             out.extend_from_slice(&buf[..produced]);
-            if offset >= input.len()
-                && produced < buf.len()
-                && status != flate2::Status::BufError
-            {
+            if offset >= input.len() && produced < buf.len() && status != flate2::Status::BufError {
                 break;
             }
             if consumed == 0 && produced == 0 {
@@ -292,7 +286,8 @@ async fn run(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case(WIRE_COMPRESSION_ALGO))
         .then(DeflateStreamCodec::new);
-    let describe_req = json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}}).to_string();
+    let describe_req =
+        json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}}).to_string();
     let describe_msg = match codec.as_mut() {
         Some(c) => Message::Binary(c.encode(&describe_req)?.into()),
         None => Message::Text(describe_req.into()),
@@ -998,7 +993,10 @@ mod tests {
             "expected >75% sliding-window compression, got {wire_total}/{raw_total}"
         );
         // Invalid tag byte must be rejected.
-        assert_eq!(receiver.decode(&[0x02, 0x00]), Err(Failure::InvalidResponse));
+        assert_eq!(
+            receiver.decode(&[0x02, 0x00]),
+            Err(Failure::InvalidResponse)
+        );
     }
 
     #[tokio::test]
@@ -1132,7 +1130,10 @@ mod tests {
             panic!("expected deduped profiles reply");
         };
         assert_eq!(id, p_id);
-        assert_eq!(reply.decode::<Profiles>().unwrap().profiles[0].name, "named");
+        assert_eq!(
+            reply.decode::<Profiles>().unwrap().profiles[0].name,
+            "named"
+        );
         drop(gateway);
         peer.await.unwrap();
     }

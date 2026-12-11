@@ -11,6 +11,7 @@ import contextlib
 import concurrent.futures
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -170,12 +171,17 @@ except ImportError:  # pragma: no cover - starlette is a required install path
 _WS_WIRE_COMPRESSION_HEADER = "x-hermes-wire-compression"
 _WS_WIRE_COMPRESSION_ALGO = "deflate-stream"
 _DEFLATE_SYNC_TAIL = b"\x00\x00\xff\xff"
-_WS_DECOMPRESS_MAX_BYTES = 8 * 1024 * 1024
+# Inflated size of one client frame. The only opted-in client (GPUI) caps its own frames at 8 MiB
+# (5 MiB attachments base64-encoded); the headroom keeps a future client's larger upload working.
+_WS_DECOMPRESS_MAX_BYTES = 64 * 1024 * 1024
 _WS_BATCH_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _negotiate_wire_compression(ws: Any) -> bool:
-    """True when the peer requested ``deflate-stream`` and *ws* supports binary ASGI frames."""
+    """True when the peer requested ``deflate-stream`` and *ws* supports binary ASGI frames.
+    ``HERMES_WS_WIRE_COMPRESSION=0`` (or off/false/no) refuses it: the client then stays on text frames."""
+    if os.environ.get("HERMES_WS_WIRE_COMPRESSION", "").strip().lower() in {"0", "off", "false", "no"}:
+        return False
     headers = getattr(ws, "headers", None)
     if headers is None or not (hasattr(ws, "send_bytes") and hasattr(ws, "receive")):
         return False
@@ -193,6 +199,8 @@ def _decompress_wire_frame(decoder: Any, data: bytes) -> str:
     plain = decoder.decompress(data[1:] + _DEFLATE_SYNC_TAIL, _WS_DECOMPRESS_MAX_BYTES)
     if decoder.unconsumed_tail:
         raise ValueError("compressed ws frame exceeds limit")
+    if decoder.eof:  # a final block ends the stream: every later frame would inflate to nothing
+        raise ValueError("compressed ws stream ended")
     return plain.decode("utf-8")
 
 
@@ -1013,9 +1021,10 @@ async def _receive_ws_chunks(
             lanes.disconnect_reason = f"decompress_failed({type(exc).__name__})"
             _log.warning("ws decompress failed peer=%s error=%s", peer, exc)
             return None, None, ""
-    else:
-        raw = event.get("text") or ""
-    return raw.splitlines(), None, ""
+        # NDJSON batch: split on LF only. ``str.splitlines`` also breaks on U+2028/U+2029/U+0085, which
+        # JSON encoders (``ensure_ascii=False``, serde_json) leave raw inside strings.
+        return raw.split("\n"), None, ""
+    return [event.get("text") or ""], None, ""
 
 
 async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None,
@@ -1041,7 +1050,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         # Mark the client attached before the (possibly slow) ready/skin setup so scale-to-zero sees it.
         _note_dashboard_client_activity(force=True)
         _disable_nagle(ws)
-        _log.info("ws accepted peer=%s", peer)
+        _log.info("ws accepted peer=%s wire_compression=%s", peer, "deflate-stream" if deflate_stream else "off")
         transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity,
                                 deflate_stream=deflate_stream)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)

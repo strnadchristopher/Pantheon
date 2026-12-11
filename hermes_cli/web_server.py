@@ -9,6 +9,7 @@ Usage: ``python -m hermes_cli.main web [--port 8080]``.
 from contextlib import asynccontextmanager
 
 import asyncio
+import gzip
 from collections import deque
 import hmac
 import logging
@@ -217,30 +218,61 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
 app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
-from starlette.middleware.gzip import GZipMiddleware
+class _JsonGZipMiddleware:
+    """Gzip one-shot ``application/json`` responses (>= 256 bytes) for clients sending
+    ``Accept-Encoding: gzip``. Everything else passes through byte-for-byte: streamed bodies (SSE,
+    NDJSON, file and media downloads keep their framing and ``Content-Length``), ``pathsend``, partial
+    and already-encoded responses, and websockets."""
 
+    _MINIMUM = 256
 
-class _SseSafeGZipMiddleware(GZipMiddleware):
-    """Compress JSON/API HTTP responses for clients sending ``Accept-Encoding: gzip``, while
-    bypassing Server-Sent Events streams so live chunks flush immediately."""
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            path = scope.get("path") or ""
-            accept = ""
-            for key, value in scope.get("headers") or ():
-                if key == b"accept":
-                    accept = value.decode("latin1").lower()
-                    break
-            if "text/event-stream" in accept or path.endswith(("/events", "/stream")):
-                await self.app(scope, receive, send)
+        if scope["type"] != "http" or not any(
+                key == b"accept-encoding" and b"gzip" in value.lower() for key, value in scope.get("headers") or ()):
+            await self.app(scope, receive, send)
+            return
+        start = None
+
+        async def send_maybe_gzipped(message):
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
                 return
-        await super().__call__(scope, receive, send)
+            if start is None:
+                await send(message)
+                return
+            held, start = start, None
+            if message["type"] == "http.response.body" and _gzip_eligible(held, message, self._MINIMUM):
+                raw = message.get("body", b"")
+                # Large bodies compress off the event loop; small ones cost less than the thread hop.
+                body = (await asyncio.to_thread(gzip.compress, raw, 6) if len(raw) >= 64 * 1024
+                        else gzip.compress(raw, 6))
+                headers = [(k, v) for k, v in held["headers"] if k.lower() not in (b"content-length", b"vary")]
+                vary = [v for k, v in held["headers"] if k.lower() == b"vary"]
+                headers += [(b"content-encoding", b"gzip"), (b"content-length", str(len(body)).encode()),
+                            (b"vary", b", ".join([*vary, b"Accept-Encoding"]))]
+                held = {**held, "headers": headers}
+                message = {**message, "body": body}
+            await send(held)
+            await send(message)
+
+        await self.app(scope, receive, send_maybe_gzipped)
+
+
+def _gzip_eligible(start: dict, body: dict, minimum: int) -> bool:
+    if body.get("more_body") or start.get("status") in (204, 206, 304) or len(body.get("body", b"")) < minimum:
+        return False
+    headers = {k.lower(): v for k, v in start.get("headers") or ()}
+    media = headers.get(b"content-type", b"").split(b";")[0].strip().lower()
+    return media == b"application/json" and b"content-encoding" not in headers
 
 
 # Register first (innermost): auth gates run before this, JSON parsing after it.
 app.add_middleware(AuthBodyLimitMiddleware)
-app.add_middleware(_SseSafeGZipMiddleware, minimum_size=256, compresslevel=6)
+app.add_middleware(_JsonGZipMiddleware)
 
 
 # Memory-provider OAuth connect routes live in the memory layer, not here.

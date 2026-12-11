@@ -300,7 +300,8 @@ pub(crate) struct ProjectEdit {
 pub(crate) struct Pantheon {
     pub supported: bool,
     pub projects: Vec<Project>,
-    pub projects_etag: Option<String>,
+    /// The last full `projects.list` page and its etag.
+    pub projects_etag: Option<(String, Vec<Project>)>,
     pub projects_loaded: bool,
     pub projects_error: Option<String>,
     projects_stale: bool,
@@ -443,9 +444,12 @@ impl Workspace {
             self.pantheon.projects_stale = self.pantheon.supported;
             return;
         }
-        let if_none_match = self
-            .compact_wire_supported()
-            .then(|| self.pantheon.projects_etag.clone().unwrap_or_default());
+        let if_none_match = self.compact_wire_supported().then(|| {
+            self.pantheon
+                .projects_etag
+                .as_ref()
+                .map_or_else(String::new, |(etag, _)| etag.clone())
+        });
         self.call(
             Operation::Pantheon(PantheonOp::Projects),
             ListProjects { if_none_match },
@@ -1447,22 +1451,35 @@ impl Workspace {
     pub(super) fn finish_pantheon(&mut self, op: PantheonOp, reply: Reply, cx: &mut Context<Self>) {
         match op {
             PantheonOp::Projects => match reply.decode::<ListProjects>() {
-                Ok(page) => {
-                    if page.etag.is_some() {
-                        self.pantheon.projects_etag = page.etag;
-                    }
-                    if page.not_modified != Some(true) {
-                        // Keep projects still being created, so their editor stays.
-                        let pending: Vec<Project> = self
+                Ok(mut page) => {
+                    // `not_modified` stands for the cached page it matched: install that page as a
+                    // full reply would be (optimistic local edits are replaced either way).
+                    if page.not_modified == Some(true) {
+                        let Some((_, projects)) = self
                             .pantheon
-                            .projects
-                            .iter()
-                            .filter(|project| project.id.starts_with("new-"))
-                            .cloned()
-                            .collect();
-                        self.pantheon.projects = page.projects;
-                        self.pantheon.projects.extend(pending);
+                            .projects_etag
+                            .as_ref()
+                            .filter(|(etag, _)| page.etag.as_ref() == Some(etag))
+                        else {
+                            self.pantheon.projects_etag = None;
+                            self.load_projects(cx);
+                            return;
+                        };
+                        page.projects = projects.clone();
+                    } else {
+                        self.pantheon.projects_etag =
+                            page.etag.clone().map(|etag| (etag, page.projects.clone()));
                     }
+                    // Keep projects still being created, so their editor stays.
+                    let pending: Vec<Project> = self
+                        .pantheon
+                        .projects
+                        .iter()
+                        .filter(|project| project.id.starts_with("new-"))
+                        .cloned()
+                        .collect();
+                    self.pantheon.projects = page.projects;
+                    self.pantheon.projects.extend(pending);
                     self.pantheon.projects_loaded = true;
                     self.pantheon.projects_error = None;
                     if std::mem::take(&mut self.pantheon.projects_stale) {
@@ -1688,7 +1705,6 @@ impl Workspace {
                             omit_messages: true,
                             display_only: false,
                             include_inventory: self.compact_wire_supported().then_some(false),
-                            after_row_id: None,
                         },
                         cx,
                     ) {

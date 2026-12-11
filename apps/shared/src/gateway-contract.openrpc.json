@@ -10740,18 +10740,6 @@
             "default": true,
             "title": "Include Inventory",
             "type": "boolean"
-          },
-          "after_row_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "After Row Id"
           }
         },
         "title": "CanonicalResumeParams",
@@ -11772,18 +11760,6 @@
             ],
             "default": null,
             "title": "Display Messages"
-          },
-          "incremental": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Incremental"
           },
           "message_count": {
             "title": "Message Count",

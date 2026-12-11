@@ -179,27 +179,44 @@ def _compact_list_row(row: dict) -> dict:
     return out
 
 
-def _slice_after_row_id(rows: list[dict], after_row_id: int) -> tuple[list[dict], bool]:
-    """Return ``(tail_rows, incremental)`` after *after_row_id*, or full *rows* if not found."""
-    match_idx = None
-    for idx, row in enumerate(rows):
-        if isinstance(row, dict) and row.get('row_id') == after_row_id:
-            match_idx = idx
-    if match_idx is None:
-        return rows, False
-    return rows[match_idx + 1:], True
+def _artifact_scan_text(text: str) -> str:
+    """What the GPUI artifact scan (``right_sidebar::collect_artifacts``) reads from a tool result: whether
+    it is a JSON object with ``"ok": false`` (a failed deliverable) and its ``MEDIA:`` lines. Lines are
+    split on LF only and kept on a substring match, a superset of the client's trimmed-prefix test."""
+    try:
+        parsed = json.loads(text, parse_constant=_reject_json_constant)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get('ok') is False:
+        return '{"ok":false}'
+    return '\n'.join(line for line in text.split('\n') if 'MEDIA:' in line)
+
+
+def _reject_json_constant(name):
+    raise ValueError(name)  # serde_json rejects NaN/Infinity: never call such a result a JSON object
+
+
+def _artifact_scan_row(row):
+    """*row* with its tool-result text reduced to :func:`_artifact_scan_text`; every other row unchanged."""
+    if not isinstance(row, dict) or row.get('role') != 'tool':
+        return row
+    slim = dict(row)
+    for key in ('content', 'text'):
+        if isinstance(row.get(key), str):
+            slim[key] = _artifact_scan_text(row[key])
+    return slim
 
 
 async def _resume_transcript(authority, ref, snapshot, history, omit, *, display_only=False):
     """A resume reply's transcript fields. *omit* (``omit_messages``): no rows and ``messages_omitted``, the
     stored count and the todo plan of the physical target the attach resolved, as the stdio resume answers
     it; the display-row lineage read is skipped (the todo lookup still walks the lineage's todo rows).
-    *display_only*: ``history`` was loaded to build ``display_messages`` and ``todo_state``, so omit the
-    raw ``messages`` copy from the wire payload."""
+    *display_only* (with ``display_projection``): the caller renders ``display_messages``, so ``messages``
+    keeps every row but tool results carry only what an artifact scan reads (:func:`_artifact_scan_row`)."""
     # Its home module, not tui_gateway.server: importing the stdio sidecar points sys.stdout at stderr.
     from tui_gateway.tool_progress import _todo_state_from_history
     if display_only and not omit:
-        return {'messages': [], 'messages_omitted': True, 'message_count': len(history),
+        return {'messages': [_artifact_scan_row(row) for row in history], 'message_count': len(history),
                 'todo_state': _todo_state_from_history(history)}
     if not omit:
         # The newest todo result in the transcript, the snapshot the session's agent hydrates
@@ -232,25 +249,13 @@ def _finalize_stored_list_page(page: dict, *, compact: bool, has_inm: bool, if_n
     return page
 
 
-def _parse_resume_wire_options(params: dict) -> tuple[bool, bool, bool, int | None]:
+def _parse_resume_wire_options(params: dict) -> tuple[bool, bool, bool]:
     omit = params.get('omit_messages') is True
     display_only = params.get('display_only') is True and bool(params.get('display_projection'))
     include_inventory = params.get('include_inventory', True)
     if type(include_inventory) is not bool:
         raise AuthorityRefusal('invalid_params', field='include_inventory')
-    after_row_id = params.get('after_row_id')
-    if after_row_id is not None and (type(after_row_id) is not int or after_row_id < 0):
-        raise AuthorityRefusal('invalid_params', field='after_row_id')
-    return omit, display_only, include_inventory, after_row_id
-
-
-def _strip_empty_display_only_fields(result: dict, *, display_only: bool) -> dict:
-    if not display_only:
-        return result
-    for opt_key in ('pending_connection', 'open_requests', 'todo_state', 'stream_text'):
-        if result.get(opt_key) is None or (opt_key == 'open_requests' and result.get(opt_key) == []):
-            result.pop(opt_key, None)
-    return result
+    return omit, display_only, include_inventory
 
 
 class AuthorityConnection:
@@ -945,7 +950,7 @@ class AuthorityConnection:
                 self.authority, ref, attached=(ref.session_id in self.subscriptions or live_reconnect))
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
-        omit, display_only, include_inventory, after_row_id = _parse_resume_wire_options(params)
+        omit, display_only, include_inventory = _parse_resume_wire_options(params)
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -975,38 +980,29 @@ class AuthorityConnection:
         from gateway.session_assist import annotate_history
         history, display = await asyncio.to_thread(
             annotate_history, self.authority, ref.session_id, list(snapshot.history)), {}
-        incremental_flag = None
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            projected = await asyncio.to_thread(
+            display['display_messages'] = await asyncio.to_thread(
                 annotate_history, self.authority, ref.session_id,
                 display_projection([row for row in history if not model_only(row)], self.authority.profile_id))
-            if after_row_id is not None:
-                projected, incremental_flag = _slice_after_row_id(projected, after_row_id)
-            display['display_messages'] = projected
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
-        transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit, display_only=display_only)
-        if after_row_id is not None and not params.get('display_projection') and not omit:
-            transcript['messages'], incremental_flag = _slice_after_row_id(transcript['messages'], after_row_id)
-        if incremental_flag is not None:
-            display['incremental'] = incremental_flag
-        result = {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                  **transcript, **display,
-                  'running': snapshot.handle.execution_state == 'running',
-                  'authority_epoch': snapshot.handle.authority_epoch,
-                  'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
-                  'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
-                  'execution_generation': snapshot.handle.execution_generation,
-                  'pending': (pending := [asdict(r) for r in snapshot.pending]),
-                  'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
-                  'prompts': list(snapshot.prompts), 'info': info,
-                  'pending_connection': pending_connection(self.authority, ref.session_id),
-                  # Still-waiting server→client requests: the event ring cannot say "still open".
-                  'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
-                                                 snapshot.handle.ref.session_id)}
-        return _strip_empty_display_only_fields(result, display_only=display_only)
+        return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
+                **await _resume_transcript(self.authority, ref, snapshot, history, omit, display_only=display_only),
+                **display,
+                'running': snapshot.handle.execution_state == 'running',
+                'authority_epoch': snapshot.handle.authority_epoch,
+                'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
+                'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
+                'execution_generation': snapshot.handle.execution_generation,
+                'pending': (pending := [asdict(r) for r in snapshot.pending]),
+                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
+                'prompts': list(snapshot.prompts), 'info': info,
+                'pending_connection': pending_connection(self.authority, ref.session_id),
+                # Still-waiting server→client requests: the event ring cannot say "still open".
+                'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
+                                               snapshot.handle.ref.session_id)}
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""

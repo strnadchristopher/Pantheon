@@ -23,15 +23,6 @@ pub(super) enum Request {
 
 impl Workspace {
     pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.refresh_status_stack_opts(key, true, cx);
-    }
-
-    pub(crate) fn refresh_status_stack_opts(
-        &mut self,
-        key: u64,
-        include_git: bool,
-        cx: &mut Context<Self>,
-    ) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
@@ -62,12 +53,12 @@ impl Workspace {
             .chain(children.into_iter().map(|child| (ReadKind::Tail, child)))
             .chain(review_open.then(|| (ReadKind::Review, String::new())))
         {
-            if unsupported.contains(&kind)
-                || (kind == ReadKind::Git && (!include_git || cwd.is_none()))
-            {
+            if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
             }
             if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, child: pending_child, .. }) if *tile == key && *pending == kind && *pending_child == child)) { continue; }
+            // One git read per working directory: a sibling tile's read in flight answers this tile too.
+            if kind == ReadKind::Git && self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { kind: ReadKind::Git, path: pending, .. }) if *pending == cwd)) { continue; }
             let operation = Operation::StatusStack(Request::Read {
                 tile: key,
                 session: session.clone(),
@@ -305,7 +296,6 @@ impl Workspace {
                     },
                     ReadKind::Git => match reply.decode::<ReadGit>() {
                         Ok(status) => {
-                            // Propagate git status to sibling tiles sharing the same cwd (deduped poll).
                             for sibling in &mut self.tabs {
                                 if sibling.cwd == path {
                                     sibling.live_activity.git = status.clone();
