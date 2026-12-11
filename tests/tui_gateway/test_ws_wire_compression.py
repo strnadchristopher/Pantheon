@@ -97,7 +97,7 @@ def _client_frame(encoder, text: str) -> bytes:
     return b"\x01" + (raw[:-4] if raw.endswith(_DEFLATE_SYNC_TAIL) else raw)
 
 
-def _drive_handle_ws(monkeypatch, headers: dict[str, str], inbound: list[dict]) -> "_ScriptedWS":
+def _drive_handle_ws(monkeypatch, headers: dict[str, str], inbound: list[dict]) -> _ScriptedWS:
     from tui_gateway import server
     from tui_gateway import ws as ws_mod
 
@@ -164,8 +164,11 @@ def test_handle_ws_compressed_batch_keeps_json_strings_with_unicode_line_separat
     assert all(f["result"] == {"ok": True} for f in frames[1:])
 
 
-def test_operator_can_refuse_compression_and_the_client_stays_on_text(monkeypatch):
-    monkeypatch.setenv("HERMES_WS_WIRE_COMPRESSION", "off")
+def test_operator_can_refuse_compression_and_the_client_stays_on_text(monkeypatch, tmp_path):
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    (home / "config.yaml").write_text("dashboard:\n  ws_wire_compression: false\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
     ping = json.dumps({"jsonrpc": "2.0", "id": "p", "method": "gateway.ping", "params": {}})
     socket = _drive_handle_ws(monkeypatch, {"x-hermes-wire-compression": "deflate-stream"},
                               [{"type": "websocket.receive", "text": ping}])
@@ -259,8 +262,8 @@ def test_display_only_tool_rows_keep_exactly_what_the_artifact_scan_reads():
     """``display_only`` resumes keep every raw row; a tool result shrinks to its MEDIA: lines, or to
     ``{"ok":false}`` for a failed result (the GPUI artifact panel drops failed deliverables)."""
     noisy = "noisy log line\n" * 50
-    media = _artifact_scan_row({"role": "tool", "tool_call_id": "t1", "content": noisy + "  MEDIA:/tmp/out.png\nmore"})
-    assert media == {"role": "tool", "tool_call_id": "t1", "content": "  MEDIA:/tmp/out.png"}
+    media = _artifact_scan_row({"role": "tool", "tool_call_id": "t1", "content": noisy + "  MEDIA:/srv/out.png\nmore"})
+    assert media == {"role": "tool", "tool_call_id": "t1", "content": "  MEDIA:/srv/out.png"}
     failed = _artifact_scan_row({"role": "tool", "content": json.dumps({"ok": False, "error": "x" * 4000})})
     assert json.loads(failed["content"]) == {"ok": False}
     ok = _artifact_scan_row({"role": "tool", "content": json.dumps({"ok": True, "data": "y" * 4000})})

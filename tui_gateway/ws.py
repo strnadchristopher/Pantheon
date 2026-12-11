@@ -11,7 +11,6 @@ import contextlib
 import concurrent.futures
 import json
 import logging
-import os
 import socket
 import threading
 import time
@@ -178,10 +177,8 @@ _WS_BATCH_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _negotiate_wire_compression(ws: Any) -> bool:
-    """True when the peer requested ``deflate-stream`` and *ws* supports binary ASGI frames.
-    ``HERMES_WS_WIRE_COMPRESSION=0`` (or off/false/no) refuses it: the client then stays on text frames."""
-    if os.environ.get("HERMES_WS_WIRE_COMPRESSION", "").strip().lower() in {"0", "off", "false", "no"}:
-        return False
+    """True when the peer requested ``deflate-stream``, *ws* supports binary ASGI frames and
+    ``dashboard.ws_wire_compression`` is not false (the client then stays on text frames)."""
     headers = getattr(ws, "headers", None)
     if headers is None or not (hasattr(ws, "send_bytes") and hasattr(ws, "receive")):
         return False
@@ -189,7 +186,16 @@ def _negotiate_wire_compression(ws: Any) -> bool:
     if not isinstance(raw, str):
         return False
     tokens = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return _WS_WIRE_COMPRESSION_ALGO in tokens
+    return _WS_WIRE_COMPRESSION_ALGO in tokens and _wire_compression_enabled()
+
+
+def _wire_compression_enabled() -> bool:
+    """``dashboard.ws_wire_compression`` (default true); an unreadable config keeps the default."""
+    enabled = True
+    with contextlib.suppress(Exception):
+        from hermes_cli.config import load_config
+        enabled = (load_config().get("dashboard") or {}).get("ws_wire_compression", True) is not False
+    return enabled
 
 
 def _decompress_wire_frame(decoder: Any, data: bytes) -> str:
