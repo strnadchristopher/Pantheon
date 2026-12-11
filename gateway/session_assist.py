@@ -327,7 +327,8 @@ def _resolve_project(home: Path, assessment, facts, message: str) -> tuple[Optio
         if found is not None:
             return found.to_dict(), False
         pid = pdb.create_project(conn, name=name, color=pdb.pick_color(conn), auto_created=True)
-        return pdb.get_project(conn, pid).to_dict(), True
+        created = pdb.get_project(conn, pid)
+        return (created.to_dict(), True) if created is not None else (None, False)
 
 
 def project_block(project: dict) -> str:

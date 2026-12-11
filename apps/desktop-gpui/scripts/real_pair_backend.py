@@ -24,10 +24,15 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-CONTROL = Path(sys.argv[1]).resolve()
-HOME = Path(os.environ["HERMES_HOME"]).resolve()
-assert HOME.is_relative_to(CONTROL) and Path(os.environ["HOME"]).resolve().is_relative_to(CONTROL), \
-    "the real-pair backend only runs in a home under its control directory"
+def control_dir() -> Path:
+    """The run's control directory (argv[1]): the fakes' state and every record."""
+    return Path(sys.argv[1]).resolve()
+
+
+def hermes_home() -> Path:
+    return Path(os.environ["HERMES_HOME"]).resolve()
+
+
 _LOCK = threading.Lock()
 
 CATALOG = {
@@ -39,13 +44,13 @@ CATALOG = {
 
 
 def record(name: str, entry: dict) -> None:
-    with _LOCK, (CONTROL / name).open("a", encoding="utf-8") as handle:
+    with _LOCK, (control_dir() / name).open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"at": time.time(), **entry}) + "\n")
 
 
 def control(name: str, default):
     try:
-        return json.loads((CONTROL / name).read_text(encoding="utf-8"))
+        return json.loads((control_dir() / name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
 
@@ -67,7 +72,7 @@ def _typed(user: str) -> str:
 class Model(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass
 
     def _json(self, status: int, body: dict) -> None:
@@ -223,14 +228,15 @@ def install_fakes(port: int) -> None:
     def never(*args, **kwargs):
         raise ValueError("the real-pair run never contacts a subscription login")
 
-    subscriptions.summary = summary
-    subscriptions.pinned_runtime = pinned_runtime
-    subscriptions._claude_profile = never
-    subscriptions._codex = never
-    # Seat directories are named after their seat (``write_home``).
-    subscriptions._claude_models = lambda seat: list(CATALOG.get(seat.directory.name, [])) if seat else []
-    subscriptions._codex_models = lambda bound: list(CATALOG["fork-openai"]) if bound.openai_sha256 else []
-    subscriptions._local_models = lambda bound: {}
+    fakes = {
+        "summary": summary, "pinned_runtime": pinned_runtime, "_claude_profile": never, "_codex": never,
+        # Seat directories are named after their seat (``write_home``).
+        "_claude_models": lambda seat: list(CATALOG.get(seat.directory.name, [])) if seat else [],
+        "_codex_models": lambda bound: list(CATALOG["fork-openai"]) if bound.openai_sha256 else [],
+        "_local_models": lambda bound: {},
+    }
+    for name, fake in fakes.items():  # the subscription edges only; the gateway itself is untouched
+        setattr(subscriptions, name, fake)
     helper_model.set_backend(helper)
 
 
@@ -239,13 +245,13 @@ def write_home(port: int) -> None:
     from hermes_cli import fork_subscriptions as subscriptions
     seats = {}
     for key in subscriptions.CLAUDE_SEATS:
-        directory = CONTROL / "seats" / key
+        directory = control_dir() / "seats" / key
         directory.mkdir(parents=True, exist_ok=True)
         seats[key] = {"directory": str(directory), "identity_sha256": subscriptions.identity_hash(key + "@example.invalid")}
     seats[subscriptions.CODEX] = {"identity_sha256": subscriptions.identity_hash("openai@example.invalid")}
-    config_path = HOME / "config.yaml"
+    config_path = hermes_home() / "config.yaml"
     if not config_path.exists():
-        HOME.mkdir(parents=True, exist_ok=True)
+        hermes_home().mkdir(parents=True, exist_ok=True)
         config_path.write_text(yaml.safe_dump({
             "model": {"default": "claude-opus-5-5", "provider": "claude-max"},
             "fork_subscriptions": {"enabled": True, "accounts": seats},
@@ -257,12 +263,16 @@ def write_home(port: int) -> None:
 
 
 def main() -> int:
+    control = control_dir()
+    if not (hermes_home().is_relative_to(control) and Path(os.environ["HOME"]).resolve().is_relative_to(control)):
+        raise SystemExit("the real-pair backend only runs in a home under its control directory")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(server.serve_forever, name="real-pair-model").start()
     write_home(port)
     install_fakes(port)
-    (CONTROL / "model-port").write_text(str(port))
+    (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))
     return 0 if ok else 1

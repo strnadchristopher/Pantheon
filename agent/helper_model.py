@@ -193,6 +193,8 @@ def _call_route(route: str, model: str, config: dict, messages: list, max_tokens
             raise HelperUnavailable("Claude subscription profile is unavailable")
         client = profile.create_client(api_key=runtime["api_key"], base_url=runtime["base_url"],
                                        command=runtime.get("command"), args=list(runtime.get("args") or []))
+        if client is None:
+            raise HelperUnavailable("Claude subscription client could not be created")
         response = client.chat.completions.create(model=model, messages=messages, max_tokens=max_tokens)
     content = response.choices[0].message.content
     if isinstance(content, list):

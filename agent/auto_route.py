@@ -170,8 +170,12 @@ def assess(config: dict, message: str, *, projects: list[dict], repos: list[str]
         logger.info("auto route: the helper answered without a JSON verdict (%d chars)", len(raw or ""))
         return None
     tier = data.get("tier") if data.get("tier") in TIERS else None
-    project = data.get("project") if isinstance(data.get("project"), dict) else {}
-    match = project.get("match") if project.get("match") in ("existing", "new", "none") else "none"
+    project = data.get("project")
+    if not isinstance(project, dict):
+        project = {}
+    match = str(project.get("match") or "")
+    if match not in ("existing", "new", "none"):
+        match = "none"
     name = " ".join(str(project.get("name") or "").split())[:40]
     reason = " ".join(str(data.get("reason") or "").split())[:80]
     return Assessment(tier, reason, match if name else "none", name, meta)

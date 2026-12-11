@@ -111,7 +111,7 @@ def _(rid, params, pdb, conn) -> dict:
 
 @_projects_method("projects.palette")
 def _(rid, params, pdb, conn) -> dict:
-    return _ok(rid, {"colors": list(pdb.PALETTE)})
+    return _ok(rid, {"colors": list(pdb.PALETTE)})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_projects_method("projects.archive")

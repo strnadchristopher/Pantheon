@@ -21,39 +21,63 @@ import subprocess
 import sys
 import time
 
-bootstrap = sys.argv[sys.argv.index("-c") + 1]
-remaining = int(re.search(r"read\((\d+)\)", bootstrap).group(1))
-while remaining:
-    chunk = os.read(0, remaining)  # unbuffered: the protocol frames after it stay in the pipe
-    if not chunk:
-        sys.exit(1)
-    remaining -= len(chunk)
-python = os.environ["REAL_PAIR_PYTHON"]
-os.environ["PYTHONPATH"] = os.environ["REAL_PAIR_TREE"]
-os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-argv = [python, "-B", "-u", os.environ["REAL_PAIR_BRIDGE"], "--attach"]
-wire = os.environ.get("REAL_PAIR_WIRE_DIR")
-if not wire:
-    os.execv(python, argv)
 
-child = subprocess.Popen(argv, stdin=subprocess.PIPE)
-log = open(os.path.join(wire, f"wire-{os.getpid()}.jsonl"), "a", encoding="utf-8")
-with os.fdopen(0, "rb", buffering=0) as source:
-    buffered = b""
-    while chunk := source.read(65536):
-        child.stdin.write(chunk)
-        child.stdin.flush()
-        buffered += chunk
-        *lines, buffered = buffered.split(b"\n")
-        for line in lines:
-            try:
-                frame = json.loads(line)
-                method = frame.get("method") or next((k for k in ("http_get", "http_post", "native_plugin") if k in frame), "?")
-                params = frame.get("params") if "method" in frame else frame.get(method)
-                log.write(json.dumps({"at": time.time(), "id": frame.get("id"), "method": method,
-                                      "params": json.dumps(params)[:400]}) + "\n")
-                log.flush()
-            except (ValueError, AttributeError):
-                pass
-child.stdin.close()
-sys.exit(child.wait())
+def drop_fixture() -> None:
+    """Read and discard the embedded fixture the client pipes ahead of the protocol frames."""
+    bootstrap = sys.argv[sys.argv.index("-c") + 1]
+    size = re.search(r"read\((\d+)\)", bootstrap)
+    if size is None:
+        sys.exit("real_pair_bridge: the client's bootstrap names no fixture size")
+    remaining = int(size.group(1))
+    while remaining:
+        chunk = os.read(0, remaining)  # unbuffered: the protocol frames after it stay in the pipe
+        if not chunk:
+            sys.exit(1)
+        remaining -= len(chunk)
+
+
+def log_frames(lines, log) -> None:
+    for line in lines:
+        try:
+            frame = json.loads(line)
+            method = frame.get("method") or next((k for k in ("http_get", "http_post", "native_plugin") if k in frame), "?")
+            params = frame.get("params") if "method" in frame else frame.get(method)
+            log.write(json.dumps({"at": time.time(), "id": frame.get("id"), "method": method,
+                                  "params": json.dumps(params)[:400]}) + "\n")
+            log.flush()
+        except (ValueError, AttributeError):
+            pass
+
+
+def main() -> int:
+    drop_fixture()
+    python = os.environ["REAL_PAIR_PYTHON"]
+    os.environ["PYTHONPATH"] = os.environ["REAL_PAIR_TREE"]
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    argv = [python, "-B", "-u", os.environ["REAL_PAIR_BRIDGE"], "--attach"]
+    wire = os.environ.get("REAL_PAIR_WIRE_DIR")
+    if not wire:
+        os.execv(python, argv)
+
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE)
+    stdin = child.stdin
+    assert stdin is not None  # a PIPE
+    with open(os.path.join(wire, f"wire-{os.getpid()}.jsonl"), "a", encoding="utf-8") as log, \
+            os.fdopen(0, "rb", buffering=0) as source:
+        buffered = b""
+        while chunk := source.read(65536):
+            stdin.write(chunk)
+            stdin.flush()
+            buffered += chunk
+            *lines, buffered = buffered.split(b"\n")
+            log_frames(lines, log)
+    stdin.close()
+    try:  # the client closed its end: the bridge exits once it sees EOF
+        return child.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        return child.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -35,8 +35,7 @@ def capture(out, shot):
     assert os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
     assert Path(os.environ["XDG_RUNTIME_DIR"]).is_relative_to(out)
     shot.unlink(missing_ok=True)
-    p = subprocess.run(["gamescopectl", "screenshot", str(shot), "4"], stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, timeout=3, check=False)
+    p = subprocess.run(["gamescopectl", "screenshot", str(shot), "4"], capture_output=True, timeout=3, check=False)
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         if shot.is_file():
@@ -86,7 +85,7 @@ class Backend:
                 self.proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait()
+                self.proc.wait(timeout=10)
 
     def calls(self, name):
         try:
@@ -126,8 +125,11 @@ class Gateway:
              f"import sys;exec(compile(sys.stdin.buffer.read({len(fake)}).decode(),'<gateway>','exec'))", "--configured"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={k: v for k, v in os.environ.items() if k != "REAL_PAIR_WIRE_DIR"})
-        self.proc.stdin.write(fake)
-        self.proc.stdin.flush()
+        stdin, stdout = self.proc.stdin, self.proc.stdout
+        assert stdin is not None and stdout is not None  # both are PIPEs above
+        self.stdin, self.stdout = stdin, stdout
+        self.stdin.write(fake)
+        self.stdin.flush()
         self.frames = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.events = []
@@ -138,14 +140,14 @@ class Gateway:
             raise RuntimeError(f"probe bridge did not connect: {first}")
 
     def _read(self):
-        for line in self.proc.stdout:
+        for line in self.stdout:
             self.frames.put(json.loads(line))
 
     def call(self, method, **params):
         self.next += 1
         ident = self.next
-        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n").encode())
-        self.proc.stdin.flush()
+        self.stdin.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n").encode())
+        self.stdin.flush()
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             frame = self.frames.get(timeout=30)
@@ -162,7 +164,7 @@ class Gateway:
 
     def close(self):
         try:
-            self.proc.stdin.close()
+            self.stdin.close()
         except OSError:
             pass
         try:
@@ -227,9 +229,11 @@ def wait(window, accept, reason, seconds=20):
 
 
 def soft_wait(window, accept, seconds=20):
+    """The frame once ``accept`` holds, else None: it timed out, or a frame lacked the shape it reads."""
+    from parity_driver import Unavailable
     try:
         return wait(window, accept, "", seconds)
-    except Exception:
+    except (Unavailable, LookupError, TypeError):
         return None
 
 
@@ -386,6 +390,7 @@ class Journey:
         return window
 
     def restart(self):
+        assert self.window is not None, "restart() follows launch()"
         self.window.stop()
         self.window = self.launch()
         return self.window
@@ -899,7 +904,7 @@ def helper_setting(j, check):
         w.click(target)
         wait(w, lambda f: (f["state"]["pantheon"]["helper"] or {}).get("model") == "gpt-6-luna", "helper did not change")
         shot(w, j.out, "helper-luna", settle=0.1)
-    except Exception as exc:
+    except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as exc:  # the driver's failures
         check("the Luna helper option is offered", False, f"{exc}; anchors: "
               + str(sorted(k for k in w.read()["anchors"] if k.startswith("helper-"))))
     close_overlay(w)
@@ -938,7 +943,7 @@ def list_after_restart(j, check):
 @step
 def open_elsewhere(j, check):
     """A chat open in another client is in this client's list, with project, unread and running, and opens."""
-    w, b = j.window, j.backend
+    w = j.window
     sid = make_chat(w, "Add a share button to the Gimme profile")
     j.chats["elsewhere"] = sid
     new_chat(w)
@@ -1025,15 +1030,15 @@ def main(binary, out):
                 if journey.window.proc.poll() is not None:
                     journey.window = journey.launch()
                 function(journey, check)
-            except Exception as exc:  # a failed step is recorded and the journey moves on
+            except Exception as exc:  # health: allow BLE001 -- the journey's step boundary: any failure is a failed check, its traceback goes to fail-<step>.txt, and the next step runs
                 check(f"step completed without an error ({type(exc).__name__})", False,
                       "".join(traceback.format_exception_only(exc)).strip())
                 (out / f"fail-{name}.txt").write_text(traceback.format_exc())
                 try:
                     shot(journey.window, out, f"fail-{name}", settle=0.1)
                     close_overlay(journey.window)
-                except Exception:
-                    pass
+                except (RuntimeError, AssertionError, OSError, subprocess.SubprocessError) as shot_error:
+                    print(f"STEP {name}: no failure screenshot ({shot_error})", file=sys.stderr, flush=True)
             print(f"STEP {name}: {time.monotonic() - began:.1f}s", flush=True)
     finally:
         if journey and journey.window:

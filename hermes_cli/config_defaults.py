@@ -5,7 +5,7 @@ docs of config.yaml.
 """
 
 from typing import Any
-from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_auxiliary import _aux, _title_generation
 from hermes_cli.config_defaults_delegation import DELEGATION_DEFAULTS
 from hermes_cli.config_defaults_maintenance import MAINTENANCE_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
@@ -757,21 +757,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # chat_completions | anthropic_messages | codex_responses.
         "review": {"provider": "auto", "model": "", "base_url": "", "api_key": "", "api_mode": ""},
         "mcp": _aux(30),
-        # prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
-        "title_generation": {
-            "enabled": True,
-            "model_upgrade_enabled": True,  # False = keep the instant derived title, never call a model
-            # session_search no longer uses an aux LLM (#27590); leftover auxiliary.session_search is ignored.
-            "provider": "auto",
-            "model": "",
-            "prefer_fast_model": False,
-            "base_url": "",
-            "api_key": "",
-            "timeout": 30,
-            "extra_body": {},
-            "reasoning_effort": "",
-            "language": "",
-        },
+        "title_generation": _title_generation(),
         # Desktop helper model: Auto routing, project detection and prompt enhancement (agent/helper_model.py).
         # Fork subscription routes only: provider is a route slug (claude-max, claude-1, fork-openai) or
         # "auto" = the first small model with quota headroom.
