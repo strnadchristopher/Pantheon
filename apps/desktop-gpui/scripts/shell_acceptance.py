@@ -894,6 +894,13 @@ def journey(window, out, log):
         window.png(out / 'shell-quota-refreshed.png')
         return
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
+    if os.environ.get("PARITY_R5_ONLY"):
+        # Round 5 iteration: only its own journey (the full run still ends here too).
+        from r5_acceptance import journey as r5_journey, focused
+        reset_journey_chat(window)
+        focused(window, out, log, os.environ["PARITY_R5_ONLY"])
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_INTEGRATION_ONLY") == "1":
         from integration_acceptance import journey as integration_journey
         integration_journey(window, out, log)
@@ -990,6 +997,10 @@ def journey(window, out, log):
     reset_journey_chat(window)
     from integration_acceptance import journey as integration_journey
     integration_journey(window, out, log)
+    from r5_acceptance import journey as r5_journey
+    reset_journey_chat(window)
+    r5_journey(window, out, log)
+    reset_journey_chat(window)
     before = quota_calls(log)
     require(before and set(before) == {"cached"}, f"quota contacted providers before Refresh: {before}")
     window.click(QUOTA_CHIPS[0])

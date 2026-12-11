@@ -312,6 +312,28 @@ pub fn neighbor(rects: &[(u64, Rect)], active: u64, direction: Direction) -> Opt
         .map(|(id, _, _)| id)
 }
 
+/// The chat Ctrl+Alt+Arrow moves to: the tile beside `active` in that
+/// direction; with none there, Left and Right step to the previous or next
+/// chat in tile `order` (wrapping), so the keys still move between chats
+/// when the active tile sits at an edge.
+pub fn step(
+    rects: &[(u64, Rect)],
+    order: &[u64],
+    active: u64,
+    direction: Direction,
+) -> Option<u64> {
+    neighbor(rects, active, direction).or_else(|| {
+        let forward = match direction {
+            Direction::Left => false,
+            Direction::Right => true,
+            Direction::Up | Direction::Down => return None,
+        };
+        let index = order.iter().position(|id| *id == active)?;
+        let count = order.len();
+        (count > 1).then(|| order[(index + if forward { 1 } else { count - 1 }) % count])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +393,41 @@ mod tests {
         assert_eq!(neighbor(&tiles, 2, Direction::Right), Some(3));
         assert_eq!(neighbor(&tiles, 3, Direction::Up), Some(1));
         assert_eq!(neighbor(&tiles, 3, Direction::Down), None);
+    }
+
+    #[test]
+    fn ctrl_alt_arrows_step_between_chats_past_the_edges() {
+        let area = Area {
+            width: 1200.,
+            height: 700.,
+        };
+        let order = [7, 8, 9];
+        let mut tiles = Vec::new();
+        arrangement(Layout::Columns, &order, area, false, false, 0.55)
+            .rects(Rect { x: 0., y: 0., area }, &mut tiles);
+        assert_eq!(step(&tiles, &order, 7, Direction::Right), Some(8));
+        assert_eq!(step(&tiles, &order, 8, Direction::Right), Some(9));
+        assert_eq!(step(&tiles, &order, 9, Direction::Left), Some(8));
+        // At an edge Left and Right wrap through the chats in tile order.
+        assert_eq!(step(&tiles, &order, 9, Direction::Right), Some(7));
+        assert_eq!(step(&tiles, &order, 7, Direction::Left), Some(9));
+        // Up and Down stay spatial: nothing above or below a column.
+        assert_eq!(step(&tiles, &order, 8, Direction::Up), None);
+        assert_eq!(step(&tiles, &order, 8, Direction::Down), None);
+        // A lone chat has nowhere to go.
+        let mut lone = Vec::new();
+        arrangement(Layout::Columns, &[7], area, false, false, 0.55)
+            .rects(Rect { x: 0., y: 0., area }, &mut lone);
+        assert_eq!(step(&lone, &[7], 7, Direction::Right), None);
+        // A grid moves spatially in all four directions.
+        let order = [1, 2, 3, 4];
+        let mut grid = Vec::new();
+        arrangement(Layout::Grid, &order, area, false, false, 0.55)
+            .rects(Rect { x: 0., y: 0., area }, &mut grid);
+        let below = step(&grid, &order, 1, Direction::Down).expect("tile below");
+        assert_eq!(step(&grid, &order, below, Direction::Up), Some(1));
+        let beside = step(&grid, &order, 1, Direction::Right).expect("tile beside");
+        assert_ne!(beside, below);
     }
 
     #[test]

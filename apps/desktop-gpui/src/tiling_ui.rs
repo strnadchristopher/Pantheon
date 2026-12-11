@@ -555,6 +555,8 @@ impl Workspace {
                 ("Next layout", "Ctrl+Alt+Space"),
                 ("Flip orientation", "Ctrl+Alt+/"),
                 ("Toggle fullscreen tile", "Ctrl+Alt+F"),
+                ("Move between chats", "Ctrl+Alt+Arrows"),
+                ("Move the tile", "Ctrl+Alt+Shift+Arrows"),
                 ("Workspaces and settings", "Ctrl+Alt+O"),
             ]
             .map(|(label, shortcut)| {
@@ -580,7 +582,13 @@ impl Workspace {
         let (node, area) = self.tile_arrangement(window.viewport_size());
         let mut rects = Vec::new();
         node.rects(Rect { x: 0., y: 0., area }, &mut rects);
-        let Some(target) = tiling::neighbor(&rects, self.active, direction) else {
+        let target = if swap {
+            tiling::neighbor(&rects, self.active, direction)
+        } else {
+            let order = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
+            tiling::step(&rects, &order, self.active, direction)
+        };
+        let Some(target) = target else {
             return;
         };
         if swap {
@@ -599,11 +607,33 @@ impl Workspace {
             self.schedule_save(cx);
             cx.notify();
         } else {
+            // Typing in one chat's composer and moving on keeps the hands on
+            // the keys: the next chat's composer takes focus (each tile keeps
+            // its own draft).
+            let typing = self.tile().draft.read(cx).focus.is_focused(window);
             if self.fullscreen.is_some() {
                 self.fullscreen = Some(target);
             }
             self.select(target, window, cx);
+            if typing {
+                self.focus_draft(window, cx);
+            }
         }
+    }
+
+    /// Ctrl+Alt+Arrow (and with Shift, move the tile). Inert under a sheet
+    /// such as Settings or the palette, like Ctrl+Tab.
+    pub(super) fn move_between_tiles(
+        &mut self,
+        direction: Direction,
+        swap: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_overlay().is_some() {
+            return;
+        }
+        self.navigate_tiles(direction, swap, window, cx);
     }
 
     pub(super) fn promote_tile(&mut self, cx: &mut Context<Self>) {

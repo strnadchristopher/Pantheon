@@ -57,6 +57,14 @@ actions!(
         PreviousTab,
         NextFocus,
         PreviousFocus,
+        FocusTileLeft,
+        FocusTileRight,
+        FocusTileUp,
+        FocusTileDown,
+        MoveTileLeft,
+        MoveTileRight,
+        MoveTileUp,
+        MoveTileDown,
         Quit
     ]
 );
@@ -72,6 +80,17 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-o", WorkspacePicker, Some("Workspace")),
         KeyBinding::new("ctrl-alt-s", SaveWorkspace, Some("Workspace")),
         KeyBinding::new("ctrl-alt-b", RightSidebar, Some("Workspace")),
+        // Between chats: the tile beside the active one, else the next chat.
+        // Ctrl+Alt+Arrow has no text-editing meaning, so it works from the
+        // composer too (Electron's #115980 rebinding of Next/Previous chat).
+        KeyBinding::new("ctrl-alt-left", FocusTileLeft, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-right", FocusTileRight, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-up", FocusTileUp, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-down", FocusTileDown, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-shift-left", MoveTileLeft, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-shift-right", MoveTileRight, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-shift-up", MoveTileUp, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-shift-down", MoveTileDown, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
@@ -1774,6 +1793,12 @@ impl Workspace {
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
+        state["activeTile"] = self
+            .tabs
+            .iter()
+            .position(|other| other.key == self.active)
+            .into();
+        state["draftFocused"] = editor.focus.is_focused(window).into();
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
@@ -3148,6 +3173,30 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Forward, w, cx| a.navigate(true, w, cx)))
             .on_action(cx.listener(|a, _: &NextTab, w, cx| a.cycle_tab(1, w, cx)))
             .on_action(cx.listener(|a, _: &PreviousTab, w, cx| a.cycle_tab(-1, w, cx)))
+            .on_action(cx.listener(|a, _: &FocusTileLeft, w, cx| {
+                a.move_between_tiles(tiling::Direction::Left, false, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &FocusTileRight, w, cx| {
+                a.move_between_tiles(tiling::Direction::Right, false, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &FocusTileUp, w, cx| {
+                a.move_between_tiles(tiling::Direction::Up, false, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &FocusTileDown, w, cx| {
+                a.move_between_tiles(tiling::Direction::Down, false, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &MoveTileLeft, w, cx| {
+                a.move_between_tiles(tiling::Direction::Left, true, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &MoveTileRight, w, cx| {
+                a.move_between_tiles(tiling::Direction::Right, true, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &MoveTileUp, w, cx| {
+                a.move_between_tiles(tiling::Direction::Up, true, w, cx)
+            }))
+            .on_action(cx.listener(|a, _: &MoveTileDown, w, cx| {
+                a.move_between_tiles(tiling::Direction::Down, true, w, cx)
+            }))
             // GPUI has no :focus-visible. Rings show after Tab and hide again
             // on the next mouse press, so a clicked button doesn't keep a box.
             .capture_any_mouse_down(|_, _, _| set_keyboard_focus(false))
