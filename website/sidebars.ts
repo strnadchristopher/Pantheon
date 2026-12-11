@@ -847,7 +847,6 @@ const sidebars: SidebarsConfig = {
           items: [
             'developer-guide/source-update-completion',
             'developer-guide/shared-bundle-builds',
-            'developer-guide/stable-releases',
             'developer-guide/pm-audit-status',
           ],
         },

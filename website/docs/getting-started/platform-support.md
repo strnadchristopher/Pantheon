@@ -55,8 +55,8 @@ Windows desktop bundles (both the Microsoft Store package and the signed
 through the [Windows source installer (`install.ps1`)](./installation.md#windows-native)
 or [WSL2](../user-guide/windows-wsl-quickstart.md).
 
-The Termux APT package is **not built by default**: a release includes it only
-when it is cut with `release.py release --with termux`. A release without Termux
+The Termux APT package is **not built by default**: an upstream release includes it only
+when it is cut with upstream's `release.py release --with termux`. A release without Termux
 leaves the Termux APT channel on its previous release.
 The legacy `Hermes-Setup.dmg` bootstrap installer is built for Apple Silicon
 only, so on an Intel Mac it reports "not supported on this Mac".
@@ -65,7 +65,7 @@ with optional CUDA/ROCm engines on `glibc 2.38+`; `arm64` on Ubuntu 24.04 /
 Debian 13 `glibc 2.39+`) are built and install-smoked on canary tags. A canary
 updates the in-app updater feeds (`releases/linux/canary/canary-linux{,-arm64}.yml`)
 only when both architectures build and pass that smoke; otherwise the feeds keep
-the previous canary. A stable release cut with `release.py release --with linux`
+the previous canary. An upstream stable release cut with upstream's `release.py release --with linux`
 updates `releases/linux/stable/stable-linux{,-arm64}.yml` only after the release
 publishes, and only when the stable sequencer's reconcile finds the receipt
 recording that both architectures passed; otherwise the stable feeds stay where
