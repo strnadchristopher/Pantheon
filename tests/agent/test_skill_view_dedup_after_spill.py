@@ -291,3 +291,16 @@ def test_prune_reset_after_seeding_serves_full_content_again():
     reset_skill_view_dedup("prune-task")
     assert dedup_skill_view("prune-task", "pruned-skill", None, payload, raw) is None
     reset_skill_view_dedup()
+
+
+def test_seed_treats_a_summary_without_its_metadata_key_as_a_boundary():
+    """Wire sanitizers and some store round-trips strip ``_compressed_summary``; the summary's
+    content still marks it, and nothing before it may be seeded."""
+    from session_rules.turns import LEGACY_SUMMARY_PREFIX
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    raw = json.dumps({"success": True, "name": "summarized-skill", "content": "body"})
+    summary = {"role": "user", "content": f"{LEGACY_SUMMARY_PREFIX} earlier turns were compacted."}
+    assert seed_skill_view_dedup_from_messages("summary-task", _seed_history(raw, summary)) == 0
+    reset_skill_view_dedup()
