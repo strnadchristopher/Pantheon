@@ -3,6 +3,9 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
+from collections import OrderedDict
+from typing import NamedTuple, Optional
 
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
@@ -342,32 +345,83 @@ def _live_rows(store, target):
         target, ConversationRequest(include_row_ids=True))]
 
 
+class PreparedRows(NamedTuple):
+    """One read of physical *target*'s resume history. *fingerprint* (``display_fingerprint``, read before the
+    rows) is what the rows are still valid for; ``None`` when the store has no fingerprint (no reuse)."""
+    fingerprint: Optional[tuple]
+    live_rows: list
+    live: set
+    display: list
+    truncated: bool
+
+
+# Resume history read for a target, reused while the store's display fingerprint for it holds (any write that a
+# read would see moves it): a warm resume (a reopened chat, a client restart, a reconnect) reads no rows. Bounded
+# by entries and by rows held; the rows are shared, read-only, by every resume that takes them.
+_PREPARED_ENTRIES = 16
+_PREPARED_ROWS = 40_000
+_prepared: "OrderedDict[tuple, PreparedRows]" = OrderedDict()
+_prepared_lock = threading.Lock()
+
+
+def _fingerprint(store, target):
+    fingerprint = getattr(store.messages, 'display_fingerprint', None)
+    return fingerprint(target) if callable(fingerprint) else None
+
+
+def prepared_rows(store, target) -> PreparedRows:
+    """``display_rows`` of physical *target* with the live rows it read, from the cache while it is current."""
+    from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
+    from storage_limits import resolved_max_resume_messages
+    limit = resolved_max_resume_messages()
+    fingerprint = _fingerprint(store, target)  # before the rows: a write after it moves the next one
+    key = (repr(getattr(store, 'scope', None)), target, limit)
+    if fingerprint is not None:
+        with _prepared_lock:
+            hit = _prepared.get(key)
+            if hit is not None and hit.fingerprint == fingerprint:
+                _prepared.move_to_end(key)
+                return hit
+    live_rows = _live_rows(store, target)
+    live = {row['_row_id'] for row in live_rows}
+    try:
+        store.messages.assert_resume_safe(target, max_messages=limit)
+    except ResumeTooLarge:
+        prepared = PreparedRows(fingerprint, live_rows, live, [], False)
+    else:
+        kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
+            target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+        prepared = PreparedRows(fingerprint, live_rows, live, kept, truncated)
+    if fingerprint is not None:
+        with _prepared_lock:
+            _prepared[key] = prepared
+            _prepared.move_to_end(key)
+            while len(_prepared) > _PREPARED_ENTRIES or (
+                    len(_prepared) > 1 and sum(len(e.live_rows) + len(e.display) for e in _prepared.values()) > _PREPARED_ROWS):
+                _prepared.popitem(last=False)
+    return prepared
+
+
 def display_rows(store, target):
     """``(live row ids, display rows, truncated)`` of physical *target*, the live ids read first
     (``local_history``'s fence). The display rows are the compression lineage as main's resume and the
     REST transcript show it: every live row, and the newest compaction-archived rows that fit what the
     live rows leave of ``RESUME_HISTORY_BYTES`` (``truncated`` when older ones were left out). A lineage
     over the resume cap shows only the live rows."""
-    from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
-    from storage_limits import resolved_max_resume_messages
-    live_rows = _live_rows(store, target)
-    live = {row['_row_id'] for row in live_rows}
-    try:
-        store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
-    except ResumeTooLarge:
-        return live, [], False
-    kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
-        target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
-    return live, kept, truncated
+    prepared = prepared_rows(store, target)
+    return prepared.live, prepared.display, prepared.truncated
 
 
 def _fit_archive(live_rows, display):
     """``(display rows kept, truncated)``: every live row of *display*, and its newest archived rows that fit
-    what *live_rows* leave of ``RESUME_HISTORY_BYTES``."""
+    what *live_rows* leave of ``RESUME_HISTORY_BYTES``. The live rows are sized only once an archived row needs
+    the budget (a lineage without archived rows keeps every row, so nothing is measured)."""
     live = {row['_row_id'] for row in live_rows}
-    kept, used, truncated = [], sum(len(json.dumps(row, default=str)) for row in live_rows), False
+    kept, used, truncated = [], None, False
     for row in reversed(display):
         if row['_row_id'] not in live:
+            if used is None:
+                used = sum(len(json.dumps(live_row, default=str)) for live_row in live_rows)
             used += len(json.dumps(row, default=str))
             truncated = truncated or used > RESUME_HISTORY_BYTES
             if truncated:
@@ -377,9 +431,10 @@ def _fit_archive(live_rows, display):
 
 
 async def prepare_history(authority, ref):
-    """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
+    """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip, and
+    not even that while the store's fingerprint for it holds."""
     target = transcript_target(authority, ref)
-    return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
+    return target, await asyncio.to_thread(prepared_rows, authority_persistence(authority), target)
 
 
 def omitted_history_state(store, target):
@@ -438,12 +493,17 @@ def local_history(authority, ref, prepared=None, *, target=None):
     """
     store = authority_persistence(authority)
     target = transcript_target(authority, ref) if target is None else target
-    read_live, display, truncated = (prepared[1] if prepared is not None and prepared[0] == target
-                                     else display_rows(store, target))
-    live = _live_rows(store, target)
-    live_ids = {row['_row_id'] for row in live}
+    rows = prepared[1] if prepared is not None and prepared[0] == target else prepared_rows(store, target)
+    read_live, display, truncated = rows.live, rows.display, rows.truncated
+    if rows.fingerprint is not None and _fingerprint(store, target) == rows.fingerprint:
+        # Nothing a read would see moved since the rows were read: they are what a re-read returns.
+        live, live_ids = rows.live_rows, read_live
+    else:
+        live = _live_rows(store, target)
+        live_ids = {row['_row_id'] for row in live}
     if not read_live <= live_ids:
-        read_live, display, truncated = display_rows(store, target)
+        rows = prepared_rows(store, target)
+        read_live, display, truncated = rows.live, rows.display, rows.truncated
         live = _live_rows(store, target)
     elif live_ids - read_live:
         # Rows appended since the prepare count against the archive budget too (no lineage re-read).
