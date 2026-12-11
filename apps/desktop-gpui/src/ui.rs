@@ -3,6 +3,8 @@ use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 mod palette_ui;
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
+#[path = "settings_projects.rs"]
+mod settings_projects;
 #[path = "settings_ui.rs"]
 mod settings_ui;
 #[path = "sidebar_ui.rs"]
