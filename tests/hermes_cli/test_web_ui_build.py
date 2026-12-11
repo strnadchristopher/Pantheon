@@ -74,7 +74,7 @@ def test_failed_preparation_never_runs_web_compilation(source_products):
 
 
 @pytest.mark.platforms("linux")
-def test_web_rebuild_reuses_the_existing_desktop_union(source_products):
+def test_web_rebuild_reuses_the_existing_union(source_products):
     from hermes_cli.source_build import build_update_products
 
     root, acquired = source_products
@@ -84,7 +84,6 @@ def test_web_rebuild_reuses_the_existing_desktop_union(source_products):
     assert _build_web_ui(root / "web", fatal=True)
     assert _events(root) == [*before, {"step": "web"}]
     assert acquired == ["pnpm", "pnpm"]
-    assert (root / "apps/desktop/node_modules").exists()
 
 
 @pytest.mark.platforms("linux")

@@ -306,9 +306,9 @@ def test_native_desktop_uses_web_access_on_the_webapps_own_listener(client, monk
 
 
 def test_start_builds_the_webapp_bundle_before_turning_it_on(client, restarts, nous, builds):
-    """Start builds the bundle the gateway serves (``apps/desktop/dist-webapp``) with the function
-    ``hermes webapp`` uses, reusing it when current, so it never reports a Webapp with nothing to
-    serve as running."""
+    """Start checks the prebuilt bundle the gateway serves (``hermes_cli.webapp.webapp_dist_dir``)
+    with the function ``hermes webapp`` uses, so it never reports a Webapp with nothing to serve as
+    running."""
     from hermes_cli.config import get_project_root
 
     assert client.post("/api/webapp-access/start", json={"mode": "lan"}).status_code == 200
