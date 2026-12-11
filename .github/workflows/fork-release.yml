@@ -7,8 +7,11 @@ on:
 permissions:
   contents: read
 
+# Superseded runs on feature branches are cancelled. Every main run gets its own group:
+# scripts/desktop-fork/publish-release waits on the run for one exact commit and must never
+# see it cancelled (or queued behind) a newer push.
 concurrency:
-  group: fork-release-${{ github.ref }}
+  group: fork-release-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,8 +42,9 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      # Read-only restore of the Linux build job's full node_modules cache so
-      # verify-desktop never saves a partial tree lacking node-pty.
+      # Read-only restore of the Linux build job's node_modules cache, so verify-desktop never
+      # saves a tree lacking the native rebuilds. The path list must stay identical to the build
+      # job's: actions/cache versions entries by their paths, so any difference is a silent miss.
       - name: Restore node_modules cache
         id: node-modules-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -52,7 +56,9 @@ jobs:
             ui-tui/packages/*/node_modules
             tests-js/node_modules
             web/node_modules
-          key: fork-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'pm/lock.json', 'apps/desktop/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
+            apps/desktop/build/native-deps
+            apps/desktop/build/native-deps.prepared.json
+          key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
       - name: Install dependencies (cache miss)
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
         run: |
@@ -63,8 +69,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/desktop-typecheck
-          key: fork-typecheck-v1-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/electron/**', 'apps/desktop/e2e/**', 'apps/desktop/tsconfig*.json', 'apps/desktop/electron-builder.config.cjs', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}
-          restore-keys: fork-typecheck-v1-
+          key: fork-typecheck-v2-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/electron/**', 'apps/desktop/e2e/**', 'apps/desktop/tsconfig*.json', 'apps/desktop/electron-builder.config.cjs', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}
+          restore-keys: fork-typecheck-v2-
       - name: Typecheck desktop
         run: node apps/desktop/scripts/typecheck.mjs --incremental
       - name: Run desktop release tests
@@ -102,8 +108,13 @@ jobs:
         if: runner.os == 'Linux'
         with:
           python-version: "3.12"
+      # Linux only: pnpm links Windows node_modules with junctions, which actions/cache does not
+      # restore (esbuild then fails with "Access is denied"); Windows always installs.
+      # A hit skips install and native rebuilds; native-deps carries its own receipt, which
+      # build.mjs re-validates (inputs identity + tree digest) before reusing it.
       - name: Restore node_modules and native build cache
         id: node-modules-cache
+        if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -115,7 +126,7 @@ jobs:
             web/node_modules
             apps/desktop/build/native-deps
             apps/desktop/build/native-deps.prepared.json
-          key: fork-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'pm/lock.json', 'apps/desktop/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
+          key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
       - name: Install dependencies (cache miss)
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
         run: |
@@ -137,8 +148,8 @@ jobs:
           pty=apps/desktop/node_modules/node-pty
           test -s "$pty/build/Release/pty.node"
           test ! -e "$pty/prebuilds/linux-x64"
-      - name: Rebuild Windows native dependencies (cache miss)
-        if: runner.os == 'Windows' && steps.node-modules-cache.outputs.cache-hit != 'true'
+      - name: Rebuild Windows native dependencies
+        if: runner.os == 'Windows'
         run: |
           pnpm rebuild esbuild node-pty
       - name: Restore desktop renderer build cache
@@ -233,6 +244,8 @@ jobs:
     env:
       BUILD_ID: ${{ needs.identity.outputs.build }}
       BUILT_AT: ${{ needs.identity.outputs.time }}
+      # Same length as BUILD_ID (YYYYMMDD.HHMM-<12 hex>); see the Windows build step.
+      GPUI_VERSION_SLOT: PANTHEON-BUILD-ID-SLOT-000
       CARGO_INCREMENTAL: '0'
     defaults:
       run:
@@ -327,7 +340,10 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: apps/desktop-gpui
         env:
-          HERMES_FORK_BUILD_ID: ${{ needs.identity.outputs.build }}
+          # A fixed slot, not the per-run build id: build.rs bakes this into the version resource,
+          # and a changing value would recompile the crate on every release. The packaging step
+          # stamps the real id into the copied exe (scripts/ci/stamp_windows_version.py).
+          HERMES_FORK_BUILD_ID: ${{ env.GPUI_VERSION_SLOT }}
         run: cargo build --locked --release
       - name: Save source mtimes for Cargo fingerprint reuse
         run: |
@@ -389,6 +405,8 @@ jobs:
           Copy-Item apps\desktop-gpui\target\fork-junction.exe $package
           Copy-Item apps\desktop-gpui\target\release\hermes-desktop-gpui.exe $package
           $exe = Join-Path $package 'hermes-desktop-gpui.exe'
+          python scripts/ci/stamp_windows_version.py $exe --placeholder $env:GPUI_VERSION_SLOT --build-id $env:BUILD_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stamp the native build id' }
           $version = (Get-Item $exe).VersionInfo
           if ($version.ProductName -ne 'Pantheon' -or $version.ProductVersion -ne $env:BUILD_ID) { throw 'Native version resource is missing or wrong' }
           $pe = [IO.File]::ReadAllBytes($exe)
