@@ -1,0 +1,3 @@
+apps/desktop/
+apps/bootstrap-installer/
+tools/gpui-parity/
