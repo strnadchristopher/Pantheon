@@ -1546,6 +1546,36 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
 
 
+# Every column a conversation or display read takes that an in-place write can change without moving
+# ``transcript_revision`` (whose triggers cover the bodies: role, content, api_content, tool calls, reasoning,
+# codex items, display_kind and display_metadata). Small values only, so the fingerprint reads no bodies.
+_FINGERPRINT_COLUMNS = (
+    "session_id, id, active, compacted, display_order, display_identity, timestamp, message_uid, "
+    "absorbed_message_uids, tool_call_uids, tool_call_uid, token_count, platform_message_id, observed, "
+    "effect_disposition, finish_reason, _compressed_summary")
+
+
+def display_fingerprint(holder: StoreHolder, session_id: str) -> tuple:
+    """``(lineage ids, summed transcript_revision, digest)``: a fingerprint of what every conversation read of
+    *session_id* (live, display, with or without its resume lineage) would load. The digest covers every row
+    of the lineage in every visibility, with each column an in-place write can change that no
+    ``transcript_revision`` trigger covers; together they move on any append, rewind, undo, compaction,
+    repair, reorder or rewrite. One read transaction, no message bodies."""
+    ids = _resume_lineage_ids(holder, session_id)
+    marks = _placeholders(ids)
+
+    def read(conn):
+        revision = conn.execute(f"SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions WHERE id IN ({marks})",
+                                tuple(ids)).fetchone()[0]
+        rows = conn.execute(f"SELECT {_FINGERPRINT_COLUMNS} FROM messages WHERE session_id IN ({marks}) ORDER BY id",
+                            tuple(ids)).fetchall()
+        return revision, rows
+
+    revision, rows = _in_one_read(holder, read)
+    digest = hashlib.blake2b(repr([tuple(row) for row in rows]).encode(), digest_size=16).hexdigest()
+    return (tuple(ids), int(revision or 0), len(rows), digest)
+
+
 def _dedupe_replayed_user(holder: StoreHolder, messages, msg, exact_user_clones) -> tuple[bool, Any]:
     """Ancestor-lineage dedupe of one decoded user *msg* -> ``(skip, exact_clone_key)``. Rotation
     column-clones the concurrent tail into the child, so copies need not be adjacent: the exact
