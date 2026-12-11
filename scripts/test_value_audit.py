@@ -101,6 +101,11 @@ _REAL_SUBPROC_RE = re.compile(
     r"\b(subprocess\.(?:run|Popen|check_output|check_call)|"
     r"create_subprocess_exec|create_subprocess_shell|bwrap)\b"
 )
+# A ``platforms(...)`` marker that names only Windows and/or macOS: those tests never run on
+# the Linux host that collects coverage, so coverage cannot judge them.
+_FOREIGN_OS_MARK_RE = re.compile(
+    r"platforms\(\s*(?:['\"](?:windows|macos)['\"]\s*,?\s*)+(?:arch[^)]*)?\)"
+)
 _CAP_FIXTURE_RE = re.compile(r"\b(caplog|capsys|capfd)\b")
 _FAKE_CLASS_RE = re.compile(r"^_?(Fake|Dummy|Stub|Mock|Null|Noop|NoOp)")
 
@@ -186,6 +191,7 @@ class FileMetrics:
     imported_test_paths: tuple[str, ...]
     functions: tuple[FunctionSignal, ...] = ()
     syntax_error: bool = False
+    has_foreign_os_tests: bool = False
 
 
 @dataclass
@@ -240,6 +246,63 @@ def collect_ci_referenced_tests(repo_root: Path) -> set[str]:
             text = path.read_text(encoding="utf-8-sig", errors="replace")
             for match in _TEST_FILE_REF_RE.findall(text):
                 refs.add(match)
+    return refs
+
+
+# Files whose test-path mentions are bookkeeping, not a statement that the test matters.
+_REFERENCE_SKIP_NAMES = frozenset({
+    "run_tests_slice_weights.json", "test_durations.json", "test_value_audit.py",
+    "pantheon-pruned-tests.txt", "io_guard_allowlist.txt",
+})
+_REFERENCE_SUFFIXES = (
+    ".py", ".md", ".mdx", ".txt", ".toml", ".yml", ".yaml", ".sh", ".cfg", ".ini", ".rs", ".ts",
+    ".tsx", ".mjs", ".cjs", ".js", ".ps1", "",
+)
+
+
+def collect_repo_referenced_tests(repo_root: Path, test_paths: set[str]) -> dict[str, set[str]]:
+    """Map test file -> the other repo files that name it (by path or dotted module).
+
+    A test that production code, a conftest, AGENTS.md, docs or another test names is
+    somebody's documented contract ("see tests/x/test_y.py"), so it is never pruned.
+    """
+    try:
+        import subprocess
+
+        listed = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z"], capture_output=True, check=True, timeout=120,
+        ).stdout.decode("utf-8", "replace").split("\0")
+        candidates = [repo_root / rel for rel in listed if rel]
+    except (OSError, subprocess.SubprocessError):
+        candidates = []
+    if not candidates:  # not a checkout (or an untracked directory inside one)
+        candidates = [p for p in repo_root.rglob("*") if p.is_file() and ".git" not in p.parts]
+    dotted = {p[:-3].replace("/", "."): p for p in test_paths}
+    dotted_re = re.compile(r"\btests(?:\.[A-Za-z0-9_]+)*\.test_[A-Za-z0-9_]+\b")
+    refs: dict[str, set[str]] = collections.defaultdict(set)
+    for path in candidates:
+        if path.name in _REFERENCE_SKIP_NAMES or path.suffix not in _REFERENCE_SUFFIXES:
+            continue
+        if "node_modules" in path.parts or "__pycache__" in path.parts:
+            continue
+        try:
+            if path.stat().st_size > 2_000_000:
+                continue
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\0" in raw[:8192]:  # binary (databases, archives)
+            continue
+        text = raw.decode("utf-8-sig", errors="replace")
+        rel = path.relative_to(repo_root).as_posix()
+        for match in set(_TEST_FILE_REF_RE.findall(text)):
+            if match in test_paths and match != rel:
+                refs[match].add(rel)
+        if "tests." in text:
+            for match in set(dotted_re.findall(text)):
+                target = dotted.get(match)
+                if target and target != rel:
+                    refs[target].add(rel)
     return refs
 
 
@@ -560,18 +623,31 @@ def analyze_test_file(path: Path, repo_root: Path) -> FileMetrics:
         prod_modules=tuple(sorted(prod_mods)),
         imported_test_paths=tuple(sorted(imported_tests)),
         functions=tuple(func_signals),
+        has_foreign_os_tests=bool(_FOREIGN_OS_MARK_RE.search(text)),
     )
 
 
 # ── Scoring & classification ─────────────────────────────────────────────────
 
-def _hard_protection_reason(m: FileMetrics, ci_refs: set[str]) -> str | None:
+def _hard_protection_reason(
+    m: FileMetrics, ci_refs: set[str], repo_refs: dict[str, set[str]] | None = None,
+) -> str | None:
     if m.rel_path in ci_refs:
         return "ci_referenced"
     if m.rel_path.startswith(_PROTECTED_DIR_PREFIXES):
         return "e2e_contract_or_ci_suite"
     if _SECURITY_PATH_RE.search(m.rel_path):
         return "security_boundary"
+    if repo_refs and repo_refs.get(m.rel_path):
+        return "repo_referenced"
+    # Coverage-blind kinds: in-process coverage cannot see what these check, so neither the
+    # coverage gate nor a mutation run can show they are redundant. Keep them.
+    if m.has_src_inspect:
+        return "repo_artifact_guard"
+    if m.has_real_subproc:
+        return "subprocess_driven"
+    if m.has_foreign_os_tests:
+        return "foreign_os_only"
     nt = max(m.n_tests, 1)
     mocks_per_test = m.n_mocks / nt
     priv_per_test = m.n_priv / nt
@@ -712,12 +788,13 @@ def _behavioral_value_credits(m: FileMetrics) -> tuple[int, list[str]]:
 
 
 def score_file(
-    metrics: FileMetrics, max_siblings: int, ci_refs: set[str]
+    metrics: FileMetrics, max_siblings: int, ci_refs: set[str],
+    repo_refs: dict[str, set[str]] | None = None,
 ) -> tuple[int, list[str], str | None]:
     """Return ``(score, reasons, protection_reason)`` for a single test file."""
     if metrics.syntax_error:
         return 100, ["syntax_error"], None
-    protection = _hard_protection_reason(metrics, ci_refs)
+    protection = _hard_protection_reason(metrics, ci_refs, repo_refs)
     if protection is not None:
         return -100, [f"protected:{protection}"], protection
     raw_score, low_reasons = _low_value_points(metrics, max_siblings)
@@ -842,20 +919,47 @@ def _build_summary(
     )
 
 
+def _apply_coverage_gate(audits_by_rel: dict[str, FileAudit], coverage_dir: Path) -> None:
+    """Keep every candidate whose production arcs the rest of the suite would not execute."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_value_coverage as tvc
+
+    evidence = tvc.load(coverage_dir)
+    candidates = {rel for rel, a in audits_by_rel.items() if a.decision == "prune"}
+    result = tvc.gate(candidates, evidence)
+    for rel in result.unmeasured:
+        _keep(audits_by_rel[rel], "coverage_unmeasured")
+    for rel, gain in result.restore:
+        _keep(audits_by_rel[rel], "coverage_unique")
+        audits_by_rel[rel].reasons.append(f"coverage:unique_arcs={gain}")
+
+
+def _keep(audit: FileAudit, why: str) -> None:
+    audit.decision = "keep"
+    audit.protection_reason = why
+    audit.reasons.append(f"protected:{why}")
+
+
 def audit_repository(
     repo_root: Path,
     *,
     threshold: int = 4,
     enforce_module_floor: bool = True,
     tests_dir: str = "tests",
+    coverage_dir: Path | None = None,
 ) -> tuple[list[FileAudit], AuditSummary]:
-    """Audit all ``test_*.py`` files under ``tests_dir`` and return decisions + summary."""
+    """Audit all ``test_*.py`` files under ``tests_dir`` and return decisions + summary.
+
+    With ``coverage_dir`` (``scripts/test_value_coverage.py collect`` output) a static
+    candidate is only pruned when the rest of the suite executes every production arc it does.
+    """
     root = repo_root.resolve()
     ci_refs = collect_ci_referenced_tests(root)
     test_root = root / tests_dir
     test_paths = sorted(test_root.rglob("test_*.py")) if test_root.exists() else []
 
     metrics_list = [analyze_test_file(p, root) for p in test_paths]
+    repo_refs = collect_repo_referenced_tests(root, {m.rel_path for m in metrics_list})
     module_to_files: dict[str, list[str]] = collections.defaultdict(list)
     imported_by: dict[str, set[str]] = collections.defaultdict(set)
 
@@ -869,7 +973,7 @@ def audit_repository(
     audits_by_rel: dict[str, FileAudit] = {}
     for m in metrics_list:
         max_sib = max((len(module_to_files[mod]) for mod in m.prod_modules), default=0)
-        score, reasons, protection = score_file(m, max_sib, ci_refs)
+        score, reasons, protection = score_file(m, max_sib, ci_refs, repo_refs)
         decision = "prune" if (protection is None and score >= threshold) else "keep"
         audit = FileAudit(
             metrics=m,
@@ -886,6 +990,9 @@ def audit_repository(
     if enforce_module_floor:
         _apply_module_coverage_floor(audits_by_rel, module_to_files)
     _apply_transitive_import_closure(audits_by_rel, imported_by)
+    if coverage_dir is not None:
+        _apply_coverage_gate(audits_by_rel, coverage_dir)
+        _apply_transitive_import_closure(audits_by_rel, imported_by)
 
     for audit in audits:
         if audit.decision == "keep":
@@ -966,8 +1073,35 @@ def render_markdown_report(audits: list[FileAudit], summary: AuditSummary) -> st
     return "\n".join(lines) + "\n"
 
 
+MANIFEST = "pm/pantheon-pruned-tests.txt"
+_MANIFEST_HEADER = """\
+# Test files Pantheon deleted as low-value (scripts/test_value_audit.py).
+# Upstream intake (hermes_cli/upstream/intake.py) resolves upstream edits to these paths in
+# favor of the deletion, so they neither conflict nor come back. Remove a line to restore
+# a test on purpose (git show <commit>^:<path> > <path>).
+"""
+
+
+def read_manifest(repo_root: Path) -> set[str]:
+    path = repo_root / MANIFEST
+    if not path.is_file():
+        return set()
+    return {
+        line for raw in path.read_text(encoding="utf-8-sig").splitlines()
+        if (line := raw.strip()) and not line.startswith("#")
+    }
+
+
+def write_manifest(repo_root: Path, paths: set[str]) -> None:
+    """Record pruned paths. A listed path that exists again (restored by hand) drops out."""
+    keep = sorted(p for p in paths if not (repo_root / p).exists())
+    path = repo_root / MANIFEST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_MANIFEST_HEADER + "".join(f"{p}\n" for p in keep), encoding="utf-8")
+
+
 def prune_files(repo_root: Path, audits: list[FileAudit], *, apply: bool = False) -> list[str]:
-    """Delete files marked ``prune`` when ``apply=True``; return affected relative paths."""
+    """Delete files marked ``prune`` when ``apply=True`` and record them in the manifest."""
     targets = [a.metrics.rel_path for a in audits if a.decision == "prune"]
     if not apply:
         return targets
@@ -975,6 +1109,7 @@ def prune_files(repo_root: Path, audits: list[FileAudit], *, apply: bool = False
         full = repo_root / rel
         if full.exists():
             full.unlink()
+    write_manifest(repo_root, read_manifest(repo_root) | set(targets))
     return targets
 
 
@@ -1031,13 +1166,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", type=Path, dest="md_out", help="Write markdown audit report to path.")
     parser.add_argument("--prune", action="store_true", help="Report files to prune (dry-run unless --apply).")
     parser.add_argument("--apply", action="store_true", help="Actually delete files when used with --prune.")
+    parser.add_argument(
+        "--coverage-dir", type=Path,
+        help="Output of `scripts/test_value_coverage.py collect`; required for --apply.",
+    )
+    parser.add_argument(
+        "--static-only", action="store_true",
+        help="Allow --apply without coverage evidence (not recommended: static scores alone "
+        "flagged many tests that are the only check of their behaviour).",
+    )
+    parser.add_argument(
+        "--paths", nargs="+",
+        help="Only report these test files (e.g. tests that arrived from upstream).",
+    )
     args = parser.parse_args(argv)
+    if args.apply and args.coverage_dir is None and not args.static_only:
+        parser.error("--apply needs --coverage-dir (or --static-only)")
 
     audits, summary = audit_repository(
         args.repo_root,
         threshold=args.threshold,
         enforce_module_floor=not args.no_module_floor,
+        coverage_dir=args.coverage_dir,
     )
+    if args.paths:
+        wanted = {Path(p).as_posix() for p in args.paths}
+        for audit in audits:
+            if audit.metrics.rel_path in wanted:
+                print(f"{audit.decision}\t{audit.score}\t{audit.metrics.rel_path}\t"
+                      f"{audit.protection_reason or audit.primary_category}")
+        return 0
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
