@@ -436,6 +436,20 @@ class SessionSetProjectResult(Result):
 canonical_method('session.set_project', params=SessionSetProjectParams, result=SessionSetProjectResult,
                  doc="Put the session in a project (or none) by hand; automatic detection never overrides it.")
 
+
+class CanonicalArchiveParams(CanonicalSessionParams):
+    #: False restores the chat to the default list.
+    archived: bool = True
+
+
+class CanonicalArchiveResult(Result):
+    archived: bool
+    session_key: str
+
+
+canonical_method('session.archive', params=CanonicalArchiveParams, result=CanonicalArchiveResult,
+                 doc="Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision.")
+
 canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
                  doc="Hand a still-queued admission's text to the running turn's agent as a steer. "
                      "The admission reads 'started' with that turn (pending snapshots mark it "

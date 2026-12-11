@@ -8373,6 +8373,56 @@
         "title": "CanonicalApprovalParams",
         "type": "object"
       },
+      "CanonicalArchiveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "archived": {
+            "default": true,
+            "title": "Archived",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalArchiveParams",
+        "type": "object"
+      },
+      "CanonicalArchiveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "session_key": {
+            "title": "Session Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archived",
+          "session_key"
+        ],
+        "title": "CanonicalArchiveResult",
+        "type": "object"
+      },
       "CanonicalAttachedImageResult": {
         "additionalProperties": false,
         "properties": {
@@ -33504,7 +33554,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -55709,6 +55758,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionAccountUsage"
+        }
+      }
+    },
+    {
+      "name": "session.archive",
+      "summary": "Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalArchiveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalArchiveResult"
         }
       }
     },

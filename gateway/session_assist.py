@@ -232,6 +232,18 @@ async def set_project(connection, ref, params):
     return {'session_id': ref.session_id, 'project': project}
 
 
+async def archive(connection, ref, params):
+    """``session.archive {session_id, archived}`` on the canonical gateway: the verb Desktop's Archive and
+    Restore send. Its sidecar handler is unreachable here (session verbs never fall back), so a GPUI
+    client's archive was refused; it is the ``sidebar`` mutation the authority already owns."""
+    archived = params.get('archived', True)
+    if (set(params) - {'session_id', 'archived'} or not isinstance(params.get('session_id'), str)
+            or type(archived) is not bool):
+        raise AuthorityRefusal('invalid_params')
+    await _sidebar(connection, ref, {'archived': archived})
+    return {'archived': archived, 'session_key': ref.session_id}
+
+
 # ── titles ──────────────────────────────────────────────────────────────────────────────────
 
 

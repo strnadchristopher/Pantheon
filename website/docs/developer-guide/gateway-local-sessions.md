@@ -193,6 +193,13 @@ listener keeps working.
   there), `last_reply` (its newest reply, shortened as `preview` is; a pure compaction handoff is no
   reply, a carrier shows the reply it wraps), `git_branch`, `last_active_at` and `pinned`. Off by
   default, so the 1.5 s live-list poll pays nothing; on, a page is one batched store read.
+  A `picker: true` stored listing is also the whole chat list for a client that shows only it (the
+  GPUI desktop sidebar): canonical sessions still open in some client, or running a turn, are listed
+  in the same activity order with `running` set, not left to the live feed. Without `picker` the
+  stored scope stays the resumable history beside the live feed (the TUI's switcher). Runtimes that
+  do this advertise `session-list-open-v1`; their `session.info` also returns `revision` and
+  `execution_generation`, the fence a `session.mutate` needs, and they serve `session.archive
+  {session_id, archived}` as the `sidebar` mutation.
   The stored scope also pages and searches (`gateway/session_listing.py`); runtimes that serve this
   advertise `session-list-cursor-v1` in `runtime.describe.capabilities`:
   - `query`: only conversations whose title or id contains this text (case-insensitive; a title

@@ -366,6 +366,7 @@ class AuthorityConnection:
         from gateway import session_assist
         handlers['session.read'] = partial(session_assist.read, self)
         handlers['session.set_project'] = partial(session_assist.set_project, self)
+        handlers['session.archive'] = partial(session_assist.archive, self)
         from gateway.session_upstream import handlers as upstream_handlers
         handlers.update(upstream_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
@@ -670,7 +671,7 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1'],
+                                 'pantheon-r5-v1', 'session-list-open-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -680,8 +681,11 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
-        await self.authority.resolve(self.actor, ref)
-        return await snapshot_info(self.authority, ref)
+        handle = await self.authority.resolve(self.actor, ref)
+        info = await snapshot_info(self.authority, ref)
+        # The fence a ``session.mutate`` needs (as ``session.resume`` reports it), so a client can edit
+        # a chat's title, pin or project without attaching to it first (``session-list-open-v1``).
+        return {**info, 'revision': handle.revision, 'execution_generation': handle.execution_generation}
 
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
