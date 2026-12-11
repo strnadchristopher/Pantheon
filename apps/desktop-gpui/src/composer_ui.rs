@@ -97,6 +97,40 @@ impl Workspace {
                 |view, notice| view.child(muted(notice, palette).text_color(palette.error)),
             )
             .when_some(
+                tile.model_confirm.clone().filter(|ask| {
+                    !tile.running
+                        && tile
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.session_id == ask.session)
+                }),
+                |view, ask| {
+                    view.child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(muted(ask.message, palette).flex_1())
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(
+                                        button("model-confirm-keep", "Keep current model", palette)
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| app.keep_model(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        button("model-confirm-switch", "Switch anyway", palette)
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| app.confirm_model(cx)),
+                                            ),
+                                    ),
+                            ),
+                    )
+                },
+            )
+            .when_some(
                 tile.submission
                     .recovery()
                     .filter(|_| tile.optimistic.is_none()),

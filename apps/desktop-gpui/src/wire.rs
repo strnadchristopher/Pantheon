@@ -39,7 +39,7 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub expected_generation: u64,
     pub payload: ReasoningChange,
 });
-method!(SetModel, "session.mutate", ModelReceipt, {
+method!(SetModel, "session.mutate", ModelReply, {
     pub session_id: String,
     pub request_id: String,
     pub operation: &'static str,
@@ -52,6 +52,21 @@ pub struct ModelChange {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The token a `confirmation_required` reply handed out: only that exact token applies the
+    /// guarded target (gateway/session_mutation_model.py::_selection_guard_refusal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+/// What a `model` mutation answers. Mid-chat the selection guards (large-context switch, cost,
+/// data policy) may refuse a target with `status: confirmation_required`; that reply wrote
+/// nothing and carries no revision, so it is its own shape, not a failed receipt.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ModelReply {
+    /// Committed, or deferred to the next turn (`status: deferred` carries the same fields).
+    Applied(ModelReceipt),
+    Confirm(ModelConfirmation),
+    Unchanged(ModelNoop),
 }
 #[derive(Debug, Deserialize)]
 pub struct ModelReceipt {
@@ -59,6 +74,32 @@ pub struct ModelReceipt {
     pub revision: u64,
     pub execution_generation: u64,
     pub model: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationRequired {
+    ConfirmationRequired,
+}
+#[derive(Debug, Deserialize)]
+pub struct ModelConfirmation {
+    pub status: ConfirmationRequired,
+    pub confirm: String,
+    #[serde(default)]
+    pub confirm_message: String,
+    #[serde(default)]
+    pub target_model: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Noop {
+    Noop,
+}
+/// A reset with no configured default to return to: nothing was written.
+#[derive(Debug, Deserialize)]
+pub struct ModelNoop {
+    pub status: Noop,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 /// The connected backend's own update state; the same routes Electron's updates store calls.
 #[derive(Debug, Serialize)]
@@ -1101,5 +1142,50 @@ mod updates_tests {
                 serde_json::from_value(json!({"count": count, "groups": []})).unwrap();
             assert_eq!(status.badge().as_deref(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod model_reply_tests {
+    use super::{Method, ModelReply, SetModel};
+    use serde_json::json;
+
+    fn decode(value: serde_json::Value) -> <SetModel as Method>::Reply {
+        serde_json::from_value(value).expect("every model mutation reply decodes")
+    }
+
+    #[test]
+    fn a_committed_or_deferred_pick_is_a_receipt() {
+        let committed = json!({"session_id": "s", "operation": "model", "revision": 4,
+            "execution_generation": 2, "model": "m", "provider": "p"});
+        let deferred = json!({"session_id": "s", "operation": "model", "status": "deferred",
+            "model": "m", "revision": 4, "execution_generation": 2});
+        for reply in [committed, deferred] {
+            assert!(
+                matches!(decode(reply), ModelReply::Applied(r) if r.revision == 4 && r.model == "m")
+            );
+        }
+    }
+
+    #[test]
+    fn a_guarded_mid_chat_pick_asks_instead_of_failing_to_decode() {
+        let reply = decode(json!({"session_id": "s", "operation": "model",
+            "status": "confirmation_required", "confirm_required": true, "confirm": "tok",
+            "target_model": "small", "target_provider": "p",
+            "confirm_message": "This chat is larger than small's context window.",
+            "warnings": [{"kind": "context", "title": "t", "message": "m"}]}));
+        assert!(matches!(reply, ModelReply::Confirm(c) if c.confirm == "tok"
+            && c.target_model.as_deref() == Some("small")));
+    }
+
+    #[test]
+    fn a_reset_with_nothing_to_reset_is_unchanged() {
+        let reply = decode(
+            json!({"session_id": "s", "operation": "model", "status": "noop",
+            "model": "m", "note": "Already on m"}),
+        );
+        assert!(
+            matches!(reply, ModelReply::Unchanged(n) if n.note.as_deref() == Some("Already on m"))
+        );
     }
 }
