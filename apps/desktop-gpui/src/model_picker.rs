@@ -409,7 +409,7 @@ impl Workspace {
     }
 
     /// Applies the guarded pick the composer is asking about, with its one-time token.
-    pub(super) fn confirm_model(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_model(&mut self, cx: &mut Context<Self>) {
         let Some(ask) = self.tile().model_confirm.clone() else {
             return;
         };
@@ -426,7 +426,7 @@ impl Workspace {
     }
 
     /// Declines the guarded pick: nothing was written, so there is nothing to undo.
-    pub(super) fn keep_model(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_model(&mut self, cx: &mut Context<Self>) {
         if let Some(tile) = self.tile_mut(self.active) {
             tile.model_confirm = None;
         }
