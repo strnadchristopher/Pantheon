@@ -52,8 +52,7 @@ from ._store.sessions import (
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
     list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
     reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
-    session_count_by_source, session_count_ge, session_lifecycle_statuses, session_project_and_unread_batch,
-    session_unread, set_session_archived,
+    session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
     set_session_hidden, set_session_pinned, set_session_read, set_session_yolo, touch_session_activity,
     unarchive_recoverable_session, update_session_cwd, update_session_meta, update_session_model,
     update_session_runtime_lock, update_session_tool_names, update_system_prompt,
@@ -963,6 +962,7 @@ class SQLiteSessionRepository:
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
     def project_and_unread_batch(self, session_ids: Sequence[str]) -> dict[str, tuple[Optional[str], bool]]:
+        from ._store.session_list import session_project_and_unread_batch
         holder = self._store.holder()
         with refusals(holder):
             return session_project_and_unread_batch(holder, session_ids)

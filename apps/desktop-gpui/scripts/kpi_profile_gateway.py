@@ -31,7 +31,7 @@ def summarize(raw: Path, top: Path) -> None:
     """Self and inclusive share of the non-idle samples (a leaf in IDLE is a parked thread)."""
     self_t, incl = collections.Counter(), collections.Counter()
     total = 0
-    for line in raw.read_text().splitlines():
+    for line in raw.read_text(encoding="utf-8").splitlines():
         stack, _, count = line.rpartition(" ")
         if not stack:
             continue
@@ -43,7 +43,7 @@ def summarize(raw: Path, top: Path) -> None:
         self_t[frames[-1]] += n
         for frame in set(frames):
             incl[frame] += n
-    with top.open("w") as out:
+    with top.open("w", encoding="utf-8") as out:
         out.write(f"samples {total}\n\n== self ==\n")
         for frame, n in self_t.most_common(60):
             out.write(f"{n / total * 100:6.1f}% {frame}\n")
@@ -81,6 +81,10 @@ def main(seeded: Path, out: Path, tree: Path, py_spy: str, label="xlarge", calls
             if time.monotonic() > deadline or proc.poll() is not None:
                 raise
             time.sleep(1)
+    gw.close()
+    from kpi_bench import settle
+    settle(Gateway)  # profile the resume path, not the gateway's own start-up
+    gw = Gateway()
     times = []
     try:
         for _ in range(calls):
@@ -90,7 +94,8 @@ def main(seeded: Path, out: Path, tree: Path, py_spy: str, label="xlarge", calls
             gw.call("session.detach", session_id=snap["session_id"], subscription_id=snap["subscription_id"])
     finally:
         gw.close()
-        children = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True, text=True).stdout.split()
+        children = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True, text=True, check=False,
+                                  timeout=10).stdout.split()
         for child in children:
             os.kill(int(child), signal.SIGTERM)
         try:
