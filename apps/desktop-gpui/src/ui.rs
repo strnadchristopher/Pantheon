@@ -10,6 +10,8 @@ mod settings_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
+#[path = "row_fade.rs"]
+pub(crate) mod row_fade;
 #[path = "transcript_edge.rs"]
 pub(crate) mod transcript_edge;
 
@@ -213,7 +215,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
         .min_w_0()
         .line_clamp(1)
         .text_ellipsis()
-        .child(title.into())
+        .child(row_fade::Leaf(StyledText::new(title.into())))
 }
 
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -3397,6 +3399,15 @@ impl Render for Workspace {
                 app.cycle_layout(cx);
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                // A release outside the window never reaches on_mouse_up; the
+                // first move back without the button down ends the drag there.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    app.finish_right_sidebar_drag();
+                    if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                        app.schedule_save(cx);
+                        cx.notify();
+                    }
+                }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
                 app.drag_right_sidebar(event.position.x, cx);

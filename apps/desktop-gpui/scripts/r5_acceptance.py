@@ -353,6 +353,27 @@ def session_list(window, out):
 
 
 @step
+def row_marks(window, out):
+    """Project bars, unread-only dots and the title fade under hover actions."""
+    from shell_acceptance import reset_journey_chat, shell_visible_rows
+    reset_journey_chat(window)
+    window.resize("wide")
+    window.wait(lambda f: any(row["project"] for row in f["state"]["pantheon"]["rows"]), "no row carries a project")
+    visible_row(window, lambda row: row["unread"] and not row["pinned"], "no visible unread chat")
+    shot(window, out, "row-marks")
+    # The longest visible title, so the fade has text to run under the actions.
+    frame = window.read()
+    titles = {row["id"]: row["title"] for row in frame["state"]["pantheon"]["rows"]}
+    shown = [name.split(":", 1)[1] for name in shell_visible_rows(frame)]
+    target = max((sid for sid in shown if sid in titles), key=lambda sid: len(titles[sid]))
+    left, top, right, bottom = apply_rect(frame["anchors"][f"stored:{target}"])
+    window.ids.move_in_client(window.window, round(left + 24), round((top + bottom) / 2))
+    window.wait(lambda f: f"archive:{target}" in f["anchors"], "hover actions did not appear")
+    shot(window, out, "row-hover-fade", settle=0.4, park=False)
+    window.ids.move(0, 0)
+
+
+@step
 def projects_settings(window, out):
     """Settings → Projects: create (40-character name), color, instructions, delete; Helper model."""
     window.click("sidebar-settings")

@@ -308,6 +308,8 @@ pub(crate) struct Pantheon {
     pub menu_focus: Option<FocusHandle>,
     /// Where each chat row was last painted, so the keyboard can open its menu.
     pub row_bounds: std::rc::Rc<std::cell::RefCell<BTreeMap<String, gpui::Bounds<Pixels>>>>,
+    /// The chat row under the pointer: its title fades under the hover actions.
+    pub hovered: Option<String>,
     pub renaming: Option<Renaming>,
     pub deleting: Option<PendingDelete>,
     /// Deletes the gateway is deciding on, to restore if it refuses.
