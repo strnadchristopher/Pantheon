@@ -76,11 +76,21 @@ def scroll_to(window, name, over):
 
 
 def visible_row(window, predicate, reason):
-    """A painted chat row (sid) whose round 5 view matches."""
-    frame = window.read()
-    for row in frame["state"]["pantheon"]["rows"]:
-        if in_view(frame, f"stored:{row['id']}") and predicate(row):
-            return row["id"]
+    """A painted chat row (sid) whose round 5 view matches, wheeling the
+    list down when none is on screen (more fixture chats push rows lower)."""
+    for _ in range(8):
+        frame = window.read()
+        for row in frame["state"]["pantheon"]["rows"]:
+            if in_view(frame, f"stored:{row['id']}") and predicate(row):
+                return row["id"]
+        left, top, right, bottom = apply_rect(frame["anchors"]["sidebar"])
+        window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+        for _ in range(3):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, True, 0)
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, False, 0)
+            window.ids.lib.XFlush(window.ids.display)
+            time.sleep(0.04)
+        time.sleep(0.2)
     raise AssertionError(reason)
 
 
