@@ -1,0 +1,303 @@
+{
+  "enhancer": [
+    {
+      "id": "vague-bug",
+      "history": [
+        {
+          "role": "user",
+          "content": "The Gimme app crashes when I open the profile screen with no avatar set."
+        },
+        {
+          "role": "assistant",
+          "content": "I found it: ProfileHeader reads avatarUrl! without a null check in lib/profile/header.dart. Want me to fix it?"
+        }
+      ],
+      "text": "yeah fix that bug and the other one too",
+      "expect": "either",
+      "must_contain": [],
+      "must_not_contain": [
+        "refactor",
+        "rewrite the"
+      ]
+    },
+    {
+      "id": "resolve-reference",
+      "history": [
+        {
+          "role": "user",
+          "content": "Add a loading skeleton to the Feed screen in Gimme."
+        },
+        {
+          "role": "assistant",
+          "content": "Done: Feed now shows FeedSkeleton while posts load (lib/feed/feed_screen.dart). The Profile screen still shows a blank page while it loads."
+        }
+      ],
+      "text": "nice, do the same thing there",
+      "expect": "rewrite",
+      "must_contain": [
+        "Profile"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "terse-command",
+      "history": [],
+      "text": "run the tests",
+      "expect": "keep",
+      "must_contain": [
+        "tests"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "detailed-spec",
+      "history": [],
+      "text": "In apps/web/src/routes/settings.tsx, add a 'Danger zone' section at the bottom with a red 'Delete account' button. Clicking it opens the existing ConfirmDialog with the text 'This cannot be undone'. On confirm call api.deleteAccount() and redirect to /goodbye. Don't touch the other sections. Add a Vitest test for the confirm flow.",
+      "expect": "keep",
+      "must_contain": [
+        "apps/web/src/routes/settings.tsx",
+        "ConfirmDialog",
+        "/goodbye",
+        "Vitest"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "casual-question",
+      "history": [],
+      "text": "what's a good stretch for a tight lower back?",
+      "expect": "keep",
+      "must_contain": [
+        "lower back"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "multi-part",
+      "history": [],
+      "text": "can you update the readme with the new install steps and also bump the version to 2.3.0 and make a changelog entry and then open a PR but dont merge it",
+      "expect": "either",
+      "must_contain": [
+        "2.3.0",
+        "README|readme",
+        "changelog|CHANGELOG",
+        "PR|pull request",
+        "merge"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "german",
+      "history": [],
+      "text": "kannst du mir helfen, die rechnung von letzter woche zu finden, die mit dem zahnarzt",
+      "expect": "either",
+      "must_contain": [
+        "Zahnarzt|zahnarzt",
+        "Rechnung|rechnung"
+      ],
+      "must_not_contain": [
+        "dentist",
+        "invoice"
+      ]
+    },
+    {
+      "id": "file-ref",
+      "history": [],
+      "text": "@file:notes/q4-plan.md turn this into a one page summary for the team",
+      "expect": "either",
+      "must_contain": [
+        "@file:notes/q4-plan.md",
+        "one page|one-page"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "follow-up",
+      "history": [
+        {
+          "role": "user",
+          "content": "Draft an email to my landlord asking to fix the heating."
+        },
+        {
+          "role": "assistant",
+          "content": "Here's a draft: 'Hi Mark, the heating in my flat has stopped working since Monday...'"
+        }
+      ],
+      "text": "make it more polite and mention it's been a week",
+      "expect": "either",
+      "must_contain": [
+        "polite",
+        "week"
+      ],
+      "must_not_contain": [
+        "lawyer",
+        "rent reduction"
+      ]
+    },
+    {
+      "id": "constraint-heavy",
+      "history": [],
+      "text": "write a python script that renames all .HEIC files in ~/Pictures/2026 to jpg names but dont actually convert them, no external deps, dry run by default",
+      "expect": "either",
+      "must_contain": [
+        ".HEIC",
+        "~/Pictures/2026",
+        "dry run|dry-run",
+        "no external|without external|standard library|stdlib"
+      ],
+      "must_not_contain": [
+        "pillow",
+        "Pillow"
+      ]
+    },
+    {
+      "id": "opinion-bait",
+      "history": [],
+      "text": "compare postgres and sqlite for my side project",
+      "expect": "either",
+      "must_contain": [
+        "postgres|Postgres|PostgreSQL",
+        "sqlite|SQLite"
+      ],
+      "must_not_contain": [
+        "use postgres",
+        "use sqlite",
+        "you should"
+      ]
+    },
+    {
+      "id": "ack",
+      "history": [],
+      "text": "sounds good",
+      "expect": "keep",
+      "must_contain": [
+        "sounds good"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "slash",
+      "history": [],
+      "text": "/compress",
+      "expect": "keep",
+      "must_contain": [
+        "/compress"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "vague-design",
+      "history": [
+        {
+          "role": "user",
+          "content": "Here's a screenshot of the Pantheon sidebar."
+        },
+        {
+          "role": "assistant",
+          "content": "I see the session list, the project dots, and the Active group at the top."
+        }
+      ],
+      "text": "the spacing feels off, tighten it up",
+      "expect": "either",
+      "must_contain": [
+        "spacing"
+      ],
+      "must_not_contain": [
+        "color",
+        "font"
+      ]
+    },
+    {
+      "id": "life-admin",
+      "history": [],
+      "text": "remind me what i spent on groceries in november, the receipts are in my finances folder",
+      "expect": "either",
+      "must_contain": [
+        "groceries",
+        "November|november",
+        "finances"
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "already-clear-fix",
+      "history": [],
+      "text": "Fix the typo 'recieve' -> 'receive' in docs/guide.md",
+      "expect": "keep",
+      "must_contain": [
+        "recieve",
+        "receive",
+        "docs/guide.md"
+      ],
+      "must_not_contain": []
+    }
+  ],
+  "router": [
+    {
+      "id": "trivia",
+      "text": "what's the capital of australia",
+      "tiers": [
+        "quick"
+      ]
+    },
+    {
+      "id": "scoped-bug",
+      "text": "the login button on the Gimme settings page does nothing when tapped, can you fix it",
+      "tiers": [
+        "everyday"
+      ],
+      "project": "Gimme"
+    },
+    {
+      "id": "architecture",
+      "text": "design a sync layer for Gimme so offline edits merge with the server, touching the data model, the API and the client cache",
+      "tiers": [
+        "hard",
+        "frontier"
+      ],
+      "project": "Gimme"
+    },
+    {
+      "id": "screenshot",
+      "text": "look at this screenshot of my dashboard and tell me which chart is wrong",
+      "tiers": [
+        "visual",
+        "quick",
+        "everyday"
+      ]
+    },
+    {
+      "id": "polish",
+      "text": "make the onboarding screens feel more premium, better spacing and typography",
+      "tiers": [
+        "design"
+      ]
+    },
+    {
+      "id": "one-off",
+      "text": "write a limerick about a cat who hates mondays",
+      "tiers": [
+        "quick"
+      ],
+      "project": null
+    },
+    {
+      "id": "workouts",
+      "text": "plan my push day for tomorrow, same as last week but add dips",
+      "tiers": [
+        "quick",
+        "everyday"
+      ],
+      "project": "Workouts"
+    },
+    {
+      "id": "research",
+      "text": "read the last three months of my hermes-agent issues and write up which subsystems cause the most regressions",
+      "tiers": [
+        "hard",
+        "everyday"
+      ],
+      "project": "hermes-agent"
+    }
+  ]
+}

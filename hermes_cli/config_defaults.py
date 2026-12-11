@@ -772,6 +772,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "reasoning_effort": "",
             "language": "",
         },
+        # Desktop helper model: Auto routing, project detection and prompt enhancement (agent/helper_model.py).
+        # Fork subscription routes only: provider is a route slug (claude-max, claude-1, fork-openai) or
+        # "auto" = the first small model with quota headroom.
+        "helper": {"provider": "auto", "model": ""},
         "memory_query_rewrite": _aux(8, reasoning_effort=False),
         "tts_audio_tags": _aux(30),
         "voice_chat": {**_aux(120), "reasoning_effort": "none"},  # agent/voice_turn_route.py; off = lowest valid

@@ -1,0 +1,21 @@
+{
+  "router": [
+    {
+      "id": "trivia",
+      "ok": true,
+      "problems": [],
+      "seconds": 4.24,
+      "tier": "quick",
+      "reason": "Simple factual question",
+      "project": [
+        "none",
+        ""
+      ],
+      "helper": {
+        "provider": "fork-openai",
+        "model": "gpt-6-luna",
+        "ms": 4237
+      }
+    }
+  ]
+}
