@@ -15,7 +15,7 @@ import socket
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 # BENCH_GATEWAY_TREE runs another checkout's gateway (a mixed-version pair: this client, that backend).
@@ -64,14 +64,13 @@ class ModelServer(ThreadingHTTPServer):
 
 
 class BenchmarkStreamingModel(BaseHTTPRequestHandler):
-    server: ModelServer
-
     def log_message(self, format, *args):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        self.server.calls += 1
+        model = cast(ModelServer, self.server)
+        model.calls += 1
         messages = body.get('messages', [])
         tools = body.get('tools') or []
         has_tool_result = any(m.get('role') == 'tool' for m in messages[-3:])
@@ -95,7 +94,7 @@ class BenchmarkStreamingModel(BaseHTTPRequestHandler):
                         self.wfile.write(('data: ' + json.dumps(frame) + '\n\n').encode())
                         self.wfile.flush()
                         time.sleep(0.004)
-                    args_str = json.dumps({'path': str(self.server.sample_file)})
+                    args_str = json.dumps({'path': str(model.sample_file)})
                     tc_frame = {
                         'id': 'bench-tool-1',
                         'choices': [{
@@ -476,7 +475,7 @@ def main():
         spawn_context_thread(srv.serve_forever, name='wire-bench-http').start()
 
     model_base = f'http://127.0.0.1:{model.server_port}/v1'
-    config = {
+    config: dict[str, Any] = {
         'dashboard': {'public_url': base, 'oauth': {'self_hosted': {'issuer': oidc.issuer, 'client_id': 'room-fixture'}}},
         'model': {'provider': 'custom', 'default': 'remote-fixture', 'base_url': model_base},
         'auxiliary': {'title_generation': {'enabled': False}},
