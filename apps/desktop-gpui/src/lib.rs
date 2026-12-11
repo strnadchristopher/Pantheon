@@ -31,3 +31,4 @@ pub mod activity_state;
 pub mod dictation;
 
 pub mod optimistic_send;
+pub mod praxis;

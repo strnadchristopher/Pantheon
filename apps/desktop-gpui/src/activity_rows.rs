@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    activity_state::{ToolCall, group_tools, metadata, tool_call, tool_group_indices},
+    activity_state::{ToolCall, metadata, tool_call},
     wire::Message,
 };
 use std::{
@@ -342,67 +342,16 @@ pub(crate) fn mono_tail(text: &str, palette: Palette) -> Div {
         .when(end < text.len(), |view| view.child("\n… output truncated"))
 }
 
-pub(crate) fn render_tool_rows(
+/// One tool call's row, on its own (the Praxis view lists them individually).
+pub(crate) fn render_tool_step(
     scope: u64,
     messages: &[Message],
     index: usize,
-    running: bool,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let indices = if !group_tools(messages, index, running) {
-        vec![index]
-    } else {
-        tool_group_indices(messages, index)
-    };
-    if indices.len() == 1 {
-        return tool_row(scope, tool_call(messages, index), palette, presentation, cx);
-    }
-    let id = format!(
-        "tool-group-{scope}-{:?}-{}",
-        cx.entity_id(),
-        messages[index]
-            .tool_call_id
-            .clone()
-            .unwrap_or_else(|| index.to_string())
-    );
-    let open = expanded(&id, cx);
-    let click_id = id.clone();
-    let failed = indices.iter().any(|&index| {
-        matches!(
-            tool_call(messages, index).status.as_str(),
-            "failed" | "interrupted"
-        )
-    });
-    column()
-        .w_full()
-        .child(
-            row()
-                .id(SharedString::from(id))
-                .gap(px(8.))
-                .w_full()
-                .min_h(px(32.))
-                .px(px(4.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.hover))
-                .child(crate::icons::icon(
-                    if failed { "cross" } else { "check" },
-                    palette.muted,
-                    13.,
-                ))
-                .child(muted(format!("{} tool calls", indices.len()), palette).flex_1())
-                .child(disclosure(open, palette))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.toggle_transcript_row(click_id.clone(), cx)
-                })),
-        )
-        .when(open, |view| {
-            view.children(indices.into_iter().map(|index| {
-                tool_row(scope, tool_call(messages, index), palette, presentation, cx)
-            }))
-        })
-        .into_any_element()
+    tool_row(scope, tool_call(messages, index), palette, presentation, cx)
 }
 
 pub(crate) fn render_thinking(

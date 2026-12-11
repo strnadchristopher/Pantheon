@@ -250,14 +250,15 @@ def activity_journey(window, out, log):
     window.click("activity-result", from_edge=(100, 16))
     window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
     time.sleep(0.15)
-    window.click("activity-tools")
-    window.wait(lambda f: height(f, "activity-tools") > 65, "tool group did not expand")
-    time.sleep(0.2)
+    # Tool rows gather in Praxis; its widget's pill opens them.
+    pill = next(k for k in window.read()["anchors"] if k.startswith("praxis-pill/"))
+    window.click(pill)
+    window.wait(lambda f: "praxis-view" in f["anchors"], "Praxis view did not open")
+    time.sleep(0.3)
     capture("activity-tools-grouped.png")
-    window.click("activity-tools", from_edge=(100, 48))
-    window.wait(lambda f: height(f, "activity-tools") > 140, "tool arguments did not expand")
-    time.sleep(0.2)
-    capture("activity-tools-expanded.png")
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "Praxis view did not close")
+    time.sleep(0.4)  # The sidebar slides shut; let the shelf settle before Stop.
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
     window.click("activity-stop-process-watch")
@@ -894,6 +895,16 @@ def journey(window, out, log):
         window.png(out / 'shell-quota-refreshed.png')
         return
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
+    if os.environ.get("PARITY_PRAXIS_ONLY"):
+        # Praxis iteration: the transcript and activity journeys it changed.
+        from transcript_details_acceptance import transcript_details_journey
+        reset_journey_chat(window)
+        transcript_details_journey(window, out)
+        if os.environ["PARITY_PRAXIS_ONLY"] == "all":
+            reset_journey_chat(window)
+            activity_journey(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
         from r5_acceptance import journey as r5_journey, focused
