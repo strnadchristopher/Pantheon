@@ -35,7 +35,7 @@ def run_git(cwd: str, *args: str) -> str:
 
 
 def _find_git_dir(cwd: str) -> str | None:
-    """Walk up from *cwd* to find ``.git`` (directory or worktree file), or ``None``."""
+    """Walk up from *cwd* to its ``.git`` (a directory, or a worktree/submodule ``gitdir:`` file), else ``None``."""
     cur = os.path.abspath(cwd)
     while True:
         dot_git = os.path.join(cur, ".git")
@@ -43,46 +43,44 @@ def _find_git_dir(cwd: str) -> str | None:
             return dot_git
         if os.path.isfile(dot_git):
             try:
-                with open(dot_git, "r", encoding="utf-8", errors="replace") as fh:
+                with open(dot_git, encoding="utf-8", errors="replace") as fh:
                     first = fh.readline().strip()
-                if first.startswith("gitdir:"):
-                    target = first[7:].strip()
-                    return target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
             except OSError:
                 return None
+            if not first.startswith("gitdir:"):
+                return None
+            target = first[len("gitdir:"):].strip()
+            return target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
         parent = os.path.dirname(cur)
         if parent == cur:
             return None
         cur = parent
 
 
-def _fast_head_branch(cwd: str) -> str | None:
-    """Read ``.git/HEAD`` directly (~20µs) instead of spawning 1-2 ``git`` subprocesses.
-    Returns ``None`` if the path needs the ``git`` subprocess fallback."""
-    if not cwd or not os.path.isdir(cwd):
-        return ""
+def _head_branch(cwd: str) -> str | None:
+    """The checked-out branch read from ``HEAD`` without spawning ``git``, or ``None`` when only ``git`` can
+    answer exactly what it would: no repository found, a detached HEAD (git's short hash length depends on
+    the repository), a reftable repository's placeholder HEAD, or a repository this user does not own (git
+    refuses those)."""
+    if not cwd or not os.path.isdir(cwd) or any(
+            key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")):
+        return None
     git_dir = _find_git_dir(cwd)
     if git_dir is None:
-        return ""
-    head_path = os.path.join(git_dir, "HEAD")
+        return None
     try:
-        with open(head_path, "r", encoding="utf-8", errors="replace") as fh:
+        if os.stat(git_dir).st_uid != os.getuid():
+            return None
+        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8", errors="replace") as fh:
             head = fh.readline().strip()
-    except OSError:
+    except (OSError, AttributeError):
         return None
-    if head.startswith("ref: "):
-        ref = head[5:].strip()
-        if ref.startswith("refs/heads/"):
-            return ref[len("refs/heads/"):]
-        return None
-    if len(head) >= 7 and all(c in "0123456789abcdefABCDEF" for c in head):
-        # Detached HEAD: verify short SHA isn't ambiguous only via fallback if unusual, else 7-char hash
-        return head[:7]
-    return None
+    name = head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else ""
+    return name if name and name != ".invalid" else None
 
 
 def branch(cwd: str) -> str:
-    fast = _fast_head_branch(cwd)
+    fast = _head_branch(cwd)
     if fast is not None:
         return fast
     return run_git(cwd, "branch", "--show-current") or run_git(cwd, "rev-parse", "--short", "HEAD")

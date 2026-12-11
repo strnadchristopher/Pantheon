@@ -159,16 +159,20 @@ def info_fields(authority, session_id: str) -> dict:
     return out
 
 
-def _load_submissions(authority, session_id: str, history: list) -> dict:
+def _lineage(session_id: str, rows: list) -> list[str]:
+    lineage = {session_id}
+    for row in rows:
+        if isinstance(row, dict) and row.get('session_id'):
+            lineage.add(str(row['session_id']))
+    return sorted(lineage)
+
+
+def _load_submissions(authority, lineage: list[str]) -> dict:
     home = _home(authority)
     if not assist.db_path(home).exists():
         return {}
-    lineage = {session_id}
-    for row in history:
-        if isinstance(row, dict) and row.get('session_id'):
-            lineage.add(str(row['session_id']))
     try:
-        return assist.submissions_for(home, sorted(lineage))
+        return assist.submissions_for(home, lineage)
     except Exception:  # health: allow BLE001 -- a transcript never fails over its annotation
         return {}
 
@@ -190,17 +194,22 @@ def _apply_annotations(history: list, saved: dict) -> list:
 
 def annotate_history(authority, session_id: str, history: list) -> list:
     """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed."""
-    return _apply_annotations(history, _load_submissions(authority, session_id, history))
+    return _apply_annotations(history, _load_submissions(authority, _lineage(session_id, history)))
 
 
-def annotate_history_and_display(authority, session_id: str, history: list, build_display) -> tuple[list, Optional[list]]:
-    """Load submission annotations once and apply to both raw history and optional display projection."""
-    saved = _load_submissions(authority, session_id, history)
+def annotate_history_and_display(authority, session_id: str, history: list,
+                                 build_display) -> tuple[list, Optional[list]]:
+    """``annotate_history`` of *history*, and of ``build_display(annotated history)`` when *build_display* is
+    given (else ``None``). The submissions are read once when the display rows name the same lineage."""
+    lineage = _lineage(session_id, history)
+    saved = _load_submissions(authority, lineage)
     annotated = _apply_annotations(history, saved)
     if build_display is None:
         return annotated, None
     projected = build_display(annotated)
-    return annotated, _apply_annotations(projected, saved)
+    shown_lineage = _lineage(session_id, projected)
+    return annotated, _apply_annotations(
+        projected, saved if shown_lineage == lineage else _load_submissions(authority, shown_lineage))
 
 
 def _text_of(row: dict) -> str:

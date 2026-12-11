@@ -65,38 +65,19 @@ def _policy_tools(policy, config):
     return enabled, [tool for tool in tools or [] if tool["function"]["name"] not in drops]
 
 
-_PROJECT_CACHE: dict[tuple[str, str, int], dict | None] = {}
-
-
 def _project(cwd):
     """``tui_gateway/server.py::_project_info_for_cwd``: the named project owning *cwd*, or None."""
     if not str(cwd or "").strip():
         return None
     from hermes_cli import projects_db as pdb
     try:
-        db_path = pdb.default_db_path() if hasattr(pdb, "default_db_path") else None
-        if db_path is not None:
-            try:
-                st = os.stat(db_path)
-                cache_key = (str(cwd), str(db_path), st.st_mtime_ns)
-            except OSError:
-                return None
-            if cache_key in _PROJECT_CACHE:
-                return _PROJECT_CACHE[cache_key]
-        else:
-            cache_key = None
         with pdb.connect_closing() as conn:
             project = pdb.project_for_path(conn, cwd)
     except Exception:  # health: allow BLE001 -- main's resolver: an unreadable projects.db names no project
         logger.debug("failed to resolve project for cwd", exc_info=True)
         return None
-    val = None if project is None else {
+    return None if project is None else {
         "id": project.id, "slug": project.slug, "name": project.name, "primary_path": project.primary_path}
-    if cache_key is not None:
-        if len(_PROJECT_CACHE) > 256:
-            _PROJECT_CACHE.clear()
-        _PROJECT_CACHE[cache_key] = val
-    return val
 
 
 def _cli_startup_notices(enabled):
@@ -266,7 +247,7 @@ def volatile_inventory(cwd) -> dict:
         from hermes_cli.banner import get_update_result
         from hermes_cli.config import recommended_update_command
         _start_update_prefetch()
-        fields["update_behind"] = get_update_result(timeout=0.0)
+        fields["update_behind"] = get_update_result(timeout=0.5)
         fields["update_command"] = recommended_update_command()
     return fields
 

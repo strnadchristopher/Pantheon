@@ -1,7 +1,7 @@
 use crate::{
     markdown::{self, MdBlock},
     right_sidebar::{Artifact, collect_artifacts},
-    wire::{Event, Identity, Message, Method, Snapshot, TranscriptPage},
+    wire::{Event, Identity, Message, Method, Snapshot},
 };
 use async_channel::{Receiver, Sender};
 use serde::Deserialize;
@@ -59,10 +59,11 @@ pub enum Incoming {
 
 const PREPARSE_TAIL_COUNT: usize = 24;
 
+/// A reply decoded straight into its typed form on the reader thread (``Gateway::request_hydrated``).
 #[derive(Clone, Copy, Debug)]
 enum ReplyHint {
-    Snapshot,
-    Transcript,
+    /// A `Snapshot` reply of the named method (`session.resume`, `session.create`).
+    Snapshot(&'static str),
 }
 
 #[derive(Debug)]
@@ -75,57 +76,20 @@ pub struct HydratedSnapshot {
 
 impl HydratedSnapshot {
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
-        let artifacts = if !snapshot.messages.is_empty() {
-            collect_artifacts(&snapshot.messages)
-        } else if let Some(display) = snapshot.display_messages.as_deref() {
-            collect_artifacts(display)
-        } else {
-            Vec::new()
-        };
+        // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
+        // the display rows when the reply has them; nothing reads the stored rows after this.
+        let artifacts = collect_artifacts(&snapshot.messages);
         let messages = snapshot
             .display_messages
             .take()
             .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
-        // Release raw messages copy once artifacts are extracted so open tiles don't double RAM.
-        snapshot.messages.clear();
-        snapshot.messages.shrink_to_fit();
+        snapshot.messages = Vec::new();
         let parsed_tail = preparse_tail(&messages);
         Self {
             snapshot,
             messages,
             parsed_tail,
             artifacts,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct HydratedTranscript {
-    pub session_id: String,
-    pub messages: Vec<Message>,
-    pub parsed_tail: Vec<(usize, Arc<Vec<MdBlock>>)>,
-    pub artifacts: Vec<Artifact>,
-    pub next_cursor: Option<String>,
-    pub reset: bool,
-}
-
-impl HydratedTranscript {
-    pub fn from_page(page: TranscriptPage) -> Self {
-        let messages: Vec<Message> = page
-            .rows
-            .into_iter()
-            .filter(|row| row.row_kind.as_deref() != Some("compaction"))
-            .map(|row| row.message)
-            .collect();
-        let artifacts = collect_artifacts(&messages);
-        let parsed_tail = preparse_tail(&messages);
-        Self {
-            session_id: page.session_id,
-            messages,
-            parsed_tail,
-            artifacts,
-            next_cursor: page.next_cursor,
-            reset: page.reset,
         }
     }
 }
@@ -148,7 +112,6 @@ fn preparse_tail(messages: &[Message]) -> Vec<(usize, Arc<Vec<MdBlock>>)> {
 pub enum Reply {
     Result(Value),
     HydratedSnapshot(Box<HydratedSnapshot>),
-    HydratedTranscript(Box<HydratedTranscript>),
     Refused(String),
 }
 
@@ -157,9 +120,7 @@ impl Reply {
         match self {
             Self::Result(result) => serde_json::from_value(result)
                 .map_err(|_| format!("Unexpected {} response", M::NAME)),
-            Self::HydratedSnapshot(_) | Self::HydratedTranscript(_) => {
-                Err(format!("Unexpected {} response", M::NAME))
-            }
+            Self::HydratedSnapshot(_) => Err(format!("Unexpected {} response", M::NAME)),
             Self::Refused(reason) => Err(reason),
         }
     }
@@ -172,20 +133,6 @@ impl Reply {
                     .map_err(|_| format!("Unexpected {name} response"))?;
                 Ok(HydratedSnapshot::from_snapshot(snapshot))
             }
-            Self::HydratedTranscript(_) => Err(format!("Unexpected {name} response")),
-            Self::Refused(reason) => Err(reason),
-        }
-    }
-
-    pub fn into_hydrated_transcript(self) -> Result<HydratedTranscript, String> {
-        match self {
-            Self::HydratedTranscript(hydrated) => Ok(*hydrated),
-            Self::Result(result) => {
-                let page: TranscriptPage = serde_json::from_value(result)
-                    .map_err(|_| "Unexpected session.transcript response".to_string())?;
-                Ok(HydratedTranscript::from_page(page))
-            }
-            Self::HydratedSnapshot(_) => Err("Unexpected session.transcript response".into()),
             Self::Refused(reason) => Err(reason),
         }
     }
@@ -310,8 +257,7 @@ impl Gateway {
         let id = self.next_id;
         let hint = if hydrate {
             match M::NAME {
-                "session.resume" | "session.create" => Some(ReplyHint::Snapshot),
-                "session.transcript" => Some(ReplyHint::Transcript),
+                "session.resume" | "session.create" => Some(ReplyHint::Snapshot(M::NAME)),
                 _ => None,
             }
         } else {
@@ -377,8 +323,6 @@ impl Drop for Gateway {
 #[derive(Deserialize)]
 struct Frame {
     bridge: Option<String>,
-    instance_id: Option<String>,
-    profile_id: Option<String>,
     jsonrpc: Option<String>,
     method: Option<String>,
     id: Option<Value>,
@@ -475,71 +419,38 @@ fn decode_with_hints(
     fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
 ) -> serde_json::Result<Option<Incoming>> {
-    // Fast-path: if this reply matches a registered Snapshot or Transcript request ID,
-    // deserialize directly from UTF-8 bytes into the typed struct (skipping Value DOM completely!)
-    // and run artifacts + tail markdown pre-parsing right here on the background reader thread.
+    // A reply to a hydrated request decodes straight from the bytes into its typed form (no
+    // `Value` tree), and its artifacts and newest messages' markdown are prepared here, on the
+    // reader thread, instead of on the UI thread.
     if let Some(hints_mutex) = hints
         && let Some(peek_id) = peek_jsonrpc_reply_id(line)
-    {
-        let matched = hints_mutex
+        && let Some(ReplyHint::Snapshot(name)) = hints_mutex
             .lock()
             .ok()
-            .and_then(|map| map.get(&peek_id).copied());
-        if let Some(hint) = matched {
-            match hint {
-                ReplyHint::Snapshot => {
-                    if let Ok(typed) = serde_json::from_slice::<TypedReplyFrame<Snapshot>>(line)
-                        && typed.jsonrpc.as_deref() == Some("2.0")
-                        && typed.id == Some(peek_id)
-                    {
-                        if let Ok(mut map) = hints_mutex.lock() {
-                            map.remove(&peek_id);
-                        }
-                        let reply = if let Some(error) = typed.error {
-                            refused_from_error(&error)
-                        } else if let Some(snapshot) = typed.result {
-                            Reply::HydratedSnapshot(Box::new(HydratedSnapshot::from_snapshot(
-                                snapshot,
-                            )))
-                        } else {
-                            Reply::Refused("Unexpected session snapshot response".into())
-                        };
-                        return Ok(Some(Incoming::Reply { id: peek_id, reply }));
-                    }
-                }
-                ReplyHint::Transcript => {
-                    if let Ok(typed) =
-                        serde_json::from_slice::<TypedReplyFrame<TranscriptPage>>(line)
-                        && typed.jsonrpc.as_deref() == Some("2.0")
-                        && typed.id == Some(peek_id)
-                    {
-                        if let Ok(mut map) = hints_mutex.lock() {
-                            map.remove(&peek_id);
-                        }
-                        let reply = if let Some(error) = typed.error {
-                            refused_from_error(&error)
-                        } else if let Some(page) = typed.result {
-                            Reply::HydratedTranscript(Box::new(HydratedTranscript::from_page(page)))
-                        } else {
-                            Reply::Refused("Unexpected session.transcript response".into())
-                        };
-                        return Ok(Some(Incoming::Reply { id: peek_id, reply }));
-                    }
-                }
-            }
+            .and_then(|map| map.get(&peek_id).copied())
+        && let Ok(typed) = serde_json::from_slice::<TypedReplyFrame<Snapshot>>(line)
+        && typed.jsonrpc.as_deref() == Some("2.0")
+        && typed.id == Some(peek_id)
+    {
+        if let Ok(mut map) = hints_mutex.lock() {
+            map.remove(&peek_id);
         }
+        let reply = match (typed.error, typed.result) {
+            (Some(error), _) => refused_from_error(&error),
+            (None, Some(snapshot)) => {
+                Reply::HydratedSnapshot(Box::new(HydratedSnapshot::from_snapshot(snapshot)))
+            }
+            (None, None) => Reply::Refused(format!("Unexpected {name} response")),
+        };
+        return Ok(Some(Incoming::Reply { id: peek_id, reply }));
     }
-    // Single-pass parse directly into `Frame` — zero deep clones of large `result` payloads!
+    // One parse into `Frame`: the reply's `result` moves out of it, never cloned.
     let frame: Frame = serde_json::from_slice(line)?;
     match frame.bridge.as_deref() {
         Some("connected") => {
-            if let (Some(instance_id), Some(profile_id)) = (frame.instance_id, frame.profile_id) {
-                return Ok(Some(Incoming::Connected(Identity {
-                    instance_id,
-                    profile_id,
-                })));
-            }
-            return Ok(None);
+            return serde_json::from_slice(line)
+                .map(Incoming::Connected)
+                .map(Some);
         }
         Some("fixture_startup_error") if fixture => {
             return Ok(frame.reason.map(Incoming::Disconnected));
@@ -590,20 +501,12 @@ fn decode_with_hints(
             } else {
                 let result = frame.result.unwrap_or_default();
                 match hint {
-                    Some(ReplyHint::Snapshot) => match serde_json::from_value::<Snapshot>(result) {
-                        Ok(snapshot) => {
-                            Reply::HydratedSnapshot(Box::new(HydratedSnapshot::from_snapshot(
-                                snapshot,
-                            )))
-                        }
-                        Err(_) => Reply::Refused("Unexpected session snapshot response".into()),
-                    },
-                    Some(ReplyHint::Transcript) => {
-                        match serde_json::from_value::<TranscriptPage>(result) {
-                            Ok(page) => Reply::HydratedTranscript(Box::new(
-                                HydratedTranscript::from_page(page),
+                    Some(ReplyHint::Snapshot(name)) => {
+                        match serde_json::from_value::<Snapshot>(result) {
+                            Ok(snapshot) => Reply::HydratedSnapshot(Box::new(
+                                HydratedSnapshot::from_snapshot(snapshot),
                             )),
-                            Err(_) => Reply::Refused("Unexpected session.transcript response".into()),
+                            Err(_) => Reply::Refused(format!("Unexpected {name} response")),
                         }
                     }
                     None => Reply::Result(result),
@@ -1223,8 +1126,7 @@ mod tests {
     #[test]
     fn direct_hydration_bypasses_dom_and_preparses_tail() {
         let mut map = HashMap::new();
-        map.insert(42u64, ReplyHint::Snapshot);
-        map.insert(43u64, ReplyHint::Transcript);
+        map.insert(42u64, ReplyHint::Snapshot("session.resume"));
         let hints = Mutex::new(map);
         let snap_line = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1240,7 +1142,10 @@ mod tests {
                 "running": false,
                 "pending": [],
                 "prompts": [],
-                "messages": [],
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "```rust\nfn hi() {}\n```"}
+                ],
                 "display_messages": [
                     {"role": "user", "content": "hello"},
                     {"role": "assistant", "content": "```rust\nfn hi() {}\n```"}
@@ -1266,32 +1171,27 @@ mod tests {
         }
         assert!(!hints.lock().unwrap().contains_key(&42));
 
-        let tx_line = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 43,
-            "result": {
-                "session_id": "sess-fast",
-                "rows": [
-                    {"row_id": 1, "role": "user", "content": "hi"},
-                    {"row_id": 2, "role": "assistant", "content": "world"}
-                ],
-                "next_cursor": "c2"
-            }
-        })
-        .to_string();
-        assert_eq!(peek_jsonrpc_reply_id(tx_line.as_bytes()), Some(43));
-        let incoming = decode_with_hints(tx_line.as_bytes(), false, Some(&hints))
-            .expect("hydrated transcript");
-        match incoming {
+        // The same reply without hints decodes to the generic result, which hydrates to the same tile.
+        let plain = decode(snap_line.as_bytes(), false).expect("plain decode");
+        let Some(Incoming::Reply { reply, .. }) = plain else {
+            panic!("expected a reply")
+        };
+        let hydrated = reply
+            .into_hydrated_snapshot("session.resume")
+            .expect("hydrates");
+        assert_eq!(hydrated.messages.len(), 2);
+        assert_eq!(hydrated.artifacts.len(), 1);
+        // A malformed snapshot is refused with the method's own message, as `decode` said it.
+        let mut map = HashMap::new();
+        map.insert(7u64, ReplyHint::Snapshot("session.resume"));
+        let hints = Mutex::new(map);
+        let bad = br#"{"jsonrpc":"2.0","id":7,"result":{"session_id":3}}"#;
+        match decode_with_hints(bad, false, Some(&hints)).expect("frame") {
             Some(Incoming::Reply {
-                id: 43,
-                reply: Reply::HydratedTranscript(hydrated),
-            }) => {
-                assert_eq!(hydrated.messages.len(), 2);
-                assert_eq!(hydrated.parsed_tail.len(), 2);
-                assert_eq!(hydrated.next_cursor.as_deref(), Some("c2"));
-            }
-            other => panic!("expected HydratedTranscript, got {other:?}"),
+                id: 7,
+                reply: Reply::Refused(reason),
+            }) => assert_eq!(reason, "Unexpected session.resume response"),
+            other => panic!("expected a refusal, got {other:?}"),
         }
     }
 }

@@ -1237,47 +1237,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let _item_frame = crate::frame_stats::Frame::begin_named("thread_item");
         let palette = self.palette_for(window.appearance());
-        let Some(tile_ix) = self.tabs.iter().position(|tile| tile.key == key) else {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return div().into_any_element();
         };
-        let Some(entry) = self.tabs[tile_ix].thread_item_at(ix) else {
+        let Some(entry) = tile.thread_item_at(ix) else {
             return div().into_any_element();
         };
-        let probe = (key == self.active)
+        let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
-        if matches!(entry, crate::workspace::ThreadItem::Stream) {
-            let (blocks, fade, selection_entity, msg_len) = {
-                let tile = &mut self.tabs[tile_ix];
-                let blocks = tile.parse_revealed_stream();
-                let fade = tile.running || !tile.reveal.done(&tile.stream);
-                (blocks, fade, tile.selection.clone(), tile.messages.len())
-            };
-            let inner = render_stream_blocks(
-                &blocks,
-                fade,
-                palette,
-                probe,
-                self.highlighting.as_ref().map(|model| (model, &**cx)),
-                Some((&selection_entity, msg_len, &**cx)),
-            );
-            return column()
-                .w_full()
-                .items_center()
-                .px(px(if self.classic { 4. } else { 16. }))
-                .pb(px(if self.classic { 12. } else { landing::TURN_GAP }))
-                .child(
-                    column()
-                        .w_full()
-                        .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
-                        .px(px(if self.classic { 19. } else { CONTENT_PAD }))
-                        .child(inner),
-                )
-                .into_any_element();
-        }
-        let tile = &self.tabs[tile_ix];
         let presentation = crate::activity_rows::Presentation {
             probe: probe.cloned(),
             highlighting: self.highlighting.clone(),
@@ -1500,9 +1469,6 @@ impl Workspace {
                                         if !open.remove(&(key, msg_ix)) {
                                             open.insert((key, msg_ix));
                                         }
-                                        if let Some(tile) = app.tile_mut(key) {
-                                            tile.bump_thread();
-                                        }
                                         cx.notify();
                                     })),
                             )
@@ -1648,7 +1614,18 @@ impl Workspace {
                     })
             }
 
-            crate::workspace::ThreadItem::Stream => unreachable!("handled above"),
+            crate::workspace::ThreadItem::Stream => {
+                let visible = tile.revealed_stream().to_owned();
+                let fade = tile.running || !tile.reveal.done(&tile.stream);
+                render_stream_message(
+                    &visible,
+                    fade,
+                    palette,
+                    probe,
+                    self.highlighting.as_ref().map(|model| (model, &**cx)),
+                    Some((&tile.selection, tile.messages.len(), &**cx)),
+                )
+            }
             crate::workspace::ThreadItem::Outbox(index) => {
                 use hermes_desktop_gpui::drafts::OutboxDelivery;
                 let Some(entry) = tile.outbox.get(index) else {
@@ -1762,7 +1739,6 @@ impl Workspace {
                 let workspace = cx.entity();
                 let selection = tile.selection.clone();
                 let list = tile.list.clone();
-                let initial_snapshot = ThreadSnapshot::capture(self, tile.key);
                 cx.new(|cx| {
                     cx.observe(&selection, |_: &mut ThreadView, _, cx| cx.notify())
                         .detach();
@@ -1773,26 +1749,13 @@ impl Workspace {
                             cx.notify();
                         });
                     });
-                    cx.observe(&workspace, |this: &mut ThreadView, ws, cx| {
-                        let app = ws.read(cx);
-                        if app.probe.is_some() {
-                            cx.notify();
-                            return;
-                        }
-                        let next = ThreadSnapshot::capture(app, this.key);
-                        if next != this.seen {
-                            this.seen = next;
-                            cx.notify();
-                        }
-                    })
-                    .detach();
+                    cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
                     ThreadView {
                         workspace,
                         key: tile.key,
                         return_started: None,
                         unseen: false,
                         last_content: (0, 0),
-                        seen: initial_snapshot,
                     }
                 })
             })
@@ -1894,8 +1857,10 @@ impl Workspace {
             tile.messages.len(),
             tile.session.is_some() && !tile.refreshing,
             self.tabs.len(),
-            self.current_overlay()
-                .map_or_else(|| "-".to_owned(), |overlay| format!("{overlay:?}").replace(' ', "")),
+            self.current_overlay().map_or_else(
+                || "-".to_owned(),
+                |overlay| format!("{overlay:?}").replace(' ', "")
+            ),
             self.sidebar,
             self.right_sidebar.prefs.open,
             tile.draft.read(cx).text.len(),
@@ -2444,19 +2409,14 @@ fn render_transcript_block_with_fade(
         Block::Paragraph(value) => (value, None),
         Block::Code { text, language } => (text, Some(language)),
     };
-    // Fast zero-alloc cache lookup before allocating a HighlightRequest key.
-    let paint = highlighting
+    let request = highlighting
         .zip(language)
-        .and_then(|((model, cx), language)| model.read(cx).paint_str(value, language, palette.dark));
-    let request = if paint.is_none() {
-        highlighting
-            .zip(language)
-            .and_then(|((model, cx), language)| {
-                HighlightRequest::bounded(value, language, palette.dark).map(|key| (model, cx, key))
-            })
-    } else {
-        None
-    };
+        .and_then(|((model, cx), language)| {
+            HighlightRequest::bounded(value, language, palette.dark).map(|key| (model, cx, key))
+        });
+    let paint = request
+        .as_ref()
+        .and_then(|(model, cx, key)| model.read(*cx).paint(key));
     let code = language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
     let target = if language.is_some() {
         Some("code")
@@ -2957,14 +2917,18 @@ pub(crate) fn render_md_block(
     .flex_none()
 }
 
-fn render_stream_blocks(
-    blocks: &[crate::markdown::MdBlock],
+fn render_stream_message(
+    visible: &str,
     fade: bool,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
 ) -> Div {
+    if visible.is_empty() {
+        return div();
+    }
+    let blocks = crate::markdown::parse(visible);
     if blocks.is_empty() {
         return div();
     }
@@ -3696,42 +3660,6 @@ impl Render for Workspace {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct ThreadSnapshot {
-    thread_version: u64,
-    palette_version: u64,
-    active: bool,
-    classic: bool,
-    boot: Boot,
-    running: bool,
-    refreshing: bool,
-    interrupting: bool,
-    has_tool: bool,
-    outbox_len: usize,
-    has_pending: bool,
-    enhanced_len: usize,
-}
-
-impl ThreadSnapshot {
-    fn capture(app: &Workspace, key: u64) -> Self {
-        let tile = app.tabs.iter().find(|t| t.key == key);
-        Self {
-            thread_version: tile.map_or(0, |t| t.thread_version),
-            palette_version: app.palette_version,
-            active: app.active == key,
-            classic: app.classic,
-            boot: app.boot,
-            running: tile.is_some_and(|t| t.running),
-            refreshing: tile.is_some_and(|t| t.refreshing),
-            interrupting: tile.is_some_and(|t| t.interrupting),
-            has_tool: tile.is_some_and(|t| t.tool.is_some()),
-            outbox_len: tile.map_or(0, |t| t.outbox.len()),
-            has_pending: tile.is_some_and(|t| t.submission.pending().is_some() || t.optimistic.is_some()),
-            enhanced_len: app.pantheon.enhanced_open.len(),
-        }
-    }
-}
-
 /// Cached transcript view for one tile; see [`Workspace::thread_column`].
 pub(crate) struct ThreadView {
     workspace: Entity<Workspace>,
@@ -3739,7 +3667,6 @@ pub(crate) struct ThreadView {
     return_started: Option<std::time::Instant>,
     unseen: bool,
     last_content: (usize, usize),
-    seen: ThreadSnapshot,
 }
 
 impl Render for ThreadView {
