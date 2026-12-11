@@ -1,0 +1,272 @@
+"""The real gateway from this tree, in an isolated home, with local fakes for every model.
+
+Run by ``real_pair_acceptance.py`` (never by hand against a real home). It starts, in one process:
+
+- a fake OpenAI-compatible chat model on 127.0.0.1 that streams a short reply and records every
+  request it receives (``model-calls.jsonl``), so the journey can check what the agent was sent;
+- a fake helper model behind ``agent.helper_model.set_backend`` that answers the router and the
+  enhancer from the message text and ``helper.json`` and records every call (``helper-calls.jsonl``);
+- the canonical gateway (``gateway.run.start_gateway``, sessions only), unmodified, with only the
+  subscription edges replaced: quota, the catalog, and the per-route runtime, which points every
+  route at the fake model. No CLI login, subscription, key or network service is ever contacted.
+
+Usage: real_pair_backend.py CONTROL_DIR   (HERMES_HOME and HOME must already point inside it)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CONTROL = Path(sys.argv[1]).resolve()
+HOME = Path(os.environ["HERMES_HOME"]).resolve()
+assert HOME.is_relative_to(CONTROL) and Path(os.environ["HOME"]).resolve().is_relative_to(CONTROL), \
+    "the real-pair backend only runs in a home under its control directory"
+_LOCK = threading.Lock()
+
+CATALOG = {
+    "claude-max": ["claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]", "claude-fable-5-2", "claude-haiku-5-5[1m]"],
+    "claude-1": ["claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]", "claude-haiku-5-5[1m]"],
+    "claude-2": ["claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]", "claude-haiku-5-5[1m]"],
+    "fork-openai": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"],
+}
+
+
+def record(name: str, entry: dict) -> None:
+    with _LOCK, (CONTROL / name).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"at": time.time(), **entry}) + "\n")
+
+
+def control(name: str, default):
+    try:
+        return json.loads((CONTROL / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+# ── the fake chat model ─────────────────────────────────────────────────────────────────────
+
+
+def _text(content) -> str:
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return content if isinstance(content, str) else ""
+
+
+def _typed(user: str) -> str:
+    """The user's words without a leading ``<project>`` block."""
+    return re.sub(r"\A<project>.*?</project>\s*", "", user, flags=re.DOTALL).strip()
+
+
+class Model(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, status: int, body: dict) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            ids = sorted({m for models in CATALOG.values() for m in models})
+            return self._json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in ids]})
+        return self._json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        messages = body.get("messages") or []
+        system = next((_text(m.get("content")) for m in messages if m.get("role") == "system"), "")
+        users = [_text(m.get("content")) for m in messages if m.get("role") == "user"]
+        last = users[-1] if users else ""
+        title = "response_format" in body or '{"title"' in system
+        record("model-calls.jsonl", {"kind": "title" if title else "chat", "model": body.get("model"),
+                                     "project_rule": bool(re.search(r'belongs to the user\'s "', system)),
+                                     "stream": bool(body.get("stream")), "last_user": last,
+                                     "users": users, "system_chars": len(system)})
+        if title:
+            # A model that ignores the "leave the project out" rule and leads with the project name,
+            # so the backend's own guard (``strip_project_prefix``) is what keeps it out of the title.
+            project = re.search(r'belongs to the user\'s "([^"]+)" project', system)
+            words = [w for w in _typed(last.split("<message>")[-1].split("</message>")[0]).split()
+                     if not (project and w.strip(".,").casefold() == project.group(1).casefold())]
+            name = " ".join(words[:9]).strip(" .?!,") or "Untitled"
+            text = json.dumps({"title": f"{project.group(1)}: {name}" if project else name})
+            return self._complete(body, text)
+        typed = _typed(last)
+        settings = control("model.json", {})
+        delay = float(settings.get("delay", 0.0))
+        if "take your time" in typed.casefold():
+            delay = max(delay, float(settings.get("slow_delay", 8.0)))
+        reply = f"Fake model ({body.get('model')}) heard: {typed[:80]}"
+        return self._complete(body, reply, delay)
+
+    def _complete(self, body: dict, text: str, delay: float = 0.0) -> None:
+        created, model = int(time.time()), body.get("model") or "fake"
+        usage = {"prompt_tokens": 10, "completion_tokens": max(1, len(text) // 4), "total_tokens": 10 + len(text) // 4}
+        if not body.get("stream"):
+            time.sleep(delay)
+            return self._json(200, {"id": "fake-1", "object": "chat.completion", "created": created, "model": model,
+                                    "choices": [{"index": 0, "finish_reason": "stop",
+                                                 "message": {"role": "assistant", "content": text}}],
+                                    "usage": usage})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        words = re.findall(r"\S+\s*", text)
+        pause = (delay / max(1, len(words))) if delay else 0.04
+
+        def chunk(delta, finish=None, extra=None):
+            payload = {"id": "fake-1", "object": "chat.completion.chunk", "created": created, "model": model,
+                       "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **(extra or {})}
+            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            chunk({"role": "assistant", "content": ""})
+            for word in words:
+                time.sleep(pause)
+                chunk({"content": word})
+            chunk({}, "stop")
+            self.wfile.write(b"data: " + json.dumps({"id": "fake-1", "object": "chat.completion.chunk",
+                                                      "created": created, "model": model, "choices": [],
+                                                      "usage": usage}).encode() + b"\n\n")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+        self.close_connection = True
+
+
+# ── the fake helper model ───────────────────────────────────────────────────────────────────
+
+
+def _message(prompt: str) -> str:
+    match = re.search(r"<message>\n(.*)\n</message>", prompt, re.DOTALL)
+    return match.group(1) if match else prompt
+
+
+def helper(route, model, config, messages, max_tokens):
+    """Router and enhancer answers. ``helper.json`` can force ``route``/``enhance`` answers, a ``delay`` or ``fail``."""
+    from agent import prompt_enhancer
+    kind = "enhance" if messages[0]["content"] == prompt_enhancer.SYSTEM_PROMPT else "route"
+    prompt = messages[-1]["content"]
+    text = _message(prompt)
+    record("helper-calls.jsonl", {"kind": kind, "route": route, "model": model, "message": text})
+    settings = control("helper.json", {})
+    delay = float(settings.get("delay", 0.0))
+    if "slow helper" in text.casefold():
+        delay = max(delay, 6.0)
+    if delay:
+        time.sleep(delay)
+    if settings.get("fail"):
+        raise RuntimeError("fake helper is down")
+    if kind == "route":
+        if "route" in settings:
+            return json.dumps(settings["route"])
+        lowered = text.casefold()
+        known = re.findall(r"^- ([^:\n]+)", prompt.split("Repos in the user's dev folders:")[0], re.MULTILINE)
+        project = {"match": "none", "name": ""}
+        for name in known:
+            if name.casefold() in lowered:
+                project = {"match": "existing", "name": name}
+        if project["match"] == "none" and "gimme" in lowered:
+            project = {"match": "new", "name": "gimme"}
+        if text.rstrip().endswith("?") or lowered.startswith("what "):
+            return json.dumps({"tier": "quick", "reason": "Quick factual question", "project": project})
+        if "architecture" in lowered:
+            return json.dumps({"tier": "hard", "reason": "Architecture across many files", "project": project})
+        return json.dumps({"tier": "everyday", "reason": "Scoped feature work in an app", "project": project})
+    if "enhance" in settings:
+        return json.dumps(settings["enhance"])
+    if text.casefold().startswith("fix "):
+        return json.dumps({"prompt": text[0].upper() + text[1:] + ", and add a test that proves it stays fixed"})
+    return json.dumps({"keep": True})
+
+
+# ── subscription edges ──────────────────────────────────────────────────────────────────────
+
+
+def install_fakes(port: int) -> None:
+    from agent import helper_model
+    from hermes_cli import fork_subscriptions as subscriptions
+
+    def summary(config, *, refresh=False, wait=False):
+        now = time.time()
+        rows = [subscriptions._row(key, now, subscriptions._window(used), subscriptions._window(20))
+                for key, used in (("claude-max", 10), ("claude-1", 30), ("claude-2", 40))]
+        rows.append(subscriptions._row(subscriptions.CODEX, now, subscriptions.UNSUPPORTED, subscriptions._window(50)))
+        return subscriptions._with_age({"enabled": True, "ttl_s": subscriptions.TTL, "accounts": rows}, now)
+
+    def pinned_runtime(provider, config, model):
+        if provider not in subscriptions.ROUTES:
+            return None
+        if not subscriptions.bindings(config).enabled:
+            raise ValueError("Fork subscription routing is disabled")
+        record("runtime-calls.jsonl", {"provider": provider, "model": model})
+        return {"provider": "custom", "requested_provider": provider, "api_mode": "chat_completions",
+                "base_url": f"http://127.0.0.1:{port}/v1", "api_key": "real-pair-fake-key"}
+
+    def never(*args, **kwargs):
+        raise ValueError("the real-pair run never contacts a subscription login")
+
+    subscriptions.summary = summary
+    subscriptions.pinned_runtime = pinned_runtime
+    subscriptions._claude_profile = never
+    subscriptions._codex = never
+    # Seat directories are named after their seat (``write_home``).
+    subscriptions._claude_models = lambda seat: list(CATALOG.get(seat.directory.name, [])) if seat else []
+    subscriptions._codex_models = lambda bound: list(CATALOG["fork-openai"]) if bound.openai_sha256 else []
+    subscriptions._local_models = lambda bound: {}
+    helper_model.set_backend(helper)
+
+
+def write_home(port: int) -> None:
+    import yaml
+    from hermes_cli import fork_subscriptions as subscriptions
+    seats = {}
+    for key in subscriptions.CLAUDE_SEATS:
+        directory = CONTROL / "seats" / key
+        directory.mkdir(parents=True, exist_ok=True)
+        seats[key] = {"directory": str(directory), "identity_sha256": subscriptions.identity_hash(key + "@example.invalid")}
+    seats[subscriptions.CODEX] = {"identity_sha256": subscriptions.identity_hash("openai@example.invalid")}
+    config_path = HOME / "config.yaml"
+    if not config_path.exists():
+        HOME.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(yaml.safe_dump({
+            "model": {"default": "claude-opus-5-5", "provider": "claude-max"},
+            "fork_subscriptions": {"enabled": True, "accounts": seats},
+            "memory": {"memory_enabled": False, "user_profile_enabled": False},
+        }), encoding="utf-8")
+    # The project evidence a new project needs: a repo in the dev folders.
+    for repo in ("Gimme", "hermes-agent"):
+        (Path(os.environ["HOME"]) / "GitHub" / repo / ".git").mkdir(parents=True, exist_ok=True)
+
+
+def main() -> int:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    write_home(port)
+    install_fakes(port)
+    (CONTROL / "model-port").write_text(str(port))
+    from gateway.run import start_gateway
+    ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
