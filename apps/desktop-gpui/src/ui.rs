@@ -1396,6 +1396,86 @@ impl Workspace {
                     }
                     actions
                 });
+                // "Enhanced": what the model got, one quiet click away.
+                let enhanced = self.enhanced_text(item);
+                let enhanced_open =
+                    enhanced.is_some() && self.pantheon.enhanced_open.contains(&(key, msg_ix));
+                let sent_panel = enhanced.clone().filter(|_| enhanced_open).map(|sent| {
+                    row().w_full().justify_end().child(
+                        column()
+                            .max_w(relative(0.85))
+                            .gap(px(4.))
+                            .mt(px(6.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(10.))
+                            .bg(palette.hover)
+                            .relative()
+                            .children(
+                                probe.map(|p| p.region(format!("enhanced-text/{msg_ix}"), None)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.muted)
+                                    .child("Sent to the model"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(19.))
+                                    .text_color(palette.ink.opacity(0.72))
+                                    .child(sent),
+                            ),
+                    )
+                });
+                let footer: Option<AnyElement> = match (enhanced.is_some(), actions) {
+                    (true, actions) => Some(
+                        row()
+                            .h(px(28.))
+                            .gap(px(4.))
+                            .justify_end()
+                            .children(actions)
+                            .child(
+                                div()
+                                    .id(("message-enhanced", msg_ix))
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .hover(move |s| s.bg(palette.hover))
+                                    .children(probe.map(|p| {
+                                        p.region(format!("message-enhanced/{msg_ix}"), None)
+                                    }))
+                                    .child(crate::icons::icon("sparkle", palette.muted, 12.))
+                                    .child("Enhanced")
+                                    .tooltip(crate::shell_widgets::tooltip(
+                                        if enhanced_open {
+                                            "Hide the sent text"
+                                        } else {
+                                            "Show the text sent to the model"
+                                        },
+                                        palette,
+                                    ))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let open = &mut app.pantheon.enhanced_open;
+                                        if !open.remove(&(key, msg_ix)) {
+                                            open.insert((key, msg_ix));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    ),
+                    (false, actions) => actions.map(IntoElement::into_any_element),
+                };
                 let reasoning = (!item.reasoning_text().trim().is_empty()).then(|| {
                     crate::activity_rows::render_thinking(
                         item,
@@ -1415,7 +1495,8 @@ impl Workspace {
                         )
                         .children(reasoning)
                         .child(rendered)
-                        .children(actions),
+                        .children(sent_panel)
+                        .children(footer),
                 );
                 if animate {
                     div().w_full().child(
