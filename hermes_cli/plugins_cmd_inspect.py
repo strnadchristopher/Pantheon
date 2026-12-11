@@ -2,7 +2,7 @@
 
 The gateway's answer to the install dialog's repository check, for a client with no Git of its own
 (the browser-hosted app). Native Desktop runs the same check in Electron
-(``apps/desktop/electron/desktop-plugin-install.ts`` ``probePluginRepo``); the detection rules and the
+(upstream ``apps/desktop/electron/desktop-plugin-install.ts`` ``probePluginRepo``); the detection rules and the
 result shape match it. The source goes through the installer's own resolution, kill list and
 clone (non-interactive, credentials scrubbed, ``plugins.clone_timeout_seconds``) into a temporary
 directory outside every profile's ``plugins/``. Nothing is installed, imported or run: only the
