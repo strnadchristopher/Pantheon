@@ -160,50 +160,19 @@ impl Workspace {
                 ))
                 .child(div().flex_1())
                 .child(
-                    row()
-                        .gap(px(2.))
-                        .flex_none()
-                        .when(self.update_count() > 0, |actions| {
-                            actions.child(
-                                update_button(
-                                    self.sidebar_icon_button(
-                                        "sidebar-update",
-                                        "download",
-                                        "",
-                                        rgb(0x171719).into(),
-                                        palette,
-                                    ),
-                                    palette,
-                                )
-                                .child(update_badge(palette))
-                                .tooltip(tooltip(
-                                    if self.update_count() == 1 {
-                                        "Update available"
-                                    } else {
-                                        "Updates available"
-                                    },
-                                    palette,
-                                ))
-                                .on_click(cx.listener(
-                                    |app, _, window, cx| app.show(Overlay::Updates, window, cx),
-                                )),
-                            )
-                        })
-                        .child(
-                            self.sidebar_icon_button(
-                                "hide-sidebar",
-                                "sidebar-collapse",
-                                "",
-                                palette.ink.opacity(0.75),
-                                palette,
-                            )
-                            .tooltip(tooltip_with("Hide sidebar", Some("Ctrl B"), palette))
-                            .on_click(cx.listener(
-                                |app, _, window, cx| {
-                                    app.toggle_sidebar(window, cx);
-                                },
-                            )),
-                        ),
+                    row().gap(px(2.)).flex_none().child(
+                        self.sidebar_icon_button(
+                            "hide-sidebar",
+                            "sidebar-collapse",
+                            "",
+                            palette.ink.opacity(0.75),
+                            palette,
+                        )
+                        .tooltip(tooltip_with("Hide sidebar", Some("Ctrl B"), palette))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.toggle_sidebar(window, cx);
+                        })),
+                    ),
                 ),
         )
         .child(div().px(px(12.)).child(self.sidebar_tiling(palette, cx)))
@@ -354,6 +323,32 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
             .child(div().flex_1())
+            .when(self.update_count() > 0, |row| {
+                row.child(
+                    update_button(
+                        self.sidebar_icon_button(
+                            "sidebar-update",
+                            "download",
+                            "",
+                            rgb(0x171719).into(),
+                            palette,
+                        ),
+                        palette,
+                    )
+                    .child(update_badge(palette))
+                    .tooltip(tooltip(
+                        if self.update_count() == 1 {
+                            "Update available"
+                        } else {
+                            "Updates available"
+                        },
+                        palette,
+                    ))
+                    .on_click(
+                        cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx)),
+                    ),
+                )
+            })
             .child(
                 self.sidebar_icon_button(
                     "sidebar-settings",
