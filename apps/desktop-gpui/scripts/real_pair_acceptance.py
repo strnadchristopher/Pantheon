@@ -1,0 +1,1055 @@
+#!/usr/bin/env python3
+"""Real-pair acceptance: the release client driven with real input against the real gateway.
+
+Started by ``run-real-pair`` inside a sealed namespace and a headless Gamescope display. It starts
+``real_pair_backend.py`` (the gateway from this tree with fake models), launches the release client
+with ``real_pair_bridge.py`` as its interpreter (fixture mode for the probe, real bridge underneath),
+and walks Christopher's round 5 request with XTest mouse and keyboard. Each check is shown by the
+client's probe state (``pair-*.json``) and a screenshot (``pair-*.png``); the gateway's own view is
+read over a second, plain bridge connection, and what the fake models were sent is read from their
+call logs. A failed step is recorded and the journey moves on; ``results.json`` has every check.
+"""
+import json
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+
+VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
+RESULTS = []
+# The client's own sidebar request (workspace.rs ``refresh_list``).
+LIST = {"scope": "stored", "picker": True, "chats_only": True, "limit": 80}
+
+
+def capture(out, shot):
+    assert os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
+    assert Path(os.environ["XDG_RUNTIME_DIR"]).is_relative_to(out)
+    shot.unlink(missing_ok=True)
+    p = subprocess.run(["gamescopectl", "screenshot", str(shot), "4"], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=3, check=False)
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if shot.is_file():
+            data = shot.read_bytes()
+            if data.endswith(b"IEND\xaeB`\x82"):
+                sys.stdout.buffer.write(data)
+                return
+        time.sleep(0.05)
+    raise RuntimeError(f"Gamescope did not finish capture (exit {p.returncode})")
+
+
+# ── the backend and a plain connection to it ────────────────────────────────────────────────
+
+
+class Backend:
+    def __init__(self, out):
+        self.out = out
+        self.control = out
+        self.home = Path(os.environ["HERMES_HOME"])
+        self.proc = None
+
+    def start(self):
+        env = {**os.environ, "PYTHONPATH": os.environ["REAL_PAIR_TREE"]}
+        self.log = open(self.out / "backend.log", "ab")
+        self.proc = subprocess.Popen([os.environ["REAL_PAIR_PYTHON"], "-B", str(SCRIPTS / "real_pair_backend.py"),
+                                      str(self.out)], cwd=os.environ["REAL_PAIR_TREE"], env=env,
+                                     stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 90
+        while not (self.home / "gateway.sock").exists():
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("the gateway did not start; see backend.log")
+            time.sleep(0.2)
+        while True:  # the socket answers "starting" until the gateway finished booting
+            try:
+                Gateway().close()
+                return
+            except RuntimeError:
+                if self.proc.poll() is not None or time.monotonic() > deadline:
+                    raise
+                time.sleep(1)
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+
+    def calls(self, name):
+        try:
+            return [json.loads(line) for line in (self.control / name).read_text().splitlines() if line.strip()]
+        except OSError:
+            return []
+
+    def helper_calls(self, kind=None):
+        return [c for c in self.calls("helper-calls.jsonl") if kind is None or c["kind"] == kind]
+
+    def model_calls(self, kind="chat"):
+        return [c for c in self.calls("model-calls.jsonl") if c["kind"] == kind]
+
+    def chat_to(self, typed):
+        """The last chat request whose user message carries *typed* (what the agent received; the
+        backend may add a project block before it and a system note after it)."""
+        return next((c for c in reversed(self.model_calls()) if typed in c["last_user"]), None)
+
+    def set_control(self, name, value):
+        path = self.control / name
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(json.dumps(value))
+
+    def config(self):
+        return (self.home / "config.yaml").read_text()
+
+
+class Gateway:
+    """Another client on the same gateway through the same bridge (no GUI): the gateway's own view."""
+
+    def __init__(self):
+        fake = b"pass\n"
+        self.proc = subprocess.Popen(
+            [str(SCRIPTS / "real_pair_bridge.py"), "-I", "-B", "-u", "-c",
+             f"import sys;exec(compile(sys.stdin.buffer.read({len(fake)}).decode(),'<gateway>','exec'))", "--configured"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={k: v for k, v in os.environ.items() if k != "REAL_PAIR_WIRE_DIR"})
+        self.proc.stdin.write(fake)
+        self.proc.stdin.flush()
+        self.frames = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self.events = []
+        self.next = 0
+        first = self.frames.get(timeout=30)
+        if first.get("bridge") != "connected":
+            self.close()
+            raise RuntimeError(f"probe bridge did not connect: {first}")
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.frames.put(json.loads(line))
+
+    def call(self, method, **params):
+        self.next += 1
+        ident = self.next
+        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n").encode())
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            frame = self.frames.get(timeout=30)
+            if frame.get("id") == ident:
+                if "error" in frame:
+                    raise RuntimeError(f"{method}: {frame['error']}")
+                return frame["result"]
+            self.events.append(frame)
+        raise RuntimeError(f"{method}: no reply")
+
+    def rows(self, **params):
+        page = self.call("session.list", **{**LIST, **params})
+        return {row["session_id"]: row for row in page.get("sessions", [])}
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def gw(method, **params):
+    probe = Gateway()
+    try:
+        return probe.call(method, **params)
+    finally:
+        probe.close()
+
+
+def gateway_rows(**params):
+    page = gw("session.list", **{**LIST, **params})
+    return {row["session_id"]: row for row in page.get("sessions", [])}
+
+
+def gateway_until(accept, seconds=15, **params):
+    """Gateway rows once *accept(rows)* holds (else the last rows read)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        found = gateway_rows(**params)
+        if accept(found) or time.monotonic() > deadline:
+            return found
+        time.sleep(0.7)
+
+
+def projects():
+    return gw("projects.list")["projects"]
+
+
+def gateway_info(sid):
+    probe = Gateway()
+    try:
+        snap = probe.call("session.resume", session_id=sid, display_projection=False)
+        return snap.get("info") or {}
+    finally:
+        probe.close()
+
+
+# ── checks and the client ───────────────────────────────────────────────────────────────────
+
+
+class Check:
+    def __init__(self, step):
+        self.step = step
+
+    def __call__(self, behaviour, ok, detail=""):
+        RESULTS.append({"step": self.step, "behaviour": behaviour, "ok": bool(ok), "detail": str(detail)[:900]})
+        print(("PASS " if ok else "FAIL ") + f"[{self.step}] {behaviour}" + ("" if ok else f" :: {str(detail)[:500]}"),
+              flush=True)
+        return ok
+
+
+def wait(window, accept, reason, seconds=20):
+    from parity_driver import eventually
+    return eventually(window.read, accept, reason, seconds)
+
+
+def soft_wait(window, accept, seconds=20):
+    try:
+        return wait(window, accept, "", seconds)
+    except Exception:
+        return None
+
+
+def r5(window):
+    return window.read()["state"]["pantheon"]
+
+
+def rows(window):
+    return {row["id"]: row for row in r5(window)["rows"]}
+
+
+def row_of(window, sid):
+    return rows(window).get(sid)
+
+
+def shot(window, out, name, settle=0.35, park=True):
+    if park:
+        window.ids.move(0, 0)
+    time.sleep(settle)
+    window.png(out / f"pair-{name}.png")
+    (out / f"pair-{name}.json").write_text(json.dumps(window.read(), indent=1), encoding="utf-8")
+
+
+def hover(window, name, settle=0.25):
+    from parity_driver import apply_rect
+    frame = window.wait(lambda f: name in f["anchors"], f"{name} not painted")
+    left, top, right, bottom = apply_rect(frame["anchors"][name])
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    time.sleep(settle)
+
+
+def new_chat(window):
+    """Back to one empty tile (``shell_acceptance.reset_journey_chat``, retrying a dropped key)."""
+    window.ready()
+    for _ in range(4):
+        while window.read()["state"]["tabs"] > 1:
+            count = window.read()["state"]["tabs"]
+            window.ids.key("w", "Control_L", "Alt_L")
+            soft_wait(window, lambda f: f["state"]["tabs"] == count - 1, 3)
+        window.ids.key("w", "Control_L", "Alt_L")
+        if soft_wait(window, lambda f: f["state"]["session"] is None and f["state"]["draft"] == ""
+                     and f["state"]["fullscreen"] is None and f["state"]["tabs"] == 1, 3):
+            return
+    window.state(session=None, draft="", fullscreen=None)
+
+
+def open_project_editor(w, pid, name):
+    open_settings(w)
+    if w.read()["state"]["pantheon"]["editingProject"] != pid:
+        scroll_to(w, f"project-{name}", "appearance-dark")
+        w.click(f"project-{name}")
+    w.wait(lambda f: f["state"]["pantheon"]["editingProject"] == pid, "the project editor did not open")
+
+
+def type_into_draft(window, text):
+    window.wait(lambda f: f["state"]["overlay"] is None, "an overlay covers the composer")
+    window.click("draft")
+    window.wait(lambda f: f["state"]["draftFocused"], "composer did not take focus")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.ids.type_ascii(text)
+    window.state(draft=text)
+
+
+def press_send(window, text):
+    """Return in the composer; pressed again if the key was dropped (the draft is still there)."""
+    for _ in range(3):
+        window.ids.key("Return")
+        if soft_wait(window, lambda f: f["state"]["draft"] != text, 3):
+            return
+    raise AssertionError(f"Return never sent the draft: {text}")
+
+
+def send(window, text, reply=True, seconds=40):
+    """Type *text* into the active composer and send it; wait for its reply to finish. Returns the sid."""
+    type_into_draft(window, text)
+    before = len(window.read()["state"]["messages"])
+    press_send(window, text)
+    wait(window, lambda f: ["user", text] in f["state"]["messages"][max(0, before - 1):],
+         f"the sent message did not show as typed: {text}", seconds)
+    if reply:
+        wait(window, lambda f: not f["state"]["running"] and f["state"]["messages"]
+             and f["state"]["messages"][-1][0] == "assistant" and len(f["state"]["messages"]) >= before + 2
+             and f["state"]["session"], f"no finished reply to: {text}", seconds)
+    return window.read()["state"]["session"]
+
+
+def open_menu(window, sid):
+    hover(window, f"stored:{sid}")
+    window.click(f"more:{sid}")
+    window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
+
+
+def open_settings(window):
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+
+
+def close_overlay(window):
+    if window.read()["state"]["overlay"]:
+        window.ids.key("Escape")
+    window.ready()
+
+
+def scroll_to(window, name, over):
+    from r5_acceptance import scroll_to as r5_scroll
+    r5_scroll(window, name, over)
+
+
+def open_chat(window, sid):
+    window.click(f"stored:{sid}")
+    return wait(window, lambda f: f["state"]["session"] == sid and not f["state"]["running"], f"{sid} did not open")
+
+
+STEPS = {}
+
+
+def step(function):
+    STEPS[function.__name__] = function
+    return function
+
+
+class Journey:
+    def __init__(self, runner, backend, out):
+        self.runner, self.backend, self.out = runner, backend, out
+        self.window = None
+        self.chats = {}
+
+    def launch(self, name="client-a"):
+        from parity_driver import Window as Base
+
+        class PairWindow(Base):
+            def png(self, path):
+                from frame_capture import check_pixels, png_format
+                _, client = self.ids.client_geometry(self.window)
+                assert tuple(client[2:]) == tuple(self.viewport)
+                data = subprocess.check_output(self.runner.compositor, timeout=10)
+                size, depth, mode = png_format(data)
+                assert size == tuple(self.viewport) and depth == 8 and mode in (2, 6), (size, self.viewport)
+                path.write_bytes(data)
+                rgba = subprocess.check_output(["magick", str(path), "-depth", "8", "RGBA:-"], timeout=10)
+                check_pixels(rgba, size)
+                return data
+
+        private = self.runner.private / name
+        private.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.environ["REAL_PAIR_WIRE_DIR"] = str(private)  # what this client sends: private/<name>/wire-*.jsonl
+        try:
+            window = PairWindow(self.runner, private=private)
+        finally:
+            os.environ.pop("REAL_PAIR_WIRE_DIR", None)
+        window.ready()
+        window.wait(lambda f: f["state"]["pantheon"]["supported"], "the client did not see pantheon-r5-v1")
+        return window
+
+    def restart(self):
+        self.window.stop()
+        self.window = self.launch()
+        return self.window
+
+
+# ── steps ───────────────────────────────────────────────────────────────────────────────────
+
+
+@step
+def stream_and_auto(j, check):
+    """A new Auto chat: streamed reply, routed on the first prompt only, a manual pick sticks."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    frame = w.read()
+    check("new chat pill reads Auto before the first prompt", not frame["state"]["modelPillLabel"]["routed"]
+          and frame["state"]["modelPillLabel"]["manual"] is None
+          and any(k.startswith("auto-mark-") or k.startswith("enhance-mark-") or k == "model-pill" for k in frame["anchors"]),
+          frame["state"]["modelPillLabel"])
+    shot(w, j.out, "auto-before")
+    routes = len(b.helper_calls("route"))
+    text = "What is the capital of Australia, take your time"
+    type_into_draft(w, text)
+    press_send(w, text)
+    streamed = soft_wait(w, lambda f: f["state"]["running"] and (f["state"].get("stream") or ""), 30)
+    check("reply streams in while the turn runs", streamed is not None,
+          json.dumps(streamed["state"].get("stream"))[:200] if streamed else None)
+    frame = wait(w, lambda f: not f["state"]["running"] and f["state"]["messages"]
+                 and f["state"]["messages"][-1][0] == "assistant", "the turn did not finish", 40)
+    sid = frame["state"]["session"]
+    j.chats["auto"] = sid
+    last = frame["state"]["messages"][-1][1]
+    check("streamed reply is the fake model's full text", "Fake model" in last and "Australia" in last, last)
+    check("first prompt was routed by the helper", len(b.helper_calls("route")) == routes + 1,
+          b.helper_calls("route")[-1:])
+    frame = soft_wait(w, lambda f: (f["state"]["modelPillLabel"]["model"] or "").startswith("claude-sonnet-5-5"), 10) or w.read()
+    label = frame["state"]["modelPillLabel"]
+    check("pill shows the routed model, not Auto", label["routed"] and (label["model"] or "").startswith("claude-sonnet-5-5"),
+          label)
+    check("route reason reaches the client", label["reason"] == "Quick factual question", label)
+    chat = b.chat_to(text)
+    check("the turn ran on the routed model", chat and (chat["model"] or "").startswith("claude-sonnet-5-5"),
+          chat and chat["model"])
+    shot(w, j.out, "auto-routed")
+    hover(w, "model-pill", settle=1.2)
+    shot(w, j.out, "auto-tooltip", settle=0.1, park=False)
+    # A second prompt never re-routes, even one the router would call hard.
+    second = "Now plan the architecture for a sync engine across the whole app"
+    send(w, second)
+    chat = b.chat_to(second)
+    frame = w.read()
+    check("second prompt keeps the routed model", chat and (chat["model"] or "").startswith("claude-sonnet-5-5")
+          and frame["state"]["modelPillLabel"]["routed"], [chat and chat["model"], frame["state"]["modelPillLabel"]])
+    info = gateway_info(sid)
+    check("gateway still says routed quick after the second prompt",
+          info.get("route_tier") == "quick" and info.get("auto_routed") is True,
+          {k: info.get(k) for k in ("auto_routed", "route_tier", "route_reason", "model", "provider")})
+    # A manual pick sticks.
+    w.click("model-pill")
+    w.state(overlay="model-picker")
+    time.sleep(0.4)
+    options = sorted(k for k in w.read()["anchors"] if k.startswith("model-option-"))
+    (j.out / "pair-model-options.json").write_text(json.dumps(options, indent=1))
+    pick = next((k for k in options if "Opus" in k and "Max" in k), None) or next((k for k in options if "Opus" in k), None)
+    check("model picker lists the real catalog", bool(pick), options)
+    if pick:
+        w.click(pick)
+        wait(w, lambda f: f["state"]["modelPillLabel"]["manual"] is not None
+             or not f["state"]["modelPillLabel"]["routed"], "manual pick did not land")
+        close_overlay(w)
+        third = "Thanks, now list three risks"
+        send(w, third)
+        chat = b.chat_to(third)
+        frame = w.read()
+        check("manual pick runs the next turn on the picked model",
+              chat and (chat["model"] or "").startswith("claude-opus-5-5"), chat and chat["model"])
+        check("pill drops the Auto mark after a manual pick", not frame["state"]["modelPillLabel"]["routed"]
+              and not any(k.startswith("auto-mark-") for k in frame["anchors"]), frame["state"]["modelPillLabel"])
+        info = gateway_info(sid)
+        check("gateway agrees the chat is no longer Auto", info.get("auto_routed") is False,
+              {k: info.get(k) for k in ("auto_routed", "route_tier", "model")})
+        shot(w, j.out, "manual-pick")
+
+
+@step
+def projects_auto(j, check):
+    """A first prompt naming a qualifying project creates it once; labels everywhere; reused."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    before = [p for p in projects() if p["name"].casefold() == "gimme"]
+    check("no Gimme project before the prompt", not before, before)
+    text = "Add streak badges to the Gimme app"
+    sid = send(w, text)
+    j.chats["gimme"] = sid
+    found = [p for p in projects() if p["name"].casefold() == "gimme"]
+    check("the first prompt created the Gimme project once", len(found) == 1 and found[0]["auto_created"], found)
+    gimme = found[0] if found else {"id": None, "color": None}
+    j.chats["gimme_project"] = gimme["id"]
+    frame = soft_wait(w, lambda f: any(r["id"] == sid and r["project"] == "Gimme" and r["title"]
+                                       for r in f["state"]["pantheon"]["rows"]), 15) or w.read()
+    row = next((r for r in frame["state"]["pantheon"]["rows"] if r["id"] == sid), None)
+    check("the row shows the Gimme project", row and row["project"] == "Gimme", row)
+    frame = soft_wait(w, lambda f: any(r["id"] == sid and r["title"] and r["title"] != "New chat"
+                                       for r in f["state"]["pantheon"]["rows"]), 15) or w.read()
+    row = next((r for r in frame["state"]["pantheon"]["rows"] if r["id"] == sid), None)
+    stored = gateway_rows().get(sid, {})
+    check("the title does not repeat the project name", row and row["title"] and "gimme" not in row["title"].casefold()
+          and "gimme" not in (stored.get("title") or "").casefold(), [row, stored.get("title")])
+    tile = next((t for t in frame["state"]["pantheon"]["tiles"] if t["sid"] == sid), None)
+    check("the tile header shows {Project} / {Title}", tile and tile["project"] == "Gimme"
+          and tile["title"] and "gimme" not in tile["title"].casefold(), tile)
+    check("the row's color is the project's", stored.get("project", {}).get("color") == gimme["color"]
+          and gimme["color"], [stored.get("project"), gimme])
+    first_chat = b.chat_to(text)
+    check("the agent got the project block with the first prompt",
+          first_chat and first_chat["last_user"].startswith("<project>") and "Gimme" in first_chat["last_user"],
+          first_chat and first_chat["last_user"][:300])
+    # Two tiles so the tile header is painted: the Gimme chat beside an empty one.
+    w.ids.key("Return", "Control_L", "Alt_L")
+    w.state(tabs=2)
+    shot(w, j.out, "project-row-and-header")
+    new_chat(w)
+    open_settings(w)
+    found_frame = soft_wait(w, lambda f: any(p["name"] == "Gimme" and p["auto"] for p in f["state"]["pantheon"]["projects"]), 10)
+    check("Settings lists the auto-created project", found_frame is not None, r5(w)["projects"])
+    try:
+        scroll_to(w, "project-Gimme", "appearance-dark")
+    except AssertionError:
+        pass
+    shot(w, j.out, "settings-lists-gimme")
+    close_overlay(w)
+    # A second chat for the same project reuses it.
+    new_chat(w)
+    text2 = "Make the Gimme streak badge animation shorter"
+    sid2 = send(w, text2)
+    j.chats["gimme2"] = sid2
+    frame = soft_wait(w, lambda f: any(r["id"] == sid2 and r["project"] == "Gimme"
+                                       for r in f["state"]["pantheon"]["rows"]), 15) or w.read()
+    after = [p for p in projects() if p["name"].casefold() == "gimme"]
+    stored = gateway_rows().get(sid2, {})
+    check("a second Gimme chat reuses the project", len(after) == 1 and (stored.get("project") or {}).get("id") == gimme["id"],
+          [after, stored.get("project")])
+    check("the second chat's row shows Gimme", any(r["id"] == sid2 and r["project"] == "Gimme"
+                                                   for r in frame["state"]["pantheon"]["rows"]), row_of(w, sid2))
+    shot(w, j.out, "project-reused")
+
+
+def find_project(name):
+    return next((p for p in projects() if p["name"] == name), None)
+
+
+def edit_project_field(w, anchor, text, append=False):
+    scroll_to(w, anchor, "project-name")
+    w.click(anchor)
+    if append:
+        w.ids.key("End", "Control_L")
+    else:
+        w.ids.key("a", "Control_L")
+    w.ids.type_ascii(text)
+
+
+@step
+def projects_settings(j, check):
+    """Settings: create, rename, recolor, instructions, delete; what the model receives each time."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    open_settings(w)
+    scroll_to(w, "project-new", "appearance-dark")
+    w.click("project-new")
+    w.wait(lambda f: (f["state"]["pantheon"]["editingProject"] or "") != "", "new project editor did not open")
+    w.ids.key("a", "Control_L")
+    w.ids.type_ascii("Finances")
+    w.ids.key("Return")
+    w.wait(lambda f: any(p["name"] == "Finances" and not p["id"].startswith("new-")
+                         for p in f["state"]["pantheon"]["projects"]), "the new project was not saved")
+    created = find_project("Finances")
+    check("create: the gateway has the project", created is not None and not created["auto_created"], created)
+    pid = created and created["id"]
+    edit_project_field(w, "project-name", "Household finances")
+    w.ids.key("Return")
+    renamed = None
+    for _ in range(20):
+        renamed = find_project("Household finances")
+        if renamed:
+            break
+        time.sleep(0.3)
+    check("rename: the gateway has the new name", renamed and renamed["id"] == pid, renamed)
+    palette = gw("projects.palette")["colors"]
+    color = next(c for c in palette if c != (renamed or created or {}).get("color"))
+    scroll_to(w, f"project-color-{color}", "project-name")
+    w.click(f"project-color-{color}")
+    recolored = None
+    for _ in range(20):
+        recolored = find_project("Household finances")
+        if recolored and recolored["color"] == color:
+            break
+        time.sleep(0.3)
+    check("recolor: the gateway has the new color", recolored and recolored["color"] == color, [color, recolored])
+    edit_project_field(w, "project-instructions", "Always answer in euros.")
+    saved = None
+    for _ in range(20):
+        saved = find_project("Household finances")
+        if saved and saved["instructions"] == "Always answer in euros.":
+            break
+        time.sleep(0.3)
+    check("instructions: the gateway has them", saved and saved["instructions"] == "Always answer in euros.", saved)
+    shot(w, j.out, "settings-project-edited")
+    close_overlay(w)
+    # A chat in the project gets the instructions, once, then again after an edit.
+    new_chat(w)
+    sid = send(w, "Plan my monthly budget")
+    j.chats["finance"] = sid
+    open_menu(w, sid)
+    w.click("menu-project")
+    w.wait(lambda f: f["state"]["pantheon"]["menu"]["page"] == "Projects", "project page did not open")
+    w.click(f"menu-project-{pid}")
+    wait(w, lambda f: any(r["id"] == sid and r["project"] == "Household finances" for r in f["state"]["pantheon"]["rows"]),
+         "the chosen project did not show")
+    stored = gateway_until(lambda r: (r.get(sid, {}).get("project") or {}).get("id") == pid)
+    check("change project from the menu reaches the gateway", (stored.get(sid, {}).get("project") or {}).get("id") == pid,
+          stored.get(sid))
+    send(w, "List three savings ideas")
+    chat = b.chat_to("List three savings ideas")
+    check("the model receives the project instructions", chat and "<project>" in chat["last_user"]
+          and "Always answer in euros." in chat["last_user"], chat and chat["last_user"][:400])
+    send(w, "And one more idea")
+    chat = b.chat_to("And one more idea")
+    check("unchanged instructions are not repeated on the next turn", chat and "<project>" not in chat["last_user"],
+          chat and chat["last_user"][:300])
+    open_project_editor(w, pid, "Household finances")
+    edit_project_field(w, "project-instructions", " Round to whole euros.", append=True)
+    edited = None
+    for _ in range(20):
+        edited = find_project("Household finances")
+        if edited and edited["instructions"].endswith("Round to whole euros."):
+            break
+        time.sleep(0.3)
+    check("edit instructions: the gateway has the edit", edited and edited["instructions"]
+          == "Always answer in euros. Round to whole euros.", edited)
+    close_overlay(w)
+    send(w, "Another savings idea")
+    chat = b.chat_to("Another savings idea")
+    check("the model receives the edited instructions", chat and "<project>" in chat["last_user"]
+          and "Round to whole euros." in chat["last_user"], chat and chat["last_user"][:400])
+    # Delete: asks first, the chat loses its label, the model stops getting the block.
+    open_project_editor(w, pid, "Household finances")
+    scroll_to(w, "project-delete", "project-instructions")
+    w.click("project-delete")
+    w.wait(lambda f: f["state"]["pantheon"]["confirmDelete"], "delete did not ask first")
+    scroll_to(w, "project-delete-confirm", "project-delete")
+    shot(w, j.out, "settings-project-delete-confirm", settle=0.1)
+    w.click("project-delete-confirm")
+    w.wait(lambda f: all(p["id"] != pid for p in f["state"]["pantheon"]["projects"]), "the project was not deleted")
+    check("delete: the gateway no longer lists it", find_project("Household finances") is None, projects())
+    close_overlay(w)
+    frame = soft_wait(w, lambda f: any(r["id"] == sid and r["project"] is None for r in f["state"]["pantheon"]["rows"]), 10)
+    check("delete: the chat drops its label", frame is not None, row_of(w, sid))
+    send(w, "One last savings idea")
+    chat = b.chat_to("One last savings idea")
+    check("after delete the model gets no project block", chat and "<project>" not in chat["last_user"],
+          chat and chat["last_user"][:300])
+    shot(w, j.out, "project-deleted")
+
+
+def make_chat(w, text):
+    new_chat(w)
+    return send(w, text)
+
+
+def menu_rename(w, sid, name):
+    open_menu(w, sid)
+    w.click("menu-rename")
+    w.wait(lambda f: f["state"]["pantheon"]["renaming"] == sid, "inline rename did not start")
+    w.ids.key("a", "Control_L")
+    w.ids.type_ascii(name)
+    w.ids.key("Return")
+    wait(w, lambda f: f["state"]["pantheon"]["renaming"] is None, "rename field stayed open")
+
+
+@step
+def row_menu(j, check):
+    """Rename, change project, pin, archive, delete with and without undo: on an open and a closed chat."""
+    w = j.window
+    gimme = j.chats.get("gimme_project") or (find_project("Gimme") or {}).get("id")
+    chats = {}
+    for case in ("open", "closed", "undo-open", "undo-closed", "gone-open", "gone-closed"):
+        chats[case] = make_chat(w, f"Menu case {case.replace('-', ' ')}")
+    new_chat(w)
+    shot(w, j.out, "menu-start")
+    for case in ("open", "closed"):
+        sid = chats[case]
+        if case == "open":
+            open_chat(w, sid)
+        tabs = w.read()["state"]["tabs"]
+        name = f"Renamed {case} chat"
+        menu_rename(w, sid, name)
+        stored = gateway_until(lambda r: r.get(sid, {}).get("title") == name)
+        check(f"{case}: rename reaches the gateway", stored.get(sid, {}).get("title") == name,
+              [stored.get(sid, {}).get("title"), r5(w)["notes"]])
+        if gimme:
+            open_menu(w, sid)
+            w.click("menu-project")
+            w.wait(lambda f: f["state"]["pantheon"]["menu"]["page"] == "Projects", "project page did not open")
+            w.click(f"menu-project-{gimme}")
+            stored = gateway_until(lambda r: (r.get(sid, {}).get("project") or {}).get("id") == gimme)
+            check(f"{case}: change project reaches the gateway", (stored.get(sid, {}).get("project") or {}).get("id") == gimme,
+                  [stored.get(sid, {}).get("project"), r5(w)["notes"]])
+        open_menu(w, sid)
+        w.click("menu-pin")
+        stored = gateway_until(lambda r: r.get(sid, {}).get("pinned") is True)
+        check(f"{case}: pin reaches the gateway", stored.get(sid, {}).get("pinned") is True,
+              [{k: stored.get(sid, {}).get(k) for k in ("pinned", "title")}, r5(w)["notes"]])
+        shot(w, j.out, f"menu-{case}-pinned")
+        open_menu(w, sid)
+        w.click("menu-pin")
+        stored = gateway_until(lambda r: not r.get(sid, {}).get("pinned"))
+        check(f"{case}: unpin reaches the gateway", not stored.get(sid, {}).get("pinned"), stored.get(sid))
+        check(f"{case}: no refusal notes", sid not in r5(w)["notes"], r5(w)["notes"])
+        frame = w.read()
+        check(f"{case}: the menu did not open or close a tile", frame["state"]["tabs"] == tabs
+              and (frame["state"]["session"] == sid) == (case == "open"), [frame["state"]["tabs"], frame["state"]["session"]])
+        open_menu(w, sid)
+        w.click("menu-archive")
+        stored = gateway_until(lambda r: sid not in r)
+        archived = gateway_rows(archived="only")
+        check(f"{case}: archive reaches the gateway", sid not in stored and sid in archived,
+              [sid in stored, sid in archived, r5(w)["notes"]])
+        new_chat(w)
+    for case in ("undo-open", "undo-closed"):
+        sid = chats[case]
+        if case == "undo-open":
+            open_chat(w, sid)
+        open_menu(w, sid)
+        w.click("menu-delete")
+        w.wait(lambda f: f["state"]["pantheon"]["deleting"] == sid, "delete did not start")
+        shot(w, j.out, f"menu-{case}-deleting", settle=0.1)
+        w.click("undo-delete")
+        wait(w, lambda f: f["state"]["pantheon"]["deleting"] is None and sid in
+             {r["id"] for r in f["state"]["pantheon"]["rows"]}, "Undo did not restore the chat")
+        time.sleep(7)
+        check(f"{case}: delete then undo keeps the chat on the gateway", sid in gateway_rows() and sid in rows(w),
+              r5(w)["notes"])
+        new_chat(w)
+    for case in ("gone-open", "gone-closed"):
+        sid = chats[case]
+        if case == "gone-open":
+            open_chat(w, sid)
+        open_menu(w, sid)
+        w.click("menu-delete")
+        w.wait(lambda f: f["state"]["pantheon"]["deleting"] == sid, "delete did not start")
+        time.sleep(6.8)
+        stored = gateway_until(lambda r: sid not in r)
+        check(f"{case}: delete without undo removes it from the gateway", sid not in stored, r5(w)["notes"])
+        frame = soft_wait(w, lambda f: sid not in {r["id"] for r in f["state"]["pantheon"]["rows"]}
+                          and f["state"]["pantheon"]["deleting"] is None, 10)
+        check(f"{case}: and from the list, with no refusal", frame is not None and sid not in r5(w)["notes"],
+              r5(w)["notes"])
+        new_chat(w)
+    shot(w, j.out, "menu-done")
+
+
+def enhanced_marks(frame):
+    return sorted(k for k in frame["anchors"] if k.startswith("message-enhanced/"))
+
+
+@step
+def enhancement(j, check):
+    """Enhancement on: rewrite shown as typed with Enhanced; pass-through; helper timeout. Off: no call."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    if not r5(w)["enhance"]:
+        w.click("model-pill")
+        w.state(overlay="model-picker")
+        w.click("enhance-prompts")
+        wait(w, lambda f: f["state"]["pantheon"]["enhance"], "enhancement did not switch on")
+        close_overlay(w)
+    typed = "fix the login crash on the profile screen"
+    sent = "Fix the login crash on the profile screen, and add a test that proves it stays fixed"
+    sid = send(w, typed)
+    j.chats["enhanced"] = sid
+    frame = soft_wait(w, lambda f: enhanced_marks(f), 10) or w.read()
+    users = [t for r, t in frame["state"]["messages"] if r == "user"]
+    check("rewritten prompt: the bubble shows what was typed", users and users[-1] == typed, users[-1:])
+    check("rewritten prompt: Enhanced is offered", len(enhanced_marks(frame)) == 1, enhanced_marks(frame))
+    chat = b.chat_to(sent)
+    check("rewritten prompt: the model got the rewrite", chat is not None, b.model_calls()[-1]["last_user"][:300])
+    if enhanced_marks(frame):
+        w.click(enhanced_marks(frame)[0])
+        opened = soft_wait(w, lambda f: any(k.startswith("enhanced-text/") for k in f["anchors"]), 5)
+        check("Enhanced reveals the sent text", opened is not None)
+        shot(w, j.out, "enhanced-live")
+    new_chat(w)
+    frame = open_chat(w, sid)
+    frame = soft_wait(w, lambda f: enhanced_marks(f), 10) or w.read()
+    users = [t for r, t in frame["state"]["messages"] if r == "user"]
+    check("after reopening: bubble as typed, Enhanced still offered", users and users[0] == typed
+          and len(enhanced_marks(frame)) == 1, [users, enhanced_marks(frame)])
+    if enhanced_marks(frame):
+        w.click(enhanced_marks(frame)[0])
+        soft_wait(w, lambda f: any(k.startswith("enhanced-text/") for k in f["anchors"]), 5)
+        shot(w, j.out, "enhanced-reopened")
+    calls = len(b.helper_calls("enhance"))
+    passthrough = "Explain how the profile screen loads its data"
+    send(w, passthrough)
+    frame = w.read()
+    check("pass-through: the helper was asked", len(b.helper_calls("enhance")) == calls + 1, b.helper_calls("enhance")[-1:])
+    check("pass-through: no Enhanced, model got it as typed", len(enhanced_marks(frame)) == 1
+          and b.chat_to(passthrough) is not None, [enhanced_marks(frame), b.model_calls()[-1]["last_user"][:200]])
+    slow = "fix the slow helper case in the settings page"
+    began = time.monotonic()
+    send(w, slow, seconds=60)
+    took = time.monotonic() - began
+    frame = w.read()
+    timed = [c for c in b.helper_calls("enhance") if c["message"] == slow]
+    check("helper timeout: the helper was asked", bool(timed), b.helper_calls("enhance")[-1:])
+    check("helper timeout: prompt sent as typed and the turn ran", b.chat_to(slow) is not None
+          and len(enhanced_marks(frame)) == 1 and frame["state"]["messages"][-1][0] == "assistant",
+          [b.model_calls()[-1]["last_user"][:200], enhanced_marks(frame)])
+    check("helper timeout: the wait stayed near the 4 s deadline", took < 14, f"{took:.1f}s")
+    shot(w, j.out, "enhance-timeout")
+    # Off: the helper is not called for enhancement.
+    w.click("model-pill")
+    w.state(overlay="model-picker")
+    w.click("enhance-prompts")
+    wait(w, lambda f: not f["state"]["pantheon"]["enhance"], "enhancement did not switch off")
+    shot(w, j.out, "enhance-off", settle=0.2)
+    close_overlay(w)
+    calls = len(b.helper_calls("enhance"))
+    off = "fix the toggle so it remembers its state"
+    send(w, off)
+    check("enhancement off: the helper is not called", len(b.helper_calls("enhance")) == calls,
+          b.helper_calls("enhance")[-1:])
+    check("enhancement off: the model gets the prompt as typed", b.chat_to(off) is not None,
+          b.model_calls()[-1]["last_user"][:200])
+    w.click("model-pill")
+    w.state(overlay="model-picker")
+    w.click("enhance-prompts")
+    wait(w, lambda f: f["state"]["pantheon"]["enhance"], "enhancement did not switch back on")
+    close_overlay(w)
+
+
+def finish_hidden(w, j, text, park_on):
+    """Start a slow turn, then close its tile and look at another chat, so it finishes out of sight.
+    (Clicking another row while a turn runs opens it in a second tile and keeps this one on screen.)"""
+    new_chat(w)
+    type_into_draft(w, text)
+    press_send(w, text)
+    frame = wait(w, lambda f: f["state"]["running"] and f["state"]["session"], "the slow turn did not start", 30)
+    sid = frame["state"]["session"]
+    new_chat(w)
+    open_chat(w, park_on)
+    frame = w.read()
+    assert all(t["sid"] != sid for t in frame["state"]["pantheon"]["tiles"]), "the slow chat is still in a tile"
+    return sid
+
+
+@step
+def read_state(j, check):
+    """Unread when a turn finishes out of sight; read on open; survives restart; same on a second client."""
+    w = j.window
+    park = j.chats.get("auto") or make_chat(w, "A chat to park on")
+    sid = finish_hidden(w, j, "take your time and draft the release notes", park)
+    j.chats["unread"] = sid
+    stored = gateway_until(lambda r: sid in r and not r[sid]["running"] and r[sid]["message_count"] >= 2, 40)
+    check("the out-of-sight turn finished (gateway row idle, reply stored)", sid in stored
+          and not stored[sid]["running"] and stored[sid]["message_count"] >= 2, stored.get(sid))
+    frame = soft_wait(w, lambda f: any(r["id"] == sid and r["unread"] and not r["running"]
+                                       for r in f["state"]["pantheon"]["rows"]), 15)
+    check("a chat that finishes out of sight shows as unread", frame is not None, row_of(w, sid))
+    check("the gateway agrees it is unread", stored.get(sid, {}).get("unread") is True, stored.get(sid))
+    shot(w, j.out, "read-unread")
+    open_chat(w, sid)
+    frame = soft_wait(w, lambda f: any(r["id"] == sid and not r["unread"] for r in f["state"]["pantheon"]["rows"]), 10)
+    check("opening it turns it read", frame is not None, row_of(w, sid))
+    stored = gateway_until(lambda r: r.get(sid, {}).get("unread") is False, 10)
+    check("the gateway has it read", stored.get(sid, {}).get("unread") is False, stored.get(sid))
+    shot(w, j.out, "read-opened")
+    # A second unread chat, then a restart and a second client.
+    other = finish_hidden(w, j, "take your time and outline the migration", park)
+    j.chats["unread2"] = other
+    gateway_until(lambda r: other in r and not r[other]["running"] and r[other]["message_count"] >= 2, 40)
+    soft_wait(w, lambda f: any(r["id"] == other and r["unread"] and not r["running"]
+                               for r in f["state"]["pantheon"]["rows"]), 15)
+    new_chat(w)
+    w = j.restart()
+    frame = soft_wait(w, lambda f: {sid, other} <= {r["id"] for r in f["state"]["pantheon"]["rows"]}, 15) or w.read()
+    seen = {r["id"]: r["unread"] for r in frame["state"]["pantheon"]["rows"] if r["id"] in (sid, other)}
+    check("after a client restart: read stays read, unread stays unread", seen == {sid: False, other: True}, seen)
+    shot(w, j.out, "read-after-restart")
+    second = j.launch("client-b")
+    try:
+        frame = soft_wait(second, lambda f: {sid, other} <= {r["id"] for r in f["state"]["pantheon"]["rows"]}, 15) or second.read()
+        seen = {r["id"]: r["unread"] for r in frame["state"]["pantheon"]["rows"] if r["id"] in (sid, other)}
+        check("a second client sees the same read state", seen == {sid: False, other: True}, seen)
+        shot(second, j.out, "read-second-client")
+    finally:
+        second.stop()
+
+
+@step
+def helper_setting(j, check):
+    """Settings → Helper model lists options and a change persists."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    open_settings(w)
+    frame = soft_wait(w, lambda f: (f["state"]["pantheon"]["helper"] or {}).get("options", 0) >= 3, 10) or w.read()
+    helper = frame["state"]["pantheon"]["helper"]
+    check("helper model lists options", helper and helper["options"] >= 3, helper)
+    target = "helper-fork-openai-gpt-6-luna"
+    try:
+        scroll_to(w, target, "project-new")
+        w.click(target)
+        wait(w, lambda f: (f["state"]["pantheon"]["helper"] or {}).get("model") == "gpt-6-luna", "helper did not change")
+        shot(w, j.out, "helper-luna", settle=0.1)
+    except Exception as exc:
+        check("the Luna helper option is offered", False, f"{exc}; anchors: "
+              + str(sorted(k for k in w.read()["anchors"] if k.startswith("helper-"))))
+    close_overlay(w)
+    options = gw("helper.options")
+    check("the gateway stored the helper choice", options["current"] == {"provider": "fork-openai", "model": "gpt-6-luna"},
+          options["current"])
+    check("config.yaml holds it", "gpt-6-luna" in b.config(), "")
+    w = j.restart()
+    frame = soft_wait(w, lambda f: (f["state"]["pantheon"]["helper"] or {}).get("model") == "gpt-6-luna", 10)
+    check("after a client restart the helper choice is still Luna", frame is not None, r5(w)["helper"])
+    open_settings(w)
+    try:
+        scroll_to(w, "helper-auto-", "project-new")
+        w.click("helper-auto-")
+        wait(w, lambda f: (f["state"]["pantheon"]["helper"] or {}).get("provider") == "auto", "helper did not reset")
+    finally:
+        close_overlay(w)
+    check("Automatic restored", gw("helper.options")["current"]["provider"] == "auto")
+
+
+@step
+def list_after_restart(j, check):
+    """The session list after a client restart: the same chats, in the gateway's activity order."""
+    w = j.window
+    new_chat(w)
+    before = [r["id"] for r in r5(w)["rows"]]
+    w = j.restart()
+    frame = soft_wait(w, lambda f: len(f["state"]["pantheon"]["rows"]) >= min(len(before), 60), 15) or w.read()
+    after = [r["id"] for r in frame["state"]["pantheon"]["rows"]]
+    check("the list after a restart has the same chats", set(after[:20]) == set(before[:20]), [before[:10], after[:10]])
+    order = list(gateway_rows())
+    check("the list follows the gateway's activity order", after[:15] == order[:15], [after[:8], order[:8]])
+    shot(w, j.out, "list-after-restart")
+
+
+@step
+def open_elsewhere(j, check):
+    """A chat open in another client is in this client's list, with project, unread and running, and opens."""
+    w, b = j.window, j.backend
+    sid = make_chat(w, "Add a share button to the Gimme profile")
+    j.chats["elsewhere"] = sid
+    new_chat(w)
+    # The other client: a second GUI client that opens the chat and starts a slow turn in it.
+    other = j.launch("client-b")
+    try:
+        open_chat(other, sid)
+        type_into_draft(other, "take your time and list the share targets")
+        press_send(other, "take your time and list the share targets")
+        wait(other, lambda f: f["state"]["running"], "the other client's turn did not start", 30)
+        shot(other, j.out, "elsewhere-other-client")
+        w = j.restart()  # this client connects while the other one holds the chat open
+        frame = soft_wait(w, lambda f: sid in {r["id"] for r in f["state"]["pantheon"]["rows"]}, 10) or w.read()
+        listed = [r["id"] for r in frame["state"]["pantheon"]["rows"]]
+        check("a chat open in another client is in the list", sid in listed, listed[:10])
+        row = row_of(w, sid)
+        check("it carries its project", row and row["project"] == "Gimme", row)
+        frame = soft_wait(w, lambda f: any(r["id"] == sid and r["running"] for r in f["state"]["pantheon"]["rows"]), 8)
+        check("it shows as running while the other client's turn runs", frame is not None, row_of(w, sid))
+        shot(w, j.out, "elsewhere-running")
+        pinned = {r["id"] for r in r5(w)["rows"] if r["pinned"]}
+        unpinned = [r["id"] for r in r5(w)["rows"] if r["id"] not in pinned]
+        check("it sorts by activity (most recent first)", unpinned[:1] == [sid], unpinned[:5])
+        frame = soft_wait(w, lambda f: any(r["id"] == sid and not r["running"] and r["unread"]
+                                           for r in f["state"]["pantheon"]["rows"]), 30)
+        check("when that turn finishes it shows as unread here", frame is not None, row_of(w, sid))
+        shot(w, j.out, "elsewhere-unread")
+        frame = open_chat(w, sid)
+        check("it opens when clicked, with its transcript", frame["state"]["session"] == sid
+              and any("share targets" in t for _, t in frame["state"]["messages"]), frame["state"]["messages"][-2:])
+        frame = soft_wait(w, lambda f: "group-Active" in f["anchors"]
+                          and any(r["id"] == sid for r in f["state"]["pantheon"]["rows"]), 5)
+        check("open here too, it sits under Active", frame is not None)
+        shot(w, j.out, "elsewhere-open-here")
+        # The chat this client has open is still listed after a list refresh (a turn here refreshes it).
+        send(w, "Thanks")
+        check("a chat open in both clients stays in the list", sid in rows(w), list(rows(w))[:6])
+    finally:
+        other.stop()
+    # A plain connection holding a chat open (no GUI): same answer from the gateway itself.
+    probe = Gateway()
+    try:
+        held = j.chats.get("gimme2") or sid
+        probe.call("session.resume", session_id=held)
+        listed = probe.rows()
+        check("the gateway lists a chat while a connection views it", held in listed, list(listed)[:8])
+    finally:
+        probe.close()
+
+
+# ── runner ──────────────────────────────────────────────────────────────────────────────────
+
+
+def main(binary, out):
+    from parity_driver import X11
+    assert Path(os.environ["XDG_RUNTIME_DIR"]).is_relative_to(out)
+    assert os.environ.get("DISPLAY") and os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
+    tree = Path(os.environ["REAL_PAIR_TREE"])
+    private = out / "private"
+    private.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(WAYLAND_DISPLAY=os.environ["GAMESCOPE_WAYLAND_DISPLAY"],
+                      PARITY_CONTENT=str(tree / "tools/gpui-parity/fixtures/content.json"))
+    backend = Backend(out)
+    started = time.monotonic()
+    x11 = None
+    journey = None
+    try:
+        backend.start()
+        print(f"STEP gateway ready in {time.monotonic() - started:.1f}s", flush=True)
+        x11 = X11()
+        runner = SimpleNamespace(binary=binary, extra=["--python", str(SCRIPTS / "real_pair_bridge.py")], x11=x11,
+                                 private=private, contract={"viewports": VIEWPORTS},
+                                 compositor=[sys.executable, __file__, "--capture", str(out), str(out / "frame.png")],
+                                 content=json.loads((tree / "tools/gpui-parity/fixtures/content.json").read_text()))
+        journey = Journey(runner, backend, out)
+        journey.window = journey.launch()
+        only = [s for s in os.environ.get("REAL_PAIR_STEPS", "").split(",") if s]
+        for name, function in STEPS.items():
+            if only and name not in only:
+                continue
+            began = time.monotonic()
+            check = Check(name)
+            try:
+                if journey.window.proc.poll() is not None:
+                    journey.window = journey.launch()
+                function(journey, check)
+            except Exception as exc:  # a failed step is recorded and the journey moves on
+                check(f"step completed without an error ({type(exc).__name__})", False,
+                      "".join(traceback.format_exception_only(exc)).strip())
+                (out / f"fail-{name}.txt").write_text(traceback.format_exc())
+                try:
+                    shot(journey.window, out, f"fail-{name}", settle=0.1)
+                    close_overlay(journey.window)
+                except Exception:
+                    pass
+            print(f"STEP {name}: {time.monotonic() - began:.1f}s", flush=True)
+    finally:
+        if journey and journey.window:
+            journey.window.stop()
+        backend.stop()
+        if x11:
+            x11.close()
+        (out / "results.json").write_text(json.dumps(RESULTS, indent=1))
+        (out / "chats.json").write_text(json.dumps(journey.chats if journey else {}, indent=1))
+    failed = [r for r in RESULTS if not r["ok"]]
+    print(f"SUMMARY {len(RESULTS) - len(failed)} passed, {len(failed)} failed", flush=True)
+    return 1 if failed or not RESULTS else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--capture":
+        capture(*map(Path, sys.argv[2:]))
+    else:
+        sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2])))
