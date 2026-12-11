@@ -252,7 +252,7 @@ def collect_ci_referenced_tests(repo_root: Path) -> set[str]:
 # Files whose test-path mentions are bookkeeping, not a statement that the test matters.
 _REFERENCE_SKIP_NAMES = frozenset({
     "run_tests_slice_weights.json", "test_durations.json", "test_value_audit.py",
-    "pantheon-pruned-tests.txt", "io_guard_allowlist.txt",
+    "pantheon-pruned-tests.txt", "io_guard_allowlist.txt", "test_value_keep.txt",
 })
 _REFERENCE_SUFFIXES = (
     ".py", ".md", ".mdx", ".txt", ".toml", ".yml", ".yaml", ".sh", ".cfg", ".ini", ".rs", ".ts",
@@ -629,9 +629,26 @@ def analyze_test_file(path: Path, repo_root: Path) -> FileMetrics:
 
 # ── Scoring & classification ─────────────────────────────────────────────────
 
+KEEP_LIST = "scripts/test_value_keep.txt"
+
+
+def read_keep_list(repo_root: Path) -> set[str]:
+    """Tests kept on evidence the static and coverage passes cannot see (e.g. a mutation run)."""
+    path = repo_root / KEEP_LIST
+    if not path.is_file():
+        return set()
+    return {
+        line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8-sig").splitlines()
+        if line.split("#", 1)[0].strip()
+    }
+
+
 def _hard_protection_reason(
     m: FileMetrics, ci_refs: set[str], repo_refs: dict[str, set[str]] | None = None,
+    keep: set[str] | None = None,
 ) -> str | None:
+    if keep and m.rel_path in keep:
+        return "evidence_keep"
     if m.rel_path in ci_refs:
         return "ci_referenced"
     if m.rel_path.startswith(_PROTECTED_DIR_PREFIXES):
@@ -789,12 +806,12 @@ def _behavioral_value_credits(m: FileMetrics) -> tuple[int, list[str]]:
 
 def score_file(
     metrics: FileMetrics, max_siblings: int, ci_refs: set[str],
-    repo_refs: dict[str, set[str]] | None = None,
+    repo_refs: dict[str, set[str]] | None = None, keep: set[str] | None = None,
 ) -> tuple[int, list[str], str | None]:
     """Return ``(score, reasons, protection_reason)`` for a single test file."""
     if metrics.syntax_error:
         return 100, ["syntax_error"], None
-    protection = _hard_protection_reason(metrics, ci_refs, repo_refs)
+    protection = _hard_protection_reason(metrics, ci_refs, repo_refs, keep)
     if protection is not None:
         return -100, [f"protected:{protection}"], protection
     raw_score, low_reasons = _low_value_points(metrics, max_siblings)
@@ -960,6 +977,7 @@ def audit_repository(
 
     metrics_list = [analyze_test_file(p, root) for p in test_paths]
     repo_refs = collect_repo_referenced_tests(root, {m.rel_path for m in metrics_list})
+    keep = read_keep_list(root)
     module_to_files: dict[str, list[str]] = collections.defaultdict(list)
     imported_by: dict[str, set[str]] = collections.defaultdict(set)
 
@@ -973,7 +991,7 @@ def audit_repository(
     audits_by_rel: dict[str, FileAudit] = {}
     for m in metrics_list:
         max_sib = max((len(module_to_files[mod]) for mod in m.prod_modules), default=0)
-        score, reasons, protection = score_file(m, max_sib, ci_refs, repo_refs)
+        score, reasons, protection = score_file(m, max_sib, ci_refs, repo_refs, keep)
         decision = "prune" if (protection is None and score >= threshold) else "keep"
         audit = FileAudit(
             metrics=m,

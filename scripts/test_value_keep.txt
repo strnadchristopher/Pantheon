@@ -1,0 +1,11 @@
+# Test files scripts/test_value_audit.py must keep although its static score and the coverage
+# gate would prune them. Each line: path  # evidence.
+#
+# NOR mutation run (2026-12-11, 420 seeded bugs in core modules against origin/main 08997eec179):
+# each file below was the only one to catch a seeded bug that the rest of the suite missed.
+tests/agent/test_relay_nested_execution.py  # agent/relay_runtime.py:946 arith_swap
+tests/gateway/test_discord_triggering_note_persistence.py  # gateway/run_inbound.py:1705 cmp_swap
+tests/persistence_sqlite/conversation/test_lineage_latest_page_cost.py  # persistence/sqlite/conversation/_store/lineage_tail.py:158 negate_cond
+tests/tui_gateway/test_persistence_seam_handles.py  # tui_gateway/agent_factory.py:713 cmp_swap
+# Imported by its helper's only importer (tests/computer_use/live_cua_0_9_smoke.py would dangle).
+tests/computer_use/test_live_smoke_window_elements.py  # sole importer of live_cua_0_9_smoke
