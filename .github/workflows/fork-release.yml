@@ -65,12 +65,16 @@ jobs:
           npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm rebuild esbuild
+      # Saved by every run, restored from the newest: typecheck.mjs only reuses a snapshot whose
+      # identity (compiler, Node, node_modules state, tsconfig) still matches, and tsc re-checks
+      # every file whose content hash changed. An exact-key hit would never refresh a snapshot
+      # whose identity went stale, so the key is unique per run.
       - name: Restore incremental TypeScript buildinfo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/desktop-typecheck
-          key: fork-typecheck-v2-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/electron/**', 'apps/desktop/e2e/**', 'apps/desktop/tsconfig*.json', 'apps/desktop/electron-builder.config.cjs', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}
-          restore-keys: fork-typecheck-v2-
+          key: fork-typecheck-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fork-typecheck-v3-
       - name: Typecheck desktop
         run: node apps/desktop/scripts/typecheck.mjs --incremental
       - name: Run desktop release tests
@@ -198,8 +202,9 @@ jobs:
           test -s "$unpacked/resources/fork-build.json"
           # Bundle-level SyntaxErrors (e.g. a duplicate banner import) pass tsc but kill the main process.
           node --check apps/desktop/dist/electron-main.mjs
+          # pigz -9 on the runner's cores: smaller than the old single-threaded gzip -6 and faster.
           if command -v pigz >/dev/null 2>&1; then
-            tar -I 'pigz -5' -cf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
+            tar -I 'pigz -9' -cf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
           else
             tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
           fi
@@ -223,7 +228,9 @@ jobs:
         run: |
           node apps/desktop/scripts/build.mjs
           # Build unpacked directory so prepare-packaging-tools reuses the host Electron runtime
-          # and skip electron-builder's slow zip compression pass (~96s) in favor of multi-threaded 7z.
+          # and skip electron-builder's single-threaded zip pass (96 s on main) for multi-threaded 7z.
+          # -mx=5 is ~25 s and 0.6% larger than electron-builder's zip; -mx=7 matches its size but
+          # costs ~30 s more on this job, the slowest in the run.
           node apps/desktop/scripts/run-electron-builder.mjs --dir --win --x64 --publish never
           unpacked=apps/desktop/release/win-unpacked
           test -f "$unpacked/Hermes.exe"
@@ -400,7 +407,7 @@ jobs:
           cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop "$pkg/"
           cp apps/desktop-gpui/assets/brand/pantheon-gpui.png "$pkg/ai.nous.hermes.gpui.png"
           if command -v pigz >/dev/null 2>&1; then
-            tar -I 'pigz -5' -cf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
+            tar -I 'pigz -9' -cf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
           else
             tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
           fi
@@ -435,19 +442,7 @@ jobs:
           if (!$crt) { throw 'Visual C++ redistributable DLLs are missing' }
           Copy-Item "$($crt.FullName)\*.dll" $package
           Copy-Item apps\desktop-gpui\packaging\shortcut.ps1 $package
-          $zipPath = Join-Path $env:GITHUB_WORKSPACE "artifacts\Hermes-gpui-$env:BUILD_ID-win32-x64.zip"
-          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-          if (!$sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { $sevenZip = 'C:\Program Files\7-Zip\7z.exe' }
-          if ($sevenZip) {
-            if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-            Push-Location $package
-            try {
-              & $sevenZip a -tzip -mx=5 -mmt=on $zipPath * | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
-            } finally { Pop-Location }
-          } else {
-            Compress-Archive -Path "$package\*" -DestinationPath $zipPath
-          }
+          Compress-Archive -Path "$package\*" -DestinationPath "artifacts\Hermes-gpui-$env:BUILD_ID-win32-x64.zip"
           Copy-Item apps\desktop-gpui\packaging\install-gpui.ps1 artifacts
       - name: Verify Windows install and rollback on isolated root
         if: runner.os == 'Windows'
