@@ -206,7 +206,7 @@ pub fn set_window_icon(window: &Window) -> Result<()> {
         let source = image::load_from_memory(APP_ICON)?;
         let image = source.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
         let mut png = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageOutputFormat::Png)?;
+        image.write_to(&mut png, image::ImageFormat::Png)?;
         let bytes = png.into_inner();
         let icon = unsafe {
             CreateIconFromResourceEx(
