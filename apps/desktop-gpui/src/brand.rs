@@ -205,9 +205,11 @@ pub fn set_window_icon(window: &Window) -> Result<()> {
     for (kind, size) in [(0, 16), (1, 32)] {
         let source = image::load_from_memory(APP_ICON)?;
         let image = source.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
-        let mut png = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png)?;
-        let bytes = png.into_inner();
+        // Encode through PngEncoder, not `write_to(.., ImageFormat::Png)`: that dispatches on the
+        // format at runtime and links every encoder GPUI's shared `image` enables (AVIF/rav1e,
+        // EXR, TIFF...), about 4 MB of .text. The bytes are the same.
+        let mut bytes = Vec::new();
+        image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut bytes))?;
         let icon = unsafe {
             CreateIconFromResourceEx(
                 bytes.as_ptr(),
