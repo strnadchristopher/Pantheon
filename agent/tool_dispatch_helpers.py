@@ -13,12 +13,12 @@ import json
 import logging
 import os
 import re
-import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
+from agent.readonly_terminal import is_parallel_safe_terminal_call
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.patch_parser import PatchShape, patch_shape
 from tools.results import (
@@ -183,245 +183,21 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
-# Read-only terminal commands safe to run concurrently as path-scoped readers.
-# Strictly allowlisted (fail closed to sequential barrier on any unfamiliar
-# command, write/exec flag, shell mutation, redirection, or chaining).
-_READONLY_TERM_SIMPLE = frozenset({
-    "ls", "dir", "tree", "stat", "file", "cat", "head", "nl", "wc", "du", "df",
-    "diff", "cmp", "comm", "readlink", "realpath", "basename", "dirname",
-    "which", "whereis", "ps", "pgrep", "ss", "lsof", "uname", "hostname",
-    "whoami", "id", "groups", "printenv", "date", "uptime", "free", "nproc",
-    "lscpu", "lsblk", "grep", "egrep", "fgrep", "rg", "ag", "ack",
-    "cut", "tr", "uniq", "paste", "column", "jq", "xxd", "hexdump", "strings",
-    "sha256sum", "sha1sum", "md5sum", "cksum", "rev", "tac", "fold",
+# Tools that only read: the sole company a read-only ``terminal`` call may keep in a parallel
+# run. A shell command's read set cannot be bounded from its text (absolute paths, globs,
+# ``git -C``, a repo's ``.git``), so instead of path-scoping it the planner keeps it away from
+# every writer and side-effecting tool (``image_generate`` writes files, connectors and MCP
+# tools act remotely) and lets them close the run, exactly as a barrier did before.
+_PURE_READ_TOOLS = frozenset({
+    "read_file", "search_files", "session_search", "skill_view", "skills_list", "vision_analyze",
+    "web_extract", "web_search", "tool_search", "tool_describe", "terminal",
 })
-_READONLY_GIT_SUBCOMMANDS = frozenset({
-    "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree",
-    "describe", "blame", "shortlog", "rev-list", "merge-base", "cat-file",
-    "check-ignore", "check-attr", "count-objects", "name-rev", "show-ref",
-    "for-each-ref", "grep", "ls-remote",
-})
-_GIT_BRANCH_MUTATION_FLAGS = frozenset({
-    "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy",
-    "--force", "--set-upstream-to", "--unset-upstream", "--edit-description",
-    "--create-reflog",
-})
-_GIT_BRANCH_LIST_FLAGS = frozenset({
-    "-l", "--list", "-a", "--all", "-r", "--remotes", "--show-current",
-    "--contains", "--no-contains", "--merged", "--no-merged", "-v", "-vv", "--verbose",
-})
-_FIND_UNSAFE_FLAGS = frozenset({
-    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf",
-    "-fprint0", "-fls",
-})
-_FD_UNSAFE_FLAGS = frozenset({"-x", "-X", "--exec", "--exec-batch"})
-_TAIL_FOLLOW_FLAGS = frozenset({"-f", "-F", "--follow"})
-_GH_READONLY_PAIRS = frozenset({
-    ("pr", "view"), ("pr", "diff"), ("pr", "list"), ("pr", "checks"), ("pr", "status"),
-    ("issue", "view"), ("issue", "list"), ("issue", "status"),
-    ("run", "view"), ("run", "list"),
-    ("repo", "view"), ("repo", "list"),
-    ("release", "view"), ("release", "list"),
-    ("auth", "status"),
-})
-_SYSTEMCTL_READONLY_SUBS = frozenset({
-    "status", "is-active", "is-enabled", "is-failed",
-    "list-units", "list-timers", "list-unit-files", "show", "cat",
-})
-_DOCKER_READONLY_SUBS = frozenset({"ps", "images", "inspect", "logs", "info", "version"})
-_SHELL_FORBIDDEN_OPS = frozenset({"&", "(", ")"})
-_SHELL_CHAIN_OPS = frozenset({"|", "&&", "||", ";"})
-
-
-def _strip_harmless_stderr_redirects(tokens: list[str]) -> list[str] | None:
-    """Strip ONLY harmless stderr redirections (``2>/dev/null``, ``2>&1``) from *tokens*.
-
-    Returns ``None`` if any other redirection operator (``>``, ``>>``, ``<``, etc.) appears.
-    """
-    out: list[str] = []
-    i = 0
-    n = len(tokens)
-    while i < n:
-        tok = tokens[i]
-        # Exact token forms produced by shlex(posix=True, punctuation_chars=True):
-        #   "2>/dev/null" -> ["2", ">", "/dev/null"]
-        #   "2>&1"        -> ["2", ">&", "1"]
-        if tok == "2" and i + 2 < n:
-            if tokens[i + 1] == ">" and tokens[i + 2] == "/dev/null":
-                i += 3
-                continue
-            if tokens[i + 1] == ">&" and tokens[i + 2] == "1":
-                i += 3
-                continue
-            if tokens[i + 1] in (">", ">&"):
-                return None
-        if tok in _SHELL_FORBIDDEN_OPS or tok.startswith((">", "<")):
-            return None
-        if (">" in tok or "<" in tok) and re.match(r"^\d*[<>]", tok):
-            return None
-        out.append(tok)
-        i += 1
-    return out
-
-
-def _readonly_segment_info(tokens: list[str]) -> tuple[bool, list[str]]:
-    """Classify one pipe segment of a terminal command: ``(is_readonly, extra_scope_paths)``."""
-    if not tokens:
-        return False, []
-    first = tokens[0]
-    # Reject inline env assignments (FOO=bar cmd) and shell builtins/redirections.
-    if "=" in first and not first.startswith("-"):
-        return False, []
-    cmd = os.path.basename(first)
-    rest = tokens[1:]
-
-    if cmd in _READONLY_TERM_SIMPLE:
-        return True, []
-    if cmd == "tail":
-        return not any(t in _TAIL_FOLLOW_FLAGS or t.startswith("--follow=") for t in rest), []
-    if cmd == "sort":
-        return not any(t == "-o" or t.startswith("-o") or t == "--output" or t.startswith("--output=") for t in rest), []
-    if cmd == "find":
-        return not any(t in _FIND_UNSAFE_FLAGS for t in rest), []
-    if cmd in ("fd", "fdfind"):
-        return not any(t in _FD_UNSAFE_FLAGS or t.startswith(("--exec=", "--exec-batch=")) for t in rest), []
-    if cmd == "git":
-        extra_paths: list[str] = []
-        idx = 0
-        while idx < len(rest):
-            tok = rest[idx]
-            if tok == "-C" and idx + 1 < len(rest):
-                extra_paths.append(rest[idx + 1])
-                idx += 2
-            elif tok.startswith("-C") and len(tok) > 2:
-                extra_paths.append(tok[2:])
-                idx += 1
-            elif tok in ("--no-pager", "-P"):
-                idx += 1
-            else:
-                break
-        if idx >= len(rest):
-            return False, []
-        sub = rest[idx]
-        sub_args = rest[idx + 1:]
-        if any(a == "-o" or a.startswith("--output") for a in sub_args):
-            return False, []
-        if sub in _READONLY_GIT_SUBCOMMANDS:
-            return True, extra_paths
-        if sub == "branch":
-            if any(a in _GIT_BRANCH_MUTATION_FLAGS or a.startswith("--set-upstream-to=") for a in sub_args):
-                return False, []
-            has_pos = any(not a.startswith("-") for a in sub_args)
-            has_list = any(a in _GIT_BRANCH_LIST_FLAGS for a in sub_args)
-            return (not has_pos or has_list), extra_paths
-        if sub == "tag":
-            return (
-                any(a in ("-l", "--list") for a in sub_args)
-                and not any(a in ("-d", "-a", "-s", "-f", "--delete", "--annotate", "--sign", "--force") for a in sub_args)
-            ), extra_paths
-        if sub == "stash":
-            return bool(sub_args) and sub_args[0] in ("list", "show"), extra_paths
-        if sub == "worktree":
-            return bool(sub_args) and sub_args[0] == "list", extra_paths
-        if sub == "remote":
-            return (not sub_args or sub_args[0] in ("-v", "--verbose", "show", "get-url")), extra_paths
-        if sub == "config":
-            return any(a in ("--get", "--get-all", "--list", "-l") for a in sub_args), extra_paths
-        return False, []
-    if cmd == "gh":
-        if rest == ["status"] or (len(rest) >= 2 and (rest[0], rest[1]) in _GH_READONLY_PAIRS):
-            return True, []
-        return False, []
-    if cmd == "systemctl":
-        pos = [a for a in rest if not a.startswith("-")]
-        return bool(pos) and pos[0] in _SYSTEMCTL_READONLY_SUBS, []
-    if cmd == "journalctl":
-        return not any(
-            a in ("-f", "--follow", "--rotate", "--flush", "--relinquish-var", "--sync")
-            or a.startswith("--vacuum")
-            for a in rest
-        ), []
-    if cmd in ("pip", "pip3"):
-        return bool(rest) and rest[0] in ("list", "show", "freeze", "--version", "-V"), []
-    if cmd == "npm":
-        return bool(rest) and rest[0] in ("ls", "list", "view", "info", "outdated", "--version", "-v"), []
-    if cmd == "cargo":
-        return bool(rest) and rest[0] in ("metadata", "tree", "--version", "-V"), []
-    if cmd == "docker":
-        if not rest or rest[0] not in _DOCKER_READONLY_SUBS:
-            return False, []
-        if rest[0] == "logs" and any(a in ("-f", "--follow") for a in rest[1:]):
-            return False, []
-        return True, []
-    return False, []
-
-
-def _readonly_terminal_scope_paths(function_args: dict, execution_cwd: Optional[Path]) -> list[Path] | None:
-    """If a ``terminal`` call is strictly read-only, return the canonical reader scope paths
-    it reserves (``workdir`` / ``execution_cwd`` plus any ``git -C`` targets); else ``None``."""
-    if function_args.get("background") or function_args.get("pty"):
-        return None
-    command = function_args.get("command")
-    if not isinstance(command, str):
-        return None
-    cmd_str = command.strip()
-    if not cmd_str or "\n" in cmd_str or "\r" in cmd_str:
-        return None
-    # Reject command substitution / backticks anywhere (fail closed).
-    if "`" in cmd_str or "$(" in cmd_str:
-        return None
-    try:
-        lexer = shlex.shlex(cmd_str, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    if not tokens:
-        return None
-
-    cleaned = _strip_harmless_stderr_redirects(tokens)
-    if not cleaned:
-        return None
-
-    segments: list[list[str]] = []
-    cur: list[str] = []
-    for tok in cleaned:
-        if tok in _SHELL_CHAIN_OPS:
-            if not cur:
-                return None
-            segments.append(cur)
-            cur = []
-        else:
-            cur.append(tok)
-    if not cur:
-        return None
-    segments.append(cur)
-
-    extra_raw: list[str] = []
-    non_echo_readonly = 0
-    for seg in segments:
-        cmd = os.path.basename(seg[0]) if seg else ""
-        if cmd == "echo" and len(segments) >= 2:
-            # Allow `echo` strictly as a separator inside a multi-command read-only chain
-            # (e.g. `git status; echo ---; git diff --stat`); standalone `echo` stays a barrier.
-            continue
-        ok, extra = _readonly_segment_info(seg)
-        if not ok:
-            return None
-        non_echo_readonly += 1
-        extra_raw.extend(extra)
-    if non_echo_readonly == 0:
-        return None
-
-    workdir = function_args.get("workdir")
-    base_raw = workdir.strip() if isinstance(workdir, str) and workdir.strip() else "."
-    raw_paths = [base_raw, *extra_raw]
-    return list(dict.fromkeys(_canonical_path(p, execution_cwd) for p in raw_paths if p))
 
 
 def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
-    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
+    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe).
+    A read-only ``terminal`` call is unscoped; the planner keeps it to pure-read runs."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
         return None
@@ -445,8 +221,7 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
         return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
     if name == "terminal":
-        scoped = _readonly_terminal_scope_paths(args, execution_cwd)
-        return (name, scoped, False) if scoped else None
+        return (name, [], False) if is_parallel_safe_terminal_call(args) else None
     if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
         return name, [], False
     return None
@@ -460,12 +235,16 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
     ``_NEVER_PARALLEL_TOOLS``, unparseable/non-dict args, anything not parallel-safe.
     Path-scoped tools join a run only if they don't conflict with its reservations:
     reader↔reader overlap stays parallel; any overlap involving a writer closes the run so
-    the call starts a NEW run after the conflicting one lands. Runs shorter than two calls
+    the call starts a NEW run after the conflicting one lands. A read-only ``terminal`` call
+    and any call outside ``_PURE_READ_TOOLS`` never share a run (either one arriving closes
+    it), so a shell read never races a write or remote effect. Runs shorter than two calls
     demote to sequential (it owns the richer inline dispatch); adjacent sequential merge.
     """
     segments: list[tuple] = []
     current: list = []
     reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
+    run_has_shell_reader = False  # a read-only terminal call is in the current run
+    run_has_effects = False  # a writer / side-effecting call is in the current run
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -474,12 +253,13 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             segments.append(("sequential", list(calls)))
 
     def _close_parallel() -> None:
-        nonlocal current, reserved_paths
+        nonlocal current, reserved_paths, run_has_shell_reader, run_has_effects
         if len(current) >= 2:
             segments.append(("parallel", current))
         elif current:
             _extend_sequential(current)
         current, reserved_paths = [], []
+        run_has_shell_reader = run_has_effects = False
 
     for tool_call in tool_calls:
         admission = _batch_admission(tool_call, execution_cwd)
@@ -487,14 +267,18 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _close_parallel()
             _extend_sequential([tool_call])
             continue
-        _name, scoped_paths, is_writer = admission
-        if any(
+        name, scoped_paths, is_writer = admission
+        is_shell_reader = name == "terminal"
+        has_effects = is_writer or name not in _PURE_READ_TOOLS
+        if (is_shell_reader and run_has_effects) or (has_effects and run_has_shell_reader) or any(
             (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
             for scoped_path in scoped_paths
             for existing, existing_is_writer in reserved_paths
         ):
             _close_parallel()
         reserved_paths.extend((p, is_writer) for p in scoped_paths)
+        run_has_shell_reader = run_has_shell_reader or is_shell_reader
+        run_has_effects = run_has_effects or has_effects
         current.append(tool_call)
 
     _close_parallel()

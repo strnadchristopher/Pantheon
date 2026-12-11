@@ -620,113 +620,26 @@ def _run_tool_activity_heartbeat(
         pass  # a heartbeat must never break the agent loop
 
 
-class _HeartbeatEntry:
-    __slots__ = ("active", "agent", "fire_lock", "interval", "label", "next_due", "worker_tid")
-
-    def __init__(self, agent: Any, label: str, interval: float, worker_tid: int | None) -> None:
-        self.agent = agent
-        self.label = label
-        self.interval = max(0.005, float(interval))
-        self.worker_tid = worker_tid
-        self.next_due = time.monotonic() + self.interval
-        self.active = True
-        self.fire_lock = threading.Lock()
-
-
-class _ActivityHeartbeatScheduler:
-    """Single lazy daemon thread driving activity heartbeats for all in-flight tools.
-
-    Avoids spawning and joining an OS thread on every fast tool call while preserving
-    exact per-call cadence, dynamic ``_TOOL_ACTIVITY_HEARTBEAT_INTERVAL_S`` overrides,
-    and the per-worker interrupt guard (#111922).
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cond = threading.Condition(self._lock)
-        self._entries: set[_HeartbeatEntry] = set()
-        self._thread: threading.Thread | None = None
-
-    def register(self, agent: Any, label: str, interval: float, worker_tid: int | None) -> _HeartbeatEntry:
-        entry = _HeartbeatEntry(agent, label, interval, worker_tid)
-        with self._cond:
-            self._entries.add(entry)
-            if self._thread is None or not self._thread.is_alive():
-                # health: allow HX012 -- dispatches only agent._touch_activity(label); reads no profile/config/home
-                self._thread = threading.Thread(
-                    target=self._run,
-                    daemon=True,
-                    name="tool-activity-hb-scheduler",
-                )
-                self._thread.start()
-            self._cond.notify()
-        return entry
-
-    def unregister(self, entry: _HeartbeatEntry) -> None:
-        with entry.fire_lock:
-            entry.active = False
-        with self._cond:
-            self._entries.discard(entry)
-
-    def _run(self) -> None:
-        from tools.context import is_thread_interrupted
-
-        while True:
-            due: list[_HeartbeatEntry] = []
-            with self._cond:
-                while not self._entries:
-                    self._cond.wait(timeout=60.0)
-                    if not self._entries:
-                        self._thread = None
-                        return
-                now = time.monotonic()
-                next_wake: float | None = None
-                for entry in list(self._entries):
-                    if not entry.active:
-                        self._entries.discard(entry)
-                    elif entry.next_due <= now:
-                        due.append(entry)
-                    elif next_wake is None or entry.next_due < next_wake:
-                        next_wake = entry.next_due
-                if not due:
-                    wait_s = max(0.001, (next_wake - now) if next_wake is not None else 30.0)
-                    self._cond.wait(timeout=wait_s)
-                    continue
-
-            for entry in due:
-                drop = False
-                with entry.fire_lock:
-                    if not entry.active:
-                        drop = True
-                    elif is_thread_interrupted(entry.worker_tid):
-                        entry.active = False
-                        drop = True
-                    else:
-                        try:
-                            entry.agent._touch_activity(entry.label)
-                        except Exception:
-                            pass
-                        entry.next_due = time.monotonic() + entry.interval
-                if drop:
-                    with self._cond:
-                        self._entries.discard(entry)
-
-
-_HEARTBEAT_SCHEDULER = _ActivityHeartbeatScheduler()
-
-
 def _run_with_activity_heartbeat(agent, function_name: str, fn):
-    """Run ``fn()`` under the shared activity heartbeat scheduler; covers both executor paths."""
-    entry = _HEARTBEAT_SCHEDULER.register(
-        agent,
-        f"tool running: {function_name}",
-        _TOOL_ACTIVITY_HEARTBEAT_INTERVAL_S,
-        threading.current_thread().ident,
+    """Run ``fn()`` under the activity heartbeat; covers both executor paths."""
+    stop = threading.Event()
+    thread = threading.Thread(
+        # Keep the gateway turn-inactivity watchdog from abandoning a turn whose tool call runs silently for
+        # longer than the inactivity timeout (#84491): stamp activity periodically while the tool is in
+        # flight, not just at start/completion. Both the sequential and the concurrent paths funnel through
+        # here, so a single heartbeat covers every tool.
+        target=_run_tool_activity_heartbeat,
+        args=(agent, stop, f"tool running: {function_name}"),
+        kwargs={"interval": _TOOL_ACTIVITY_HEARTBEAT_INTERVAL_S, "worker_tid": threading.current_thread().ident},
+        daemon=True,
+        name=f"tool-activity-hb-{function_name[:24]}",
     )
+    thread.start()
     try:
         return fn()
     finally:
-        _HEARTBEAT_SCHEDULER.unregister(entry)
+        stop.set()
+        thread.join(timeout=2.0)
 
 
 _PRUNED_TOOL_ARGUMENTS_ERROR = "suspected_pruned_tool_arguments"
@@ -998,43 +911,6 @@ def _poll_sequential_future(agent, future, function_name: str, deadline: float |
                 agent._touch_activity(f"sequential tool running ({elapsed}s): {function_name}")
 
 
-def _checkout_sequential_executor(agent, executor_cls):
-    """Check out a warm 1-worker daemon pool cached on *agent*, or create one."""
-    cached = getattr(agent, "_sequential_tool_executor", None)
-    if isinstance(cached, tuple) and len(cached) == 2 and cached[1] is executor_cls:
-        try:
-            agent._sequential_tool_executor = None
-        except Exception:
-            pass
-        return cached[0]
-    return executor_cls(max_workers=1)
-
-
-def _return_sequential_executor(agent, executor, executor_cls, *, abandoned: bool) -> None:
-    """Return a healthy sequential pool to *agent* for reuse, or shut down if abandoned/occupied."""
-    if abandoned:
-        executor.shutdown(wait=False, cancel_futures=True)
-        return
-    if getattr(agent, "_sequential_tool_executor", None) is None:
-        try:
-            agent._sequential_tool_executor = (executor, executor_cls)
-            return
-        except Exception:
-            pass
-    executor.shutdown(wait=True, cancel_futures=False)
-
-
-def close_sequential_tool_executor(agent) -> None:
-    """Release any cached sequential tool worker pool held by *agent* (idempotent)."""
-    cached = getattr(agent, "_sequential_tool_executor", None)
-    if isinstance(cached, tuple) and len(cached) == 2:
-        try:
-            agent._sequential_tool_executor = None
-        except Exception:
-            pass
-        cached[0].shutdown(wait=False, cancel_futures=False)
-
-
 def _run_sequential_tool_execution_middleware(
     agent,
     *,
@@ -1090,7 +966,7 @@ def _run_sequential_tool_execution_middleware(
     if ref.trace is None:
         ref.trace = []
     if prepared is None:
-        executor = _checkout_sequential_executor(agent, DaemonThreadPoolExecutor)
+        executor = DaemonThreadPoolExecutor(max_workers=1)
         future = executor.submit(propagate_context_to_thread(_run))
     deadline = time.monotonic() + timeout_s if timeout_s is not None else None
     started = time.monotonic()
@@ -1141,7 +1017,7 @@ def _run_sequential_tool_execution_middleware(
     finally:
         # Never join a wedged worker (daemon pool also keeps it out of the atexit join).
         if prepared is None:
-            _return_sequential_executor(agent, executor, DaemonThreadPoolExecutor, abandoned=abandoned)
+            executor.shutdown(wait=not abandoned, cancel_futures=abandoned)
 
 
 def _safe_callback(callback, label: str, *args, **kwargs) -> None:
@@ -2135,7 +2011,6 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
 
 
 __all__ = [
-    "close_sequential_tool_executor",
     "execute_tool_calls_concurrent",
     "execute_tool_calls_segmented",
     "execute_tool_calls_sequential",

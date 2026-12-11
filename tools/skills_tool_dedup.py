@@ -79,19 +79,39 @@ def release_replaced_skill_views(task_id, batch: list[dict], contents_before: li
             release_replaced_skill_view(task_id, message.get("tool_call_id"), message.get("content"))
 
 
+def _has_native_checkpoint(msg: dict) -> bool:
+    items = msg.get("codex_reasoning_items")
+    if not items:
+        return False
+    try:
+        from agent.native_compaction import has_compaction_checkpoint
+
+        return has_compaction_checkpoint(items)
+    except Exception:
+        return True  # unknown sidecar shape: treat as a boundary (seed less, never stub wrongly)
+
+
 def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | None) -> int:
     """Seed the per-task skill_view dedup cache from active uncompacted history on resume.
 
-    Only messages after the most recent ``_compressed_summary`` marker are considered,
-    and only verbatim JSON ``skill_view`` results (not spilled previews, pruned stubs,
-    dedup stubs, or ``setup_needed`` responses) are seeded. Existing entries for the
-    same key are preserved. Returns the number of entries seeded.
+    A stub is only correct while the full result is still in what the model is sent, so only
+    messages after the last content-loss boundary are considered: a ``_compressed_summary``
+    row, or a native (Codex/Responses) compaction checkpoint, after which the next request
+    drops every earlier item. Only verbatim JSON ``skill_view`` results (not spilled previews,
+    pruned stubs, dedup stubs, or ``setup_needed`` responses) are seeded; a later prune or
+    compaction resets the cache as it does for live views. The background-review fork never
+    seeds (its views never dedup either, see ``skills_tool._skill_view_with_bump``). Existing
+    entries for the same key are preserved. Returns the number of entries seeded.
     """
     if not task_id or not messages:
         return 0
+    from tools.skill_provenance import is_background_review
+
+    if is_background_review():
+        return 0
     start = 0
     for idx, msg in enumerate(messages):
-        if isinstance(msg, dict) and msg.get("_compressed_summary"):
+        if isinstance(msg, dict) and (msg.get("_compressed_summary") or _has_native_checkpoint(msg)):
             start = idx + 1
     decoder = json.JSONDecoder()
     entries: list[tuple[tuple[str, str], str, str, int]] = []

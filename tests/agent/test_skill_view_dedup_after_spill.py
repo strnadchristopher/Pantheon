@@ -238,3 +238,56 @@ def test_seed_skill_view_dedup_from_resumed_history_respects_compaction_and_spil
     assert dedup_skill_view("resume-task-1", "compacted-skill", None, old_payload, old_json) is None
     assert dedup_skill_view("resume-task-1", "setup-skill", None, setup_payload, setup_json) is None
     reset_skill_view_dedup("resume-task-1")
+
+
+def _seed_history(content_json: str, *before: dict) -> list:
+    return [
+        {"role": "tool", "tool_name": "skill_view", "tool_call_id": "tc_early", "content": content_json},
+        *before,
+        {"role": "user", "content": "next"},
+    ]
+
+
+def test_seed_skips_views_before_a_native_compaction_checkpoint():
+    """A Codex/Responses compaction checkpoint drops every earlier item from the next request:
+    a view before it is not in what the model is sent, so a repeat view must serve content."""
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    payload = {"success": True, "name": "native-skill", "content": "body " * 200}
+    raw = json.dumps(payload)
+    checkpoint = {"role": "assistant", "content": "", "codex_reasoning_items": [
+        {"type": "compaction", "encrypted_content": "opaque-checkpoint"}]}
+    assert seed_skill_view_dedup_from_messages("native-task", _seed_history(raw, checkpoint)) == 0
+    assert dedup_skill_view("native-task", "native-skill", None, payload, raw) is None
+
+    # Reasoning items without a checkpoint are not a boundary.
+    reset_skill_view_dedup()
+    plain = {"role": "assistant", "content": "", "codex_reasoning_items": [{"type": "reasoning", "summary": []}]}
+    assert seed_skill_view_dedup_from_messages("native-task", _seed_history(raw, plain)) == 1
+    reset_skill_view_dedup()
+
+
+def test_seed_is_skipped_in_the_background_review_fork():
+    from tools.skill_provenance import is_background_review
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    raw = json.dumps({"success": True, "name": "fork-skill", "content": "body"})
+    with patch("tools.skill_provenance.get_current_write_origin", return_value="background_review"):
+        assert is_background_review()
+        assert seed_skill_view_dedup_from_messages("fork-task", _seed_history(raw)) == 0
+    reset_skill_view_dedup()
+
+
+def test_prune_reset_after_seeding_serves_full_content_again():
+    """A committed prune or compaction after resume resets the cache like it does for live views."""
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    payload = {"success": True, "name": "pruned-skill", "content": "body " * 50}
+    raw = json.dumps(payload)
+    assert seed_skill_view_dedup_from_messages("prune-task", _seed_history(raw)) == 1
+    reset_skill_view_dedup("prune-task")
+    assert dedup_skill_view("prune-task", "pruned-skill", None, payload, raw) is None
+    reset_skill_view_dedup()
