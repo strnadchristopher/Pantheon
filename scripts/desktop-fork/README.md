@@ -38,6 +38,12 @@ anything ships:
 - **Concurrency.** A newer run cancels older runs on feature branches. On `main` it
   never does, because `publish-release` waits on the run for one exact commit.
 
+Actions caches are scoped by branch, so a branch's caches never seed `main`. The first
+`main` run after these keys change builds cold (about 11 minutes). Each GPUI entry is
+about 0.7 GB per OS, and a commit that changes Rust adds a new one. GitHub's 10 GB
+repository budget evicts the least recently used entries, which are the oldest GPUI
+targets. The caches every run touches stay.
+
 ## Client updates
 
 Fork releases also include native GPUI archives (`Hermes-gpui-…`) alongside
