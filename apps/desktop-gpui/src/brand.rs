@@ -6,6 +6,14 @@ use gpui::{
 pub const NAME: &str = "Pantheon";
 pub const APP_ID: &str = "ai.nous.hermes.gpui";
 const APP_ICON: &[u8] = include_bytes!("../assets/brand/pantheon-gpui.png");
+/// Decode a bundled PNG through `PngDecoder` alone. `image::load_from_memory` guesses the
+/// format at runtime, which instantiates every decoder GPUI's shared `image` enables (EXR,
+/// TIFF, WebP, ...) once more for this reader type: about 380 KB of code. Same pixels.
+pub fn decode_png(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes))?;
+    image::DynamicImage::from_decoder(decoder)
+}
+
 /// The mark's own asset: the mascot's face in ink, a 6:7 portrait crop at
 /// twice its 24x28 layout size (exact at 2x, a clean box filter at 1x).
 pub const MARK_ASSET: &str = "pantheon-mark.png";
@@ -123,7 +131,7 @@ pub fn set_window_icon(_: &Window) -> Result<()> {
         .intern_atom(false, b"_NET_WM_ICON")?
         .reply()?
         .atom;
-    let source = image::load_from_memory(APP_ICON)?;
+    let source = decode_png(APP_ICON)?;
     let mut pixels = Vec::new();
     for size in [16, 32, 48, 64, 128] {
         let icon = source.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
@@ -143,7 +151,7 @@ pub fn set_window_icon(_: &Window) -> Result<()> {
 pub fn tray_pixels() -> Result<String> {
     use std::fmt::Write as _;
 
-    let image = image::load_from_memory(APP_ICON)?
+    let image = decode_png(APP_ICON)?
         .resize_exact(24, 24, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
     let mut encoded = String::with_capacity(24 * 24 * 8);
@@ -203,7 +211,7 @@ pub fn set_window_icon(window: &Window) -> Result<()> {
     // Windows keeps these handles for the lifetime of the process's main window.
     // WM_SETICON does not take ownership; the process releases them on exit.
     for (kind, size) in [(0, 16), (1, 32)] {
-        let source = image::load_from_memory(APP_ICON)?;
+        let source = decode_png(APP_ICON)?;
         let image = source.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
         // Encode through PngEncoder, not `write_to(.., ImageFormat::Png)`: that dispatches on the
         // format at runtime and links every encoder GPUI's shared `image` enables (AVIF/rav1e,

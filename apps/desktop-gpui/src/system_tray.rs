@@ -16,7 +16,7 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
 
     #[cfg(target_os = "windows")]
     let hwnd = platform::window();
-    let image = image::load_from_memory(source)?
+    let image = crate::brand::decode_png(source)?
         .resize(32, 32, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
     let (width, height) = image.dimensions();
