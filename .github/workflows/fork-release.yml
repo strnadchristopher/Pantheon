@@ -127,11 +127,28 @@ jobs:
             apps/desktop/build/native-deps
             apps/desktop/build/native-deps.prepared.json
           key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-      - name: Install dependencies (cache miss)
+      - name: Install pnpm (cache miss)
+        id: pnpm
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
         run: |
           npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
-          pnpm install --frozen-lockfile --ignore-scripts
+          echo "store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      # Windows instead caches pnpm's content-addressed store (install verifies it against the
+      # lockfile's integrity hashes) and native-deps. The C# HUD helper in native-deps is not
+      # byte-reproducible, so a restaged tree would also defeat the renderer reuse below.
+      - name: Restore Windows pnpm store and native build cache
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.pnpm.outputs.store }}
+            apps/desktop/build/native-deps
+            apps/desktop/build/native-deps.prepared.json
+          key: fork-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
+          restore-keys: fork-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install dependencies (cache miss)
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Install Linux HUD build dependencies (cache miss)
         if: runner.os == 'Linux' && steps.node-modules-cache.outputs.cache-hit != 'true'
         run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev
