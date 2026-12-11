@@ -146,22 +146,75 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready;
+        // Auto before the first send; after routing, the model Auto chose with
+        // a quiet wand (a manual pick sets `draft_model` and drops it).
+        let routed = tile
+            .draft_model
+            .is_none()
+            .then(|| tile.session.as_ref())
+            .flatten()
+            .filter(|session| session.info.auto_routed == Some(true))
+            .and_then(|session| {
+                let model = session
+                    .info
+                    .model
+                    .clone()
+                    .filter(|model| !model.is_empty())?;
+                Some((model, session.info.route_reason.clone()))
+            });
         let label = tile
             .draft_model
             .as_ref()
             .map(|choice| model_label(&choice.model))
+            .or_else(|| routed.as_ref().map(|(model, _)| model_label(model)))
             .unwrap_or_else(|| "Auto".into());
+        let enhancing = self.enhance_flag().is_some();
+        let mut hint = format!("Models · {label}");
+        if let Some((_, reason)) = &routed {
+            hint = match reason.as_deref().filter(|reason| !reason.trim().is_empty()) {
+                Some(reason) => format!("Auto chose {label} · {reason}"),
+                None => format!("Auto chose {label}"),
+            };
+        }
+        if enhancing {
+            hint.push_str(" · Prompts enhanced");
+        }
         let _ = model;
         let key = tile.key;
         button("model-pill", "", palette)
             .relative()
             .h(px(28.))
             .max_w(px(200.))
-            .min_w(px(46.))
+            // Room for "Auto" beside the enhancement and Auto marks.
+            .min_w(px(46.
+                + if enhancing { 16. } else { 0. }
+                + if routed.is_some() { 15. } else { 0. }))
             .px(px(8.))
             .gap(px(4.))
             .text_size(px(12.))
+            .when(enhancing, |pill| {
+                pill.child(
+                    div()
+                        .flex_none()
+                        .children(probe::region(
+                            &self.probe,
+                            format!("enhance-mark-{key}"),
+                            None,
+                        ))
+                        .relative()
+                        .child(crate::icons::icon("sparkle", palette.brand_ink, 12.)),
+                )
+            })
             .child(div().min_w_0().truncate().child(label.clone()))
+            .when(routed.is_some(), |pill| {
+                pill.child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .children(probe::region(&self.probe, format!("auto-mark-{key}"), None))
+                        .child(crate::icons::icon("wand", palette.muted, 11.)),
+                )
+            })
             .child(div().flex_none().child(theme::icon(
                 "chevron-down",
                 "⌄",
@@ -169,10 +222,7 @@ impl Workspace {
                 12.,
                 self.portal_icons,
             )))
-            .tooltip({
-                let label = label.clone();
-                move |_, cx| crate::composer_ui::hint(format!("Models · {label}"), palette, cx)
-            })
+            .tooltip(move |_, cx| crate::composer_ui::hint(hint.clone(), palette, cx))
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {
                 pill.track_focus(&self.models.trigger)
@@ -505,6 +555,31 @@ impl Workspace {
                     )
                 },
             ))
+            .when(self.pantheon_supported(), |menu| {
+                menu.child(
+                    div()
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .pt(px(4.))
+                        .child(
+                            crate::shell_widgets::switch(
+                                "enhance-prompts",
+                                "Enhance prompts",
+                                self.ui_settings.enhance_prompts,
+                                palette,
+                            )
+                            .description(
+                                "Sharpen each message before it's sent. You keep what you typed.",
+                            )
+                            .probe(probe::region(&self.probe, "enhance-prompts", None))
+                            .on_toggle(self.act(cx, |app, _, cx| {
+                                app.ui_settings.enhance_prompts = !app.ui_settings.enhance_prompts;
+                                app.save_ui_settings(cx);
+                                cx.notify();
+                            })),
+                        ),
+                )
+            })
             .child(
                 button(
                     "refresh-models",
