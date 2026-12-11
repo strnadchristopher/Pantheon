@@ -275,13 +275,10 @@ def calibrate(binary: Path, out: Path, x11, sids: dict) -> dict:
         time.sleep(0.5)
         frame = window.read()
         points["draft"] = center(frame["anchors"]["draft"])
-        transcript = next((frame["anchors"][k] for k in ("transcript", "thread") if k in frame["anchors"]), None)
-        if transcript:
-            points["transcript"] = center(transcript)
-        else:
-            from parity_driver import apply_rect
-            left, top, right, bottom = apply_rect(frame["anchors"]["draft"])
-            points["transcript"] = [(left + right) / 2, max(80.0, top - 250.0)]
+        # Inside the very large transcript: its newest painted message (the active tile's thread).
+        messages = [k for k in frame["anchors"] if k.startswith("transcript-message/")]
+        newest = max(messages, key=lambda k: int(k.rsplit("/", 1)[1]))
+        points["transcript"] = center(frame["anchors"][newest])
         points["anchors"] = sorted(frame["anchors"])
     finally:
         window.stop()
@@ -297,6 +294,8 @@ def launch(binary: Path, out: Path, name: str, x11):
     env.pop("WAYLAND_DISPLAY", None)
     for key in ("PANTHEON_FRAME_LOG", "HERMES_GPUI_PARITY_FIXTURE", "REAL_PAIR_WIRE_DIR"):
         env.pop(key, None)
+    if os.environ.get("KPI_WIRE"):  # every request the client sends, timed (real_pair_bridge.py)
+        env["REAL_PAIR_WIRE_DIR"] = str(private)
     t_launch = time.time_ns()
     proc = subprocess.Popen([str(binary), "--state-dir", str(private / "state"),
                              "--python", str(SCRIPTS / "real_pair_bridge.py")],
@@ -386,7 +385,7 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         cpu = [us / 1000 for _, us in frames]
         starts = [ns for ns, _ in frames]
         gaps = [(b - a) / 1e6 for a, b in zip(starts, starts[1:]) if (b - a) < 250e6]
-        r["scroll"] = {"frames": len(frames), "frame_cpu_ms": dist(cpu), "frame_interval_ms": dist(gaps),
+        r["scroll"] = {"frames": len(frames), "wheel_ms": ms(t1 - t0), "frame_cpu_ms": dist(cpu), "frame_interval_ms": dist(gaps),
                        "over_8ms": sum(c > 8.33 for c in cpu), "over_16ms": sum(c > 16.67 for c in cpu)}
 
         # Typing in the composer on the very large session.
@@ -465,8 +464,11 @@ def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) ->
         x11.resize(window, *VIEWPORT)
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])  # park the pointer where it hovers nothing
         shot("01-start")
-        t0 = drive.click(points["row:xlarge"])
-        marks.paint_after(t0, lambda s: s.get("sid") == sids["xlarge"] and s["attached"] == "true", what="xlarge")
+        for label_ in OPEN_ORDER:  # the journey's order: the rows move as chats open
+            t0 = drive.click(points[f"row:{label_}"])
+            marks.paint_after(t0, lambda s, l=label_: s.get("sid") == sids[l] and s["attached"] == "true",
+                              what=label_)
+            marks.idle(0.5)
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
         shot("02-transcript", settle=2.5)  # highlighting settles
         drive.wheel(points["transcript"], 25, 4, 0.02)
