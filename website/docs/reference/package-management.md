@@ -62,31 +62,31 @@ installation launcher. PM owns its interpreter and dependency selection. Desktop
 does not replace that command with a guessed `venv` path. Developer overrides
 retain their selected interpreter.
 
-Native desktop bundles stage the supported tool set and all target-compatible
-Python extras before packaging. `--extra all` and `--all-extras` are not
-synonyms. Platform markers still exclude dependencies that cannot run on a target.
+Native agent payloads stage the supported tool set and all target-compatible
+Python extras. `--extra all` and `--all-extras` are not synonyms. Platform
+markers still exclude dependencies that cannot run on a target.
 
-The complete desktop builder composes PM with the Node/native packaging providers.
-From a clean checkout at a release tag, `python scripts/bundles/desktop.py --tag vX.Y.Z`
-prepares dependencies and builds the installer. Add `--prepare-only` to stop after
-preparation; consume its job-local result with
-`python scripts/bundles/desktop.py --prepared .build/desktop-job/prepared.json`.
-`--work` and `--cache` select separate build-owned roots. Preparation, not the
-caller, creates the work directory. A full commit SHA can replace the tag through
-`--commit`; the checkout must match.
+Pantheon builds no desktop installer from PM; its native desktop ships through
+the fork release workflow (`.github/workflows/fork-release.yml`). The native
+payload builder `scripts/bundles/native_build.py` composes PM preparation with
+assembly. Add `--prepare-only` to stop after preparation, then consume its
+output-sibling receipt with
+`python -S -B scripts/bundles/native_build.py --prepared build/agent-payload.prepared.json`.
+`--work`, `--cache` and `--out` select separate build-owned roots. Preparation,
+not the caller, creates the work directory. `--ref` defaults to `HEAD`; a full
+commit SHA can replace it through `--commit`.
 
-Preparation uses isolated PM state, pinned tools, fresh path-bound Python
-environments, the complete JS workspace union, native bindings and packaging
-utilities. Reusable dependency caches are not live installations or portable
+Preparation uses isolated PM state, pinned tools and fresh path-bound Python
+environments. Reusable dependency caches are not live installations or portable
 virtual environments. The prepared result binds the source, target and paths;
 missing or changed inputs fail consumption rather than trigger a download.
-Reprepare after a move or input change. Signing and notarization can still use
-the network.
+Reprepare after a move or input change.
 
 A packaged application's base payload is immutable. Hermes runs its backend
 from that payload, rather than copying a source checkout on first launch.
-The bundle builder checks its files and writes the launch paths into the desktop
-build stamp. Electron uses those paths without probing or repairing the payload.
+Upstream's bundle builder checks its files and writes the launch paths into the
+desktop build stamp; upstream's Electron client uses those paths without probing
+or repairing the payload.
 Additional pinned tools can use the writable tool store. Python additions use
 a complete writable environment outside the signed package. Its first generation
 retains the shipped extras along with the new requirements. Later generations
@@ -426,7 +426,7 @@ itself this way, and the repo's Python scripts hand themselves to it from their
 shebang.
 
 ```bash
-scripts/run-in-hermes-env python scripts/release.py --help
+scripts/run-in-hermes-env python -m scripts.bundles.stage --help
 ```
 
 Verify the interpreter and source before doing work:
