@@ -131,28 +131,22 @@ jobs:
             apps/desktop/build/native-deps
             apps/desktop/build/native-deps.prepared.json
           key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-      - name: Install pnpm (cache miss)
-        id: pnpm
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: |
-          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
-          echo "store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      # Windows instead caches pnpm's content-addressed store (install verifies it against the
-      # lockfile's integrity hashes) and native-deps. The C# HUD helper in native-deps is not
-      # byte-reproducible, so a restaged tree would also defeat the renderer reuse below.
-      - name: Restore Windows pnpm store and native build cache
+      # Windows caches only native-deps: its C# HUD helper is not byte-reproducible, so a
+      # restaged tree would never match the renderer receipt below. (Caching pnpm's store was
+      # measured slower than installing from the registry: 24 s restore vs a 19 s install.)
+      - name: Restore Windows native build cache
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ steps.pnpm.outputs.store }}
             apps/desktop/build/native-deps
             apps/desktop/build/native-deps.prepared.json
-          key: fork-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-          restore-keys: fork-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
+          key: fork-native-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
       - name: Install dependencies (cache miss)
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: |
+          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
+          pnpm install --frozen-lockfile --ignore-scripts
       - name: Install Linux HUD build dependencies (cache miss)
         if: runner.os == 'Linux' && steps.node-modules-cache.outputs.cache-hit != 'true'
         run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev
@@ -173,11 +167,17 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           pnpm rebuild esbuild node-pty
+      # Saved by every run, restored from the newest with the same sources: build.mjs reuses the
+      # renderer only when its receipt (sources, env, native inputs, output bytes) still matches,
+      # and an exact-key hit would never refresh a receipt that stopped matching.
       - name: Restore desktop renderer build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/dist
-          key: fork-desktop-dist-v1-${{ runner.os }}-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/public/**', 'apps/desktop/assets/**', 'apps/desktop/index.html', 'apps/desktop/vite.config.ts', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}
+          key: fork-desktop-dist-v2-${{ runner.os }}-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/public/**', 'apps/desktop/assets/**', 'apps/desktop/index.html', 'apps/desktop/vite.config.ts', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fork-desktop-dist-v2-${{ runner.os }}-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/public/**', 'apps/desktop/assets/**', 'apps/desktop/index.html', 'apps/desktop/vite.config.ts', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}-
+            fork-desktop-dist-v2-${{ runner.os }}-
       - name: Restore packager toolset cache
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -368,7 +368,8 @@ jobs:
           # and a changing value would recompile the crate on every release. The packaging step
           # stamps the real id into the copied exe (scripts/ci/stamp_windows_version.py).
           HERMES_FORK_BUILD_ID: ${{ env.GPUI_VERSION_SLOT }}
-        run: cargo build --locked --release
+        # native_update_cli doubles as the runtime build-id probe in test-install.ps1.
+        run: cargo build --locked --release --bins --example native_update_cli
       - name: Save source mtimes for Cargo fingerprint reuse
         run: |
           py="$(command -v python3 || command -v python)"
@@ -447,7 +448,7 @@ jobs:
       - name: Verify Windows install and rollback on isolated root
         if: runner.os == 'Windows'
         shell: pwsh
-        run: apps/desktop-gpui/packaging/test-install.ps1 -Package "$env:RUNNER_TEMP\gpui-package"
+        run: apps/desktop-gpui/packaging/test-install.ps1 -Package "$env:RUNNER_TEMP\gpui-package" -IdentityProbe apps\desktop-gpui\target\release\examples\native_update_cli.exe
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fork-gpui-${{ matrix.target }}

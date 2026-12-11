@@ -30,10 +30,10 @@ anything ships:
   On Windows the exe's `ProductVersion` is compiled as a fixed slot, then
   `scripts/ci/stamp_windows_version.py` writes the real id into the packaged copy. The
   packaging step re-reads the id to confirm it.
-- **Electron.** `node_modules` and `build/native-deps` are cached on Linux only. pnpm's
-  Windows junctions do not survive `actions/cache`, so Windows always installs.
-  `native-deps` and the cached `dist` renderer are reused only when their receipts still
-  match (`prepared-native-deps.mjs`, `scripts/build/freshness.mjs`). The main and preload
+- **Electron.** `node_modules` is cached on Linux only. pnpm's Windows junctions do not
+  survive `actions/cache`, so Windows always installs. Both platforms cache
+  `build/native-deps` and the `dist` renderer. Each is reused only when its receipt still
+  matches (`prepared-native-deps.mjs`, `scripts/build/freshness.mjs`). The main and preload
   bundles are always rebuilt.
 - **Concurrency.** A newer run cancels older runs on feature branches. On `main` it
   never does, because `publish-release` waits on the run for one exact commit.
