@@ -727,3 +727,175 @@ class TestPathCanonicalization:
         assert _paths_overlap(upper, lower), (
             "Case-insensitive aliases must overlap on Windows"
         )
+
+
+class TestReadOnlyTerminalParallelAdmission:
+    """Strictly read-only terminal commands join parallel segments as path-scoped readers."""
+
+    def test_readonly_terminal_batch_and_mixed_reads_share_one_parallel_segment(self, tmp_path):
+        calls = [
+            _tc("terminal", '{"command":"git status --short 2>/dev/null"}', call_id="t1"),
+            _tc("terminal", '{"command":"git log -n 5 --oneline 2>&1 | head -n 5"}', call_id="t2"),
+            _tc("read_file", '{"path":"a.py"}', call_id="r1"),
+            _tc("search_files", '{"pattern":"TODO","path":"."}', call_id="s1"),
+            _tc("terminal", '{"command":"git status; echo ---; git diff --stat"}', call_id="t3"),
+            _tc("terminal", '{"command":"rg -n \\"foo|bar\\" src/"}', call_id="t4"),
+        ]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+        assert _kinds(segments) == ["parallel"]
+        assert _flatten_ids(segments) == ["t1", "t2", "r1", "s1", "t3", "t4"]
+
+    def test_readonly_terminal_after_overlapping_writer_splits(self, tmp_path):
+        """A patch in cwd followed by `git diff` must not share a parallel segment."""
+        calls = [
+            _tc("patch", '{"path":"a.py","old_string":"x","new_string":"y"}', call_id="w1"),
+            _tc("terminal", '{"command":"git diff"}', call_id="t1"),
+        ]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+        assert _flatten_ids(segments) == ["w1", "t1"]
+        assert not any(k == "parallel" and {"w1", "t1"} <= {c.id for c in seg} for k, seg in segments)
+
+    def test_git_dash_c_reserves_target_repo_against_writer(self, tmp_path):
+        repo_a = tmp_path / "repo_a"
+        repo_b = tmp_path / "repo_b"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        calls = [
+            _tc("write_file", json.dumps({"path": str(repo_a / "f.py"), "content": "x"}), call_id="w1"),
+            _tc("terminal", json.dumps({"command": f"git -C {repo_a} status", "workdir": str(repo_b)}), call_id="t1"),
+        ]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=repo_b)
+        assert not any(k == "parallel" and {"w1", "t1"} <= {c.id for c in seg} for k, seg in segments)
+
+    def test_disjoint_writer_and_readonly_terminal_workdir_stay_parallel(self, tmp_path):
+        docs = tmp_path / "docs"
+        src = tmp_path / "src"
+        docs.mkdir()
+        src.mkdir()
+        calls = [
+            _tc("write_file", json.dumps({"path": str(docs / "note.md"), "content": "hi"}), call_id="w1"),
+            _tc("terminal", json.dumps({"command": "git status", "workdir": str(src)}), call_id="t1"),
+        ]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+        assert _kinds(segments) == ["parallel"]
+        assert _flatten_ids(segments) == ["w1", "t1"]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"command": "rm -rf build"},
+            {"command": "git status > out.txt"},
+            {"command": "git status 2> err.log"},
+            {"command": "cd /tmp && git status"},
+            {"command": "git checkout main"},
+            {"command": "git branch new-branch"},
+            {"command": "git branch -D old-branch"},
+            {"command": "find . -delete"},
+            {"command": "find . -exec rm {} +"},
+            {"command": "fd -x rm"},
+            {"command": "sort -o out.txt in.txt"},
+            {"command": "tail -f app.log"},
+            {"command": "git status && touch x"},
+            {"command": "git status; pwd"},
+            {"command": "cat $(whoami)"},
+            {"command": "git status", "background": True},
+            {"command": "git status", "pty": True},
+            {"command": "FOO=1 git status"},
+            {"command": "pytest tests/"},
+            {"command": "echo hi"},
+        ],
+    )
+    def test_unsafe_or_mutating_terminal_stays_sequential_barrier(self, tmp_path, args):
+        calls = [
+            _tc("read_file", '{"path":"a.py"}', call_id="r1"),
+            _tc("read_file", '{"path":"b.py"}', call_id="r2"),
+            _tc("terminal", json.dumps(args), call_id="b1"),
+        ]
+        segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+        assert _kinds(segments) == ["parallel", "sequential"]
+        assert [c.id for c in segments[1][1]] == ["b1"]
+
+    def test_readonly_terminal_batch_executes_concurrently(self, agent):
+        calls = [
+            _tc("terminal", '{"command":"git status"}', call_id="t1"),
+            _tc("terminal", '{"command":"git diff --stat"}', call_id="t2"),
+        ]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        rendezvous = threading.Barrier(2, timeout=10)
+
+        def fake_handle(name, args, task_id, **kwargs):
+            rendezvous.wait()
+            return json.dumps({"output": args["command"], "exit_code": 0})
+
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
+            agent._execute_tool_calls(msg, messages, "task-ro")
+
+        assert [m["tool_call_id"] for m in messages] == ["t1", "t2"]
+
+
+class TestConcurrentBatchAtomicFlushAndWorkerReuse:
+    """Concurrent batches commit in one atomic DB flush; sequential calls reuse their worker pool."""
+
+    def test_concurrent_batch_flushes_session_db_once_before_projections(self, agent):
+        calls = [
+            _tc("web_search", '{"query":"a"}', call_id="c1"),
+            _tc("web_search", '{"query":"b"}', call_id="c2"),
+            _tc("web_search", '{"query":"c"}', call_id="c3"),
+            _tc("web_search", '{"query":"d"}', call_id="c4"),
+        ]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        timeline = []
+
+        def fake_flush(msgs):
+            timeline.append(("flush", len(msgs)))
+            return True
+
+        agent._flush_messages_to_session_db = fake_flush
+        agent.tool_complete_callback = lambda cid, name, args, res: timeline.append(("complete", cid))
+
+        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
+            agent._execute_tool_calls(msg, messages, "task-flush")
+
+        assert [m["tool_call_id"] for m in messages] == ["c1", "c2", "c3", "c4"]
+        flush_events = [e for e in timeline if e[0] == "flush"]
+        assert flush_events == [("flush", 4)]
+        assert timeline[0] == ("flush", 4)
+        assert [e[1] for e in timeline[1:]] == ["c1", "c2", "c3", "c4"]
+
+    def test_concurrent_batch_flush_failure_suppresses_all_projections(self, agent):
+        calls = [
+            _tc("web_search", '{"query":"a"}', call_id="c1"),
+            _tc("web_search", '{"query":"b"}', call_id="c2"),
+        ]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        completed = []
+        agent._flush_messages_to_session_db = lambda msgs: False
+        agent.tool_complete_callback = lambda cid, name, args, res: completed.append(cid)
+
+        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
+            agent._execute_tool_calls(msg, messages, "task-flush-fail")
+
+        assert getattr(agent, "_incremental_persistence_failed", False) is True
+        assert completed == []
+
+    def test_sequential_worker_pool_reused_and_released_on_close(self, agent):
+        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
+            agent._execute_tool_calls(
+                SimpleNamespace(content="", tool_calls=[_tc("terminal", '{"command":"echo 1"}', call_id="s1")]),
+                [],
+                "task-pool",
+            )
+            pool_first = getattr(agent, "_sequential_tool_executor", None)
+            assert pool_first is not None
+            agent._execute_tool_calls(
+                SimpleNamespace(content="", tool_calls=[_tc("terminal", '{"command":"echo 2"}', call_id="s2")]),
+                [],
+                "task-pool",
+            )
+            pool_second = getattr(agent, "_sequential_tool_executor", None)
+            assert pool_second is not None and pool_second[0] is pool_first[0]
+        agent.close()
+        assert getattr(agent, "_sequential_tool_executor", None) is None

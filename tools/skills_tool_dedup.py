@@ -79,6 +79,66 @@ def release_replaced_skill_views(task_id, batch: list[dict], contents_before: li
             release_replaced_skill_view(task_id, message.get("tool_call_id"), message.get("content"))
 
 
+def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | None) -> int:
+    """Seed the per-task skill_view dedup cache from active uncompacted history on resume.
+
+    Only messages after the most recent ``_compressed_summary`` marker are considered,
+    and only verbatim JSON ``skill_view`` results (not spilled previews, pruned stubs,
+    dedup stubs, or ``setup_needed`` responses) are seeded. Existing entries for the
+    same key are preserved. Returns the number of entries seeded.
+    """
+    if not task_id or not messages:
+        return 0
+    start = 0
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, dict) and msg.get("_compressed_summary"):
+            start = idx + 1
+    decoder = json.JSONDecoder()
+    entries: list[tuple[tuple[str, str], str, str, int]] = []
+    for msg in messages[start:]:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        if (msg.get("tool_name") or msg.get("name")) != "skill_view":
+            continue
+        raw = msg.get("content")
+        if not isinstance(raw, str) or not raw.startswith("{"):
+            continue
+        try:
+            payload, end_idx = decoder.raw_decode(raw)
+        except Exception:
+            continue
+        if (
+            not isinstance(payload, dict)
+            or payload.get("success") is not True
+            or payload.get("dedup")
+            or payload.get("setup_needed")
+            or payload.get("readiness_status") == "setup_needed"
+            or payload.get("content_returned") is False
+        ):
+            continue
+        resolved = payload.get("name")
+        if not isinstance(resolved, str) or not resolved:
+            continue
+        if not isinstance(payload.get("content"), str) or not payload["content"]:
+            continue
+        file_field = payload.get("file")
+        file_path = file_field if isinstance(file_field, str) and file_field != "SKILL.md" else ""
+        served = raw[:end_idx]
+        entries.append(((resolved, file_path), _digest(served), str(msg.get("tool_call_id") or ""), len(served)))
+    if not entries:
+        return 0
+    seeded = 0
+    with _skill_view_tracker_lock:
+        cache = _skill_view_tracker.setdefault(str(task_id), {})
+        for key, digest, call_id, length in entries:
+            if key not in cache:
+                cache[key] = (digest, call_id, length)
+                seeded += 1
+        while len(cache) > _SKILL_VIEW_DEDUP_CAP:
+            del cache[next(iter(cache))]
+    return seeded
+
+
 def reset_skill_view_dedup(task_id: str | None = None) -> None:
     """Clear the dedup cache (all tasks when task_id is None); called on context compression."""
     with _skill_view_tracker_lock:

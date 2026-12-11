@@ -411,12 +411,13 @@ TASK_COMPLETION_GUIDANCE = (
 # to hermes-agent's Python prompt-assembly architecture.
 PARALLEL_TOOL_CALL_GUIDANCE = (
     "# Parallel tool calls\n"
-    "When you need several pieces of information that don't depend on each other, request them together in a "
-    "single response instead of one tool call per turn. Independent reads, searches, web fetches, and "
-    "read-only commands should be batched into the same assistant turn — the runtime executes independent "
-    "calls concurrently, and batching avoids resending the whole conversation on every extra round-trip.\n"
-    "Only serialize calls when a later call genuinely depends on an earlier call's result (e.g. you must "
-    "read a file before you can patch it). When in doubt and the calls are independent, batch them."
+    "When you need several actions that don't depend on each other, emit them together in a single response "
+    "instead of one tool call per turn. Independent reads, searches, web fetches, read-only commands, and "
+    "edits to different files all execute concurrently — batching collapses N round-trips into one and avoids "
+    "resending the conversation on every turn. For multiple changes in the same file, combine them into one "
+    "multi-hunk edit rather than patching line by line.\n"
+    "Serialize calls only when a later step genuinely depends on an earlier result (e.g. reading a file "
+    "before editing it, or running tests after edits land). When independent calls are ready, batch them."
 )
 
 # Execution-discipline guidance for models that abandon partial results, skip prerequisite lookups, answer

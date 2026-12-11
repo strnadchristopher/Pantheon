@@ -200,3 +200,41 @@ def test_tool_executor_does_not_swallow_missing_skills_tool_dedup_module(monkeyp
     monkeypatch.setitem(sys.modules, "tools.skills_tool_dedup", None)
     with _without_tool_executor(), pytest.raises(ModuleNotFoundError):
         importlib.import_module("agent.tool_executor")
+
+
+def test_seed_skill_view_dedup_from_resumed_history_respects_compaction_and_spills():
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    old_payload = {"success": True, "name": "compacted-skill", "content": "old body"}
+    live_payload = {"success": True, "name": "live-skill", "content": "live body " * 400}
+    ref_payload = {"success": True, "name": "live-skill", "file": "references/guide.md", "content": "ref body"}
+    setup_payload = {"success": True, "name": "setup-skill", "setup_needed": True, "content": "needs setup"}
+
+    old_json = json.dumps(old_payload, ensure_ascii=False)
+    live_json = json.dumps(live_payload, ensure_ascii=False)
+    ref_json = json.dumps(ref_payload, ensure_ascii=False)
+    setup_json = json.dumps(setup_payload, ensure_ascii=False)
+
+    history = [
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_old", "content": old_json},
+        {"role": "user", "content": "[CONTEXT SUMMARY] compacted", "_compressed_summary": True},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_live", "content": live_json + "\n[subdir hint]"},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_ref", "content": ref_json},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_setup", "content": setup_json},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_spilled", "content": f"{PERSISTED_OUTPUT_TAG}\npreview"},
+    ]
+
+    seeded = seed_skill_view_dedup_from_messages("resume-task-1", history)
+    assert seeded == 2
+
+    # Active verbatim skill (even with trailing subdir hint) and its ref file dedup cleanly.
+    live_stub = dedup_skill_view("resume-task-1", "live-skill", None, live_payload, live_json)
+    assert live_stub is not None and STUB_MARKER in live_stub
+    ref_stub = dedup_skill_view("resume-task-1", "live-skill", "references/guide.md", ref_payload, ref_json)
+    assert ref_stub is not None and STUB_MARKER in ref_stub
+
+    # Pre-compaction and setup_needed skills are NOT deduped.
+    assert dedup_skill_view("resume-task-1", "compacted-skill", None, old_payload, old_json) is None
+    assert dedup_skill_view("resume-task-1", "setup-skill", None, setup_payload, setup_json) is None
+    reset_skill_view_dedup("resume-task-1")
