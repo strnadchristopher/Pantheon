@@ -687,6 +687,8 @@ from hermes_cli.main_provider_setup import (
 from hermes_cli.old_updater_main import (
     ShimQuarantineError,
     _BYTECODE_FINGERPRINT_FILE,
+    _desktop_dist_exists,
+    _desktop_packaged_executable,
     _desktop_stamp_path,
     _detect_broken_lazy_refresh_imports,
     _expected_windows_pe_machines,

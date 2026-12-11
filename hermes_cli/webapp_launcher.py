@@ -641,10 +641,6 @@ def cmd_webapp(args) -> int:
         _build(args)
     except WebappBuildError as exc:
         print(f"✗ {exc}")
-        # A packaged bundle (HERMES_WEBAPP_DIST) is never built here, so no build can fix it.
-        if packaged_webapp_dist() is None:
-            print("  Build it explicitly:")
-            print("    hermes webapp --build-only")
         return 1
     if args.build_only:
         print("Webapp bundle ready.")
