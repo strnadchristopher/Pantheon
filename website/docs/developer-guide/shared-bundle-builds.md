@@ -1,5 +1,9 @@
 # Shared bundle builds
 
+:::note Electron desktop distributions are upstream's
+Pantheon no longer builds the Electron desktop. The desktop distributions on this page (bundled, light, Store and Nix desktop) describe upstream's pipeline; Pantheon's native desktop (`apps/desktop-gpui`) is built by the fork's own release workflow.
+:::
+
 Hermes separates dependency preparation, product builds, and distribution
 packaging. The compiler and agent-assembly interfaces live in
 [`scripts/build/README.md`](https://github.com/NousResearch/hermes-agent/blob/main/scripts/build/README.md). These are current
@@ -131,7 +135,7 @@ come from the selected revision.
 
 `hermes pm bundle --out /work/agent-payload --ref HEAD` stages native tools,
 the application environment, and the agent. That PM command does not build
-frontends. `pnpm --dir apps/desktop run payload` uses the stage driver
+frontends. The upstream `pnpm --dir apps/desktop run payload` uses the stage driver
 that includes them. Neither command creates an Electron installer.
 
 ### Split PM Bundle preparation and assembly
@@ -237,8 +241,8 @@ admission, generation selection, and transaction state. Both paths use
 
 | Distribution | Selected products | Current output layout |
 |---|---|---|
-| Desktop bundled/Store | Icons, TUI, web, Webapp, agent, desktop UI | Products: `apps/desktop/build/products/`. Agent: `apps/desktop/build/agent-payload/`. UI: `apps/desktop/dist/`. Packages: `apps/desktop/release/` |
-| Desktop light | Icons and desktop UI | `apps/desktop/dist/` and `apps/desktop/release/`, without an agent payload |
+| Desktop bundled/Store (upstream) | Icons, TUI, web, Webapp, agent, desktop UI | Products: `apps/desktop/build/products/`. Agent: `apps/desktop/build/agent-payload/`. UI: `apps/desktop/dist/`. Packages: `apps/desktop/release/` (all in upstream's tree) |
+| Desktop light (upstream) | Icons and desktop UI | `apps/desktop/dist/` and `apps/desktop/release/` in upstream's tree, without an agent payload |
 | Docker | Icons, TUI, web, agent | Agent at `/opt/hermes`, dependencies at `.venv`, PM at `pm-runtime`, generated commands at `libexec` |
 | Nix TUI | TUI | `$out/lib/hermes-tui/{dist/entry.js,package.json}` |
 | Nix web | Web | `$out/index.html` and assets |
@@ -249,7 +253,7 @@ admission, generation selection, and transaction state. Both paths use
 Native payloads contain `hermes-agent`, `tools`, `venv`, `pm-runtime`, `bin`,
 `uv-cache`, and their manifests/facts. Copied frontend assets live at
 `hermes-agent/hermes_cli/tui_dist/` and `hermes-agent/hermes_cli/web_dist/`;
-desktop bundles also carry the Webapp at `hermes-agent/apps/desktop/dist-webapp/`,
+upstream's desktop bundles also carry the Webapp at `hermes-agent/apps/desktop/dist-webapp/`,
 which `hermes webapp` serves as shipped and never rebuilds.
 The TUI asset directory contains `entry.js` and module-mode package metadata.
 The `tools` store ships a user install's pinned PM tools, except Chromium:

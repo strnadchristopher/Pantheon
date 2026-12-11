@@ -1,5 +1,5 @@
 /**
- * The error kinds Desktop's SSH gateway attach throws (apps/desktop/electron/ssh-gateway-attach.ts):
+ * The error kinds Desktop's SSH gateway attach throws (upstream's Electron client, apps/desktop/electron/ssh-gateway-attach.ts):
  * the host's gateway refused, never answered, or answered something Desktop cannot use. Their
  * message is the reason (the gateway's own `gateway <state>: <reason>` lines where it gave them),
  * so the SSH-key and reachability glosses for transport failures must never replace it.

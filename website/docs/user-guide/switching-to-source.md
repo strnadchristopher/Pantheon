@@ -113,8 +113,8 @@ If you change the home after preparing PM state, run the bootstrap for that
 home before relying on its selected dependencies. Do not assume that changing
 the environment variable moves data or copies runtime state.
 
-To build a source desktop, run `hermes desktop` from the prepared
-checkout. Opening the old packaged app still starts its packaged backend.
+Pantheon's desktop is installed prebuilt (see [Desktop & Webapp](./desktop.md#install)); `hermes desktop`
+launches it against this checkout's backend. Opening an old packaged Electron app still starts its packaged backend.
 
 ## Docker users
 

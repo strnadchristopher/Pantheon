@@ -81,9 +81,7 @@ utilities. Reusable dependency caches are not live installations or portable
 virtual environments. The prepared result binds the source, target and paths;
 missing or changed inputs fail consumption rather than trigger a download.
 Reprepare after a move or input change. Signing and notarization can still use
-the network. See the
-[desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)
-for native compiler requirements and release verification limits.
+the network.
 
 A packaged application's base payload is immutable. Hermes runs its backend
 from that payload, rather than copying a source checkout on first launch.
@@ -468,10 +466,10 @@ repository root, then run the relevant workspace command. For example:
 
 ```bash
 pnpm --dir ui-tui run build
-pnpm --dir apps/desktop run dev
+pnpm --dir ui-tui run dev
 ```
 
-`just` lists these developer commands as recipes (`just js-install`, `just desktop`,
+`just` lists these developer commands as recipes (`just js-install`,
 `just tui`, `just check`, `just test <paths>`); each recipe calls the command shown
 here. See [Developer commands](../developer-guide/contributing.md#developer-commands).
 
@@ -506,8 +504,8 @@ or npm does not satisfy, where it would only warn outside the checkout.
 
 The website is a separate npm project: `npm ci --prefix website`, then
 `npm run build:fast --prefix website` (`just docs-install`, `just docs-build`). PM activation supplies tools, not these
-`node_modules` directories or built assets. Native desktop builds have additional
-requirements in the [desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md).
+`node_modules` directories or built assets. The native desktop (`apps/desktop-gpui`) is a
+Cargo project with its own toolchain requirements; see its README in the repository.
 
 ### Refresh dependencies without changing branches
 
@@ -682,9 +680,6 @@ after any change to `pnpm-lock.yaml`, run `nix run .#update-pnpm-lockfile`
 ([Nix setup](../getting-started/nix-setup.md#updating-the-pnpm-lockfile)) or
 copy the hash the `nix` workflow's `pnpm-deps-hash` job reports.
 
-The complete desktop builder also builds the JavaScript surfaces, generates
-launchers, and invokes native packaging. Maintainers can read
-[Building the Desktop Installers](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md).
 
 ## Network retries
 
