@@ -194,22 +194,36 @@ fn portal_conversation_dock_insets(compact: bool, tight_window: bool) -> (f32, f
 
 pub fn model_label(model: &str) -> String {
     let name = model.trim().rsplit('/').next().unwrap_or_default();
+    // Claude seats list their long-context variants as `claude-sonnet-5-5[1m]`.
+    let (name, context) = match name.strip_suffix("[1m]") {
+        Some(base) => (base, " 1M"),
+        None => (name, ""),
+    };
     if let Some(suffix) = name.strip_prefix("gpt-") {
-        return format!("GPT-{suffix}");
+        return format!("GPT-{suffix}{context}");
     }
-    name.replace('-', " ")
-        .split_whitespace()
-        .map(|word| {
-            let mut chars = word.chars();
-            let mut capitalized = String::new();
-            if let Some(first) = chars.next() {
-                capitalized.extend(first.to_uppercase());
-                capitalized.push_str(chars.as_str());
-            }
-            capitalized
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut words: Vec<String> = Vec::new();
+    for word in name.replace('-', " ").split_whitespace() {
+        // A dashed version reads as one: `opus-5-5` is Opus 5.5, not Opus 5 5.
+        let digits = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+        if digits(word)
+            && let Some(last) = words.last_mut()
+            && last.split('.').all(digits)
+            && last.split('.').count() < 3
+        {
+            last.push('.');
+            last.push_str(word);
+            continue;
+        }
+        let mut chars = word.chars();
+        let mut capitalized = String::new();
+        if let Some(first) = chars.next() {
+            capitalized.extend(first.to_uppercase());
+            capitalized.push_str(chars.as_str());
+        }
+        words.push(capitalized);
+    }
+    words.join(" ") + context
 }
 
 #[derive(Clone, Copy)]
@@ -516,6 +530,14 @@ mod tests {
     #[test]
     fn the_model_label_preserves_the_wire_id_and_formats_its_visible_name() {
         assert_eq!(model_label("mock-model"), "Mock Model");
+        assert_eq!(model_label("claude-sonnet-5-5[1m]"), "Claude Sonnet 5.5 1M");
+        assert_eq!(model_label("claude-opus-5-5"), "Claude Opus 5.5");
+        assert_eq!(model_label("claude-fable-5-2"), "Claude Fable 5.2");
+        assert_eq!(
+            model_label("claude-3-5-sonnet-20241022"),
+            "Claude 3.5 Sonnet 20241022"
+        );
+        assert_eq!(model_label("gpt-6-luna"), "GPT-6-luna");
         assert_eq!(model_label("provider/gpt-5.5"), "GPT-5.5");
         assert_eq!(model_label("  Gemini 2.5 Pro  "), "Gemini 2.5 Pro");
     }
