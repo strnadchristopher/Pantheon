@@ -294,3 +294,34 @@ def test_unread_flips_on_activity_and_clears_on_read(env):
         assert await rpc(env, 'session.read', session_id=sid) == {'session_id': sid, 'unread': False}
         assert next(r for r in (await listing())['sessions'] if r['session_id'] == sid)['unread'] is False
     run(go(), env)
+
+
+def test_archive_and_restore_are_served_as_the_sidebar_mutation(env):
+    """Desktop's Archive and Restore send ``session.archive``; the canonical gateway serves it (the
+    sidecar handler is unreachable for session verbs), at the current revision, open chat or not."""
+    async def go():
+        sid = await create(env)
+        persist_turn(env, sid, 'plan the trip', 'ok')
+        archived = lambda: bool(authority_persistence(env['authority']).sessions.get(sid).archived)
+        before = (await info(env, sid))['revision']
+        assert await rpc(env, 'session.archive', session_id=sid, archived=True) == {'archived': True, 'session_key': sid}
+        assert archived() and (await info(env, sid))['revision'] > before
+        await rpc(env, 'session.archive', session_id=sid, archived=False)
+        assert not archived()
+        bad = await env['owner'].dispatch({'id': 2, 'method': 'session.archive',
+                                           'params': {'session_id': sid, 'archived': 'yes'}})
+        assert 'error' in bad
+    run(go(), env)
+
+
+def test_session_info_carries_the_mutation_fence(env):
+    """A row edit on a chat this client has not attached needs only ``session.info`` for its revision."""
+    async def go():
+        sid = await create(env)
+        first = await info(env, sid)
+        await rpc(env, 'session.set_project', session_id=sid, project_id=None)
+        second = await info(env, sid)
+        assert isinstance(first['revision'], int) and second['revision'] > first['revision']
+        await rpc(env, 'session.mutate', session_id=sid, request_id='pin', operation='sidebar',
+                  expected_revision=second['revision'], payload={'pinned': True})
+    run(go(), env)

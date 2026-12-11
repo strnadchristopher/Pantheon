@@ -5949,6 +5949,15 @@ export interface SessionSetProjectResult {
   session_id: string
   project?: SessionProjectBadge | null
 }
+export interface CanonicalArchiveParams {
+  profile?: string | null
+  session_id: string
+  archived?: boolean
+}
+export interface CanonicalArchiveResult {
+  archived: boolean
+  session_key: string
+}
 export interface CanonicalSteerQueuedParams {
   profile?: string | null
   session_id: string
@@ -7884,6 +7893,8 @@ export interface CanonicalRpcMethods {
   'runtime.describe': { params: RuntimeDescribeParams; result: RuntimeDescribeResult }
   /** The /usage account blocks for this session's route: provider plan limits, then the Nous balance. */
   'session.account_usage': { params: SessionAccountUsageParams; result: SessionAccountUsage }
+  /** Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision. */
+  'session.archive': { params: CanonicalArchiveParams; result: CanonicalArchiveResult }
   /** The classic CLI's /goal, /subgoal, /loop, /heartbeat manager calls (state writes, the goal judge, quality gates), run by the owner on the session's row. */
   'session.automation': { params: SessionAutomationParams; result: SessionAutomationResult }
   'session.create': { params: CanonicalCreateParams; result: CanonicalSnapshot }
@@ -7971,6 +7982,7 @@ export const CANONICAL_RPC_METHODS = [
   'rollback.session_diff',
   'runtime.describe',
   'session.account_usage',
+  'session.archive',
   'session.automation',
   'session.create',
   'session.detach',

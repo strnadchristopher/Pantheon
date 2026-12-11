@@ -110,10 +110,14 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                            query=None, cursor=None, chats_only=False, archived='exclude'):
     """Offer legacy local rows only to the same native transport that may resume them.
 
-    Canonical sessions are already in the live feed. Old local rows have no policy
-    receipt until explicit resume; listing them must not claim or restore anything.
-    *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the picker
-    fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
+    Canonical sessions still open are in the live feed, so a plain stored listing leaves them out.
+    Old local rows have no policy receipt until explicit resume; listing them must not claim or restore
+    anything. *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the
+    picker fields, from the columns the listing already read (``gateway/session_picker_fields.py``), and
+    the listing is the whole chat list: canonical sessions open in some client (this one included) or
+    running a turn are listed too, in the same activity order, with ``running`` set. A picker never
+    merges the live feed (the desktop's sidebar), so without them a chat open in another window was
+    missing from it (``session-list-open-v1``).
     *chats_only*: leave out scheduler (cron) runs. *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
     """
@@ -171,7 +175,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 if len(sessions) == limit:
                     break
                 continue
-            closed = _closed_local_session(authority, actor, row, tip)
+            closed = _closed_local_session(authority, actor, row, tip, include_open=picker)
             if closed is not None:
                 if closed['id'] not in seen:
                     seen.add(closed['id'])
@@ -196,15 +200,17 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             'next_cursor': None if exhausted else _encode_cursor(offset, binding)}
 
 
-def _closed_local_session(authority, actor, row, tip):
+def _closed_local_session(authority, actor, row, tip, *, include_open=False):
     """A canonical local session (created here, or adopted from main) its last viewer closed: main's
-    picker listed it as resumable. None for anything else, including a session another principal owns."""
+    picker listed it as resumable. None for anything else, including a session another principal owns.
+    *include_open*: also one still open (viewed, or running a turn), as the actor may read it."""
     from gateway.session_contract import SessionRef
     from gateway.session_local_close import closed_and_unviewed
     owner = tip.chat_id
     live = authority.sessions.get(owner) if owner else None
+    running = False
     if live is None:
-        if not owner or not _stored_closed(authority, actor, owner):
+        if not owner or not _stored_closed(authority, actor, owner, require_ended=not include_open):
             return None
     else:
         try:
@@ -213,14 +219,16 @@ def _closed_local_session(authority, actor, row, tip):
         except AuthorityRefusal:
             return None
         if not closed_and_unviewed(authority, owner, handle):
-            return None
+            if not include_open:
+                return None
+            running = handle.execution_state != 'idle'
     return {'id': owner, 'session_id': owner, 'resolved_id': owner, 'title': tip.title or row.title or '',
             'source': tip.source, 'started_at': row.started_at,
             'message_count': row.message_count, 'model': tip.model,
-            'archived': bool(row.archived or tip.archived), 'running': False}
+            'archived': bool(row.archived or tip.archived), 'running': running}
 
 
-def _stored_closed(authority, actor, owner):
+def _stored_closed(authority, actor, owner, *, require_ended=True):
     """Boot leaves an ended session unrestored and a listing never restores one (a worker thread): judge
     its stored receipt as ``authorize`` and ``closed_and_unviewed`` would after a restore. No viewer.
     The stored receipt is judged by the checks a restore runs on it (``restorable_receipt``); the
@@ -235,5 +243,5 @@ def _stored_closed(authority, actor, owner):
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
-            and row is not None and row.ended_at is not None
+            and row is not None and (row.ended_at is not None or not require_ended)
             and not store.admissions.list(session_id=owner))
