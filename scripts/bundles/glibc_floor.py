@@ -1,6 +1,6 @@
 """Fail a packaged Linux desktop app that needs a newer glibc than its arch's floor.
 
-Every ELF file under the unpacked app (Electron, its libraries and the agent
+Every ELF file under the unpacked app (the GPUI binary, its libraries and any bundled
 payload) declares the GLIBC_* and GLIBCXX_* symbol versions it needs in its
 ``.gnu.version_r`` section. The loader refuses to start a binary whose host
 lacks one of them, so a single newer requirement drops a whole distribution.
@@ -9,7 +9,7 @@ Floors: x64 runs on Ubuntu 22.04 and Debian 12 (GLIBC 2.35), arm64 on
 Ubuntu 24.04 and Debian 13 (GLIBC 2.39). ``EXCEPTIONS`` allows the upstream
 x64 CUDA and ROCm llama.cpp engines up to GLIBC 2.38 / GLIBCXX 3.4.32.
 
-    python -m scripts.bundles.glibc_floor --arch x64 apps/desktop/release/linux-unpacked
+    python -m scripts.bundles.glibc_floor --arch x64 "$extracted_linux_archive"
 """
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def scan(app: Path, arch: str) -> tuple[int, list[Violation]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=sorted(FLOORS))
-    parser.add_argument("app", type=Path, help="electron-builder's unpacked Linux app directory")
+    parser.add_argument("app", type=Path, help="the unpacked Linux app directory")
     args = parser.parse_args(argv)
     if not args.app.is_dir():
         parser.error(f"{args.app} is not a directory")

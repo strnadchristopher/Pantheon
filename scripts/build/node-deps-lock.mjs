@@ -16,7 +16,7 @@ import { Worker } from 'node:worker_threads'
 // depends on pids, hosts or PID namespaces: a lock a waiter has seen unchanged (content and mtime)
 // for `stale` ms of its own monotonic clock is dead and broken; no clock is compared across
 // machines. A live owner is waited for at most `wait` ms; then the run fails, and a launch can fall
-// back to its previous build. The children that write the trees (pnpm, Electron's installer) run
+// back to its previous build. The child that writes the trees (pnpm) runs
 // under a watcher that re-reads the lock every `watch` ms and kills them once it is no longer this
 // run's; a run that broke a lock waits `grace` ms (longer than `watch`) before it touches the
 // trees, so the watcher of the run it broke kills that run's pnpm first. Exported for tests only.
@@ -234,7 +234,7 @@ function breakLock(lock, token, text, mtime) {
   }
 }
 
-// A child that writes the trees (pnpm, Electron's installer) runs under a watcher
+// A child that writes the trees (pnpm) runs under a watcher
 // (node-deps-watcher.mjs) that kills it, with everything it started, once the lock is no longer `token`'s: a run stopped past
 // lockTiming.stale while pnpm runs (Ctrl-Z), then resumed, must not let that pnpm go on writing
 // into the trees of the run that took over. The child stays in the caller's process group, so the

@@ -45,8 +45,8 @@ LOG_FILES = {
     # `hermes logs list` (a directory scan) showing them without readable
     # keys was an inconsistency of its own.
     "update": "update.log",
-    # Desktop-driven update hand-off (scripts/desktop-update/windows.ps1 +
-    # posix.sh): stage log including the `desktop --force-build --build-only`
+    # Upstream's Electron update hand-off (scripts/desktop-update/{windows.ps1,
+    # posix.sh} in upstream hermes-agent; Pantheon ships none): stage log including the `desktop --force-build --build-only`
     # retry stderr.
     "handoff": "desktop-update-handoff.log",
     # Every stdio MCP subprocess's stderr (tools/mcp/client.py redirects it

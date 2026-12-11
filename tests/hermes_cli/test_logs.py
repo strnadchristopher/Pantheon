@@ -194,7 +194,7 @@ def _update_log_line() -> str:
 
 
 def _handoff_log_line() -> str:
-    """A desktop-update-handoff.log line from scripts/desktop-update/posix.sh's log()."""
+    """A desktop-update-handoff.log line from upstream's scripts/desktop-update/posix.sh log()."""
     import subprocess
 
     line = subprocess.run(

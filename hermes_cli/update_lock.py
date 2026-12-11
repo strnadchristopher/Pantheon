@@ -921,7 +921,7 @@ def read_live_update(*, path: Path | None = None, install_root: Path | str | Non
     Absent, unreadable, malformed and dead-owner all mean "no live update" — unless the
     checkout kernel lock of ``install_root`` (default: this checkout) is held: then a killed
     updater's tree (its completion, build or git) still runs, the marker is kept, and the
-    answer is a ``held`` holder (R6; ``marker.sh``/``marker.ps1`` answer ``held`` too). Otherwise
+    answer is a ``held`` holder (R6; upstream's ``marker.sh``/``marker.ps1`` answer ``held`` too). Otherwise
     a dead marker is reclaimed — judged again and removed inside the marker mutex, so a claim
     published after our first read is never the one deleted. Never raises: a marker that cannot
     be judged at all also reads as ``None``. That fails open on the MARKER only; the checkout
@@ -1052,7 +1052,7 @@ def _try_lock(fd: int) -> bool:
 def _try_shared_lock(fd: int) -> bool:
     """The held? probe (:func:`checkout_lock_held`): a shared try over the owner byte and every
     lease byte. Holders lock exclusively, so it fails only on a holder, and two Python probes never
-    read each other as one (the marker.sh / marker.ps1 probes still lock exclusively). POSIX drops
+    read each other as one (upstream's marker.sh / marker.ps1 probes still lock exclusively). POSIX drops
     the shared lock when the caller closes ``fd``; Windows gives it straight back."""
     if sys.platform == "win32":
         # msvcrt has no shared mode: LockFileEx without LOCKFILE_EXCLUSIVE_LOCK over the owner byte
@@ -1231,7 +1231,7 @@ def _acquire_checkout(install_root: Path) -> UpdateHolder | None:
     return None
 
 
-# A "held?" probe (marker.sh/marker.ps1 checkout_lock_held exclusively, Python checkout_lock_held
+# A "held?" probe (upstream marker.sh/marker.ps1 checkout_lock_held exclusively, Python checkout_lock_held
 # shared, which still blocks an exclusive take) holds the lock for microseconds: an updater that
 # collides with one waits this long before "busy" (D17: 257 of 3283 tight-loop acquires failed
 # spuriously with no real holder).
@@ -1455,14 +1455,14 @@ def checkout_lock_held(install_root: Path | str | None = None) -> bool:
 
     A probe takes a SHARED lock on the owner byte and every lease byte for the microseconds of one
     try and drops it (closing the fd). Holders lock exclusively, so the probe fails only on a real
-    holder, while two Python probes never read each other as one (``marker.sh`` / ``marker.ps1``
+    holder, while two Python probes never read each other as one (upstream's ``marker.sh`` / ``marker.ps1``
     still probe exclusively): a client polling ``ensure`` and the gateway it just started both
     probe while a killed update's dead marker is still there. An
     updater acquiring at that instant waits :data:`CHECKOUT_CONTENTION_WAIT_SECONDS` instead of
     failing (R6/D17).
 
     Only a missing lock file is free. One that exists but cannot be opened answers held, the same
-    verdict ``marker.sh`` / ``marker.ps1`` and the Desktop probes give, so no reader admits a
+    verdict upstream's ``marker.sh`` / ``marker.ps1`` and the Desktop probes give, so no reader admits a
     launch the others would park. A POSIX lock call that fails outright (ENOLCK on NFS without
     lockd, EOPNOTSUPP on some SMB shares) means nothing can hold it: free, so the interrupted-pull
     repair runs unguarded there as designed. On Windows any ``LockFileEx`` failure answers held;
