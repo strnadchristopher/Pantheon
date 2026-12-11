@@ -26,63 +26,6 @@ jobs:
           echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
           echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
 
-  verify-desktop:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      NODE_OPTIONS: --max-old-space-size=6144
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-      # Read-only restore of the Linux build job's node_modules cache, so verify-desktop never
-      # saves a tree lacking the native rebuilds. The path list must stay identical to the build
-      # job's: actions/cache versions entries by their paths, so any difference is a silent miss.
-      - name: Restore node_modules cache
-        id: node-modules-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            apps/*/node_modules
-            ui-tui/node_modules
-            ui-tui/packages/*/node_modules
-            tests-js/node_modules
-            web/node_modules
-            apps/desktop/build/native-deps
-            apps/desktop/build/native-deps.prepared.json
-          key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-      - name: Install dependencies (cache miss)
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: |
-          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
-          pnpm install --frozen-lockfile --ignore-scripts
-          pnpm rebuild esbuild
-      # Saved by every run, restored from the newest: typecheck.mjs only reuses a snapshot whose
-      # identity (compiler, Node, node_modules state, tsconfig) still matches, and tsc re-checks
-      # every file whose content hash changed. An exact-key hit would never refresh a snapshot
-      # whose identity went stale, so the key is unique per run.
-      - name: Restore incremental TypeScript buildinfo cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/desktop-typecheck
-          key: fork-typecheck-v3-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fork-typecheck-v3-
-      - name: Typecheck desktop
-        run: node apps/desktop/scripts/typecheck.mjs --incremental
-      - name: Run desktop release tests
-        run: |
-          rm -rf apps/desktop/node_modules/.vite/vitest
-          mapfile -t tests < scripts/desktop-fork/release-test-files.txt
-          (cd apps/desktop && HERMES_PYTHON="$(command -v python3)" ./node_modules/.bin/vitest run "${tests[@]}" --maxWorkers=3)
-
   build:
     needs: identity
     strategy:

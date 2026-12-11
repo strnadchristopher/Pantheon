@@ -92,7 +92,7 @@ bash scripts/desktop-fork/verify-linux-archive /path/to/Hermes-fork-BUILD-linux-
 ```
 
 Record the commit, archive SHA-256, and gate output for the publish handoff.
-`scripts/desktop-fork/release-test-files.txt` lists the desktop Vitest files run by release CI.
+Release CI builds and packages the Electron client but no longer typechecks it or runs its Vitest suite: Electron is being retired, so only the GPUI client is tested.
 
 Run the archive integration test on a Linux host that permits a local TCP listener.
 
