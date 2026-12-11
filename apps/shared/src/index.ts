@@ -27,8 +27,6 @@ export type {
   UsageBarData,
   UsageModelData
 } from './billing-types'
-export { groupCatalogPlugins, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_ORDER, sortCatalogPlugins } from './catalog-browse'
-export { type FeaturedCandidate, featuredPicks, isOfficialSkillSource, OFFICIAL_SKILL_SOURCES, pickFeatured } from './catalog-featured'
 export { pluginCatalogInstallUrl, skillCatalogInstallIdentifier, skillCatalogInstallUrl } from './catalog-install'
 export {
   driveChargeSettlement,
@@ -38,7 +36,6 @@ export {
   type SettlementDeps,
   type SettlementOutcome
 } from './charge-settlement'
-export { type CloudSignInIpcFacts, cloudSignInIpcFacts, cloudSignInIpcSentinel, unwrapCloudSignInIpc } from './cloud-signin-ipc'
 export {
   contrastRatio,
   darken,
@@ -56,12 +53,6 @@ export {
   type CronTriggerController,
   type CronTriggerRunResult
 } from './cron-trigger-controller'
-export {
-  clampDataUrlReadMaxMb,
-  DATA_URL_READ_DEFAULT_MAX_MB,
-  DATA_URL_READ_MAX_MAX_MB,
-  DATA_URL_READ_MIN_MAX_MB
-} from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
 export { fileUrlToNativePath, pathToFileUrl } from './file-url'
@@ -78,7 +69,6 @@ export {
   type LivenessForceCloseReason,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
-export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
 export {
   applyDocumentLocale,
   type EndonymLocale,
@@ -142,7 +132,6 @@ export {
   usageTone
 } from './plan-usage'
 export { pluginWsPath } from './plugin-ws-path'
-export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,
@@ -158,7 +147,6 @@ export {
   type ReconnectBackoffOptions
 } from './reconnect-backoff'
 export { isDefinitiveSessionMutationRejection, randomUuid } from './session-http-mutations'
-export { skillInvocationText } from './skill-scaffold'
 export {
   type HermesSkin,
   SKIN_BRANDING_TOKENS,
