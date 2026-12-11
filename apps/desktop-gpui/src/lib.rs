@@ -12,6 +12,7 @@ pub mod drafts;
 pub mod tiling;
 
 pub mod frame_stats;
+pub mod kpi;
 pub mod landing;
 pub mod markdown;
 pub mod model_catalog;

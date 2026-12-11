@@ -1884,6 +1884,26 @@ impl Workspace {
             )
     }
 
+    /// What a KPI `paint` mark reports (see `hermes_desktop_gpui::kpi`); built only when enabled.
+    fn kpi_state(&self, cx: &App) -> String {
+        let tile = self.tile();
+        format!(
+            "boot={:?} sid={} msgs={} attached={} tabs={} overlay={} sidebar={} right={} draft={} rows={} stream={}",
+            self.boot,
+            tile.stored.as_deref().unwrap_or("-"),
+            tile.messages.len(),
+            tile.session.is_some() && !tile.refreshing,
+            self.tabs.len(),
+            self.current_overlay()
+                .map_or_else(|| "-".to_owned(), |overlay| format!("{overlay:?}").replace(' ', "")),
+            self.sidebar,
+            self.right_sidebar.prefs.open,
+            tile.draft.read(cx).text.len(),
+            self.rows.len(),
+            tile.stream.len(),
+        )
+    }
+
     fn render_state(&self, dark: bool, window: &Window, cx: &App) -> serde_json::Value {
         let tile = self.tile();
         let editor = tile.draft.read(cx);
@@ -3139,6 +3159,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
@@ -3622,6 +3643,16 @@ impl Render for Workspace {
                     canvas(
                         |_, _, _| (),
                         move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when(hermes_desktop_gpui::kpi::enabled(), |view| {
+                view.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, (), _, _| hermes_desktop_gpui::kpi::frame_painted(),
                     )
                     .absolute()
                     .inset_0(),

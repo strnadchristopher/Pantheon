@@ -245,6 +245,7 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
 }
 
 fn main() -> ExitCode {
+    hermes_desktop_gpui::kpi::mark("start", "");
     if std::env::args_os()
         .skip(1)
         .eq([OsStr::new("--paint-swatches")])

@@ -1839,6 +1839,7 @@ impl Workspace {
                 self.snapshot(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
             }
             Operation::Resume(key) => {
+                hermes_desktop_gpui::kpi::mark("resume_reply", key);
                 self.snapshot(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
             }
             Operation::ColdTail(key, sid) => {
@@ -3180,6 +3181,7 @@ impl Workspace {
                 cx,
             );
         }
+        hermes_desktop_gpui::kpi::mark("resume_sent", &session_id);
         let accepted = self.call_hydrated(
             Operation::Resume(key),
             Resume {
