@@ -144,6 +144,7 @@ impl Workspace {
             .into_any_element(),
         );
         rows.push(self.writing_style_rows(palette, cx));
+        rows.extend(self.project_settings_rows(palette, cx));
 
         rows.push(section("Status bar", palette).into_any_element());
         rows.extend(StatusItem::ALL.into_iter().map(|item| {
