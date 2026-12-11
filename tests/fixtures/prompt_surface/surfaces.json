@@ -2,10 +2,10 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
-      "stable": 1819,
+      "stable": 1803,
       "volatile": 1568
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -33,10 +33,10 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1208,
+      "stable": 1192,
       "volatile": 1568
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -64,10 +64,10 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1630,
+      "stable": 1614,
       "volatile": 1567
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -95,10 +95,10 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 2403,
+      "stable": 2387,
       "volatile": 1564
     },
-    "tool_tokens": 9910,
+    "tool_tokens": 9867,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -126,10 +126,10 @@
   "cli.hermes": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1208,
+      "stable": 1192,
       "volatile": 1568
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -157,10 +157,10 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1002,
+      "stable": 985,
       "volatile": 1568
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -188,10 +188,10 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1536,
+      "stable": 1519,
       "volatile": 1873
     },
-    "tool_tokens": 10485,
+    "tool_tokens": 10442,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -220,10 +220,10 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1228,
+      "stable": 1211,
       "volatile": 1569
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -251,10 +251,10 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1314,
+      "stable": 1298,
       "volatile": 1569
     },
-    "tool_tokens": 9829,
+    "tool_tokens": 9786,
     "tools": [
       "browser_cdp",
       "browser_dialog",

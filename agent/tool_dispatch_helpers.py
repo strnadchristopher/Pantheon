@@ -18,7 +18,6 @@ from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
-from agent.readonly_terminal import is_parallel_safe_terminal_call
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.patch_parser import PatchShape, patch_shape
 from tools.results import (
@@ -183,21 +182,9 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
-# Tools that only read: the sole company a read-only ``terminal`` call may keep in a parallel
-# run. A shell command's read set cannot be bounded from its text (absolute paths, globs,
-# ``git -C``, a repo's ``.git``), so instead of path-scoping it the planner keeps it away from
-# every writer and side-effecting tool (``image_generate`` writes files, connectors and MCP
-# tools act remotely) and lets them close the run, exactly as a barrier did before.
-_PURE_READ_TOOLS = frozenset({
-    "read_file", "search_files", "session_search", "skill_view", "skills_list", "vision_analyze",
-    "web_extract", "web_search", "tool_search", "tool_describe", "terminal",
-})
-
-
 def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
-    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe).
-    A read-only ``terminal`` call is unscoped; the planner keeps it to pure-read runs."""
+    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
         return None
@@ -220,8 +207,6 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
     if name in _PATH_SCOPED_TOOLS:
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
         return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
-    if name == "terminal":
-        return (name, [], False) if is_parallel_safe_terminal_call(args) else None
     if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
         return name, [], False
     return None
@@ -235,16 +220,12 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
     ``_NEVER_PARALLEL_TOOLS``, unparseable/non-dict args, anything not parallel-safe.
     Path-scoped tools join a run only if they don't conflict with its reservations:
     reader↔reader overlap stays parallel; any overlap involving a writer closes the run so
-    the call starts a NEW run after the conflicting one lands. A read-only ``terminal`` call
-    and any call outside ``_PURE_READ_TOOLS`` never share a run (either one arriving closes
-    it), so a shell read never races a write or remote effect. Runs shorter than two calls
+    the call starts a NEW run after the conflicting one lands. Runs shorter than two calls
     demote to sequential (it owns the richer inline dispatch); adjacent sequential merge.
     """
     segments: list[tuple] = []
     current: list = []
     reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
-    run_has_shell_reader = False  # a read-only terminal call is in the current run
-    run_has_effects = False  # a writer / side-effecting call is in the current run
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -253,13 +234,12 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             segments.append(("sequential", list(calls)))
 
     def _close_parallel() -> None:
-        nonlocal current, reserved_paths, run_has_shell_reader, run_has_effects
+        nonlocal current, reserved_paths
         if len(current) >= 2:
             segments.append(("parallel", current))
         elif current:
             _extend_sequential(current)
         current, reserved_paths = [], []
-        run_has_shell_reader = run_has_effects = False
 
     for tool_call in tool_calls:
         admission = _batch_admission(tool_call, execution_cwd)
@@ -267,18 +247,14 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _close_parallel()
             _extend_sequential([tool_call])
             continue
-        name, scoped_paths, is_writer = admission
-        is_shell_reader = name == "terminal"
-        has_effects = is_writer or name not in _PURE_READ_TOOLS
-        if (is_shell_reader and run_has_effects) or (has_effects and run_has_shell_reader) or any(
+        _name, scoped_paths, is_writer = admission
+        if any(
             (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
             for scoped_path in scoped_paths
             for existing, existing_is_writer in reserved_paths
         ):
             _close_parallel()
         reserved_paths.extend((p, is_writer) for p in scoped_paths)
-        run_has_shell_reader = run_has_shell_reader or is_shell_reader
-        run_has_effects = run_has_effects or has_effects
         current.append(tool_call)
 
     _close_parallel()
