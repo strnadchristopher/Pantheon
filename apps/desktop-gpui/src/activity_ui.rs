@@ -78,7 +78,18 @@ impl Workspace {
                     )
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.activity_open = (app.activity_open != Some(key)).then_some(key);
+                        let opening = app.activity_open != Some(key);
+                        app.activity_open = opening.then_some(key);
+                        if opening
+                            && let Some(sid) = app
+                                .tabs
+                                .iter()
+                                .find(|t| t.key == key)
+                                .and_then(|t| t.session.as_ref())
+                                .map(|s| s.session_id.clone())
+                        {
+                            app.poll_session_activity(sid, cx);
+                        }
                         cx.notify();
                     })),
             )

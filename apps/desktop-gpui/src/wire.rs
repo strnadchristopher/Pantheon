@@ -176,6 +176,7 @@ pub struct CleanupLastRun {
 
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
+pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
 
@@ -213,9 +214,16 @@ method!(List, "session.list", SessionPage, {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 });
 method!(ReadActivity, "session.activity", SessionActivity, { pub session_id: String });
-method!(ReadActiveList, "session.active_list", ActiveSessions, {});
+method!(ReadActiveList, "session.active_list", ActiveSessions, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+});
 method!(Create, "session.create", Snapshot, {
     pub source: &'static str,
     pub request_id: String,
@@ -229,6 +237,14 @@ method!(Create, "session.create", Snapshot, {
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_messages: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_inventory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_row_id: Option<u64>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -453,6 +469,10 @@ pub struct Guide {
 pub struct SessionPage {
     pub sessions: Vec<SessionRow>,
     pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -463,6 +483,7 @@ pub struct SessionRow {
     #[serde(default, deserialize_with = "null_default")]
     pub preview: String,
     pub running: bool,
+    #[serde(default)]
     pub resolved_id: Option<String>,
     /// Present only when the list is requested with `picker: true`.
     #[serde(default)]
@@ -689,6 +710,10 @@ pub struct SessionActivity {
 #[derive(Debug, Deserialize)]
 pub struct ActiveSessions {
     pub sessions: Vec<ActiveSession>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -701,10 +726,15 @@ pub struct ActiveSession {
 pub struct Snapshot {
     pub session_id: String,
     pub stored_session_id: String,
+    #[serde(default)]
     pub messages: Vec<Message>,
+    #[serde(default)]
     pub display_messages: Option<Vec<Message>>,
     #[serde(default)]
+    pub incremental: bool,
+    #[serde(default)]
     pub todo_state: Value,
+    #[serde(default)]
     pub stream_text: Option<String>,
     pub running: bool,
     pub authority_epoch: u64,
@@ -713,7 +743,9 @@ pub struct Snapshot {
     pub subscription_id: String,
     pub execution_generation: u64,
     pub revision: Option<u64>,
+    #[serde(default)]
     pub pending: Vec<PendingAdmission>,
+    #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
 }
@@ -726,12 +758,19 @@ pub struct Replay {
 
 #[derive(Debug, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
     pub profile_id: Option<String>,
+    #[serde(default)]
     pub profile_name: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// Round 5 Auto mode: the pinned route and whether Auto chose it.
     #[serde(default)]

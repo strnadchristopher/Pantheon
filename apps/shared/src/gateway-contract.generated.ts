@@ -899,12 +899,15 @@ export interface ModelOptionsParams {
   explicit_only?: boolean
   include_unconfigured?: boolean
   refresh?: boolean
+  if_none_match?: string | null
 }
 export interface ModelOptionsResult {
   providers: ModelOptionProvider[]
   fork_subscriptions?: boolean | null
   model?: string
   provider?: string
+  etag?: string | null
+  not_modified?: boolean | null
 }
 /** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path). */
 export interface ModelOptionProvider {
@@ -2754,10 +2757,16 @@ export interface SubagentTailResult {
   text?: string
   truncated?: boolean
 }
+export interface ProjectsListParams {
+  profile?: string | null
+  if_none_match?: string | null
+}
 /** ``methods_projects._projects_payload``: every project (archived included) + the active id. */
 export interface ProjectsPayload {
   projects: ProjectInfo[]
   active_id?: string | null
+  etag?: string | null
+  not_modified?: boolean | null
 }
 /** ``hermes_cli/projects_db.py::Project.to_dict`` — one stored project with its folders. */
 export interface ProjectInfo {
@@ -3697,9 +3706,12 @@ export interface SessionActivityEvent {
 export interface SessionActiveListParams {
   profile?: string | null
   current_session_id?: string | null
+  if_none_match?: string | null
 }
 export interface SessionActiveListResult {
   sessions: SessionActiveItem[]
+  etag?: string | null
+  not_modified?: boolean | null
 }
 /** ``server._session_live_item``. */
 export interface SessionActiveItem {
@@ -5673,6 +5685,7 @@ export interface CanonicalSnapshot {
   messages: TranscriptMessage[]
   messages_omitted?: boolean | null
   display_messages?: TranscriptMessage[] | null
+  incremental?: boolean | null
   message_count: number
   running: boolean
   authority_epoch: number
@@ -5782,6 +5795,9 @@ export interface CanonicalResumeParams {
   omit_messages?: boolean
   cols?: number | null
   display_projection?: boolean
+  display_only?: boolean
+  include_inventory?: boolean
+  after_row_id?: number | null
 }
 export interface CanonicalListParams {
   profile?: string | null
@@ -5795,19 +5811,23 @@ export interface CanonicalListParams {
   query?: string | null
   cursor?: string | null
   archived?: 'exclude' | 'only' | 'include'
+  compact?: boolean
+  if_none_match?: string | null
 }
 export interface CanonicalListResult {
   sessions: CanonicalSessionListRow[]
   scope: 'stored' | 'live'
   next_cursor?: string | null
+  etag?: string | null
+  not_modified?: boolean | null
 }
 export interface CanonicalSessionListRow {
   session_id: string
-  id: string
+  id?: string | null
   title: string
-  source: string | null
-  started_at: number | null
-  message_count: number
+  source?: string | null
+  started_at?: number | null
+  message_count?: number | null
   running: boolean
   archived?: boolean
   model?: string | null
@@ -7322,7 +7342,7 @@ export interface RpcMethods {
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
   /** Every project of the profile (archived included) plus which one is active. */
-  'projects.list': { params: ProfileParams; result: ProjectsPayload }
+  'projects.list': { params: ProjectsListParams; result: ProjectsPayload }
   /** The curated project colors (readable on dark, light and glass backgrounds). */
   'projects.palette': { params: ProfileParams; result: ProjectsPaletteResult }
   /** Fully hydrated lanes for one project, from the same grouping as projects.tree. */

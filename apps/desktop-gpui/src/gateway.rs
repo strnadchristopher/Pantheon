@@ -371,6 +371,8 @@ mod tests {
                 limit: 80,
                 cursor: None,
                 query: None,
+                compact: false,
+                if_none_match: None,
             },
         )
         .0
@@ -388,6 +390,8 @@ mod tests {
                     limit: 80,
                     cursor: None,
                     query: Some("missing term".into()),
+                    compact: false,
+                    if_none_match: None,
                 }
             )
             .0
@@ -406,6 +410,8 @@ mod tests {
                     limit: 80,
                     cursor: None,
                     query: Some("checklist".into()),
+                    compact: false,
+                    if_none_match: None,
                 }
             )
             .0
@@ -420,6 +426,10 @@ mod tests {
             Resume {
                 session_id: session.session_id.clone(),
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
+                after_row_id: None,
             },
         )
         .0
@@ -480,6 +490,10 @@ mod tests {
             Resume {
                 session_id: session.session_id.clone(),
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
+                after_row_id: None,
             },
         )
         .0
@@ -698,6 +712,10 @@ mod tests {
             Resume {
                 session_id: sid,
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
+                after_row_id: None,
             },
         )
         .0
@@ -743,6 +761,8 @@ mod tests {
                 limit: 80,
                 cursor: None,
                 query: None,
+                compact: false,
+                if_none_match: None,
             },
         )
         .0

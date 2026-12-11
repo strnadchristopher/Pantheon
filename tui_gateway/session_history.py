@@ -296,6 +296,35 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _project_tool_display_row(m: dict, tool_call_args: dict[str, tuple[str, dict]]) -> dict:
+    tc_name, tc_args = tool_call_args.get(m.get("tool_call_id") or "", (None, None))
+    name = tc_name or m.get("tool_name") or "tool"
+    args = tc_args or {}
+    # `context` is an 80-char preview; ship args so a full-call renderer isn't truncated.
+    labels = _bridged_tool_labels(name, args)
+    raw_content = m.get("content")
+    tool_content = None
+    if name in {"write_file", "patch", "skill_manage", "clarify", "deliverable"}:
+        tool_content = raw_content
+    elif isinstance(raw_content, str) and "MEDIA:" in raw_content:
+        media_lines = "\n".join(line for line in raw_content.splitlines() if line.strip().startswith("MEDIA:"))
+        if media_lines:
+            tool_content = media_lines
+    return {
+        "role": "tool",
+        "name": name,
+        "context": _tool_ctx(name, args),
+        # Edit cards, settled clarify cards, deliverables and MEDIA: refs need
+        # their payload; other tool outputs remain omitted from this compact display projection.
+        **({"content": tool_content} if tool_content is not None else {}),
+        **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
+           if m.get(key) is not None},
+        **({"row_id": m["_row_id"]} if m.get("_row_id") is not None else {}),
+        **({"args": args} if args else {}),
+        **({"labels": labels} if labels else {}),
+    }
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -334,18 +363,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             from session_rules.turns import steer_display_text
             content_text = steer_display_text(m) or content_text
         if role == "tool":
-            tc_name, tc_args = tool_call_args.get(m.get("tool_call_id") or "", (None, None))
-            name = tc_name or m.get("tool_name") or "tool"
-            args = tc_args or {}
-            # `context` is an 80-char preview; ship args so a full-call renderer isn't truncated.
-            labels = _bridged_tool_labels(name, args)
-            messages.append({"role": "tool", "name": name, "context": _tool_ctx(name, args),
-                             # Edit cards and settled clarify cards need the original result; other
-                             # tool outputs remain omitted from this compact display projection.
-                             **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
-                             **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
-                                if m.get(key) is not None},
-                             **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
+            messages.append(_project_tool_display_row(m, tool_call_args))
             continue
         # Verified native images already projected as refs; bound every remaining inline payload
         # (including captions, withheld prompts and /steer text) before emitting the display row.

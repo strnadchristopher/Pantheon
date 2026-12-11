@@ -14,6 +14,7 @@ import logging
 import socket
 import threading
 import time
+import zlib
 from typing import Any, Callable
 from weakref import WeakSet
 
@@ -163,16 +164,51 @@ except ImportError:  # pragma: no cover - starlette is a required install path
     _WebSocketDisconnect = Exception  # type: ignore[assignment]
 
 
+# Optional stateful raw-deflate WebSocket framing (opt-in via ``X-Hermes-Wire-Compression: deflate-stream``).
+# Keeps a persistent 32 KiB sliding window per direction so repeated JSON-RPC envelopes and transcript keys
+# compress 80-92% across frames without depending on RFC 7692 support in native WS clients.
+_WS_WIRE_COMPRESSION_HEADER = "x-hermes-wire-compression"
+_WS_WIRE_COMPRESSION_ALGO = "deflate-stream"
+_DEFLATE_SYNC_TAIL = b"\x00\x00\xff\xff"
+_WS_DECOMPRESS_MAX_BYTES = 8 * 1024 * 1024
+_WS_BATCH_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _negotiate_wire_compression(ws: Any) -> bool:
+    """True when the peer requested ``deflate-stream`` and *ws* supports binary ASGI frames."""
+    headers = getattr(ws, "headers", None)
+    if headers is None or not (hasattr(ws, "send_bytes") and hasattr(ws, "receive")):
+        return False
+    raw = headers.get(_WS_WIRE_COMPRESSION_HEADER, "")
+    if not isinstance(raw, str):
+        return False
+    tokens = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return _WS_WIRE_COMPRESSION_ALGO in tokens
+
+
+def _decompress_wire_frame(decoder: Any, data: bytes) -> str:
+    """Inflate one ``b'\\x01'``-prefixed raw-deflate WS binary frame with a hard output cap."""
+    if not data or data[0] != 1:
+        raise ValueError("unsupported binary ws frame")
+    plain = decoder.decompress(data[1:] + _DEFLATE_SYNC_TAIL, _WS_DECOMPRESS_MAX_BYTES)
+    if decoder.unconsumed_tail:
+        raise ValueError("compressed ws frame exceeds limit")
+    return plain.decode("utf-8")
+
+
 class WSTransport:
     """Per-connection WS transport. ``write`` is safe from any thread *other than* the loop thread owning the
     socket (pool workers marshal onto the loop and block on the future); from the loop thread itself it would
     deadlock, so it detects that and fires-and-forgets. Loop-thread callers needing completion use ``write_async``."""
 
     def __init__(self, ws: Any, loop: asyncio.AbstractEventLoop, *, peer: str = "unknown",
-                 auth_identity: dict | None = None) -> None:
+                 auth_identity: dict | None = None, deflate_stream: bool = False) -> None:
         self._ws = ws
         self._loop = loop
         self._peer = peer
+        self._deflate_encoder = (
+            zlib.compressobj(6, zlib.DEFLATED, -15) if deflate_stream else None
+        )
         #: Server-verified identity from the WS-upgrade credential, stamped by ``web_server_chat._ws_auth_reason``; None
         #: for legacy-token/stdio. RPC params can never populate it: sole identity authority for relay authorship
         #: and for the ``user_id`` the agent is built with (``server._session_auth_user_id``).
@@ -304,11 +340,66 @@ class WSTransport:
         await self._safe_send_many(batch, is_current=is_current, unguarded_prefix=unguarded_prefix)
         return not self._closed
 
+    def _compress_payload(self, text: str) -> bytes:
+        assert self._deflate_encoder is not None
+        raw = self._deflate_encoder.compress(text.encode("utf-8")) + self._deflate_encoder.flush(zlib.Z_SYNC_FLUSH)
+        if raw.endswith(_DEFLATE_SYNC_TAIL):
+            raw = raw[:-4]
+        return b"\x01" + raw
+
+    async def _send_compressed_batch(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
+                                     unguarded_prefix: int = 0) -> None:
+        """Send pre-serialized frames as coalesced newline-delimited raw-deflate binary WS frames."""
+        chunk: list[str] = []
+        chunk_bytes = 0
+
+        async def _flush() -> bool:
+            nonlocal chunk, chunk_bytes
+            if not chunk:
+                return True
+            joined = "\n".join(chunk)
+            chunk = []
+            chunk_bytes = 0
+            try:
+                compressed = self._compress_payload(joined)
+                await asyncio.wait_for(self._ws.send_bytes(compressed), timeout=_WS_SEND_DEADLINE_S)
+                return True
+            except TimeoutError:
+                self._closed = True
+                _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
+                             self._peer, _WS_SEND_DEADLINE_S)
+                self._loop.create_task(self._close_socket(1011, "send deadline"))
+                return False
+            except Exception as exc:  # health: allow BLE001 -- socket send boundary latches transport closed like _safe_send_many
+                self._closed = True
+                _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
+                return False
+
+        for index, line in enumerate(lines):
+            if self._closed:
+                return
+            if is_current is not None and index >= unguarded_prefix and not is_current():
+                await _flush()
+                return
+            payload = _sanitize_ws_text(line)
+            if "\n" in payload:
+                payload = payload.replace("\n", "")
+            size = len(payload)
+            if chunk and chunk_bytes + size + 1 > _WS_BATCH_MAX_BYTES:
+                if not await _flush():
+                    return
+            chunk.append(payload)
+            chunk_bytes += size + 1
+        await _flush()
+
     async def _safe_send_many(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
                               unguarded_prefix: int = 0) -> None:
         """Send one indivisible batch of pre-serialized frames in wire order."""
         async with self._send_lock:
             if self._closed:
+                return
+            if self._deflate_encoder is not None:
+                await self._send_compressed_batch(lines, is_current=is_current, unguarded_prefix=unguarded_prefix)
                 return
             for index, line in enumerate(lines):
                 if self._closed:
@@ -892,6 +983,41 @@ class _WSDispatchLanes:
                 _log.error("ws control dispatcher failed peer=%s", self.peer, exc_info=failure)
 
 
+async def _accept_ws(ws: Any, *, subprotocol: str | None, deflate_stream: bool) -> None:
+    if deflate_stream:
+        accept_headers = [(_WS_WIRE_COMPRESSION_HEADER.encode("ascii"), _WS_WIRE_COMPRESSION_ALGO.encode("ascii"))]
+        await (ws.accept(subprotocol=subprotocol, headers=accept_headers)
+               if subprotocol else ws.accept(headers=accept_headers))
+    else:
+        await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
+
+
+async def _receive_ws_chunks(
+    ws: Any, lanes: _WSDispatchLanes, deflate_decoder: Any, peer: str
+) -> tuple[list[str] | None, Any, str]:
+    """Read one WS frame (text or raw-deflate binary) and return ``(lines, close_code, close_reason)``.
+    Returns ``lines=None`` when the peer disconnected or sent a malformed compressed frame."""
+    if deflate_decoder is None:
+        raw = await lanes.unless_failed(ws.receive_text())
+        return [raw], None, ""
+    event = await lanes.unless_failed(ws.receive())
+    if event.get("type") == "websocket.disconnect":
+        close_code = event.get("code")
+        close_reason = event.get("reason") or ""
+        lanes.disconnect_reason = f"client_disconnect(code={close_code},reason={close_reason or None})"
+        return None, close_code, close_reason
+    if event.get("bytes") is not None:
+        try:
+            raw = _decompress_wire_frame(deflate_decoder, event["bytes"])
+        except (zlib.error, ValueError, UnicodeDecodeError) as exc:
+            lanes.disconnect_reason = f"decompress_failed({type(exc).__name__})"
+            _log.warning("ws decompress failed peer=%s error=%s", peer, exc)
+            return None, None, ""
+    else:
+        raw = event.get("text") or ""
+    return raw.splitlines(), None, ""
+
+
 async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None,
                     operator: bool = False) -> None:
     """Run one WebSocket session. Wire-compatible with ``tui_gateway.entry``. *auth_identity* is the server-minted
@@ -905,8 +1031,10 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     connected_at = None
     close_code = None
     close_reason = ""
+    deflate_stream = _negotiate_wire_compression(ws)
+    deflate_decoder = zlib.decompressobj(-15) if deflate_stream else None
     try:
-        await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
+        await _accept_ws(ws, subprotocol=subprotocol, deflate_stream=deflate_stream)
         connected_at = loop.time()
         _monitor_event_loop(loop)
         lanes.disconnect_reason = "connected"
@@ -914,7 +1042,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         _note_dashboard_client_activity(force=True)
         _disable_nagle(ws)
         _log.info("ws accepted peer=%s", peer)
-        transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity)
+        transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity,
+                                deflate_stream=deflate_stream)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection
         transport.has_session_authority = authority_connection is not None
@@ -956,7 +1085,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         lanes.start()
         while True:
             try:
-                raw = await lanes.unless_failed(ws.receive_text())
+                chunks, close_code, close_reason = await _receive_ws_chunks(ws, lanes, deflate_decoder, peer)
+                if chunks is None:
+                    break
                 _note_dashboard_client_activity()
             except _SendFailed:
                 raise
@@ -969,24 +1100,25 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 lanes.disconnect_reason = "receive_failed"
                 _log.exception("ws receive failed peer=%s", peer)
                 break
-            line = raw.strip()
-            if not line:
-                continue
-            messages += 1
-            try:
-                req = json.loads(line)
-            except json.JSONDecodeError as exc:
-                parse_errors += 1
-                _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])
-                await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error",
-                                  "ws parse-error reply send failed peer=%s", peer)
-                continue
-            if isinstance(req, dict) and req.get("method") == "gateway.ping":
-                req_id = req.get("id")
-                await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
-                                  "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
-                continue
-            await lanes.queue_request(req)
+            for chunk in chunks:
+                line = chunk.strip()
+                if not line:
+                    continue
+                messages += 1
+                try:
+                    req = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    parse_errors += 1
+                    _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])
+                    await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error",
+                                      "ws parse-error reply send failed peer=%s", peer)
+                    continue
+                if isinstance(req, dict) and req.get("method") == "gateway.ping":
+                    req_id = req.get("id")
+                    await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
+                                      "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
+                    continue
+                await lanes.queue_request(req)
     except (_SendFailed, _LaneStalled):
         pass
     finally:
