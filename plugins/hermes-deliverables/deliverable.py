@@ -1,8 +1,9 @@
 """The `deliverable` tool: declare and update a chat's measurable or visible outcome.
 
 The tool keeps no state. Every call is one update in the transcript, and Hermes Desktop folds a chat's calls into its
-Deliverables panel (apps/desktop/src/lib/deliverables.ts). Checking here is only so the model hears about a bad call
-while it can still fix it; the ack is tiny because the arguments already carry the data.
+Deliverables panel (upstream's Electron client, apps/desktop/src/lib/deliverables.ts upstream). Checking here is
+only so the model hears about a bad call while it can still fix it; the ack is tiny because the arguments already
+carry the data.
 """
 
 from __future__ import annotations

@@ -87,11 +87,10 @@ export TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache" CARGO_HOME="$work/cargo"
 export CARGO_TARGET_DIR="$work/test-target" CARGO_NET_OFFLINE=true
 cargo test --locked --manifest-path apps/desktop-gpui/Cargo.toml --no-default-features --lib
 python3 -B -m unittest discover -s apps/desktop-gpui/scripts
-python3 -B -m unittest discover -s tools/gpui-parity
 python3 -B apps/desktop-gpui/scripts/test_transcript_highlight.py "$prior/transcript-assets.1hqqDf/transcript-highlight.mjs"
 ```
 
-All 21 Rust tests, 15 native Python tests and 15 parity harness tests passed. Native Python discovery skipped the separately invoked highlight test, which also passed. [Test log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-tests.log)
+All 21 Rust tests, 15 native Python tests and 15 tests of the since-removed parity harness passed. Native Python discovery skipped the separately invoked highlight test, which also passed. [Test log](/home/christopher/.cache/noah-lanes/gpui-work/phase2-acceptance-tests.log)
 
 ## Native plugin lane (2026-12-08)
 

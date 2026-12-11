@@ -1,5 +1,9 @@
 # Stable release admission and promotion
 
+:::note Upstream release process
+This page describes upstream's stable release pipeline, including its Electron desktop packages. Pantheon does not build those packages; its native desktop ships through the fork's own release workflow.
+:::
+
 `Stable Release` is the release gate. A successful builder alone is not a
 stable release. Stable releases use attempt refs as locks and final tags as
 publish receipts; neither tag is a workflow trigger. Canary builds have their
@@ -703,7 +707,7 @@ smoke results. Schema-1 candidates are rejected; there is no legacy admission
 path. Manifest redirects must stay on the same origin. The baseline tag must be
 a published stable release, package identities must agree, and versions must
 increase. Stable Windows
-packages use electron-builder's `storePackageVersionAt` policy over the admitted
+packages use upstream's electron-builder `storePackageVersionAt` policy over the admitted
 claim tag object's immutable tagger timestamp (`year.hourOfYear.secondOfHour.0`),
 independently of the SemVer payload tag.
 Missing baseline
@@ -732,7 +736,7 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
 Actions owns job ordering, runner selection, permissions and environments.
 Python owns shared release admission, manifests, artifact hashes, publication
 and channel promotion under `scripts/releases/` and `scripts/bundles/`.
-Electron-builder configuration/hooks and native Windows/macOS adapters remain
+In upstream, the Electron-builder configuration/hooks and native Windows/macOS adapters remain
 in JavaScript or PowerShell. These adapters consume release facts rather than
 reimplementing the release gate. Gate jobs use only Python's standard library;
 they do not install the application or the JS workspace to report a verdict.

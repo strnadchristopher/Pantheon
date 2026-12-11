@@ -8,6 +8,10 @@ description: "Which operating systems, distribution methods, and features Hermes
 
 Hermes Agent maintains support for many platforms and distribution methods, but we can't support every possible install method.
 
+:::note Pantheon desktop
+Pantheon's desktop is the native GPUI client, released for **Linux x64** (glibc 2.35 or newer) and **Windows x64**; see [Desktop & Webapp → Install](../user-guide/desktop.md#install). The macOS app, Microsoft Store / MSIX packages, AppImages and the `Hermes-Setup` bootstrap installer mentioned below are upstream's Electron desktop distributions, which Pantheon does not build.
+:::
+
 ---
 
 ## Tier 1
