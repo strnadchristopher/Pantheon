@@ -365,7 +365,7 @@ def _discover_repos_payload(
 # Messaging-platform rows are user conversations, but the desktop lists them in their own
 # per-platform Messaging section. With no workspace cwd they would all fall into Home too, so the
 # same chat showed twice. Keep in step with MESSAGING_SESSION_SOURCE_IDS in
-# apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
+# upstream apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
     "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",
