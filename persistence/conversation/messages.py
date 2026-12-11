@@ -1296,7 +1296,7 @@ class MessageRepository(Protocol):
         ...
 
     def display_fingerprint(self, session_id: SessionId) -> tuple:
-        """An opaque, comparable fingerprint of everything any conversation read of the session and its resume lineage would load (live or display, every visibility); equal fingerprints mean such a read returns the same rows, so a payload derived from it can be reused."""
+        """An opaque, comparable fingerprint of everything any conversation read of the session and its resume lineage would load (live or display, every visibility); equal fingerprints (taken in one process) mean such a read returns the same rows, so a payload derived from it can be reused."""
         ...
 
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:

@@ -712,6 +712,8 @@ class AuthorityConnection:
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
             page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
+            if params.get('cursor') is None and params.get('query') is None:
+                self._read_ahead(page['sessions'])
             return page
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
@@ -922,6 +924,16 @@ class AuthorityConnection:
             self.authority, session_id, history,
             (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
             if display_projection_wanted else None)
+
+    def _read_ahead(self, rows):
+        """The sidebar's first chats are the ones opened next: read their resume history now, off the reply's
+        path, into the cache their resume takes while nothing moved (``warm_recent``)."""
+        from gateway.session_local_recovery import warm_recent
+        ids = [(row.get('session_id'), row.get('resolved_id')) for row in rows if isinstance(row, dict)]
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(warm_recent, self.authority, ids))
+        tasks = self.__dict__.setdefault('_read_ahead_tasks', set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""

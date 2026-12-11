@@ -359,9 +359,13 @@ class PreparedRows(NamedTuple):
 # read would see moves it): a warm resume (a reopened chat, a client restart, a reconnect) reads no rows. Bounded
 # by entries and by rows held; the rows are shared, read-only, by every resume that takes them.
 _PREPARED_ENTRIES = 16
-_PREPARED_ROWS = 40_000
+_PREPARED_ROWS = 20_000  # ~2.5 KB a row held (live and display rows of a 2,000-row chat: ~5 MB)
 _prepared: "OrderedDict[tuple, PreparedRows]" = OrderedDict()
 _prepared_lock = threading.Lock()
+# Reads in flight per key: a resume arriving while a warm reads its chat waits for that read.
+_reading: dict[tuple, threading.Event] = {}
+_warming = threading.Lock()  # one warm pass at a time
+WARM_RECENT = 3
 
 
 def _fingerprint(store, target):
@@ -371,35 +375,93 @@ def _fingerprint(store, target):
 
 def prepared_rows(store, target) -> PreparedRows:
     """``display_rows`` of physical *target* with the live rows it read, from the cache while it is current."""
-    from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
     limit = resolved_max_resume_messages()
     fingerprint = _fingerprint(store, target)  # before the rows: a write after it moves the next one
     key = (repr(getattr(store, 'scope', None)), target, limit)
-    if fingerprint is not None:
+    if fingerprint is None:
+        return _read_prepared(store, target, limit, None)
+
+    def current():
         with _prepared_lock:
             hit = _prepared.get(key)
             if hit is not None and hit.fingerprint == fingerprint:
                 _prepared.move_to_end(key)
-                return hit
-    live_rows = _live_rows(store, target)
-    live = {row['_row_id'] for row in live_rows}
+                return hit, None
+            reading = _reading.get(key)
+            if reading is None:
+                _reading[key] = threading.Event()
+            return None, reading
+
+    hit, reading = current()
+    if hit is not None:
+        return hit
+    if reading is not None:  # another thread is reading this chat now: its rows, if still current
+        reading.wait(timeout=10)
+        hit, reading = current()
+        if hit is not None:
+            return hit
+        if reading is not None:  # still (or again) someone else's read: read without the cache
+            return _read_prepared(store, target, limit, fingerprint)
     try:
-        store.messages.assert_resume_safe(target, max_messages=limit)
-    except ResumeTooLarge:
-        prepared = PreparedRows(fingerprint, live_rows, live, [], False)
-    else:
-        kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
-            target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
-        prepared = PreparedRows(fingerprint, live_rows, live, kept, truncated)
-    if fingerprint is not None:
+        prepared = _read_prepared(store, target, limit, fingerprint)
         with _prepared_lock:
             _prepared[key] = prepared
             _prepared.move_to_end(key)
             while len(_prepared) > _PREPARED_ENTRIES or (
                     len(_prepared) > 1 and sum(len(e.live_rows) + len(e.display) for e in _prepared.values()) > _PREPARED_ROWS):
                 _prepared.popitem(last=False)
-    return prepared
+        return prepared
+    finally:
+        with _prepared_lock:
+            done = _reading.pop(key, None)
+        if done is not None:
+            done.set()
+
+
+def _read_prepared(store, target, limit, fingerprint) -> PreparedRows:
+    from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
+    live_rows = _live_rows(store, target)
+    live = {row['_row_id'] for row in live_rows}
+    try:
+        store.messages.assert_resume_safe(target, max_messages=limit)
+    except ResumeTooLarge:
+        return PreparedRows(fingerprint, live_rows, live, [], False)
+    kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
+        target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+    return PreparedRows(fingerprint, live_rows, live, kept, truncated)
+
+
+def _receipt_target(store, names):
+    """The physical transcript a local chat's stored receipt names, trying each of *names*, else ``None``."""
+    for name in dict.fromkeys(name for name in names if name):
+        try:
+            target = store.bindings.receipt(name).current_target
+        except Exception:  # health: allow BLE001 -- no receipt (not a local chat) or an unreadable one
+            continue
+        if target:
+            return target
+    return None
+
+
+def warm_recent(authority, rows) -> None:
+    """Worker: read ahead the resume history of the first ``WARM_RECENT`` local chats a sidebar listing
+    shows (*rows*: each one's ``(session_id, resolved_id)``), the ones a user opens next, into the cache a
+    resume takes while it is current. Storage reads only: the physical target comes from the chat's stored
+    receipt and no route is restored. One pass at a time; a chat not read here is left to its resume."""
+    if not _warming.acquire(blocking=False):
+        return
+    try:
+        store = authority_persistence(authority)
+        for names in list(rows)[:WARM_RECENT]:
+            try:
+                target = _receipt_target(store, names)
+                if target:
+                    prepared_rows(store, target)
+            except Exception:  # health: allow BLE001 -- a read-ahead never fails anything; the resume reads it
+                logging.getLogger(__name__).debug('resume history read-ahead failed for %s', names, exc_info=True)
+    finally:
+        _warming.release()
 
 
 def display_rows(store, target):

@@ -139,3 +139,51 @@ def test_lazy_archive_sizing_matches_measuring_every_row():
     for archived in (0, 1, 4, 12):
         display = [{'_row_id': i, 'content': big} for i in range(archived)] + live
         assert recovery._fit_archive(live, display) == eager(live, display), archived
+
+
+@pytest.mark.asyncio
+async def test_a_sidebar_read_ahead_leaves_the_resume_nothing_to_read(tmp_path, monkeypatch):
+    from gateway import session_local_recovery as recovery
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    _append(authority.persistence, physical, 'Q1', 'A1', 'Q2', 'A2')
+    recovery._prepared.clear()
+    recovery.warm_recent(authority, [(ref.session_id, None), ('not-a-chat', None)])
+    reads = _count_reads(monkeypatch)
+    reply = await _resume(authority, actor, ref, display_projection=True)
+    assert reads == [] and [r[1] for r in _shown(reply)] == ['Q1', 'A1', 'Q2', 'A2']
+    _append(authority.persistence, physical, 'Q3')  # moved since the read-ahead: read again
+    assert [r[1] for r in _shown(await _resume(authority, actor, ref))][-1] == 'Q3'
+    assert reads == [physical]
+
+
+def test_a_resume_during_a_read_ahead_waits_for_it_instead_of_reading_twice(tmp_path, monkeypatch):
+    import threading
+    from gateway import session_local_recovery as recovery
+    from persistence_assembly import open_persistence, profile_scope
+    from persistence.conversation.sessions import NewSession
+    store = open_persistence(profile_scope(home=tmp_path / 'home'), eager=True)
+    try:
+        store.sessions.create(NewSession(session_id='s', source='cli'))
+        seed_messages(store, 's', {'role': 'user', 'content': 'a'}, {'role': 'assistant', 'content': 'b'})
+        recovery._prepared.clear()
+        started, release, reads = threading.Event(), threading.Event(), []
+        real = recovery._read_prepared
+
+        def slow(*args):
+            reads.append(args[1])
+            started.set()
+            release.wait(5)
+            return real(*args)
+        monkeypatch.setattr(recovery, '_read_prepared', slow)
+        results = []
+        first = threading.Thread(target=lambda: results.append(recovery.prepared_rows(store, 's')))
+        first.start()
+        assert started.wait(5)
+        second = threading.Thread(target=lambda: results.append(recovery.prepared_rows(store, 's')))
+        second.start()
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert reads == ['s'] and len(results) == 2 and results[0] is results[1]
+    finally:
+        store.close()
