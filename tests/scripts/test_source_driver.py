@@ -170,7 +170,7 @@ for (const [product, out] of [['tui', 'ui-tui/dist'], ['web', 'hermes_cli/web_di
     result = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert snapshot() == before
-    if fault == "uv-lock":
+    if fault == "uv-lock":  # health: allow HX011 -- fault table of the existing fixture, one case fewer
         (root / "uv.lock").write_text("changed graph without preparation", encoding="utf-8")
     elif fault == "foreign-launcher":
         foreign = tmp_path / "foreign"

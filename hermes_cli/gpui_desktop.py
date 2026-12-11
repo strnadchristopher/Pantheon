@@ -81,7 +81,7 @@ def cmd_gui(args) -> int:
         options["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
                                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     else:
-        options["start_new_session"] = True
+        options["start_new_session"] = True  # detached-spawn: ok — the desktop client is a separate app that must outlive this CLI
     try:
         subprocess.Popen(command, **options)
     except OSError as exc:
