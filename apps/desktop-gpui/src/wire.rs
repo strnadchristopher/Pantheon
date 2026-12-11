@@ -176,6 +176,7 @@ pub struct CleanupLastRun {
 
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
+pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
 
@@ -213,9 +214,16 @@ method!(List, "session.list", SessionPage, {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 });
 method!(ReadActivity, "session.activity", SessionActivity, { pub session_id: String });
-method!(ReadActiveList, "session.active_list", ActiveSessions, {});
+method!(ReadActiveList, "session.active_list", ActiveSessions, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+});
 method!(Create, "session.create", Snapshot, {
     pub source: &'static str,
     pub request_id: String,
@@ -229,8 +237,12 @@ method!(Create, "session.create", Snapshot, {
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub omit_messages: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_inventory: Option<bool>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -455,9 +467,40 @@ pub struct Guide {
 pub struct SessionPage {
     pub sessions: Vec<SessionRow>,
     pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+/// The page-1 `session.list` reply an etag names: (etag, rows, next_cursor).
+pub type ListedPage = (String, Vec<SessionRow>, Option<String>);
+
+/// Turns a page-1 `session.list` reply into the full page it stands for. A `not_modified` reply takes
+/// the cached rows and cursor it matched; a full reply replaces the cache. False when a
+/// `not_modified` matches nothing cached: the caller must list again without `if_none_match`.
+pub fn expand_listed_page(cache: &mut Option<ListedPage>, page: &mut SessionPage) -> bool {
+    if page.not_modified == Some(true) {
+        let Some((_, rows, cursor)) = cache
+            .as_ref()
+            .filter(|(etag, ..)| page.etag.as_ref() == Some(etag))
+        else {
+            *cache = None;
+            return false;
+        };
+        page.sessions = rows.clone();
+        page.next_cursor = cursor.clone();
+        page.not_modified = None;
+        return true;
+    }
+    *cache = page
+        .etag
+        .clone()
+        .map(|etag| (etag, page.sessions.clone(), page.next_cursor.clone()));
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct SessionRow {
     pub session_id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -465,6 +508,7 @@ pub struct SessionRow {
     #[serde(default, deserialize_with = "null_default")]
     pub preview: String,
     pub running: bool,
+    #[serde(default)]
     pub resolved_id: Option<String>,
     /// Present only when the list is requested with `picker: true`.
     #[serde(default)]
@@ -691,6 +735,10 @@ pub struct SessionActivity {
 #[derive(Debug, Deserialize)]
 pub struct ActiveSessions {
     pub sessions: Vec<ActiveSession>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -706,12 +754,12 @@ pub struct Snapshot {
     #[serde(default)]
     pub messages: Vec<Message>,
     #[serde(default)]
-    pub messages_omitted: Option<bool>,
     pub display_messages: Option<Vec<Message>>,
     #[serde(default)]
     pub message_count: Option<usize>,
     #[serde(default)]
     pub todo_state: Value,
+    #[serde(default)]
     pub stream_text: Option<String>,
     pub running: bool,
     pub authority_epoch: u64,
@@ -720,7 +768,9 @@ pub struct Snapshot {
     pub subscription_id: String,
     pub execution_generation: u64,
     pub revision: Option<u64>,
+    #[serde(default)]
     pub pending: Vec<PendingAdmission>,
+    #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
 }
@@ -733,12 +783,19 @@ pub struct Replay {
 
 #[derive(Debug, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
     pub profile_id: Option<String>,
+    #[serde(default)]
     pub profile_name: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// Round 5 Auto mode: the pinned route and whether Auto chose it.
     #[serde(default)]
@@ -1123,5 +1180,56 @@ mod updates_tests {
                 serde_json::from_value(json!({"count": count, "groups": []})).unwrap();
             assert_eq!(status.badge().as_deref(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_page_tests {
+    use super::*;
+
+    fn page(value: serde_json::Value) -> SessionPage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn not_modified_reinstalls_exactly_the_page_its_etag_named() {
+        let mut cache = None;
+        let mut full = page(
+            serde_json::json!({"sessions": [{"session_id": "a", "title": "A", "running": false}],
+            "next_cursor": "c2", "etag": "e1"}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut full));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e1", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert_eq!(hit.sessions.len(), 1);
+        assert_eq!(hit.sessions[0].session_id, "a");
+        assert_eq!(hit.next_cursor.as_deref(), Some("c2"));
+        assert_eq!(hit.not_modified, None);
+        // An empty first page is a page too (the welcome screen depends on seeing it empty).
+        let mut empty =
+            page(serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0"}));
+        assert!(expand_listed_page(&mut cache, &mut empty));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert!(hit.sessions.is_empty());
+    }
+
+    #[test]
+    fn unmatched_not_modified_forces_an_unconditional_read() {
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut stray = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e9", "not_modified": true}),
+        );
+        assert!(!expand_listed_page(&mut cache, &mut stray));
+        assert!(cache.is_none());
+        // A gateway without etags leaves nothing to match later.
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut plain = page(serde_json::json!({"sessions": [], "next_cursor": null}));
+        assert!(expand_listed_page(&mut cache, &mut plain));
+        assert!(cache.is_none());
     }
 }

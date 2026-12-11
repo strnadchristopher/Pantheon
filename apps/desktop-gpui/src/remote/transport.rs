@@ -4,6 +4,7 @@ use crate::{
     wire::Identity,
 };
 use async_channel::{Receiver, Sender};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
@@ -25,6 +26,91 @@ use url::Url;
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const BACKLOG_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL: &str = "hermes-gateway-v1";
+const WIRE_COMPRESSION_HEADER: &str = "X-Hermes-Wire-Compression";
+const WIRE_COMPRESSION_ALGO: &str = "deflate-stream";
+const DEFLATE_SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
+
+/// Persistent raw-deflate (RFC 1951, wbits=-15) bidirectional WS frame codec.
+struct DeflateStreamCodec {
+    encoder: Compress,
+    decoder: Decompress,
+}
+
+impl DeflateStreamCodec {
+    fn new() -> Self {
+        Self {
+            encoder: Compress::new(Compression::default(), false),
+            decoder: Decompress::new(false),
+        }
+    }
+
+    fn encode(&mut self, text: &str) -> Result<Vec<u8>, Failure> {
+        let input = text.as_bytes();
+        let mut out = Vec::with_capacity(input.len() / 2 + 16);
+        out.push(0x01);
+        let mut offset = 0;
+        let mut buf = [0u8; 4096];
+        loop {
+            let before_in = self.encoder.total_in();
+            let before_out = self.encoder.total_out();
+            let status = self
+                .encoder
+                .compress(&input[offset..], &mut buf, FlushCompress::Sync)
+                .map_err(|_| Failure::InvalidResponse)?;
+            let consumed = (self.encoder.total_in() - before_in) as usize;
+            let produced = (self.encoder.total_out() - before_out) as usize;
+            offset += consumed;
+            out.extend_from_slice(&buf[..produced]);
+            if offset >= input.len() && produced < buf.len() && status != flate2::Status::BufError {
+                break;
+            }
+            if consumed == 0 && produced == 0 {
+                break;
+            }
+        }
+        if out.len() >= 5 && out.ends_with(&DEFLATE_SYNC_TAIL) {
+            out.truncate(out.len() - 4);
+        }
+        Ok(out)
+    }
+
+    fn decode(&mut self, frame: &[u8]) -> Result<String, Failure> {
+        if frame.first() != Some(&0x01) {
+            return Err(Failure::InvalidResponse);
+        }
+        let mut input = Vec::with_capacity(frame.len() - 1 + 4);
+        input.extend_from_slice(&frame[1..]);
+        input.extend_from_slice(&DEFLATE_SYNC_TAIL);
+        let mut out = Vec::with_capacity(frame.len() * 3);
+        let mut offset = 0;
+        let mut buf = [0u8; 8192];
+        loop {
+            let before_in = self.decoder.total_in();
+            let before_out = self.decoder.total_out();
+            let status = self
+                .decoder
+                .decompress(&input[offset..], &mut buf, FlushDecompress::Sync)
+                .map_err(|_| Failure::InvalidResponse)?;
+            let consumed = (self.decoder.total_in() - before_in) as usize;
+            let produced = (self.decoder.total_out() - before_out) as usize;
+            offset += consumed;
+            if out.len() + produced > FRAME_LIMIT {
+                return Err(Failure::InvalidResponse);
+            }
+            out.extend_from_slice(&buf[..produced]);
+            if offset >= input.len() && produced < buf.len() && status != flate2::Status::BufError {
+                break;
+            }
+            if consumed == 0 && produced == 0 {
+                if offset < input.len() {
+                    return Err(Failure::InvalidResponse);
+                }
+                break;
+            }
+        }
+        String::from_utf8(out).map_err(|_| Failure::InvalidResponse)
+    }
+}
 
 struct Stats {
     started: Instant,
@@ -157,6 +243,12 @@ pub fn ws_request(
             .parse()
             .map_err(|_| Failure::InvalidResponse)?,
     );
+    request.headers_mut().insert(
+        WIRE_COMPRESSION_HEADER,
+        WIRE_COMPRESSION_ALGO
+            .parse()
+            .map_err(|_| Failure::InvalidResponse)?,
+    );
     Ok(request)
 }
 
@@ -188,12 +280,20 @@ async fn run(
     {
         return Err(Failure::InvalidResponse);
     }
+    let mut codec = response
+        .headers()
+        .get(WIRE_COMPRESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case(WIRE_COMPRESSION_ALGO))
+        .then(DeflateStreamCodec::new);
+    let describe_req =
+        json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}}).to_string();
+    let describe_msg = match codec.as_mut() {
+        Some(c) => Message::Binary(c.encode(&describe_req)?.into()),
+        None => Message::Text(describe_req.into()),
+    };
     socket
-        .send(Message::Text(
-            json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}})
-                .to_string()
-                .into(),
-        ))
+        .send(describe_msg)
         .await
         .map_err(|_| Failure::Network)?;
 
@@ -213,6 +313,8 @@ async fn run(
     let reader = async {
         let mut identity = false;
         let mut pending_identity: Option<Identity> = None;
+        let mut cached_describe: Option<Value> = None;
+        let mut cached_profiles: Option<Value> = None;
         let mut profile_name = String::new();
         let mut profile_id = String::new();
         let mut early = Vec::new();
@@ -240,47 +342,92 @@ async fn run(
                 frame = socket.next() => {
                     let frame = frame.ok_or(Failure::Network)?.map_err(|_| Failure::Network)?;
                     last_frame = Instant::now();
-                    match frame {
-                        Message::Text(text) => {
-                            let value: Value = serde_json::from_str(&text).map_err(|_| Failure::InvalidResponse)?;
+                    let decoded_payload: Option<String> = match frame {
+                        Message::Text(text) => Some(text.to_string()),
+                        Message::Binary(data) => {
+                            let Some(c) = codec.as_mut() else {
+                                return Err(Failure::InvalidResponse);
+                            };
+                            Some(c.decode(&data)?)
+                        }
+                        Message::Ping(data) => {
+                            socket.send(Message::Pong(data)).await.map_err(|_| Failure::Network)?;
+                            None
+                        }
+                        Message::Close(_) => return Err(Failure::Network),
+                        _ => None,
+                    };
+                    if let Some(payload_text) = decoded_payload {
+                        for line in payload_text.lines() {
+                            if line.is_empty() { continue; }
+                            let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
                             if value["jsonrpc"] != "2.0" { return Err(Failure::InvalidResponse); }
                             stats.lock().unwrap().observe(&value);
                             if value["id"] == 0 && !identity {
                                 let id: Identity = serde_json::from_value(value["result"].clone()).map_err(|_| Failure::InvalidResponse)?;
                                 if id.profile_id.is_empty() || id.instance_id.is_empty() { return Err(Failure::InvalidResponse); }
+                                cached_describe = Some(value["result"].clone());
                                 pending_identity = Some(id);
-                                socket.send(Message::Text(json!({"jsonrpc":"2.0","id":"gpui-profile","method":"profiles.list","params":{"include_sessions":false}}).to_string().into())).await.map_err(|_| Failure::Network)?;
+                                let prof_req = json!({"jsonrpc":"2.0","id":"gpui-profile","method":"profiles.list","params":{"include_sessions":false}}).to_string();
+                                let prof_msg = match codec.as_mut() {
+                                    Some(c) => Message::Binary(c.encode(&prof_req)?.into()),
+                                    None => Message::Text(prof_req.into()),
+                                };
+                                socket.send(prof_msg).await.map_err(|_| Failure::Network)?;
                             } else if value["id"] == "gpui-profile" && !identity {
                                 let id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
+                                cached_profiles = Some(value["result"].clone());
                                 let profiles: crate::wire::ProfilePage = serde_json::from_value(value["result"].clone()).map_err(|_| Failure::InvalidResponse)?;
                                 profile_name = profiles.profiles.into_iter().find(|row| row.path.as_deref() == Some(&id.profile_id))
                                     .map(|row| row.name).ok_or(Failure::InvalidResponse)?;
                                 identity = true;
                                 profile_id = id.profile_id.clone();
-                                enqueue(Incoming::Connected(id), text.len())?;
+                                enqueue(Incoming::Connected(id), line.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
-                            } else if let Some(frame) = decode(text.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
-                                if identity { enqueue(frame, text.len())?; }
+                            } else if let Some(frame) = decode(line.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
+                                if identity { enqueue(frame, line.len())?; }
                                 else {
-                                    early_bytes += text.len();
+                                    early_bytes += line.len();
                                     if early_bytes > BACKLOG_BYTES || early.len() >= 8192 { return Err(Failure::InvalidResponse); }
-                                    early.push((frame, text.len()));
+                                    early.push((frame, line.len()));
                                 }
                             }
                         }
-                        Message::Ping(data) => socket.send(Message::Pong(data)).await.map_err(|_| Failure::Network)?,
-                        Message::Close(_) => return Err(Failure::Network),
-                        Message::Binary(_) => return Err(Failure::InvalidResponse),
-                        _ => {}
                     }
                 }
                 frame = outgoing.recv(), if identity => {
                     let frame = frame.map_err(|_| Failure::Network)?;
                     let value: Value = serde_json::from_str(&frame).map_err(|_| Failure::InvalidResponse)?;
+                    // One-shot dedup of workspace's immediate post-connect runtime.describe and profiles.list
+                    // using the exact responses bootstrap already received on this socket.
+                    if value["method"] == "runtime.describe"
+                        && value["params"].as_object().is_some_and(|m| m.is_empty())
+                        && let Some(id) = value["id"].as_u64()
+                        && let Some(result) = cached_describe.take()
+                    {
+                        enqueue(Incoming::Reply { id, reply: crate::gateway::Reply::Result(result) }, 64)?;
+                        continue;
+                    }
+                    if value["method"] == "profiles.list"
+                        && value["params"]["include_sessions"] == false
+                        && value["params"].as_object().is_some_and(|m| m.len() == 1)
+                        && let Some(id) = value["id"].as_u64()
+                        && let Some(result) = cached_profiles.take()
+                    {
+                        enqueue(Incoming::Reply { id, reply: crate::gateway::Reply::Result(result) }, 64)?;
+                        continue;
+                    }
                     if value.get("native_plugin").is_some() {
                         // Quota remains a fixed CLI capability; REST stays in its plugin namespace.
                         match plugin_frame(&value, &profile_name, &profile_id) {
-                            Ok(Some(frame)) => socket.send(Message::Text(frame.to_string().into())).await.map_err(|_| Failure::Network)?,
+                            Ok(Some(frame)) => {
+                                let text = frame.to_string();
+                                let msg = match codec.as_mut() {
+                                    Some(c) => Message::Binary(c.encode(&text)?.into()),
+                                    None => Message::Text(text.into()),
+                                };
+                                socket.send(msg).await.map_err(|_| Failure::Network)?;
+                            }
                             Ok(None) if reads.len() < 4 => {
                                 let session = remote.session.clone();
                                 let profile = profile_name.clone();
@@ -302,7 +449,11 @@ async fn run(
                             reads.spawn(async move { workflow(session, value, &profile).await });
                         }
                     } else {
-                        socket.send(Message::Text(frame.into())).await.map_err(|_| Failure::Network)?;
+                        let msg = match codec.as_mut() {
+                            Some(c) => Message::Binary(c.encode(&frame)?.into()),
+                            None => Message::Text(frame.into()),
+                        };
+                        socket.send(msg).await.map_err(|_| Failure::Network)?;
                     }
                 }
                 reply = reads.join_next(), if !reads.is_empty() => {
@@ -820,5 +971,170 @@ mod tests {
         }
         peer.await.unwrap();
         drop(gateway);
+    }
+
+    #[test]
+    fn deflate_stream_codec_compresses_repeated_envelopes_and_caps_expansion() {
+        let mut sender = DeflateStreamCodec::new();
+        let mut receiver = DeflateStreamCodec::new();
+        let mut raw_total = 0usize;
+        let mut wire_total = 0usize;
+        for i in 0..20 {
+            let msg = format!(
+                r#"{{"jsonrpc":"2.0","method":"event","params":{{"type":"message.delta","session_id":"sess-abc-123456","seq":{i},"payload":{{"text":"chunk {i} of streamed reply"}}}}}}"#
+            );
+            raw_total += msg.len();
+            let encoded = sender.encode(&msg).unwrap();
+            wire_total += encoded.len();
+            assert_eq!(receiver.decode(&encoded).unwrap(), msg);
+        }
+        assert!(
+            wire_total * 4 < raw_total,
+            "expected >75% sliding-window compression, got {wire_total}/{raw_total}"
+        );
+        // Invalid tag byte must be rejected.
+        assert_eq!(
+            receiver.decode(&[0x02, 0x00]),
+            Err(Failure::InvalidResponse)
+        );
+    }
+
+    #[tokio::test]
+    async fn deflate_stream_negotiation_batches_frames_and_dedups_bootstrap_calls() {
+        use crate::{
+            gateway::{Gateway, Launch, Mode},
+            remote::auth::{Session, TokenStore, Tokens, tests::MemoryStore},
+            wire::{Describe, Profiles},
+        };
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(
+                &base,
+                &Tokens {
+                    access_token: "owned-fixture".into(),
+                    refresh_token: String::new(),
+                    expires_at: 1e12,
+                    provider: "fixture".into(),
+                    user_id: "owner".into(),
+                },
+            )
+            .unwrap();
+        let remote = Remote {
+            base: base.clone(),
+            session: Arc::new(tokio::sync::Mutex::new(Session::new(base, store).unwrap())),
+            diagnostics: None,
+        };
+        let peer = tokio::spawn(async move {
+            let (mut http, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(http.read_u8().await.unwrap());
+            }
+            let body = r#"{"ticket":"compressed-ticket"}"#;
+            http.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            drop(http);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    assert_eq!(
+                        request.headers()[WIRE_COMPRESSION_HEADER],
+                        WIRE_COMPRESSION_ALGO
+                    );
+                    response
+                        .headers_mut()
+                        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse().unwrap());
+                    response.headers_mut().insert(
+                        WIRE_COMPRESSION_HEADER,
+                        WIRE_COMPRESSION_ALGO.parse().unwrap(),
+                    );
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            let mut codec = DeflateStreamCodec::new();
+            // Client sends compressed runtime.describe
+            let Message::Binary(bin) = ws.next().await.unwrap().unwrap() else {
+                panic!("expected compressed binary describe");
+            };
+            let describe: Value = serde_json::from_str(&codec.decode(&bin).unwrap()).unwrap();
+            assert_eq!(describe["method"], "runtime.describe");
+            // Server sends a multi-frame NDJSON compressed batch: ready event + describe reply
+            let batch = format!(
+                "{}\n{}",
+                json!({"jsonrpc":"2.0","method":"event","params":{"type":"fixture.ready","payload":{}}}),
+                json!({"jsonrpc":"2.0","id":0,"result":{"instance_id":"inst","profile_id":"prof","capabilities":["compact-wire-v1"],"session_create":{"sources":["gui"],"parameters":["source","request_id"]}}})
+            );
+            ws.send(Message::Binary(codec.encode(&batch).unwrap().into()))
+                .await
+                .unwrap();
+            let Message::Binary(bin) = ws.next().await.unwrap().unwrap() else {
+                panic!("expected compressed binary profiles.list");
+            };
+            let prof: Value = serde_json::from_str(&codec.decode(&bin).unwrap()).unwrap();
+            assert_eq!(prof["method"], "profiles.list");
+            let prof_reply = json!({"jsonrpc":"2.0","id":"gpui-profile","result":{"profiles":[{"name":"named","path":"prof"}]}}).to_string();
+            ws.send(Message::Binary(codec.encode(&prof_reply).unwrap().into()))
+                .await
+                .unwrap();
+            // Keep socket open until client closes after deduped calls
+            let _ = timeout(Duration::from_secs(2), ws.next()).await;
+        });
+        let (mut gateway, inbox) = Gateway::launch(&Launch {
+            python: "no-python".into(),
+            mode: Mode::Attach { start: false },
+            remote: Some(remote),
+        })
+        .unwrap();
+        assert!(matches!(
+            timeout(Duration::from_secs(5), inbox.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            Incoming::Connected(_)
+        ));
+        assert!(matches!(
+            inbox.recv().await.unwrap(),
+            Incoming::Event(event, _) if event.kind == "fixture.ready"
+        ));
+        // Immediate post-connect Describe and Profiles must be served from bootstrap cache (0 wire frames)
+        let d_id = gateway.request(Describe {}).unwrap();
+        let Incoming::Reply { id, reply } = inbox.recv().await.unwrap() else {
+            panic!("expected deduped describe reply");
+        };
+        assert_eq!(id, d_id);
+        let rt = reply.decode::<Describe>().unwrap();
+        assert_eq!(rt.instance_id, "inst");
+        let p_id = gateway
+            .request(Profiles {
+                include_sessions: false,
+            })
+            .unwrap();
+        let Incoming::Reply { id, reply } = inbox.recv().await.unwrap() else {
+            panic!("expected deduped profiles reply");
+        };
+        assert_eq!(id, p_id);
+        assert_eq!(
+            reply.decode::<Profiles>().unwrap().profiles[0].name,
+            "named"
+        );
+        drop(gateway);
+        peer.await.unwrap();
     }
 }
