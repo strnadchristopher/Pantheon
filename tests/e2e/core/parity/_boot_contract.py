@@ -1,4 +1,7 @@
-"""Bridge to the Desktop's real READY-sentinel parser (``apps/desktop/electron/backend-ready.ts``).
+"""Bridge to the READY-sentinel parser installed Electron Desktop builds ship.
+
+Pantheon removed the Electron client; ``tests/fixtures/legacy_desktop/backend-ready-08997eec.ts`` is a
+frozen copy of the parser from its last release (upstream ``apps/desktop/electron/backend-ready.ts``).
 
 There is no shared constant for the sentinel format, and regexing the TS source
 would test a copy of the contract. Instead the captured backend stdout is fed
@@ -18,7 +21,7 @@ import pytest
 
 from tests.e2e.core.parity._helpers import REPO_ROOT
 
-PARSER_TS = REPO_ROOT / "apps" / "desktop" / "electron" / "backend-ready.ts"
+PARSER_TS = REPO_ROOT / "tests" / "fixtures" / "legacy_desktop" / "backend-ready-08997eec.ts"
 BRIDGE_MJS = Path(__file__).with_name("desktop_ready_parse.mjs")
 # Native TypeScript type-stripping landed unflagged in Node 22.18 / 23.6.
 _MIN_NODE = (22, 18)

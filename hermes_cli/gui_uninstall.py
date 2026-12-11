@@ -93,7 +93,7 @@ def desktop_install_record() -> Path:
 def packaged_gui_app_paths() -> list[Path]:
     """Standard install locations of the packaged desktop distributable for the current OS. Every candidate
     is returned; the caller filters to those that exist. Never globs system-wide — only the well-known
-    electron-builder output locations for the "Hermes" product."""
+    upstream electron-builder output locations for the "Hermes" product."""
     home = Path.home()
     if sys.platform == "darwin":
         return [Path("/Applications/Hermes.app"), home / "Applications" / "Hermes.app"]

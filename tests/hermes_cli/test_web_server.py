@@ -5008,7 +5008,7 @@ class TestHeadlessServeTokenPage:
         assert resp.headers["content-type"].startswith("text/html")
         assert "no-store" in resp.headers.get("cache-control", "")
         # Must match the desktop's extraction regex exactly
-        # (apps/desktop/electron/dashboard-token.ts).
+        # (upstream apps/desktop/electron/dashboard-token.ts).
         match = re.search(
             r'window\.__HERMES_SESSION_TOKEN__\s*=\s*("(?:\\.|[^"\\])*")',
             resp.text,

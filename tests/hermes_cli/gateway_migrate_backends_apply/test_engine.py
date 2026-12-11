@@ -429,7 +429,7 @@ class _NoBundleHost(FakeHost):
     """The Webapp bundle is missing and the build does not produce it."""
 
     def bundle_missing(self):
-        return "apps/desktop/dist-webapp/index.html is missing"
+        return "hermes_cli/webapp_dist/index.html is missing"
 
     def build_bundle(self):
         self._change("build_bundle")
