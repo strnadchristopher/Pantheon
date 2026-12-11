@@ -191,15 +191,17 @@ impl Workspace {
                         })
                         .child(
                             self.sidebar_icon_button(
-                                "sidebar-settings",
-                                "settings",
+                                "hide-sidebar",
+                                "sidebar-collapse",
                                 "",
                                 palette.ink.opacity(0.75),
                                 palette,
                             )
-                            .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
+                            .tooltip(tooltip_with("Hide sidebar", Some("Ctrl B"), palette))
                             .on_click(cx.listener(
-                                |app, _, window, cx| app.show(Overlay::Appearance, window, cx),
+                                |app, _, window, cx| {
+                                    app.toggle_sidebar(window, cx);
+                                },
                             )),
                         ),
                 ),
@@ -350,6 +352,20 @@ impl Workspace {
                     .when(self.flipped, |button| button.bg(palette.selected))
                     .tooltip(tooltip_with("Flip layout", Some("Ctrl Alt /"), palette))
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                self.sidebar_icon_button(
+                    "sidebar-settings",
+                    "settings",
+                    "",
+                    palette.ink.opacity(0.75),
+                    palette,
+                )
+                .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
+                .on_click(
+                    cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
+                ),
             )
     }
 
