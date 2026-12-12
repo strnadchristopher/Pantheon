@@ -63,6 +63,25 @@ impl Workspace {
             return;
         }
 
+        if tile.routing || tile.editing_effort {
+            return;
+        }
+        let id = entry.id.clone();
+        self.tile_mut(key).unwrap().routing_outbox = Some(id);
+        if self.begin_routing(key, cx) {
+            return;
+        }
+        self.tile_mut(key).unwrap().routing_outbox = None;
+        self.deliver_outbox(key, cx);
+    }
+
+    fn deliver_outbox(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+            return;
+        };
+        let Some(entry) = tile.outbox.first() else {
+            return;
+        };
         let Some(_) = tile.session.as_ref() else {
             if tile.stored.is_none() && tile.creating.is_none() {
                 self.create_tile(key, None, cx);
@@ -275,9 +294,7 @@ impl Workspace {
         if !send.retry() {
             return;
         }
-        let text = send.text.clone();
-        let typed = send.typed;
-        let has_session = tile.session.is_some();
+
         for image in &mut tile.images {
             if !image.uploading {
                 image.error = None;
@@ -287,11 +304,7 @@ impl Workspace {
         tile.notice = None;
         tile.sync_list_tail();
         tile.scroll_to_bottom();
-        if has_session {
-            self.submit_text(key, text, typed, cx);
-        } else {
-            self.create_tile(key, Some((text, typed)), cx);
-        }
+        self.settle_composer_settings(key, true, cx);
         cx.notify();
     }
 
@@ -394,6 +407,23 @@ impl Workspace {
         if tile.editing_effort {
             return;
         }
+        if let Some(id) = tile.routing_outbox.take() {
+            tile.routing = false;
+            if let Some(entry) = tile.outbox.first_mut().filter(|e| e.id == id) {
+                if saved {
+                    self.deliver_outbox(key, cx);
+                } else {
+                    entry.delivery = OutboxDelivery::Failed {
+                        retry_on_attach: false,
+                    };
+                }
+            } else {
+                self.drain_outbox(key, false, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let routed = std::mem::take(&mut tile.routing);
         let Some(send) = tile
             .optimistic
             .as_mut()
@@ -410,6 +440,12 @@ impl Workspace {
         }
         let text = send.text.clone();
         let typed = send.typed;
+        if !routed && self.begin_routing(key, cx) {
+            return;
+        }
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
         if tile.session.is_some() {
             self.submit_text(key, text, typed, cx);
         } else {

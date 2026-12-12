@@ -372,9 +372,9 @@ def rightbar_journey(window, out):
     time.sleep(0.3)
     window.png(out / "rightbar-collapsed.png")
     require(json.loads(prefs[0].read_text())["open"] is False, "collapsed preference was not saved")
-    window.ids.key("b", "Control_L", "Alt_L")
+    window.ids.key("d", "Control_L", "Shift_L")
     window.wait(lambda f: "rightbar-artifacts" in f["anchors"], "rightbar keyboard shortcut did not open")
-    window.ids.key("b", "Control_L", "Alt_L")
+    window.ids.key("d", "Control_L", "Shift_L")
     window.wait(lambda f: "rightbar-toggle" in f["anchors"], "rightbar keyboard shortcut did not close")
     # Return to one tile so the shell journey keeps its original geometry assertions.
     window.ids.key("Tab", "Control_L")
@@ -439,6 +439,8 @@ def shell_lane(window, out):
     # Auto archive is the profile's sessions.auto_archive (off in the fixture):
     # turning it on must survive a fresh config.get when Settings reopens.
     shell_look(window, autoArchiveConfig=True, autoArchive=False)
+    window.click("settings-tab-1")
+    window.state(settingsTab=1)
     window.click("setting-auto-archive")
     shell_look(window, autoArchive=True)
     time.sleep(0.5)
@@ -537,7 +539,7 @@ def shell_tiles(window, out):
     for gone in ("back", "forward"):
         require(gone not in anchors, f"header still has {gone}")
     shell_shot(window, out, "single-header")
-    window.ids.key("b", "Control_L")
+    window.ids.key("d", "Control_L")
     window.wait(lambda f: "show-sidebar" in f["anchors"], "hidden sidebar left no way back")
     shell_hover(window, "show-sidebar")
     shell_png(window, out, "header-sidebar-hidden")
@@ -642,7 +644,7 @@ def r3_sidebar_push(window, out):
     open_left = min(tile[0] for tile in tiles)
     r3_shot(window, out, "sidebar-open")
 
-    window.ids.key("b", "Control_L")
+    window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0 and not f["state"]["shell"]["sidebarMoving"],
                         "sidebar did not close")
     _, tiles = r3_layout(frame)
@@ -664,7 +666,7 @@ def r3_sidebar_push(window, out):
     hold = window.observe.with_suffix(".sidebar-animation-hold")
     hold.touch()
     try:
-        window.ids.key("b", "Control_L")
+        window.ids.key("d", "Control_L")
         frame = window.wait(lambda f: f["state"]["shell"]["sidebarMoving"]
                             and 0 < f["state"]["shell"]["sidebarShown"] < SIDEBAR_FULL, "no mid-slide frame")
         shown = frame["state"]["shell"]["sidebarShown"]
@@ -681,10 +683,10 @@ def r3_sidebar_push(window, out):
     # Dark (plain) too.
     r3_look(window, "Dark", False)
     r3_shot(window, out, "sidebar-open-dark")
-    window.ids.key("b", "Control_L")
+    window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "dark sidebar did not close")
     r3_shot(window, out, "sidebar-closed-dark")
-    window.ids.key("b", "Control_L")
+    window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL, "dark sidebar did not reopen")
     r3_look(window, "Walglass", True)
 
@@ -703,7 +705,7 @@ def r3_sidebar_push(window, out):
     # Below that the sidebar slides over the sessions, without dimming them.
     window.resize("shell-narrow")
     window.wait(lambda f: not f["state"]["shell"]["sidebarPushes"], "600px window still pushes")
-    window.ids.key("b", "Control_L")
+    window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] > 280 and not f["state"]["shell"]["sidebarMoving"],
                         "narrow sidebar did not slide over")
     r3_shot(window, out, "sidebar-narrow")
@@ -827,7 +829,8 @@ def ux_journey(window, out):
     Kept short: the whole run must finish inside the runner's 240s timeout."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
-    frame = window.read()
+    window.click("settings-tab-3")
+    frame = window.state(settingsTab=3)
     left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
     for _ in range(20):
         frame = window.read()
@@ -853,10 +856,10 @@ def ux_journey(window, out):
     window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
                 "the header opener did not open the right sidebar")
     # The opener vanished under the pointer: the keyboard must still work.
-    window.ids.key("b", "Control_L", "Alt_L")
+    window.ids.key("d", "Control_L", "Shift_L")
     window.wait(lambda f: "rightbar-toggle" in f["anchors"], "focus was stranded after opening the right sidebar")
     # A second click where the panel's close button was must not close the chat.
-    window.ids.key("b", "Control_L", "Alt_L")
+    window.ids.key("d", "Control_L", "Shift_L")
     window.wait(lambda f: "rightbar-close" in f["anchors"], "the right sidebar did not reopen")
     time.sleep(0.4)  # let the 180ms open animation settle
     frame = window.read()
@@ -883,6 +886,12 @@ def journey(window, out, log):
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get("PARITY_STUDIO_ONLY") == "1":
+        from studio_acceptance import journey as studio
+        reset_journey_chat(window)
+        studio(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get('PARITY_EDITOR_BASELINE'):
         from editor_acceptance import editor_baseline
         reset_journey_chat(window)
@@ -1117,13 +1126,13 @@ def composer_journey(window, out, quota_log):
     window.click("stored:" + session)
     window.state(composerModel="second-model", session=session)
     shot("model-reopened")
-    window.click("composer-effort-pill")
-    window.wait(lambda f: "composer-effort" in f["anchors"], "effort popover did not open")
+    window.click("composer-effort-track")
+    window.state(effortSaving=False)
     window.ids.key("Right")
     time.sleep(0.2)
     shot("effort-slider")
     window.ids.key("Escape")
-    window.wait(lambda f: "composer-effort" not in f["anchors"], "Escape did not close the effort popover")
+    window.state(draftFocused=True)
     window.ready()
 
     # The chooser's result is injected only in fixture mode; all reads and uploads are production paths.
@@ -1243,6 +1252,8 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
+    if os.environ.get("PARITY_STUDIO_ONLY") == "1":
+        env["PARITY_STUDIO_ONLY"] = "1"
     os.environ.clear()
     os.environ.update(env)
     x11 = None
