@@ -18,6 +18,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -211,13 +212,48 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
     Ok(newer(&release.identity.build_id, installed).then_some(release))
 }
 
+/// Read the installed build identity from `fork-build.json` beside the executable,
+/// falling back to a runtime `HERMES_FORK_BUILD_ID` override.
+/// Reading identity at runtime instead of baking `option_env!("HERMES_FORK_BUILD_ID")`
+/// keeps the compiled binary reusable across commits that do not change Rust code.
+pub fn read_installed_build_id(
+    exe_dir: Option<&Path>,
+    env_override: Option<&str>,
+) -> Option<String> {
+    if let Some(dir) = exe_dir
+        && let Ok(body) = fs::read(dir.join("fork-build.json"))
+        && let Ok(identity) = serde_json::from_slice::<BuildIdentity>(&body)
+        && valid_build(&identity.build_id, &identity.commit)
+    {
+        return Some(identity.build_id);
+    }
+    env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// Cached build identity of the running Pantheon GPUI binary.
+pub fn installed_build_id() -> Option<&'static str> {
+    static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
+    BUILD_ID
+        .get_or_init(|| {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let env_override = std::env::var("HERMES_FORK_BUILD_ID").ok();
+            read_installed_build_id(exe_dir.as_deref(), env_override.as_deref())
+        })
+        .as_deref()
+}
+
 /// Check the published feed (`HERMES_FORK_UPDATE_FEED` overrides it) for this platform,
-/// relative to the build this binary was compiled as.
+/// relative to the build installed alongside this binary.
 pub fn check_latest() -> Result<Option<Release>> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
     let feed = std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| RELEASE_FEED.into());
-    check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
+    check(&feed, platform, installed_build_id())
 }
 
 pub fn verify_download(mut input: impl Read, mut output: impl Write, asset: &Asset) -> Result<()> {
