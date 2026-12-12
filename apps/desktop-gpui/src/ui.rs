@@ -1305,7 +1305,7 @@ impl Workspace {
                         )
                     });
                 let actions = (matches!(item.role.as_str(), "user" | "assistant")
-                    && !item.text().is_empty())
+                    && !item.text_str().is_empty())
                 .then(|| {
                     let user = item.role == "user";
                     let source = item.text();
@@ -1845,6 +1845,28 @@ impl Workspace {
                             }),
                     ),
             )
+    }
+
+    /// What a KPI `paint` mark reports (see `hermes_desktop_gpui::kpi`); built only when enabled.
+    fn kpi_state(&self, cx: &App) -> String {
+        let tile = self.tile();
+        format!(
+            "boot={:?} sid={} msgs={} attached={} tabs={} overlay={} sidebar={} right={} draft={} rows={} stream={}",
+            self.boot,
+            tile.stored.as_deref().unwrap_or("-"),
+            tile.messages.len(),
+            tile.session.is_some() && !tile.refreshing,
+            self.tabs.len(),
+            self.current_overlay().map_or_else(
+                || "-".to_owned(),
+                |overlay| format!("{overlay:?}").replace(' ', "")
+            ),
+            self.sidebar,
+            self.right_sidebar.prefs.open,
+            tile.draft.read(cx).text.len(),
+            self.rows.len(),
+            tile.stream.len(),
+        )
     }
 
     fn render_state(&self, dark: bool, window: &Window, cx: &App) -> serde_json::Value {
@@ -3101,6 +3123,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
@@ -3165,25 +3188,26 @@ impl Render for Workspace {
         for tile in &mut self.tabs {
             tile.pane_focused = tile.pane_focus.contains_focused(window, cx);
         }
+        let draft_hint: SharedString = if self.boot == Boot::Reconnecting {
+            "Reconnecting…".into()
+        } else {
+            format!(
+                "Ask {}",
+                self.agent_name
+                    .as_ref()
+                    .map(SharedString::as_ref)
+                    .unwrap_or("Hermes")
+            )
+            .into()
+        };
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let hint: SharedString = if self.boot == Boot::Reconnecting {
-                "Reconnecting…".into()
-            } else {
-                format!(
-                    "Ask {}",
-                    self.agent_name
-                        .as_ref()
-                        .map(SharedString::as_ref)
-                        .unwrap_or("Hermes")
-                )
-                .into()
-            };
             let compact = self.composer_compact(tile, cx);
-            if tile.draft.read(cx).placeholder != hint
+            if tile.draft.read(cx).placeholder != draft_hint
                 || tile.draft.read(cx).compact_landing != compact
             {
+                let hint = draft_hint.clone();
                 tile.draft.update(cx, |editor, cx| {
                     editor.placeholder = hint;
                     editor.compact_landing = compact;
@@ -3583,6 +3607,16 @@ impl Render for Workspace {
                     canvas(
                         |_, _, _| (),
                         move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when(hermes_desktop_gpui::kpi::enabled(), |view| {
+                view.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, (), _, _| hermes_desktop_gpui::kpi::frame_painted(),
                     )
                     .absolute()
                     .inset_0(),

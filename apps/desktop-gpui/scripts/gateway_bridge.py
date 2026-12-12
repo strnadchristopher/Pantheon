@@ -113,6 +113,10 @@ class ConnectionStats:
     def observe(self, message):
         self.last_frame = time.monotonic()
         self.messages += 1
+        # Only a frame naming one of these can change `running`; the rest (most of them, and
+        # every transcript row) are never parsed here.
+        if '"running"' not in message and '"message.start"' not in message and '"message.complete"' not in message:
+            return
         frame = json.loads(message)
         payload = frame.get("params") if frame.get("method") == "event" else frame.get("result")
         if not isinstance(payload, dict):
@@ -178,6 +182,10 @@ async def receive_input(ws, reads, output, endpoint, codec=None):
             line = incoming.get_nowait()
             if not line:
                 return
+            if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
+                # A plain JSON-RPC request (all but the bridge's own routes) goes through unparsed.
+                await ws.send(line.rstrip(b"\n").decode("utf-8"))
+                continue
             frame = json.loads(line)
             if "native_plugin" in frame:
                 try:
@@ -281,15 +289,17 @@ async def receive_gateway(ws, output, stats, codec=None):
             for item in text.split("\n"):
                 if not item:
                     continue
-                stats.observe(item)
+                # On its way to the client before the disconnect bookkeeping reads it.
                 output.send_text(item + "\n")
+                stats.observe(item)
         elif isinstance(message, str):
-            stats.observe(message)
-            # Keep the pipe framing independent of WebSocket whitespace.
+            # Keep the pipe framing independent of WebSocket whitespace. The frame is on its way to
+            # the client before the disconnect bookkeeping reads it.
             if "\n" in message:
                 output.send(json.loads(message))
             else:
                 output.send_text(message + "\n")
+            stats.observe(message)
 
 
 async def relay(ws, endpoint, output, logger, codec=None):

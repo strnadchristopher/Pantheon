@@ -1295,6 +1295,10 @@ class MessageRepository(Protocol):
         """The fingerprint of the session's live rows (with ``include_lineage``, of its resume lineage); any append, rewind, compaction or in-place rewrite changes it."""
         ...
 
+    def display_fingerprint(self, session_id: SessionId) -> tuple:
+        """An opaque, comparable fingerprint of everything any conversation read of the session and its resume lineage would load (live or display, every visibility); equal fingerprints (taken in one process) mean such a read returns the same rows, so a payload derived from it can be reused."""
+        ...
+
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:
         """The replay projection of the session shaped by ``request``, after the shared projection policy; the stored rows are never changed by the read."""
         ...

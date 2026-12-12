@@ -804,6 +804,8 @@ class AuthorityConnection:
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
             page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
+            if params.get('cursor') is None and params.get('query') is None:
+                self._read_ahead(page['sessions'])
             return _finalize_stored_list_page(
                 page, compact=compact, has_inm=has_inm, if_none_match=if_none_match)
         if 'title' in params:
@@ -969,22 +971,27 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            info = await self._resume_local_info(
-                snapshot.handle.ref, live, opening, live_reconnect=live_reconnect, include_inventory=include_inventory)
+            # The transcript's annotation and display rows are storage reads and CPU only: a worker
+            # builds them while the launch-policy info is gathered.
+            transcript = asyncio.ensure_future(asyncio.to_thread(
+                self._resume_rows, ref.session_id, list(snapshot.history), bool(params.get('display_projection'))))
+            try:
+                info = await self._resume_local_info(
+                    snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
+                    include_inventory=include_inventory)
+            except BaseException:
+                transcript.cancel()
+                raise
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
-        from gateway.session_assist import annotate_history
-        history, display = await asyncio.to_thread(
-            annotate_history, self.authority, ref.session_id, list(snapshot.history)), {}
-        if params.get('display_projection'):
-            # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = await asyncio.to_thread(
-                annotate_history, self.authority, ref.session_id,
-                display_projection([row for row in history if not model_only(row)], self.authority.profile_id))
+        history, shown = await transcript
+        display = {}
+        if shown is not None:
+            display['display_messages'] = shown
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
@@ -1003,6 +1010,26 @@ class AuthorityConnection:
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
+
+    def _resume_rows(self, session_id, history, display_projection_wanted):
+        """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
+        was typed carry ``original_text``; the prompt submissions are read once for both lists. A
+        micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows."""
+        from gateway.session_assist import annotate_history_and_display
+        return annotate_history_and_display(
+            self.authority, session_id, history,
+            (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
+            if display_projection_wanted else None)
+
+    def _read_ahead(self, rows):
+        """The sidebar's first chats are the ones opened next: read their resume history now, off the reply's
+        path, into the cache their resume takes while nothing moved (``warm_recent``)."""
+        from gateway.session_local_recovery import warm_recent
+        ids = [(row.get('session_id'), row.get('resolved_id')) for row in rows if isinstance(row, dict)]
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(warm_recent, self.authority, ids))
+        tasks = self.__dict__.setdefault('_read_ahead_tasks', set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
