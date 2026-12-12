@@ -772,8 +772,27 @@ impl Workspace {
         let rows = self.model_targets(cx);
         let query = self.model_query(cx);
         let selected = self.model_index(&query, rows.len());
+        // Section headings before each row: "Favorites" once, then a provider
+        // family heading whenever the (favorite, group) block changes.
+        let mut headings: Vec<Vec<(SharedString, bool)>> = Vec::with_capacity(rows.len());
+        let mut block: Option<(bool, String)> = None;
+        for item in &rows {
+            let mut here = Vec::new();
+            if let Some(r) = item {
+                let key = (r.favorite, r.group.clone());
+                if block.as_ref() != Some(&key) {
+                    if r.favorite && block.as_ref().is_none_or(|(fav, _)| !fav) {
+                        here.push(("Favorites".into(), true));
+                    }
+                    here.push((r.group.clone().into(), !r.favorite));
+                    block = Some(key);
+                }
+            }
+            headings.push(here);
+        }
         if self.models.reveal.replace(false) && !rows.is_empty() {
-            self.models.scroll.scroll_to_item(selected);
+            let before: usize = headings[..=selected].iter().map(Vec::len).sum();
+            self.models.scroll.scroll_to_item(selected + before);
         }
         let current = &self.tile().draft_model;
         let unavailable = self.model_change_unavailable(self.tile());
@@ -813,7 +832,7 @@ impl Workspace {
                     |r| r.model.clone(),
                 );
                 let input = input.clone();
-                crate::ui::list_row(("model-choice", i), selected == i, palette)
+                let row = crate::ui::list_row(("model-choice", i), selected == i, palette)
                     .children(probe::region(
                         &self.probe,
                         format!("model-option-{label}"),
@@ -826,14 +845,6 @@ impl Workspace {
                         r.child(crate::icons::icon("wand", palette.muted, 14.))
                     })
                     .child(div().flex_1().min_w_0().truncate().child(label))
-                    .when_some(item.as_ref(), |r, m| {
-                        r.child(
-                            muted(m.group.clone(), palette)
-                                .text_size(px(11.))
-                                .max_w(px(98.))
-                                .truncate(),
-                        )
-                    })
                     .child(div().flex_none().size(px(14.)).when(chosen, |d| {
                         d.child(crate::icons::icon("check", palette.brand_ink, 14.))
                     }))
@@ -872,8 +883,36 @@ impl Workspace {
                         r.on_click(cx.listener(move |app, _, w, cx| {
                             app.choose_model(item.as_ref().map(|r| app.row_choice(r)), w, cx);
                         }))
+                    });
+                let titles = std::mem::take(&mut headings[i]);
+                titles
+                    .into_iter()
+                    .map(|(title, top)| {
+                        div()
+                            .flex_none()
+                            .px(px(10.))
+                            .pt(px(if top && i > 0 { 10. } else { 4. }))
+                            .pb(px(2.))
+                            .text_size(px(11.))
+                            .font_weight(if top { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .text_color(palette.muted.opacity(if top { 1. } else { 0.8 }))
+                            .when(!top, |d| d.pl(px(14.)))
+                            .children(probe::region(
+                                &self.probe,
+                                if top {
+                                    format!("model-section-{title}")
+                                } else {
+                                    format!("model-section-Favorites/{title}")
+                                },
+                                None,
+                            ))
+                            .child(title)
+                            .into_any_element()
                     })
+                    .chain(std::iter::once(row.into_any_element()))
+                    .collect::<Vec<_>>()
             })
+            .flatten()
             .collect::<Vec<_>>();
         column()
             .min_h_0()
