@@ -10,6 +10,8 @@ mod settings_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
+#[path = "row_fade.rs"]
+pub(crate) mod row_fade;
 #[path = "transcript_edge.rs"]
 pub(crate) mod transcript_edge;
 
@@ -213,7 +215,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
         .min_w_0()
         .line_clamp(1)
         .text_ellipsis()
-        .child(title.into())
+        .child(row_fade::Leaf(StyledText::new(title.into())))
 }
 
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -1247,30 +1249,25 @@ impl Workspace {
         let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
-        let presentation = crate::activity_rows::Presentation {
-            probe: probe.cloned(),
-            highlighting: self.highlighting.clone(),
-        };
         let inner = match entry {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
-                if item.role == "tool" {
-                    return div()
-                        .relative()
-                        .w_full()
-                        .px(px(16.))
-                        .children(probe.map(|probe| probe.region("activity-tools", None)))
-                        .child(crate::activity_rows::render_tool_rows(
-                            key,
-                            &tile.messages,
-                            msg_ix,
-                            tile.running,
-                            palette,
-                            &presentation,
-                            cx,
-                        ))
-                        .into_any_element();
+                // Praxis: a turn's thinking and tool use show as one widget at
+                // its first step; the rows themselves live in the Praxis view.
+                let run =
+                    hermes_desktop_gpui::praxis::anchored_at(&tile.messages, msg_ix, tile.running);
+                let step_only = item.role == "tool"
+                    || (item.text().trim().is_empty()
+                        && hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix));
+                if step_only {
+                    return match run {
+                        Some(run) => {
+                            let widget = self.praxis_widget(key, &run, palette, cx);
+                            self.thread_row(widget)
+                        }
+                        None => div().into_any_element(),
+                    };
                 }
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
@@ -1476,15 +1473,7 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
-                let reasoning = (!item.reasoning_text().trim().is_empty()).then(|| {
-                    crate::activity_rows::render_thinking(
-                        item,
-                        &format!("thinking-{key}-{msg_ix}"),
-                        palette,
-                        &presentation,
-                        cx,
-                    )
-                });
+                let reasoning = run.map(|run| self.praxis_widget(key, &run, palette, cx));
                 let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
@@ -1685,6 +1674,12 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
+                // Once the turn has thinking or tool use, its widget says it.
+                if !tile.interrupting
+                    && hermes_desktop_gpui::praxis::current(&tile.messages, tile.running).is_some()
+                {
+                    return div().into_any_element();
+                }
                 let label = muted(
                     if tile.interrupting {
                         "Waiting for the turn to stop".into()
@@ -1718,6 +1713,11 @@ impl Workspace {
                 }
             }
         };
+        self.thread_row(inner.into_any_element())
+    }
+
+    /// A transcript row's frame: centred at chat width, with the turn gap.
+    fn thread_row(&self, inner: AnyElement) -> AnyElement {
         column()
             .w_full()
             .items_center()
@@ -3421,6 +3421,15 @@ impl Render for Workspace {
                 app.cycle_layout(cx);
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                // A release outside the window never reaches on_mouse_up; the
+                // first move back without the button down ends the drag there.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    app.finish_right_sidebar_drag();
+                    if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                        app.schedule_save(cx);
+                        cx.notify();
+                    }
+                }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
                 app.drag_right_sidebar(event.position.x, cx);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|fullshell|accept
+# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|fullshell|accept [PARITY_*=value ...]
 #        apps/desktop-gpui/scripts/archie.sh pytest tests/path/test_x.py [more paths]
 # Noah lacks the GUI dev libraries, so this mirrors the current worktree to
 # Archie and runs cargo there. Each worktree gets its own source + target dir.
@@ -40,6 +40,9 @@ case "$cmd" in
     # this lane's source and release build. Run `build` first. `perf` swaps the
     # journey for scripts/perf_bench.py and turns on the long fixture + frame log.
     set -e; umask 077
+    # Extra `PARITY_*=value` arguments narrow the journey, e.g.
+    # `archie.sh accept PARITY_R5_ONLY=session_list,row_marks`.
+    for kv in "$@"; do case "$kv" in PARITY_*=*) export "$kv" ;; esac; done
     r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
     runner="$r/gamescope-shell-runner.py"
     if [ "$cmd" = perf ]; then

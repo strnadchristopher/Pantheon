@@ -81,6 +81,78 @@ pub(crate) fn chat_name(
         )
 }
 
+/// The project's colour as a fill, or `fallback` when it has none.
+pub(crate) fn project_fill(project: Option<&ProjectRef>, fallback: Hsla) -> Hsla {
+    project
+        .and_then(|project| parse_color(&project.color))
+        .map_or(fallback, |rgb| Hsla::from(gpui::rgb(rgb)))
+}
+
+/// A session-list label. Every row keeps the same leading slot so titles line
+/// up; the slot shows a dot only while the chat has something unseen (in the
+/// project's colour, or the brand ink for a chat without one). Unread titles
+/// are full ink and medium weight; read ones step back.
+pub(crate) fn session_name(
+    project: Option<&ProjectRef>,
+    title: impl Into<SharedString>,
+    unread: bool,
+    selected: bool,
+    palette: Palette,
+) -> Div {
+    let ink = if unread || selected {
+        palette.ink
+    } else {
+        palette.ink.opacity(0.58)
+    };
+    let weight = if unread {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let slot = div()
+        .flex_none()
+        .size(px(7.))
+        .rounded_full()
+        .when(unread, |dot| {
+            dot.bg(project_fill(project, palette.brand_ink))
+        });
+    let title = row_title(title.into()).text_color(ink).font_weight(weight);
+    row()
+        .flex_1()
+        .min_w_0()
+        .gap(px(8.))
+        .child(slot)
+        .child(match project {
+            None => row().flex_1().min_w_0().child(title),
+            Some(project) => {
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_shrink()
+                            .min_w_0()
+                            .max_w(relative(0.45))
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .text_color(
+                                project_ink(&project.color, palette)
+                                    .opacity(if unread || selected { 1. } else { 0.8 }),
+                            )
+                            .child(super::row_fade::Leaf(StyledText::new(project.name.clone()))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(4.))
+                            .text_color(palette.muted.opacity(0.8))
+                            .child(super::row_fade::Leaf(StyledText::new("/"))),
+                    )
+                    .child(title)
+            }
+        })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MenuAction {
     Rename,
@@ -434,11 +506,13 @@ impl Workspace {
                 .child(renaming.editor.clone())
                 .into_any_element();
         }
-        let ink = if view.unread || selected {
-            palette.ink
-        } else {
-            palette.ink.opacity(0.68)
-        };
-        chat_name(view.project.as_ref(), view.title.clone(), ink, palette).into_any_element()
+        session_name(
+            view.project.as_ref(),
+            view.title.clone(),
+            view.unread,
+            selected,
+            palette,
+        )
+        .into_any_element()
     }
 }
