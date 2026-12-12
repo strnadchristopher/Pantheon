@@ -756,6 +756,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub display_messages: Option<Vec<Message>>,
     #[serde(default)]
+    pub message_count: Option<usize>,
+    #[serde(default)]
     pub todo_state: Value,
     #[serde(default)]
     pub stream_text: Option<String>,
@@ -876,15 +878,30 @@ impl Message {
             })
     }
 
+    /// Zero-copy borrow of the message's displayed words when stored as a plain string.
+    pub fn text_str(&self) -> std::borrow::Cow<'_, str> {
+        if self.role == "user"
+            && let Some(original) = self
+                .original_text
+                .as_deref()
+                .filter(|text| !text.is_empty())
+        {
+            return std::borrow::Cow::Borrowed(original);
+        }
+        if let Some(text) = self.text.as_deref() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        match &self.content {
+            Some(Value::String(text)) => std::borrow::Cow::Borrowed(text.as_str()),
+            Some(Value::Array(_)) => std::borrow::Cow::Owned(self.sent_text()),
+            _ => std::borrow::Cow::Borrowed(""),
+        }
+    }
+
     /// The words shown for this message. A user row whose stored text was
     /// rewritten (an enhanced prompt, a project block) shows what was typed.
     pub fn text(&self) -> String {
-        if self.role == "user"
-            && let Some(original) = self.original_text.as_ref().filter(|text| !text.is_empty())
-        {
-            return original.clone();
-        }
-        self.sent_text()
+        self.text_str().into_owned()
     }
 
     /// The text the agent actually received (enhanced prompt included).

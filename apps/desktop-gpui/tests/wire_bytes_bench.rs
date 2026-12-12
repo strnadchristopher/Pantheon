@@ -357,6 +357,8 @@ fn call_raw<M: Method>(
                         (len, Ok(v))
                     }
                     Reply::Refused(e) => (e.len() + 48, Err(e)),
+                    // Only `Gateway::request_hydrated` replies come back hydrated; the bench never asks.
+                    Reply::HydratedSnapshot(_) => unreachable!("the bench sends plain requests"),
                 };
                 meter.record_rpc(M::NAME, tx_len, rx_len);
                 return (out, events);
