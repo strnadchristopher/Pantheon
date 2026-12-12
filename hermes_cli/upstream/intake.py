@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.auth import _file_lock
 from hermes_cli.upstream.ledger import PENDING, Briefing, Group, Ledger, Patch, State, timestamp
+from hermes_cli.upstream.removed import PICK_OPTIONS, RemovedPaths, keep_out, only_removed
 from hermes_constants import get_hermes_home
 
 DEFAULT_URL = "https://github.com/NousResearch/hermes-agent"
@@ -61,10 +62,46 @@ def topic(subject: str) -> str:
     return subject.casefold().strip()
 
 
-def classify(commits: list[Commit], owned: set[str], patterns: list[str], conflict: bool) -> tuple[State, str]:
-    files = {path for commit in commits for path in commit.files}
+PRUNED_TESTS = "pm/pantheon-pruned-tests.txt"
+
+
+def pruned_tests(tree: Path) -> frozenset[str]:
+    """Test files Pantheon deleted on purpose (scripts/test_value_audit.py).
+
+    Upstream keeps editing them; those edits are moot here and must neither mark a
+    group as conflicting nor bring the file back.
+    """
+    path = tree / PRUNED_TESTS
+    if not path.is_file():
+        return frozenset()
+    return frozenset(
+        line for raw in path.read_text(encoding="utf-8-sig").splitlines()
+        if (line := raw.strip()) and not line.startswith("#")
+    )
+
+
+def drop_pruned_conflicts(path: Path, pruned: frozenset[str]) -> bool:
+    """Resolve a stopped cherry-pick whose only conflicts are upstream edits to pruned tests.
+
+    Returns True when every unmerged path was a pruned test (now removed again), False
+    when a real conflict remains (the index is left untouched).
+    """
+    listing = git(path, "ls-files", "-u", "-z").stdout
+    unmerged = {entry.split("\t", 1)[1] for entry in listing.split("\0") if "\t" in entry}
+    if not unmerged or not unmerged <= pruned:
+        return False
+    git(path, "rm", "-q", "-f", "--", *sorted(unmerged))
+    return True
+
+
+def classify(commits: list[Commit], owned: set[str], patterns: list[str], conflict: bool,
+             pruned: frozenset[str] = frozenset()) -> tuple[State, str]:
+    touched = {path for commit in commits for path in commit.files}
+    files = touched - pruned
     if conflict:
         return State.CONFLICTS, "Cherry-pick conflicts with the current Pantheon tree."
+    if touched and not files:
+        return State.CONSIDER, "Only edits tests Pantheon pruned (pm/pantheon-pruned-tests.txt); usually skip."
     if files & owned or any(
         path.startswith(pattern) if pattern.endswith("/") else fnmatchcase(path, pattern)
         for path in files for pattern in patterns
@@ -83,16 +120,20 @@ def cherry_pick(path: Path, patch: Patch, *, dry: bool) -> subprocess.CompletedP
     options = ["--no-commit"] if dry else ["-x", "--allow-empty", "--keep-redundant-commits"]
     if patch.merge:
         options.extend(["-m", "1"])
-    return git(path, "-c", "user.name=Hermes Upstream", "-c", "user.email=upstream@local",
-               "cherry-pick", *options, patch.sha, check=False)
+    result = git(path, "-c", "user.name=Hermes Upstream", "-c", "user.email=upstream@local", *PICK_OPTIONS,
+                 "cherry-pick", *options, patch.sha, check=False)
+    # Paths Pantheon removed on purpose (pm/pantheon-removed-paths.txt) stay removed.
+    return keep_out(path, result, dry=dry)
 
 
-def has_conflict(path: Path, base: str, patches: list[Patch]) -> bool:
+def has_conflict(path: Path, base: str, patches: list[Patch], pruned: frozenset[str] = frozenset()) -> bool:
     try:
         for patch in patches:
             result = cherry_pick(path, patch, dry=True)
             if result.returncode:
                 if git(path, "ls-files", "-u").stdout:
+                    if drop_pruned_conflicts(path, pruned):
+                        continue
                     return True
                 raise ValueError(result.stderr.strip() or result.stdout.strip())
         return False
@@ -207,12 +248,16 @@ class Intake:
             topics = self._topics(merge_base, ledger)
             if not topics:
                 return []
+            pruned = pruned_tests(repo)
             owned = set(git(self.cache, "diff", "--name-only", "--no-renames", "-z", merge_base, base).stdout.split("\0"))
+            owned -= pruned
             owned_paths = repo / "pm" / "pantheon-owned-paths.txt"
             patterns = [
                 line for raw in owned_paths.read_text(encoding="utf-8-sig").splitlines()
                 if (line := raw.strip()) and not line.startswith("#")
             ] if owned_paths.exists() else []
+            removed = RemovedPaths.load(repo)
+            owned = {path for path in owned if not removed.matches(path)}
             groups: list[Group] = []
             with TemporaryDirectory(prefix="scan-", dir=self.directory) as temp:
                 worktree = Path(temp) / "tree"
@@ -220,9 +265,12 @@ class Intake:
                 try:
                     for commits in topics.values():
                         patches = [commit.patch for commit in commits]
-                        conflict = has_conflict(worktree, base, patches)
-                        category, why = classify(commits, owned, patterns, conflict)
+                        conflict = has_conflict(worktree, base, patches, pruned)
+                        category, why = classify(commits, owned, patterns, conflict, pruned)
                         files = sorted({path for commit in commits for path in commit.files})
+                        if only_removed(files, removed):
+                            category, why = State.CONSIDER, (
+                                "Only edits paths Pantheon removed (pm/pantheon-removed-paths.txt); usually skip.")
                         groups.append(Group(patches[0].sha[:12], commits[0].subject, category, why,
                                             files, conflict, patches, base))
                 finally:
@@ -300,10 +348,15 @@ class Intake:
                 or any(f"(cherry picked from commit {patch.sha})" not in message
                        for message, patch in zip(messages, group.patches))):
             raise ValueError(f"Review branch changed outside upstream intake: {branch}")
+        pruned = pruned_tests(worktree)
         for patch in group.patches[len(messages):]:
             result = cherry_pick(worktree, patch, dry=False)
             if result.returncode:
-                raise ValueError(f"Cherry-pick {patch.sha} failed: {result.stderr.strip()}")
+                if not drop_pruned_conflicts(worktree, pruned):
+                    raise ValueError(f"Cherry-pick {patch.sha} failed: {result.stderr.strip()}")
+                # The prepared message still carries the -x provenance line.
+                git(worktree, "-c", "user.name=Hermes Upstream", "-c", "user.email=upstream@local",
+                    "commit", "--allow-empty", "--no-edit", "--no-verify")
         tests = focused_tests(worktree, group.files)
         return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}"
 
@@ -324,13 +377,6 @@ def focused_tests(worktree: Path, files: list[str]) -> str:
             tests.add(f"tests/{root}")
     if tests:
         commands.append(["bash", "scripts/run_tests.sh", *sorted(tests)])
-    if any(path.startswith("apps/desktop/") for path in files):
-        commands.append(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"])
-        desktop_tests = {
-            path.removeprefix("apps/desktop/") for path in files
-            if path.startswith("apps/desktop/") and ".test." in Path(path).name and (worktree / path).is_file()
-        }
-        commands.append(["pnpm", "--dir", "apps/desktop", "exec", "vitest", "run", *sorted(desktop_tests)])
     if any(path.startswith("apps/desktop-gpui/") for path in files):
         commands.append(["cargo", "test", "--manifest-path", "apps/desktop-gpui/Cargo.toml",
                          "--locked", "--no-default-features", "--lib"])

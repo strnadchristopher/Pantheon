@@ -63,9 +63,6 @@ def overlay(stage: Path) -> Path:
     shutil.copytree(source, gpui, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("build.rs", "Cargo.toml", "gpui.rc"))
     shutil.copytree(APP, app, ignore=shutil.ignore_patterns("target", ".lane", "__pycache__"))
-    desktop = stage / "apps/desktop"
-    if not desktop.exists():
-        desktop.symlink_to(APP.parent / "desktop", target_is_directory=True)
     build = gpui / "build.rs"
     code = (source / "build.rs").read_text(encoding="utf-8-sig")
     host_gate = '#[cfg(target_os = "windows")]\n            windows::build();'

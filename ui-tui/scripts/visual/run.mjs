@@ -3,9 +3,9 @@
 // - Sets FORCE_COLOR/COLORTERM itself instead of POSIX `VAR=x cmd` shell
 //   assignments (which break under the Windows npm command shell) — no
 //   cross-env needed.
-// - Resolves electron from the desktop workspace, which already ships it,
-//   instead of declaring a second copy as a ui-tui dependency. ELECTRON_BIN
-//   overrides for exotic setups.
+// - Screenshots with the Electron binary ELECTRON_BIN names. No workspace
+//   ships Electron any more, and ui-tui does not declare it for one dev-only
+//   harness.
 import { spawnSync } from 'child_process'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
@@ -28,20 +28,15 @@ run(process.execPath, [require.resolve('tsx/cli'), join(here, 'render.tsx')], {
   FORCE_COLOR: '3'
 })
 
-// 2. Screenshot it with electron, borrowed from the workspace that owns it.
-let electronBin = process.env.ELECTRON_BIN
+// 2. Screenshot it with the Electron binary ELECTRON_BIN names.
+const electronBin = process.env.ELECTRON_BIN
 
 if (!electronBin) {
-  try {
-    // In plain Node, `require('electron')` evaluates to the binary path.
-    electronBin = createRequire(join(here, '../../../apps/desktop/package.json'))('electron')
-  } catch {
-    console.error(
-      'electron is not installed in this tree — the visual harness borrows it from the\n' +
-        'desktop workspace. Run `pnpm install --frozen-lockfile` at the repo root, or point ELECTRON_BIN at a binary.'
-    )
-    process.exit(1)
-  }
+  console.error(
+    'The visual harness screenshots with Electron, which this tree no longer installs.\n' +
+      'Point ELECTRON_BIN at an Electron binary (for example `npx electron` prints its path via `npx electron --version`).'
+  )
+  process.exit(1)
 }
 
 run(electronBin, [join(here, 'shot.mjs')])

@@ -23,7 +23,7 @@ on:
         type: string
         default: ''
       release:
-        description: 'Stable-release candidate run. Unused by the jobs; the caller passes it for a uniform callable surface.'
+        description: 'Release-mode run. Unused by the jobs; the caller passes it for a uniform callable surface.'
         required: false
         type: boolean
         default: false
@@ -31,7 +31,7 @@ on:
 permissions:
   contents: read
 
-# A workflow_call run (stable release) shares the caller's commit; its group
+# A release-mode workflow_call run shares the caller's commit; its group
 # includes github.run_id so a rerun of the parent gets a fresh group instead
 # of cancelling this child mid-flight. wine2e push runs keep ref-scoped
 # collapse as before.

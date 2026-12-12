@@ -109,7 +109,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes dashboard` | Launch the web dashboard for managing config, API keys, and sessions. Deprecated: the gateway's Webapp and Hermes Desktop replace it. |
 | `hermes serve` | Start the Hermes backend server (headless; powers the desktop app and remote backends). Deprecated as a way to host chats: the gateway is the supported backend. |
 | `hermes webapp` | Open the Desktop workspace in a browser, served by the gateway. |
-| `hermes desktop` (alias `gui`) | Build and launch the native Electron desktop app. |
+| `hermes desktop` (alias `gui`) | Launch the installed native desktop (Pantheon's GPUI client; see [Desktop & Webapp](../user-guide/desktop.md#install)). |
 | `hermes profile` | Manage agents — multiple isolated Hermes instances. |
 | `hermes completion` | Print shell completion scripts (bash/zsh/fish). |
 | `hermes --version` | Show version information. |
@@ -2073,9 +2073,9 @@ hermes webapp register [--lan | --public-url URL | --redirect-uri URI] [--name N
 hermes webapp password [--username USERNAME] [--password-stdin]
 ```
 
-Open the Hermes Desktop workspace in a normal browser. The gateway serves it on its own listener when
+Open the Webapp (the Desktop workspace in a normal browser). The gateway serves it on its own listener when
 `webapp.enabled` is `true` in the config ([Configuration → Webapp](../user-guide/configuration.md#webapp)).
-This command turns that on when it is off, builds the Webapp bundle when it is out of date, starts the
+This command turns that on when it is off, starts the
 gateway if it is not running, and opens a one-use sign-in link. Chats run on that gateway, the same one
 the CLI, Desktop and messaging use. See [Desktop App → Use the Desktop workspace from a browser](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser)
 and [Webapp Authentication](../user-guide/features/webapp-auth.md).
@@ -2120,17 +2120,16 @@ hand for it. You sign in there with your configured sign-in provider. On an IP a
 address the gateway is bound to, and names a different `webapp.host` in `config.yaml` that the gateway
 serves after a restart. When the gateway cannot
 serve the Webapp, the command says why; the gateway reads its Webapp settings when it starts, so run
-`hermes gateway restart` after fixing the cause. A Webapp bundle that is not built yet is the
-exception: this command builds it, and the running gateway serves it at once.
+`hermes gateway restart` after fixing the cause. Pantheon does not build the Webapp's browser
+renderer: the gateway serves a prebuilt one from `HERMES_WEBAPP_DIST` (or `hermes_cli/webapp_dist`), and
+without one it reports the page unavailable while its API and WebSocket routes keep working.
 
 | Option | Description |
 |--------|-------------|
 | `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the sign-in gate, and the gateway keeps it off until a sign-in provider is set (`hermes webapp register` or `hermes webapp password`); `hermes webapp --host 127.0.0.1` moves it back |
 | `--port <port>` | Serve the Webapp on this port, saved as `webapp.port` (default `9120`) |
 | `--no-open` | Print the one-use link (or, behind the sign-in gate, the address) instead of opening a browser |
-| `--skip-build` | Use the existing `apps/desktop/dist-webapp` as is |
-| `--force-build` | Rebuild the bundle even when its build receipt is current |
-| `--build-only` | Build the bundle and stop |
+| `--skip-build`, `--force-build`, `--build-only` | Kept for compatibility. Pantheon builds no Webapp renderer (it was upstream's Electron client's), so the command only looks for a prebuilt one (`HERMES_WEBAPP_DIST`, or `hermes_cli/webapp_dist`); a rebuild is refused |
 | `--status` | Show whether the running gateway serves the Webapp, and at which address |
 | `--sign-out` | Sign out every browser: tabs a link signed in need a new link, and behind the sign-in gate every login must sign in again; the account tokens those logins held stop working on the Webapp too. Native apps that signed in on their own stay signed in. Their connections close and the command reports how many. Waits for a gateway that is still starting; with none running, replaces the stored credential |
 

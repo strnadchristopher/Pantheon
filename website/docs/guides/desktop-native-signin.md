@@ -6,6 +6,10 @@ description: "How the Hermes Desktop app signs in to a gated machine using your 
 
 # Desktop Native Sign-In (RFC 8252)
 
+:::note Which desktop
+The gateway's native sign-in contract (`/auth/native/{authorize,token,refresh}` with S256 PKCE and an ephemeral loopback callback) is shared by Pantheon's native GPUI desktop and by Electron Hermes Desktop builds installed earlier. Token storage, the embedded fallback and the Settings screens described below are the Electron app's; the GPUI client keeps its tokens only in the OS credential store and has no embedded fallback (see [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend)).
+:::
+
 When the Hermes Desktop app connects to a **gated machine** (a hosted or
 self-hosted dashboard that sits behind an OAuth provider), it can sign in two
 ways:

@@ -257,7 +257,7 @@ def test_the_gateway_listens_on_the_webapp_port_when_enabled(monkeypatch, tmp_pa
     runner, calls, home = _start_runtime_api(monkeypatch, tmp_path, "webapp:\n  enabled: true\n  port: 9555\n")
     [(host, port, mount)] = calls
     assert (host, port) == ("127.0.0.1", 9555)
-    assert (mount.home, mount.dist.name) == (home, "dist-webapp")
+    assert (mount.home, mount.dist.name) == (home, "webapp_dist")
     assert runner.webapp_status == {"state": "serving", "url": "http://127.0.0.1:9555", "reason": None}
 
 

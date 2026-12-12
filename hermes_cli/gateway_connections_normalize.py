@@ -1,5 +1,5 @@
 """Pure normalizers for the machine's saved-gateways registry: the Python twin of
-``apps/desktop/electron/connection-registry.ts`` (``normalizeRegistry``, ``normalizeConnectionInput``,
+upstream ``apps/desktop/electron/connection-registry.ts`` (``normalizeRegistry``, ``normalizeConnectionInput``,
 ``mergeConnectionInput`` and the registry operations) and the ``connection-config.ts`` helpers they
 use. The TypeScript module stays the reference; ``tests/fixtures/gateway_connections/normalize_cases.json``
 is run through both and must normalize the same inputs to the same output. Change one, change both.

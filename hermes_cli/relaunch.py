@@ -59,6 +59,47 @@ def _extract_inherited_flags(argv: Sequence[str]) -> list[str]:
     return flags
 
 
+def _needs_interpreter(bin_path: pathlib.Path) -> bool:
+    """Whether ``bin_path`` is a Python script whose shebang escapes the running venv.
+
+    Native binaries (uv shim, PyInstaller, distro package) and shell wrappers (the installer's
+    bash launcher execs the venv python itself) never need one.
+    """
+    try:
+        with open(bin_path, "rb") as fh:
+            head = fh.read(256)
+    except OSError:
+        return False
+    if not head.startswith(b"#!"):
+        return False
+    shebang = head.decode("utf-8", errors="replace").splitlines()[0].strip()
+    if "python" not in shebang.lower():
+        return False
+    return _shebang_escapes_running_env(shebang)
+
+
+def _shebang_escapes_running_env(shebang: str) -> bool:
+    """Whether a python shebang resolves OUTSIDE the running interpreter's directory.
+
+    ``env`` shebangs always escape (``env`` resolves through a cold PATH), except the
+    ``env -S <abs-interpreter>`` form, judged by its absolute target. Path components are compared,
+    never substrings (``<venv>/bin-extra/python`` is not inside ``<venv>/bin``), using the lexical
+    interpreter directory (uv venvs resolve to the base interpreter) and the same case operation on
+    both sides.
+    """
+    tokens = shebang[2:].strip().split()
+    if not tokens:
+        return True  # bare "#!python": resolves via PATH
+    interp = pathlib.Path(tokens[0])
+    if interp.name in ("env", "env.exe"):
+        rest = [t for t in tokens[1:] if not t.startswith("-")]
+        if not (rest and pathlib.Path(rest[0]).is_absolute()):
+            return True
+        interp = pathlib.Path(rest[0])
+    running_dir = os.path.dirname(os.path.abspath(sys.executable)).lower()
+    return str(interp.parent).lower() != running_dir
+
+
 def resolve_hermes_bin() -> Optional[str]:
     """Hermes entry point: ``sys.argv[0]`` if a real executable, else ``which hermes``, else ``None``
     (caller falls back to ``python -m hermes_cli.main``).
@@ -79,8 +120,6 @@ def resolve_hermes_bin() -> Optional[str]:
             return _is_python_script(p)
         # A console script pinned to the running venv (``#!<venv>/bin/python``) keeps the venv and
         # stays exec-able; a shebang that resolves elsewhere (``env python3``) loses it.
-        from hermes_cli.linux_desktop_entry import _needs_interpreter
-
         return _needs_interpreter(pathlib.Path(p))
 
     # Absolute executable (nix store, venv wrappers, …), then relative-to-CWD, then PATH.

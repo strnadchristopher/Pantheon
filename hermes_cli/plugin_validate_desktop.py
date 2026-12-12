@@ -1,7 +1,7 @@
 """Static admission lint for a plugin's Desktop surface (``plugin.js`` / ``desktop/plugin.js``).
 
 A ``plugin.js`` is evaluated as ESM in the Electron renderer realm with the app's full authority
-(``apps/desktop/src/contrib/runtime-loader.ts`` says so in its header: error isolation only, no
+(upstream ``apps/desktop/src/contrib/runtime-loader.ts`` says so in its header: error isolation only, no
 capability boundary). The loader accepts that for files the user put on disk; a catalog install is a
 remote source, so listed plugins must stay inside the SDK surface. This lint refuses the moves that
 step outside it. It is a tripwire for review, not a sandbox.
@@ -114,7 +114,7 @@ def desktop_review_findings(source: str) -> list[tuple[str, int]]:
     return sorted((hit for hit in found if hit[1] not in refused), key=lambda h: (h[1], h[0]))
 
 
-# The Desktop installer's entry rules (apps/desktop/electron/desktop-plugin-install.ts
+# The Desktop installer's entry rules (upstream apps/desktop/electron/desktop-plugin-install.ts
 # ``findDesktopEntry``): a repo-root ``plugin.js`` wins and the whole repo root is published as the
 # plugin folder; otherwise ``desktop/plugin.js`` and its ``desktop/`` tree. Admission must lint every
 # layout the installer accepts, or a root-layout plugin ships to the renderer unlinted.

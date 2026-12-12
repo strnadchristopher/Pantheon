@@ -1,6 +1,6 @@
 """The update-marker gate program that runs ON an SSH remote.
 
-Port of ``apps/desktop/electron/remote-update-marker-programs.ts`` (``REMOTE_MARKER_JUDGE_PY`` +
+Port of upstream ``apps/desktop/electron/remote-update-marker-programs.ts`` (``REMOTE_MARKER_JUDGE_PY`` +
 ``REMOTE_MARKER_GATE_PY``) with the judge constants from ``update-marker-judge.ts`` substituted
 (OWN_CT_EPSILON_S=0.005, CREATE_TIME_TOLERANCE_S=2, V1_MAX_AGE_S=1200). Same contract as
 ``tests/fixtures/update_marker_corpus.json``: owner or delegate live => LIVE, both dead => CLEAR,

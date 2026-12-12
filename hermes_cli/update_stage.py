@@ -1,6 +1,7 @@
 """Stage updates to a desktop hand-off UI, if one is watching.
 
-The desktop-update shim (scripts/desktop-update/posix.sh) renders update
+Upstream's desktop-update shim (scripts/desktop-update/posix.sh in upstream
+hermes-agent; Pantheon ships no shim) renders update
 progress from a status JSON file. The shim only writes stages it gates on
 itself; the takeover children (_update_takeover.py, update_finish.py and the
 PM sync / build stages they drive) can run for minutes with nothing on
@@ -107,9 +108,10 @@ def ensure_panel(update_root: Path) -> None:
     """Pop the native status panel when no renderer is up (macOS, old→new).
 
     An old shim has no panel of its own and skipped its browser window on a
-    non-Chromium default — its whole update then runs invisible. The freshly
-    pulled tree ships update-panel.js, so the takeover child can
-    start it against the discovered status file. Best-effort end to end: any
+    non-Chromium default — its whole update then runs invisible. An upstream
+    tree ships scripts/desktop-update/update-panel.js, so the takeover child can
+    start it against the discovered status file (Pantheon's tree ships no panel,
+    so on a Pantheon checkout this returns at the is_file check). Best-effort end to end: any
     failure leaves the update running exactly as UI-less as before.
     """
     if os.environ.get(UI_SPAWNED_ENV) or os.name != "posix" or os.uname().sysname != "Darwin":
