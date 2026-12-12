@@ -1,5 +1,6 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 
@@ -293,9 +294,17 @@ def finalize_webhook(authority, receipt):
     """End only the settled admitted generation, atomically with the epoch fence."""
     if receipt.status != 'terminal' or receipt.execution_generation is None:
         return False
-    return authority_store(authority).runtime.end_after_settlement(
+    store = authority_store(authority)
+    ended = store.runtime.end_after_settlement(
         authority.epoch, session_id=receipt.ref.session_id, admission_id=receipt.admission_id,
         generation=receipt.execution_generation, admission_epoch=receipt.authority_epoch, reason='webhook_complete')
+    if ended:
+        try:
+            from cron.routine_webhooks import record_settlement
+            record_settlement(store, receipt)
+        except Exception:
+            logging.getLogger(__name__).warning("Could not record webhook routine outcome", exc_info=True)
+    return ended
 
 
 async def recover_webhook_finalizations(authority):

@@ -1814,6 +1814,9 @@ def create_job(
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     creator_session_id: Optional[str] = None,
+    routine_lifetime: Optional[str] = None,
+    routine_notify: Optional[str] = None,
+    origin_session_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1840,6 +1843,8 @@ def create_job(
     repeat = normalize_repeat_value(repeat)
     if parsed_schedule["kind"] == "once" and repeat is None:
         repeat = 1
+    if routine_lifetime == "once" and parsed_schedule["kind"] != "once" and repeat != 1:
+        raise ValueError("A once routine needs a one-shot schedule or repeat=1.")
     if deliver is None:
         deliver = "origin" if origin else "local"
     job_id = uuid.uuid4().hex[:12]
@@ -1919,6 +1924,8 @@ def create_job(
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
         ("creator_session_id", creator_session_id),
+        ("routine_lifetime", routine_lifetime), ("routine_notify", routine_notify),
+        ("origin_session_id", origin_session_id),
     ):
         if value is not None:
             job[key] = value
@@ -2398,9 +2405,8 @@ def _record_run_outcome(
 ) -> None:
     """Stamp one completed run onto *job*: status fields, failure streak, alert markers, claims.
 
-    ``silent``: the run produced nothing to show (the agent's ``[SILENT]``, a monitor
-    ``no_change`` tick, or an empty/gated script run). The desktop's Bell tray reads it to tell
-    results worth surfacing from bookkeeping-only ticks; a later run overwrites it either way.
+    ``silent`` keeps a quiet run or a Routines-owned result out of the legacy Bell tray.
+    A later run overwrites the flag either way.
     """
     job["last_run_at"] = now
     job["last_run_silent"] = bool(silent)
@@ -2428,7 +2434,7 @@ def _record_run_outcome(
         # sampling jobs.json sees a permanently green job. last_failure survives success (latest
         # failure wins); the recency window is the consumer's call.
         job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
-    if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
+    if delivery_failed or not ((silent and success) or status == "delivery_queued"):  # no send finished yet
         job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
     # Clear both claims: the run is over, so the job is claimable again.
     job["fire_claim"] = None

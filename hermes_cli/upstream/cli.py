@@ -6,7 +6,7 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.upstream.ledger import Group, State
@@ -57,7 +57,7 @@ def register_weekly(intake: Intake) -> str:
             "    print(text)\n",
             mode=0o600,
         )
-        options = dict(script=JOB_SCRIPT, no_agent=True, deliver="local", timezone=JOB_ZONE)
+        options: dict[str, Any] = dict(script=JOB_SCRIPT, no_agent=True, deliver="local", timezone=JOB_ZONE)
         existing = next((job for job in list_jobs(include_disabled=True)
                          if job.get("script") == JOB_SCRIPT), None)
         if existing:
