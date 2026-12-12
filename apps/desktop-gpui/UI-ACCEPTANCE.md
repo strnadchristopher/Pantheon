@@ -5,3 +5,50 @@ Christopher accepts slight color differences between Electron and GPUI. Exact RG
 Acceptance is about muscle memory and task outcomes, not pixel identity. Keep controls where users expect them; preserve button actions, menu entries/order, opening and dismissal behavior, shortcuts, focus and resulting state. Small spacing, type rasterization or paint differences are acceptable if they do not change usability, layout hierarchy, hit targets or workflows. Use aligned screenshots to spot displaced controls; replay the same user tasks in Electron and GPUI to establish behavioral parity. A screenshot is not proof of behavior. Intro-controls is no longer a reproduced crash on the tested Linux fixture. Archie run `intro-correction.faCHsO` passed XTest checks for menu placement/switching, footer and composer focus, stay-open effort selection before/after session creation, and usage decline. This is not a release or full-app pass.
 
 Evaluate the tradeoff with paired desktop measurements on the same hardware and fixture (e.g. launch to usable input, opening a menu, scrolling a long conversation). Do not count terminal or build benchmarks as proof that the native UI is faster.
+
+## Studio controls
+
+After the native build, use the private Gamescope runner with
+`apps/desktop-gpui/scripts/archie.sh accept PARITY_STUDIO_ONLY=1`.
+The same selector works with `scripts/shell_acceptance.py BINARY OUTPUT --python PYTHON`
+on its private Xvfb. Use fresh output directories and the synthetic fixture only.
+
+The journey pairs each `studio-*.png` with its paint observations. It uses XTest
+for the sidebar shortcuts, palette wrap and filtering, focus restoration, Settings
+tabs, a favorite, grouped subscriptions, continuous dragging, Home and End, mouse
+press, Enter and recovery. Compare the create, mutate and submit entries in
+`composer-calls.jsonl` against each other and the displayed provider. A synthetic
+quota change tests a rejected switch, editing the retained text, retry and a
+manual pin. The disabled key must stay still. The release capture samples 48 ms
+only after an accepted send. Also inspect unheld motion in real time and repeat
+with `PANTHEON_REDUCE_MOTION=1` in the app environment. Check that Stop, Steer,
+queue, attachments and mic still work in the full shell journey.
+
+Check the lower rim in light, dark, custom and neutral Walglass palettes. Verify
+that no adjacent tile lights up. The Settings panel uses the existing native
+window blur where available. A dense tint keeps in-app content behind it quiet.
+Disable transparency and verify an opaque card. Check long project names and
+that the title and tabs stay fixed while the form scrolls.
+
+## Windows type comparison
+
+On a synthetic Windows desktop, use an unchanged background, window size,
+ClearType setting and monitor. Set Windows display scaling to 100%, 125% and
+150% in turn. Run this from the native directory once at each actual scale,
+substituting the percentage as an integer.
+
+```powershell
+py -3 -B scripts/windows_type_ab.py .\target\release\hermes-desktop-gpui.exe .\type-samples --scale 125
+```
+
+The launcher opens Geist, Segoe UI Variable Text and Segoe UI in sequence with
+separate fixture homes. Capture the client without resizing, then close each
+window. Keep the PNG beside its `sample.json`. Compare the identical bright and
+muted lines against the live composer, bold and mono runs. Inspect actual
+`anchors.draft.text.faces` and the editor scale before interpreting a result.
+Record fallback if a requested family is unavailable. Font metadata alone
+cannot establish the Windows rasterizer or whether subpixel AA is active.
+Compare native pixels for halos and stem weight on glass and opaque backgrounds.
+Check wrapped selection, IME composition, caret alignment in Ctrl+P and the
+picker, and clipping of Extra high and Send at each scale. The normal editor
+continues to use bundled Geist. Only an observed fixture selects another face.

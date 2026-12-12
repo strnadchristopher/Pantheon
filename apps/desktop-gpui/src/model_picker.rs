@@ -10,8 +10,10 @@ use hermes_desktop_gpui::{
     gateway::Reply,
     landing::model_label,
     model_catalog::{ModelCatalog, ModelChoice, QuotaAccount, ReadForkQuotas, ReadModelCatalog},
+    model_routing::{self, ModelRow},
     wire::{ModelChange, ModelReply, SetModel},
 };
+use std::cell::Cell;
 
 /// A guarded mid-chat pick waiting on the user: the gateway wrote nothing yet.
 #[derive(Clone, Debug)]
@@ -19,6 +21,7 @@ pub struct ModelConfirm {
     pub session: String,
     pub choice: Option<ModelChoice>,
     pub token: String,
+    pub pinned: bool,
     pub message: String,
 }
 
@@ -27,29 +30,52 @@ pub struct Picker {
     pub catalog_etag: Option<String>,
     pub quotas: Vec<QuotaAccount>,
     pub(super) requested: Option<std::time::Instant>,
-    opened: std::cell::Cell<Option<std::time::Instant>>,
+
     scope: Option<String>,
     pub(super) refresh_error: Option<String>,
     pub selections: std::collections::BTreeMap<String, ModelChoice>,
+    /// Starred rows for this profile (`model_routing::favorite_key`), shown first.
+    pub favorites: Vec<String>,
+    pub pins: std::collections::BTreeSet<String>,
     input: Entity<Editor>,
     pub(super) trigger: FocusHandle,
+    /// Highlighted row for the query it was moved under (index 0 is Auto when shown).
+    cursor: (String, usize),
+    scroll: ScrollHandle,
+    reveal: Cell<bool>,
 }
 
 impl Picker {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
-        let input = cx.new(|cx| Editor::new(cx, "Search models", true));
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        let input = cx.new(|cx| {
+            let mut editor = Editor::new(cx, "Search models", true);
+            editor.list_navigation = true;
+            editor
+        });
+        cx.observe(&input, |app, editor, cx| {
+            let query = editor.read(cx).text.trim().to_lowercase();
+            if app.models.cursor.0 != query {
+                app.models.cursor = (query, 0);
+                app.models.reveal.set(true);
+            }
+            cx.notify()
+        })
+        .detach();
         Self {
             catalog: None,
             catalog_etag: None,
             quotas: Vec::new(),
             requested: None,
-            opened: std::cell::Cell::new(None),
             scope: None,
             refresh_error: None,
             selections: Default::default(),
+            favorites: Vec::new(),
+            pins: Default::default(),
             input,
             trigger: cx.focus_handle(),
+            cursor: (String::new(), 0),
+            scroll: ScrollHandle::new(),
+            reveal: Cell::new(false),
         }
     }
 
@@ -58,6 +84,9 @@ impl Picker {
             self.catalog = None;
             self.catalog_etag = None;
             self.selections.clear();
+            self.favorites.clear();
+            self.pins.clear();
+            self.quotas.clear();
             self.scope = Some(scope);
         }
     }
@@ -72,6 +101,10 @@ impl Picker {
 
 impl Workspace {
     pub(super) fn warm_model_catalog(&mut self, cx: &mut Context<Self>) {
+        self.request_model_catalog(false, cx);
+    }
+
+    fn request_model_catalog(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.models.requested.is_some() {
             return;
         }
@@ -83,7 +116,8 @@ impl Workspace {
             Operation::ReadModelCatalog,
             ReadModelCatalog {
                 explicit_only: true,
-                if_none_match,
+                refresh: force.then_some(true),
+                if_none_match: if force { None } else { if_none_match },
             },
             cx,
         ) {
@@ -144,6 +178,15 @@ impl Workspace {
                         }
                     }
                 }
+                for tile in &mut self.tabs {
+                    if tile.subscription_open
+                        && tile.draft_model.as_ref().is_none_or(|c| {
+                            model_routing::eligible_seats(&catalog, &c.model).len() < 2
+                        })
+                    {
+                        tile.subscription_open = false;
+                    }
+                }
                 self.models.catalog = Some(Ok(catalog));
                 self.models.refresh_error = None;
                 self.schedule_save(cx);
@@ -171,7 +214,6 @@ impl Workspace {
     pub fn model_pill(
         &self,
         tile: &Tile,
-        model: String,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -199,26 +241,30 @@ impl Workspace {
             .or_else(|| routed.as_ref().map(|(model, _)| model_label(model)))
             .unwrap_or_else(|| "Auto".into());
         let enhancing = self.enhance_flag().is_some();
-        let mut hint = format!("Models · {label}");
+        let mut hint = if tile.draft_model.is_none() {
+            model_routing::AUTO_MODEL_HINT.to_owned()
+        } else {
+            format!("Models · {label}")
+        };
         if let Some((_, reason)) = &routed {
             hint = match reason.as_deref().filter(|reason| !reason.trim().is_empty()) {
                 Some(reason) => format!("Auto chose {label} · {reason}"),
                 None => format!("Auto chose {label}"),
             };
         }
-        if enhancing {
+        if enhancing && tile.draft_model.is_some() {
             hint.push_str(" · Prompts enhanced");
         }
-        let _ = model;
+
         let key = tile.key;
-        button("model-pill", "", palette)
+        button(("model-pill", key), "", palette)
             .relative()
-            .h(px(28.))
+            .h(px(32.))
             .max_w(px(200.))
             // Room for "Auto" beside the enhancement and Auto marks.
-            .min_w(px(46.
+            .min_w(px(68.
                 + if enhancing { 16. } else { 0. }
-                + if routed.is_some() { 15. } else { 0. }))
+                + if tile.draft_model.is_none() { 15. } else { 0. }))
             .px(px(8.))
             .gap(px(4.))
             .text_size(px(12.))
@@ -236,7 +282,7 @@ impl Workspace {
                 )
             })
             .child(div().min_w_0().truncate().child(label.clone()))
-            .when(routed.is_some(), |pill| {
+            .when(tile.draft_model.is_none(), |pill| {
                 pill.child(
                     div()
                         .flex_none()
@@ -275,7 +321,9 @@ impl Workspace {
                     if app.current_overlay() != Some(Overlay::ModelPicker) {
                         return;
                     }
-                    app.models.opened.set(Some(std::time::Instant::now()));
+                    app.models.cursor = (String::new(), 0);
+                    app.models.reveal.set(true);
+
                     app.return_focus = Some(app.models.trigger.clone());
                     let probe = app.probe.clone();
                     app.models.input.update(cx, |editor, cx| {
@@ -284,58 +332,112 @@ impl Workspace {
                             probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
                         editor.focus.focus(window);
                     });
-                    if !matches!(app.models.catalog, Some(Ok(_))) {
-                        app.warm_model_catalog(cx);
+                    app.warm_model_catalog(cx);
+                    if matches!(&app.models.catalog,Some(Ok(catalog)) if catalog.providers.iter().any(|p|model_routing::is_seat(&p.slug))){
+                        // Refresh the preview without blocking first paint.
+                        // Admission always reads again for subscription Auto.
+                        app.read_fork_quotas(cx);
                     }
                 }))
             })
     }
 
-    fn visible_models(&self, cx: &App) -> Vec<(ModelChoice, String)> {
+    fn model_query(&self, cx: &App) -> String {
+        self.models.input.read(cx).text.trim().to_lowercase()
+    }
+
+    fn visible_models(&self, cx: &App) -> Vec<ModelRow> {
         let Some(Ok(catalog)) = &self.models.catalog else {
             return Vec::new();
         };
-        let query = self.models.input.read(cx).text.trim().to_lowercase();
-        catalog
-            .providers
-            .iter()
-            .flat_map(|provider| {
-                let query = &query;
-                provider.models.iter().filter_map(move |model| {
-                    let label = model_label(model);
-                    if !label.to_lowercase().contains(query.as_str())
-                        && !model.to_lowercase().contains(query.as_str())
-                        && !provider.name.to_lowercase().contains(query.as_str())
-                    {
-                        return None;
-                    }
-                    if provider
-                        .unavailable_models
-                        .as_ref()
-                        .is_some_and(|models| models.contains(model))
-                    {
-                        return None;
-                    }
-                    Some((
-                        ModelChoice {
-                            model: model.clone(),
-                            provider: provider.slug.clone(),
-                        },
-                        label,
-                    ))
-                })
-            })
+        model_routing::model_rows(catalog, &self.model_query(cx), &self.models.favorites)
+    }
+
+    /// Include Auto for an empty query and when searching for it.
+    fn model_targets(&self, cx: &App) -> Vec<Option<ModelRow>> {
+        let query = self.model_query(cx);
+        let auto = "auto".starts_with(&query) && matches!(self.models.catalog, Some(Ok(_)));
+        auto.then_some(None)
+            .into_iter()
+            .chain(self.visible_models(cx).into_iter().map(Some))
             .collect()
     }
 
-    fn model_change_unavailable(&self, tile: &Tile) -> Option<&'static str> {
+    fn model_index(&self, query: &str, count: usize) -> usize {
+        if self.models.cursor.0 == query {
+            self.models.cursor.1.min(count.saturating_sub(1))
+        } else {
+            0
+        }
+    }
+
+    /// Up/Down in a list search field: the palette or the model picker.
+    pub(crate) fn step_list(&mut self, delta: isize, cx: &mut Context<Self>) {
+        match self.current_overlay() {
+            Some(Overlay::Palette) => self.move_palette(delta, cx),
+            Some(Overlay::ModelPicker) => {
+                let query = self.model_query(cx);
+                let count = self.model_targets(cx).len();
+                if count == 0 {
+                    return;
+                }
+                let next = crate::ui::step_cursor(self.model_index(&query, count), delta, count);
+                self.models.cursor = (query, next);
+                self.models.reveal.set(true);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// The concrete choice for a picked row. A shared Claude row keeps the
+    /// tile's pinned seat when it can, else asks subscription Auto for one.
+    fn row_choice(&self, row: &ModelRow) -> ModelChoice {
+        let tile = self.tile();
+        let current = tile
+            .draft_model
+            .as_ref()
+            .map(|choice| choice.provider.as_str())
+            .filter(|provider| row.providers.iter().any(|p| p == provider));
+        let provider = if row.providers.len() > 1 {
+            match current {
+                Some(seat) if tile.subscription_pinned => seat.to_owned(),
+                _ => model_routing::pick_seat(&row.providers, &self.models.quotas, current)
+                    .unwrap_or_else(|| row.providers[0].clone()),
+            }
+        } else {
+            row.providers[0].clone()
+        };
+        ModelChoice {
+            model: row.model.clone(),
+            provider,
+        }
+    }
+
+    pub(crate) fn toggle_favorite(&mut self, key: String, cx: &mut Context<Self>) {
+        model_routing::toggle_favorite(&mut self.models.favorites, key.clone());
+        if let Some(index) = self
+            .model_targets(cx)
+            .iter()
+            .position(|row| row.as_ref().is_some_and(|r| r.favorite_key() == key))
+        {
+            self.models.cursor = (self.model_query(cx), index);
+            self.models.reveal.set(true);
+        }
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub(super) fn model_change_unavailable(&self, tile: &Tile) -> Option<&'static str> {
         if self.boot != Boot::Ready {
             Some("Models can be changed when connected")
         } else if tile.running {
             Some("Models can be changed after this turn")
         } else if tile.editing_effort {
             Some("Saving chat settings…")
-        } else if tile.refreshing
+        } else if tile.create_pending
+            || tile.routing
+            || tile.refreshing
             || tile.submission.pending().is_some()
             || tile
                 .optimistic
@@ -348,28 +450,80 @@ impl Workspace {
         }
     }
 
+    /// Applies a model (and whether its subscription is pinned) to the active
+    /// chat: written through the session when one exists, else kept for create.
+    pub(super) fn apply_model(
+        &mut self,
+        model: Option<ModelChoice>,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.model_change_unavailable(self.tile()).is_some() {
+            return false;
+        }
+        let unchanged = self.tile().draft_model == model
+            && self.tile().session.as_ref().is_none_or(|session| {
+                model.as_ref().is_none_or(|c| {
+                    model_routing::seat_matches(
+                        c,
+                        session.info.model.as_deref(),
+                        session.info.provider.as_deref(),
+                    )
+                })
+            });
+        if let Some(snapshot) = &self.tile().session {
+            if snapshot.revision.is_none() {
+                return false;
+            }
+            if !unchanged && !self.send_model(model, None, cx) {
+                return false;
+            }
+        } else if self.model_choice_supported() {
+            if let Some(tile) = self.tile_mut(self.active) {
+                tile.draft_model = model;
+            }
+        } else {
+            return false;
+        }
+        if let Some(tile) = self.tile_mut(self.active) {
+            tile.subscription_pinned = pinned;
+        }
+        if self.tile().model_rollback.is_none()
+            && let Some(id) = self.tile().stored.clone()
+        {
+            if pinned {
+                self.models.pins.insert(id);
+            } else {
+                self.models.pins.remove(&id);
+            }
+        }
+        if self.tile().session.is_none()
+            && let Some(level) = self.tile().draft_effort
+            && !self.supported_efforts(self.tile()).contains(&level)
+        {
+            self.tile_mut(self.active).unwrap().draft_effort = None;
+        }
+        self.schedule_save(cx);
+        true
+    }
+
     fn choose_model(
         &mut self,
         model: Option<ModelChoice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.model_change_unavailable(self.tile()).is_some() {
+        // A pin survives a model change only while the pinned seat offers the new model.
+        let pinned = self.tile().subscription_pinned
+            && model.as_ref().is_some_and(|next| {
+                self.tile()
+                    .draft_model
+                    .as_ref()
+                    .is_some_and(|now| now.provider == next.provider)
+            });
+        if !self.apply_model(model, pinned, cx) {
             return;
         }
-        if let Some(snapshot) = &self.tile().session {
-            if snapshot.revision.is_none() {
-                return;
-            }
-            self.send_model(model, None, cx);
-        } else if self.model_choice_supported() {
-            if let Some(tile) = self.tile_mut(self.active) {
-                tile.draft_model = model;
-            }
-        } else {
-            return;
-        }
-        self.schedule_save(cx);
         self.close_overlay();
         self.return_focus = None;
         self.focus_draft(window, cx);
@@ -383,7 +537,20 @@ impl Workspace {
         confirm: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let tile = self.tile();
+        self.send_model_for(self.active, model, confirm, cx)
+    }
+
+    /// Writes one tile's model pick through the existing fenced session switch.
+    pub(super) fn send_model_for(
+        &mut self,
+        key: u64,
+        model: Option<ModelChoice>,
+        confirm: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+            return false;
+        };
         let Some(snapshot) = &tile.session else {
             return false;
         };
@@ -391,11 +558,27 @@ impl Workspace {
             return false;
         };
         {
-            let key = tile.key;
             let session = snapshot.session_id.clone();
             let previous = tile.draft_model.clone();
             let optimistic = model.clone();
+            // The gateway commits the effort and provider under one revision.
+            let reasoning = model.as_ref().and_then(|next| {
+                let old = tile.draft_model.as_ref()?;
+                if !model_routing::is_seat(&next.provider)
+                    || !model_routing::is_seat(&old.provider)
+                    || old.model != next.model
+                {
+                    return None;
+                }
+                let current = tile.session.as_ref()?.info.reasoning_effort.as_ref()?;
+                let level = serde_json::from_value(serde_json::json!(current)).ok()?;
+                let catalog = self.models.catalog.as_ref()?.as_ref().ok()?;
+                model_routing::reasoning_efforts(catalog, &next.model, Some(&next.provider))?
+                    .contains(&level)
+                    .then_some(level)
+            });
             let change = ModelChange {
+                reasoning,
                 model: model
                     .as_ref()
                     .map_or("reset".to_owned(), |choice| choice.model.clone()),
@@ -420,7 +603,7 @@ impl Workspace {
             ) && let Some(tile) = self.tile_mut(key)
             {
                 tile.editing_effort = true;
-                tile.model_rollback = Some(previous);
+                tile.model_rollback = Some((previous, tile.subscription_pinned));
                 tile.draft_model = optimistic;
                 tile.model_confirm = None;
                 return true;
@@ -441,6 +624,9 @@ impl Workspace {
             return;
         }
         if self.send_model(ask.choice, Some(ask.token), cx) {
+            if let Some(tile) = self.tile_mut(self.active) {
+                tile.subscription_pinned = ask.pinned;
+            }
             self.schedule_save(cx);
         }
         cx.notify();
@@ -472,9 +658,24 @@ impl Workspace {
         tile.editing_effort = false;
         let previous = tile.model_rollback.take();
         let result = reply.decode::<SetModel>();
-        let saved = matches!(&result, Ok(ModelReply::Applied(receipt)) if receipt.session_id == session && receipt.execution_generation == tile.generation);
-        if !saved && let Some(previous) = previous {
-            tile.draft_model = previous;
+        let saved = match &result {
+            Ok(ModelReply::Applied(receipt)) => {
+                receipt.session_id == session
+                    && receipt.execution_generation == tile.generation
+                    && choice.as_ref().is_none_or(|c| {
+                        model_routing::seat_matches(
+                            c,
+                            Some(&receipt.model),
+                            receipt.provider.as_deref(),
+                        )
+                    })
+            }
+            _ => false,
+        };
+        let pinned = tile.subscription_pinned;
+        if !saved && let Some((previous, pin)) = &previous {
+            tile.subscription_pinned = *pin;
+            tile.draft_model = previous.clone();
         }
         match result {
             Ok(ModelReply::Confirm(ask)) => {
@@ -489,6 +690,7 @@ impl Workspace {
                     session: session.to_owned(),
                     choice,
                     token: ask.confirm,
+                    pinned,
                     message: if message.is_empty() {
                         format!("Switch this chat to {target}?")
                     } else {
@@ -499,18 +701,30 @@ impl Workspace {
             Ok(ModelReply::Unchanged(noop)) => {
                 tile.notice = Some(noop.note.unwrap_or_else(|| "Model unchanged".into()))
             }
-            Ok(ModelReply::Applied(receipt))
-                if receipt.session_id == session
-                    && receipt.execution_generation == tile.generation =>
-            {
+            Ok(ModelReply::Applied(receipt)) if saved => {
+                let choice = choice.or_else(|| {
+                    Some(ModelChoice {
+                        provider: receipt.provider.clone().unwrap_or_default(),
+                        model: receipt.model.clone(),
+                    })
+                });
                 tile.draft_model = choice.clone();
                 let stored = tile.stored.clone();
                 if let Some(snapshot) = &mut tile.session {
                     snapshot.info.model = Some(receipt.model);
+                    snapshot.info.provider = choice.as_ref().map(|c| c.provider.clone());
+                    // Only the gateway can say Auto actually routed this session.
+                    snapshot.info.auto_routed = None;
+                    snapshot.info.route_reason = None;
                     snapshot.revision = Some(receipt.revision);
                 }
                 tile.notice = None;
                 if let Some(stored) = stored {
+                    if pinned {
+                        self.models.pins.insert(stored.clone());
+                    } else {
+                        self.models.pins.remove(&stored);
+                    }
                     if let Some(choice) = choice {
                         self.models.selections.insert(stored, choice);
                     } else {
@@ -531,150 +745,174 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn choose_first_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((model, _)) = self.visible_models(cx).into_iter().next() {
-            self.choose_model(Some(model), window, cx);
+    pub(crate) fn choose_highlighted_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.models.input.read(cx).is_composing() {
+            return;
+        }
+        let rows = self.model_targets(cx);
+        if let Some(row) = rows.get(self.model_index(&self.model_query(cx), rows.len())) {
+            self.choose_model(row.as_ref().map(|r| self.row_choice(r)), window, cx);
         }
     }
 
-    pub fn model_picker_contents(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let built_at = std::time::Instant::now();
-        let visible = self.visible_models(cx);
-        if !visible.is_empty()
-            && let Some(opened) = self.models.opened.take()
-        {
-            eprintln!(
-                "model picker: open-to-row-build {:?}, filter {:?}, {} rows",
-                opened.elapsed(),
-                built_at.elapsed(),
-                visible.len()
-            );
+    pub(crate) fn star_highlighted_model(&mut self, cx: &mut Context<Self>) {
+        let rows = self.model_targets(cx);
+        if let Some(Some(row)) = rows.get(self.model_index(&self.model_query(cx), rows.len())) {
+            self.toggle_favorite(row.favorite_key(), cx);
         }
+    }
+
+    pub fn model_picker_contents(
+        &self,
+        palette: Palette,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        crate::ui::tint_editor(&self.models.input, palette, cx);
+        let rows = self.model_targets(cx);
+        let query = self.model_query(cx);
+        let selected = self.model_index(&query, rows.len());
+        if self.models.reveal.replace(false) && !rows.is_empty() {
+            self.models.scroll.scroll_to_item(selected);
+        }
+        let current = &self.tile().draft_model;
+        let unavailable = self.model_change_unavailable(self.tile());
+        let allowed = unavailable.is_none()
+            && (self.tile().session.is_some() || self.model_choice_supported());
         let status = match &self.models.catalog {
             None => Some("Loading models…"),
-            Some(Err(error)) => Some(error.as_str()),
-            Some(Ok(_)) if visible.is_empty() => Some("No models found"),
-            Some(Ok(_)) => None,
+            Some(Err(e)) => Some(e.as_str()),
+            _ if rows.is_empty() => Some("No models found"),
+            _ => unavailable,
         };
-        // The current choice carries a check, so the menu shows what is picked.
-        let current = self.tile().draft_model.clone();
-        let unavailable = self.model_change_unavailable(self.tile());
-        let allowed = unavailable.is_none();
-        let check = move |chosen: bool| {
-            div()
-                .text_size(px(12.))
-                .text_color(palette.ink)
-                .when(!chosen, |mark| mark.invisible())
-                .child(crate::icons::icon("check", palette.ink, 13.))
-        };
+        let input = self.models.input.clone();
+        let live = self.tile().session.is_some();
+        let items = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let label = item.as_ref().map_or_else(
+                    || if live { "Profile default" } else { "Auto" }.into(),
+                    |r| r.label.clone(),
+                );
+                let chosen = match (&item, current) {
+                    (Some(r), Some(c)) => r.model == c.model && r.providers.contains(&c.provider),
+                    (None, None) => true,
+                    _ => false,
+                };
+                let star = item.as_ref().map(|r| (r.favorite_key(), r.favorite));
+                let hint = item.as_ref().map_or_else(
+                    || {
+                        if live {
+                            "Reset this chat to the profile default."
+                        } else {
+                            model_routing::AUTO_MODEL_HINT
+                        }
+                        .to_owned()
+                    },
+                    |r| r.model.clone(),
+                );
+                let input = input.clone();
+                crate::ui::list_row(("model-choice", i), selected == i, palette)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("model-option-{label}"),
+                        None,
+                    ))
+                    .when(selected == i, |r| {
+                        r.children(probe::region(&self.probe, "model-selected", None))
+                    })
+                    .when(item.is_none(), |r| {
+                        r.child(crate::icons::icon("wand", palette.muted, 14.))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when_some(item.as_ref(), |r, m| {
+                        r.child(
+                            muted(m.group.clone(), palette)
+                                .text_size(px(11.))
+                                .max_w(px(98.))
+                                .truncate(),
+                        )
+                    })
+                    .child(div().flex_none().size(px(14.)).when(chosen, |d| {
+                        d.child(crate::icons::icon("check", palette.brand_ink, 14.))
+                    }))
+                    .when_some(star, |r, (key, on)| {
+                        r.child(
+                            button(("star", i), "", palette)
+                                .size(px(28.))
+                                .px_0()
+                                .justify_center()
+                                .relative()
+                                .children(probe::region(&self.probe, format!("star-{i}"), None))
+                                .tooltip(crate::shell_widgets::tooltip_with(
+                                    if on { "Remove favorite" } else { "Favorite" },
+                                    Some("Ctrl Shift F"),
+                                    palette,
+                                ))
+                                .child(crate::icons::icon(
+                                    "star",
+                                    if on {
+                                        palette.brand_ink
+                                    } else {
+                                        palette.muted.opacity(if i == selected { 1. } else { 0.58 })
+                                    },
+                                    15.,
+                                ))
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    cx.stop_propagation();
+                                    app.toggle_favorite(key.clone(), cx);
+                                    input.read(cx).focus.focus(w);
+                                })),
+                        )
+                    })
+                    .tooltip(crate::shell_widgets::tooltip(hint, palette))
+                    .when(!allowed, |r| r.cursor_default().opacity(0.65))
+                    .when(allowed, |r| {
+                        r.on_click(cx.listener(move |app, _, w, cx| {
+                            app.choose_model(item.as_ref().map(|r| app.row_choice(r)), w, cx);
+                        }))
+                    })
+            })
+            .collect::<Vec<_>>();
         column()
-            .gap(px(10.))
-            .when_some(self.models.refresh_error.clone(), |menu, error| {
-                menu.child(muted(format!("Could not refresh · {error}"), palette))
-                    .child(
-                        button("retry-models", "Retry", palette)
-                            .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
-                    )
-            })
-            .child(
-                div()
-                    .px(px(4.))
-                    .border_b_1()
-                    .border_color(palette.line)
-                    .child(self.models.input.clone()),
-            )
-            .when_some(unavailable, |menu, reason| {
-                menu.child(muted(reason, palette).px(px(9.)).text_size(px(12.)))
-            })
-            .when(
-                self.models.input.read(cx).text.trim().is_empty() && status.is_none(),
-                |menu| {
-                    menu.child(
-                        button("model-auto", "", palette)
-                            .justify_between()
-                            .child("Auto")
-                            .child(check(current.is_none()))
-                            .when(!allowed, |row| row.opacity(0.6).cursor_default())
-                            .when(allowed, |row| {
-                                row.on_click(cx.listener(|app, _, window, cx| {
-                                    app.choose_model(None, window, cx)
-                                }))
-                            }),
-                    )
-                },
-            )
-            .when_some(status, |menu, status| {
-                menu.child(muted(status.to_owned(), palette))
-            })
-            .children(visible.into_iter().enumerate().scan(
-                None,
-                |previous, (index, (model, label))| {
-                    let anchor = format!("model-option-{label}");
-                    let group = (previous.as_ref() != Some(&model.provider))
-                        .then(|| {
-                            self.models
-                                .catalog
-                                .as_ref()?
-                                .as_ref()
-                                .ok()?
-                                .providers
-                                .iter()
-                                .find(|provider| provider.slug == model.provider)
-                                .map(|provider| provider.name.to_uppercase())
-                        })
-                        .flatten();
-                    *previous = Some(model.provider.clone());
-                    let chosen = current.as_ref().is_some_and(|choice| {
-                        choice.model == model.model && choice.provider == model.provider
-                    });
-                    Some(
-                        column()
-                            .children(
-                                group.map(|group| {
-                                    muted(group, palette).px(px(9.)).text_size(px(12.))
-                                }),
-                            )
-                            .child(
-                                button(("model-choice", index), "", palette)
-                                    .justify_between()
-                                    .child(label)
-                                    .child(check(chosen))
-                                    .relative()
-                                    .children(probe::region(&self.probe, anchor, None))
-                                    .when(!allowed, |row| row.opacity(0.6).cursor_default())
-                                    .when(allowed, |row| {
-                                        row.on_click(cx.listener(move |app, _, window, cx| {
-                                            app.choose_model(Some(model.clone()), window, cx);
-                                        }))
-                                    }),
-                            ),
-                    )
-                },
-            ))
+            .min_h_0()
             .when(self.pantheon_supported(), |menu| {
                 menu.child(
-                    div()
-                        .border_t_1()
-                        .border_color(palette.line)
-                        .pt(px(4.))
-                        .child(
-                            crate::shell_widgets::switch(
-                                "enhance-prompts",
-                                "Enhance prompts",
-                                self.ui_settings.enhance_prompts,
-                                palette,
-                            )
-                            .description(
-                                "Sharpen each message before it's sent. You keep what you typed.",
-                            )
-                            .probe(probe::region(&self.probe, "enhance-prompts", None))
-                            .on_toggle(self.act(cx, |app, _, cx| {
-                                app.ui_settings.enhance_prompts = !app.ui_settings.enhance_prompts;
-                                app.save_ui_settings(cx);
-                                cx.notify();
-                            })),
-                        ),
+                    div().flex_none().px(px(6.)).pt(px(4.)).child(
+                        crate::shell_widgets::switch(
+                            "enhance-prompts",
+                            "Enhance Prompt",
+                            self.ui_settings.enhance_prompts,
+                            palette,
+                        )
+                        .probe(probe::region(&self.probe, "enhance-prompts", None))
+                        .on_toggle(self.act(cx, |app, _, cx| {
+                            app.ui_settings.enhance_prompts = !app.ui_settings.enhance_prompts;
+                            app.save_ui_settings(cx);
+                            cx.notify();
+                        })),
+                    ),
                 )
+            })
+            .child(crate::ui::search_strip(self.models.input.clone(), palette))
+            .when_some(status, |m, s| {
+                m.child(muted(s.to_owned(), palette).px(px(16.)).py(px(4.)))
+            })
+            .child(
+                column()
+                    .id("model-results")
+                    .relative()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.models.scroll)
+                    .max_h((height - px(176.)).clamp(px(36.), px(224.)))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .children(items),
+            )
+            .when_some(self.models.refresh_error.clone(), |m, e| {
+                m.child(muted(e, palette).px(px(12.)))
             })
             .child(
                 button(
@@ -686,9 +924,11 @@ impl Workspace {
                     },
                     palette,
                 )
+                .flex_none()
                 .text_size(px(12.))
                 .text_color(palette.muted)
-                .on_click(cx.listener(|app, _, _, cx| app.warm_model_catalog(cx))),
+                .px(px(16.))
+                .on_click(cx.listener(|app, _, _, cx| app.request_model_catalog(true, cx))),
             )
     }
 

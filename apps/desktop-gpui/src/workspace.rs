@@ -51,6 +51,8 @@ pub(crate) mod shell_state;
 mod state;
 #[path = "status_stack_state.rs"]
 mod status_stack_state;
+#[path = "subscriptions.rs"]
+mod subscriptions;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -252,13 +254,28 @@ pub struct Tile {
     pub(super) effort_drag: Option<f32>,
     pub(super) effort_pressed: Option<f32>,
     pub(super) effort_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The effort popover is open above the composer's effort pill.
-    pub(super) effort_open: bool,
-    pub(super) effort_pill_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
+    /// The subscription menu is open above its composer trigger.
+    pub(super) subscription_open: bool,
+    pub(super) subscription_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The user chose the subscription; Auto (false) re-ranks seats before each send.
+    pub subscription_pinned: bool,
+    /// A send is waiting on a fresh quota read to pick its subscription.
+    pub(super) routing: bool,
+    pub(super) routing_outbox: Option<String>,
+    /// Send's release cue: when the gateway accepted this tile's last send.
+    pub(crate) send_accepted: Option<Instant>,
+    pub(crate) send_count: u64,
+    pub(crate) strike: Entity<crate::composer_ui::Strike>,
+    pub(super) model_rollback: Option<(
+        Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
+        bool,
+    )>,
+    pub(super) subscription_focus: FocusHandle,
+    pub(super) subscription_index: usize,
     /// A guarded model pick the composer is asking about.
     pub(super) model_confirm: Option<model_picker::ModelConfirm>,
     create_id: String,
+    create_pending: bool,
     creating: Option<(String, bool)>,
 }
 
@@ -380,11 +397,20 @@ impl Tile {
             effort_drag: None,
             effort_pressed: None,
             effort_bounds: Rc::new(Cell::new(Bounds::default())),
-            effort_open: false,
-            effort_pill_bounds: Rc::new(Cell::new(Bounds::default())),
+            subscription_open: false,
+            subscription_bounds: Rc::new(Cell::new(Bounds::default())),
+            subscription_pinned: false,
+            routing: false,
+            routing_outbox: None,
+            send_accepted: None,
+            send_count: 0,
+            strike: cx.new(|_| Default::default()),
             model_rollback: None,
+            subscription_focus: cx.focus_handle(),
+            subscription_index: 0,
             model_confirm: None,
             create_id: Uuid::new_v4().to_string(),
+            create_pending: false,
             creating: None,
         }
     }
@@ -815,6 +841,8 @@ enum Operation {
         choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     },
     ReadForkQuotas,
+    /// A fresh quota read that a held send waits on to pick its subscription.
+    RouteQuotas(u64),
     List(bool),
     Activity(String),
     ActiveList,
@@ -878,9 +906,11 @@ pub struct Workspace {
     pub classic: bool,
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
+    pub(crate) settings_tab: usize,
+    pub(crate) settings_focus: [FocusHandle; 5],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
-    chrome_choice_focus: [FocusHandle; 7],
+    chrome_choice_focus: [FocusHandle; 8],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub new_chat_focus: FocusHandle,
     pub notifications_focus: FocusHandle,
@@ -897,6 +927,11 @@ pub struct Workspace {
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
     pub palette_input: Entity<Editor>,
+    /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
+    pub(crate) palette_cursor: (String, usize),
+    pub(crate) palette_scroll: ScrollHandle,
+    /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
+    pub(crate) palette_reveal: Cell<bool>,
     return_focus: Option<FocusHandle>,
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
@@ -1024,6 +1059,8 @@ impl Workspace {
             classic: false,
             focus: cx.focus_handle(),
             overlay_focus: cx.focus_handle(),
+            settings_tab: 0,
+            settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             footer_approval_focus: cx.focus_handle(),
             composer_approval_focus: cx.focus_handle(),
             chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1041,9 +1078,12 @@ impl Workspace {
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
+            palette_cursor: (String::new(), 0),
+            palette_scroll: ScrollHandle::new(),
+            palette_reveal: Cell::new(false),
             palette_input: cx.new(|cx| {
                 let mut editor = Editor::new(cx, "Search chats, views, and actions", true);
-                editor.min_height = px(40.);
+                editor.list_navigation = true;
                 editor
             }),
             return_focus: None,
@@ -1120,8 +1160,27 @@ impl Workspace {
         app.adopt_cached_look();
         let draft = app.tabs[0].draft.clone();
         Self::watch_draft(&draft, cx);
+        if cfg!(windows) && app.probe.is_some() && std::env::var_os("PARITY_TYPE_FACE").is_some() {
+            draft.update(cx, |editor, cx| {
+                editor.set_text(
+                    "Bright letters on glass. Il1 O0 Wm 0123456789
+The quick brown fox jumps over the lazy dog.
+**Bold weight** and `monospace 0123` beside regular text."
+                        .into(),
+                    cx,
+                )
+            });
+        }
         let palette = app.palette_input.clone();
-        cx.observe(&palette, |_, _, cx| cx.notify()).detach();
+        cx.observe(&palette, |app, editor, cx| {
+            let query = editor.read(cx).text.trim().to_lowercase();
+            if app.palette_cursor.0 != query {
+                app.palette_cursor = (query, 0);
+                app.palette_reveal.set(true);
+            }
+            cx.notify()
+        })
+        .detach();
         if app.machines.error.is_none() {
             app.connect(cx);
         } else {
@@ -1322,7 +1381,11 @@ impl Workspace {
             }
             tile.effort_drag = None;
             tile.effort_pressed = None;
-            if let Some(previous) = tile.model_rollback.take() {
+            tile.routing = false;
+            tile.routing_outbox = None;
+            tile.subscription_open = false;
+            if let Some((previous, pin)) = tile.model_rollback.take() {
+                tile.subscription_pinned = pin;
                 tile.draft_model = previous;
             }
             tile.prompts.clear();
@@ -1678,6 +1741,7 @@ impl Workspace {
                     .map(|quota| quota.accounts)
                     .unwrap_or_default();
             }
+            Operation::RouteQuotas(key) => self.routed(key, reply, cx),
             Operation::Activity(session_id) => {
                 if let Ok(activity) = reply.decode::<ReadActivity>() {
                     self.activity.insert(session_id, (activity, Instant::now()));
@@ -1966,9 +2030,86 @@ impl Workspace {
         let sid = snapshot.session_id.clone();
         let subscription_id = snapshot.subscription_id.clone();
         let stored_session_id = snapshot.stored_session_id.clone();
-        if let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
+        if created && let Some(tile) = self.tile_mut(key) {
+            tile.create_pending = false;
+        }
+        let wrong_route = created
+            && self
+                .tabs
+                .iter()
+                .find(|t| t.key == key)
+                .and_then(|t| t.draft_model.as_ref())
+                .is_some_and(|c| {
+                    !hermes_desktop_gpui::model_routing::seat_matches(
+                        c,
+                        snapshot.info.model.as_deref(),
+                        snapshot.info.provider.as_deref(),
+                    )
+                });
+        if wrong_route {
+            // Never send the held input into a different route. Detach this
+            // unused session and give the next create a new idempotency key.
+            if let Some(tile) = self.tile_mut(key) {
+                tile.creating = None;
+                tile.refreshing = false;
+                tile.create_id = Uuid::new_v4().to_string();
+                tile.notice =
+                    Some("The gateway opened a different route. Check the model and retry.".into());
+                if let Some(send) = &mut tile.optimistic {
+                    send.fail(false);
+                }
+                if let Some(entry) = tile.outbox.first_mut() {
+                    entry.delivery = OutboxDelivery::Failed {
+                        retry_on_attach: false,
+                    };
+                }
+                tile.sync_list_tail();
+            }
+            self.call(
+                Operation::Detach,
+                Detach {
+                    session_id: sid,
+                    subscription_id,
+                },
+                cx,
+            );
+            if !self.tabs.iter().any(|tile| tile.refreshing) {
+                self.held.clear();
+            }
+            self.schedule_save(cx);
+            cx.notify();
+            return;
+        }
+        // A resumed chat may have been changed by another client. Keep
+        // explicit Auto sessions global, and reconcile concrete seat changes.
+        if let Some(tile) = self.tile_mut(key).filter(|t| t.model_rollback.is_none())
+            && let (Some(provider), Some(model)) = (&snapshot.info.provider, &snapshot.info.model)
+            && snapshot.info.auto_routed != Some(true)
+            && tile.draft_model.is_some()
+        {
+            if tile
+                .draft_model
+                .as_ref()
+                .is_some_and(|c| c.provider != *provider || c.model != *model)
+            {
+                tile.subscription_pinned = false;
+            }
+            tile.draft_model = Some(hermes_desktop_gpui::model_catalog::ModelChoice {
+                model: model.clone(),
+                provider: provider.clone(),
+            });
+        }
+        if let Some(tile) = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key && tile.model_rollback.is_none())
             && let Some(choice) = &tile.draft_model
         {
+            if tile.subscription_pinned {
+                self.models.pins.insert(stored_session_id.clone());
+            } else {
+                self.models.pins.remove(&stored_session_id);
+            }
             self.models
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
@@ -2090,6 +2231,11 @@ impl Workspace {
                     tile.optimistic.as_ref().is_some_and(|send| !send.visible());
                 if let Some(send) = &mut tile.optimistic {
                     send.acknowledge();
+                }
+                // Only an admitted send earns Send's release cue; a refusal never does.
+                if ack.status != "unknown" {
+                    tile.send_count += 1;
+                    tile.send_accepted = Some(Instant::now());
                 }
                 tile.images.clear();
                 if !completed && !already_reconciled {
@@ -2808,6 +2954,7 @@ impl Workspace {
                 let mut tile = Tile::new(self.next_tile, cx);
                 tile.title = title;
                 tile.draft_model = self.models.selections.get(&id).cloned();
+                tile.subscription_pinned = self.models.pins.contains(&id);
                 if let Some(index) = self.closed_transcripts.iter().position(|c| c.stored == id) {
                     let closed = self.closed_transcripts.remove(index).expect("located");
                     tile.install_preview(closed);
@@ -3065,24 +3212,13 @@ impl Workspace {
             self.send_busy(key, false, cx);
             return;
         }
-        if tile.editing_message.is_none() {
-            self.begin_optimistic_send(key, text.clone(), typed, cx);
-        }
-        let tile = self
-            .tabs
-            .iter()
-            .find(|tile| tile.key == key)
-            .expect("sending tile");
-        // Publish the local row now; a fenced settings receipt releases its admission.
-        if tile.editing_effort {
-            return;
-        }
         if let Some(row) = tile.editing_message {
             self.rewind_message(key, row, text, typed, cx);
-        } else if tile.session.is_some() {
-            self.submit_text(key, text, typed, cx);
-        } else if tile.stored.is_none() {
-            self.create_tile(key, Some((text, typed)), cx);
+        } else {
+            // Publish immediately. All admission paths share the same
+            // settings and subscription fences, including retry.
+            self.begin_optimistic_send(key, text, typed, cx);
+            self.settle_composer_settings(key, true, cx);
         }
     }
 
@@ -3363,6 +3499,8 @@ impl Workspace {
         if accepted && let Some(tile) = self.tile_mut(key) {
             tile.refreshing = true;
             tile.creating = text;
+            tile.create_pending = true;
+            self.schedule_save(cx);
         } else {
             self.home_resume_failed(key, true, "Could not open the linked chat.", cx);
             self.fail_optimistic_send(key, true, cx);
@@ -3389,6 +3527,7 @@ impl Workspace {
     }
 
     pub fn show(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_composer_menu(window, cx);
         if self.boot == Boot::Welcome {
             self.close_welcome(cx);
         }
@@ -3413,7 +3552,10 @@ impl Workspace {
             Overlay::Tray => self.refresh_inbox(cx),
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
             Overlay::Updates => self.check_backend_update(true, cx),
-            Overlay::Palette => self.palette_input.read(cx).focus.focus(window),
+            Overlay::Palette => {
+                self.reset_palette(cx);
+                self.palette_input.read(cx).focus.focus(window);
+            }
             Overlay::Page(page) => {
                 self.load_page(page, cx);
                 if page == crate::pages::Page::Capabilities {
@@ -3422,6 +3564,8 @@ impl Workspace {
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
             Overlay::Appearance => {
+                self.settings_tab = 0;
+                self.settings_focus[0].focus(window);
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
             }

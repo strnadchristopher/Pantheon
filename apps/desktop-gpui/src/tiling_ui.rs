@@ -264,7 +264,15 @@ impl Workspace {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
                         .children(probe::region(&self.probe, "show-sidebar", None))
-                        .tooltip(tooltip_with("Show sidebar", Some("Ctrl B"), palette))
+                        .tooltip(tooltip_with(
+                            "Show sidebar",
+                            Some(if cfg!(target_os = "macos") {
+                                "⌘ D"
+                            } else {
+                                "Ctrl D"
+                            }),
+                            palette,
+                        ))
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.toggle_sidebar(window, cx);
                             // The button goes away with the click; keep typing.
@@ -332,7 +340,11 @@ impl Workspace {
                             .children(probe::region(&self.probe, "rightbar-toggle", None))
                             .tooltip(tooltip_with(
                                 "Artifacts, changes and routines",
-                                Some("Ctrl Alt B"),
+                                Some(if cfg!(target_os = "macos") {
+                                    "⌘ Shift D"
+                                } else {
+                                    "Ctrl Shift D"
+                                }),
                                 palette,
                             ))
                             .on_click(cx.listener(|app, _, window, cx| {
@@ -576,6 +588,8 @@ impl Workspace {
         );
         rows.extend(
             [
+                ("Toggle sidebar", "Ctrl+D"),
+                ("Toggle right sidebar", "Ctrl+Shift+D"),
                 ("New chat in a new tile", "Ctrl+Alt+Enter"),
                 ("Next layout", "Ctrl+Alt+Space"),
                 ("Flip orientation", "Ctrl+Alt+/"),

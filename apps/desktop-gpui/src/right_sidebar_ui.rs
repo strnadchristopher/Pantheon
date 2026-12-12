@@ -688,7 +688,11 @@ impl Workspace {
                     right_icon(
                         "rightbar-close",
                         "chevron-right",
-                        "Close right sidebar · Ctrl+Alt+B",
+                        if cfg!(target_os = "macos") {
+                            "Close right sidebar · ⌘ Shift D"
+                        } else {
+                            "Close right sidebar · Ctrl Shift D"
+                        },
                         palette,
                         cx,
                     )

@@ -16,6 +16,7 @@ pub mod kpi;
 pub mod landing;
 pub mod markdown;
 pub mod model_catalog;
+pub mod model_routing;
 pub mod mvp;
 pub mod reveal;
 pub mod right_sidebar;

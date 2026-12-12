@@ -19,16 +19,6 @@ const APPROVAL_CHOICES: [(ApprovalMode, &str); 3] = [
     ),
     (ApprovalMode::Off, "Run without approval prompts"),
 ];
-const EFFORT_CHOICES: [Effort; 7] = [
-    Effort::None,
-    Effort::Minimal,
-    Effort::Low,
-    Effort::Medium,
-    Effort::High,
-    Effort::Xhigh,
-    Effort::Max,
-];
-
 #[derive(Default)]
 pub struct Controls {
     pub approval: Option<ApprovalMode>,
@@ -293,21 +283,24 @@ impl Workspace {
             .occlude()
             .w(width.min((viewport.width - padding * 2.).max(px(0.))))
             .max_h((viewport.height - padding * 2.).max(px(0.)))
-            .overflow_y_scroll()
+            .when(!models, |m| m.overflow_y_scroll())
             .bg(palette.elevated)
             .border_1()
             .border_color(palette.line)
-            .rounded(px(8.))
+            .rounded(px(if models { 12. } else { 8. }))
             .shadow_lg()
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, _| {
                 if models {
                     return;
                 }
                 let choices = if reasoning {
-                    EFFORT_CHOICES.len()
+                    app.supported_efforts(app.tile()).len()
                 } else {
                     APPROVAL_CHOICES.len()
                 };
+                if choices == 0 {
+                    return;
+                }
                 let choices = &app.chrome_choice_focus[..choices];
                 let focused = choices.iter().position(|focus| focus.is_focused(window));
                 let last = choices.len() - 1;
@@ -328,8 +321,7 @@ impl Workspace {
                 menu.p(px(4.)).children(self.tiling_menu_rows(palette, cx))
             })
             .when(models, |menu| {
-                menu.p(px(8.))
-                    .child(self.model_picker_contents(palette, cx))
+                menu.child(self.model_picker_contents(palette, viewport.height, cx))
             })
             .when(!reasoning && !tiling && !models, |menu| {
                 menu.p(px(4.)).children(self.approval_rows(palette, cx))
@@ -431,7 +423,7 @@ impl Workspace {
     fn effort_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let key = self.active;
         let selected = self.shown_effort(self.tile());
-        EFFORT_CHOICES
+        self.supported_efforts(self.tile())
             .into_iter()
             .enumerate()
             .map(|(index, effort)| {

@@ -50,6 +50,7 @@ pub(super) struct CachedLine {
 }
 
 pub(super) struct Layout {
+    pub(super) scroll: Pixels,
     pub(super) origin: Point<Pixels>,
     pub(super) lines: Vec<VisualLine>,
     pub(super) height: Pixels,
@@ -281,8 +282,18 @@ impl Layout {
                             && c.fence_before == before
                     })
                     .map_or(&[][..], |c| c.visuals.as_slice());
-                let visuals =
-                    wrap::shape_rows(template, &runs, previous, width, window, &mut shaped_count);
+                let visuals = wrap::shape_rows(
+                    template,
+                    &runs,
+                    previous,
+                    if editor.list_navigation {
+                        px(1_000_000.)
+                    } else {
+                        width
+                    },
+                    window,
+                    &mut shaped_count,
+                );
                 let cached = CachedLine {
                     source: part.into(),
                     fence_before: before,
@@ -300,7 +311,8 @@ impl Layout {
             let previous_start = visuals.first().map_or(offset, |line| line.start);
             for mut visual in visuals.drain(..) {
                 visual.start = offset + visual.start.saturating_sub(previous_start);
-                visual.top = top;
+                let scale = window.scale_factor();
+                visual.top = px((f32::from(top) * scale).round() / scale);
                 top += visual
                     .shaped
                     .size(visual.line_height)
@@ -313,6 +325,7 @@ impl Layout {
         cache.truncate(part_count);
         Self {
             origin: point(px(0.), px(0.)),
+            scroll: px(0.),
             lines,
             height: top,
             line_height,
@@ -321,6 +334,18 @@ impl Layout {
             shaped_count,
             shape_micros: started.elapsed().as_micros(),
         }
+    }
+
+    pub(super) fn caret_rect(&self, index: usize, scale: f32) -> Bounds<Pixels> {
+        let mut position = self.origin + self.position(index);
+        position.x = px((f32::from(position.x) * scale).round() / scale);
+        let height = self
+            .lines
+            .iter()
+            .rev()
+            .find(|l| l.start <= index)
+            .map_or(self.line_height, |l| l.line_height);
+        Bounds::new(position, size(px((1.5 * scale).round() / scale), height))
     }
 
     pub(super) fn position(&self, index: usize) -> Point<Pixels> {

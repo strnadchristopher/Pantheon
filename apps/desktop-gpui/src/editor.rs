@@ -126,6 +126,8 @@ pub struct Editor {
     pub placeholder: SharedString,
     pub expanded: bool,
     pub single_line: bool,
+    /// A search field over a list: Up/Down move the list's highlight instead of the caret.
+    pub list_navigation: bool,
     pub compact_landing: bool,
     pub min_height: Pixels,
     pub muted: Hsla,
@@ -188,6 +190,17 @@ impl HeightTween {
 }
 
 impl Editor {
+    fn text_family(&self) -> &'static str {
+        if self.observation.is_some() && cfg!(windows) {
+            match std::env::var("PARITY_TYPE_FACE").as_deref() {
+                Ok("variable") => return "Segoe UI Variable Text",
+                Ok("segoe") => return "Segoe UI",
+                _ => {}
+            }
+        }
+        "Geist"
+    }
+
     fn font_size(&self) -> Pixels {
         if self.single_line || self.compact_landing {
             TEXT
@@ -220,6 +233,7 @@ impl Editor {
             placeholder: placeholder.into(),
             expanded: false,
             single_line,
+            list_navigation: false,
             compact_landing: false,
             min_height: px(0.),
             muted: gpui::white(),
@@ -581,12 +595,11 @@ impl EntityInputHandler for Editor {
         &mut self,
         range: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        let start = layout.origin + layout.position(self.from_utf16(range).start);
-        Some(Bounds::new(start, size(px(1.), layout.line_height)))
+        Some(layout.caret_rect(self.from_utf16(range).start, window.scale_factor()))
     }
 
     fn character_index_for_point(

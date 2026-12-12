@@ -18,7 +18,7 @@ if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
 
 PROFILE = "synthetic-profile"
-EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
 
@@ -54,6 +54,7 @@ def write(frame):
 
 class Fixture:
     def __init__(self, first_run, long_mode=False):
+        self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
@@ -736,7 +737,7 @@ class Fixture:
                 "reasoning_effort": row.get("effort", "medium")}
         if getattr(self, "r5_on", False):
             # `project` is the older folder field; the chat's project is `session_project`.
-            info.update(provider="mock", auto_routed=bool(row.get("auto_routed")),
+            info.update(provider=row.get("provider", "mock"), auto_routed=bool(row.get("auto_routed")),
                         route_tier=row.get("route_tier"), route_reason=row.get("route_reason"),
                         session_project=self.r5_ref(row.get("project_id")),
                         project={"name": "home", "path": "/synthetic/home"})
@@ -759,6 +760,25 @@ class Fixture:
                 self.event(sid, "message.delta", {"text": part, "offset": offset})
         self.finish_reply(sid, text, status, final_row_id)
 
+    def subscription_summary(self):
+        if self.studio:
+            swapped = self.quota_log_path and self.quota_log_path.with_name("studio-swap").exists()
+            windows = [(87, 80 if swapped else 8), (60, 42), (98, 98)]
+            return {"enabled": True, "accounts": [
+                {"id": slug, "label": "Same label",
+                 "five_hour": {"status": "known", "remaining_pct": five},
+                 "weekly": {"status": "known", "remaining_pct": week}}
+                for slug, (five, week) in zip(("claude-max", "claude-1", "claude-2"), windows)]}
+        enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
+        accounts = []
+        if enabled:
+            for label in ("Claude Max", "OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
+                status = "known" if label == "Antigravity CLI" else "unknown"
+                five_hour = "unsupported" if label == "OpenAI" else status
+                accounts.append({"label": label, "five_hour": {"status": five_hour, "remaining_pct": 82},
+                                 "weekly": {"status": status, "remaining_pct": 37}})
+        return {"enabled": enabled, "accounts": accounts}
+
     def request(self, method, p):
         self.composer_log(method, p)
         for handler in (self.composer_request, self.shell_request, self.r5_request):  # None: not theirs
@@ -777,15 +797,7 @@ class Fixture:
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
-            enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
-            accounts = []
-            if enabled:
-                for label in ("Claude Max", "OpenAI", "Claude 1", "Claude 2", "Antigravity CLI"):
-                    status = "known" if label == "Antigravity CLI" else "unknown"
-                    five_hour = "unsupported" if label == "OpenAI" else status
-                    accounts.append({"label": label, "five_hour": {"status": five_hour, "remaining_pct": 82},
-                                     "weekly": {"status": status, "remaining_pct": 37}})
-            return {"enabled": enabled, "accounts": accounts}
+            return self.subscription_summary()
         if method == "model.options":
             return self.composer_catalog()
         if method == "plugins.list":
@@ -842,13 +854,13 @@ class Fixture:
             if p["request_id"] in self.creates:
                 return self.snapshot(self.creates[p["request_id"]])
             model = p.get("model", "mock-model")
-            if model not in ("mock-model", "second-model") or p.get("provider", "mock") != "mock":
+            if not self.valid_choice(model, p.get("provider", "mock")):
                 raise ValueError("invalid params")
             sid = f"fixture-chat-{len(self.sessions) + 1}"
             self.creates[p["request_id"]] = sid
             self.sessions[sid] = {"title": "New chat", "messages": [], "running": False,
                                   "seq": 0, "generation": 0, "prompts": [], "effort": effort, "model": model,
-                                  "manual_model": "model" in p}
+                                  "manual_model": "model" in p, "provider": p.get("provider", "mock")}
             return self.snapshot(sid)
         if method == "session.mutate" and self.desktop and sid in self.sessions:
             return self.mutate_fixture_session(sid, p)
@@ -899,9 +911,31 @@ class Fixture:
         composer_log = os.environ.get("PARITY_COMPOSER_LOG") or (str(self.quota_log_path.with_name("composer-calls.jsonl")) if self.quota_log_path else None)
         if composer_log:
             with open(composer_log, "a", encoding="utf-8") as log:
-                log.write(json.dumps({"method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
+                params = p.get("payload") or p
+                route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio else {}
+                if self.studio and method == "prompt.submit":
+                    row = self.sessions[p["session_id"]]
+                    route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
+                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
+
+    def valid_choice(self, model, provider):
+        return any(p["slug"] == provider and model in p["models"]
+                   and model not in p.get("unavailable_models", [])
+                   for p in self.composer_catalog()["providers"])
 
     def composer_catalog(self):
+        if self.studio:
+            rows = [{"slug": "mock", "name": "Mock", "models": ["mock-model", "second-model"],
+                     "capabilities": {"mock-model": {"reasoning_efforts": ["low", "medium"]}}}]
+            for index, slug in enumerate(("claude-max", "claude-1", "claude-2")):
+                models = ["claude-opus-5-5", "claude-sonnet-5-5"] + (["claude-solo"] if index == 1 else [])
+                rows.append({"slug": slug, "name": ("Claude Max", "Claude 1", "Claude 2")[index],
+                             "models": models, "unavailable_models": ["claude-opus-5-5"] if index == 2 else [],
+                             "capabilities": {m: {"reasoning_efforts": ["low", "medium", "high", "xhigh"]}
+                                              for m in models}})
+            rows.append({"slug": "unrelated", "name": "Independent",
+                         "models": ["claude-sonnet-5-5", "other-a", "other-b", "other-c"]})
+            return {"providers": rows}
         name = "Local inference (Archie)" if os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1" else "Mock"
         return {"providers": [{"slug": "mock", "name": name, "models": ["mock-model", "second-model"],
                 "capabilities": {"mock-model": {"reasoning": True, "reasoning_efforts": ["low", "medium", "high", "max"]},
@@ -918,13 +952,15 @@ class Fixture:
             if row["running"] or p.get("expected_revision") != row.get("revision", 0) or p.get("expected_generation") != row["generation"]:
                 raise ValueError("stale model edit")
             model = p["payload"]["model"]
-            if model not in ("mock-model", "second-model", "reset"):
+            provider = p["payload"].get("provider", "mock")
+            if model != "reset" and not self.valid_choice(model, provider):
                 raise ValueError("invalid params")
             revision = row.get("revision", 0)
             assert isinstance(revision, int)
             row.update(model="mock-model" if model == "reset" else model, revision=revision + 1,
+                       provider=provider, effort=p["payload"].get("reasoning", row.get("effort", "medium")),
                        manual_model=model != "reset", auto_routed=False)
-            return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"]}
+            return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"], "provider": provider}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
             if name == "notes.txt":
