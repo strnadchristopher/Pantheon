@@ -9,6 +9,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
+    routines::{Lifetime, Notify},
     wire::{Method, ProfileRow, Profiles},
     workflow_reads::CreateRoutine,
 };
@@ -223,6 +224,9 @@ pub struct Management {
     name: Entity<Editor>,
     detail: Entity<Editor>,
     instructions: Entity<Editor>,
+    routine_script: Entity<Editor>,
+    routine_script_only: bool,
+    routine_origin: Option<String>,
 }
 
 impl Management {
@@ -247,6 +251,9 @@ impl Management {
             name: cx.new(|cx| Editor::new(cx, "", true)),
             detail: cx.new(|cx| Editor::new(cx, "", true)),
             instructions: cx.new(|cx| Editor::new(cx, "", false)),
+            routine_script: cx.new(|cx| Editor::new(cx, "", true)),
+            routine_script_only: false,
+            routine_origin: None,
         }
     }
 }
@@ -303,7 +310,10 @@ impl Workspace {
                 },
                 cx,
             ),
-            Page::Routines => self.start_workflow(page, cx),
+            Page::Routines => {
+                self.open_routines(cx);
+                return;
+            }
             Page::Library => unreachable!(),
             Page::Machines => return,
         };
@@ -413,6 +423,72 @@ impl Workspace {
         );
     }
 
+    pub(super) fn start_routine_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.routines.can_create() {
+            return;
+        }
+        let origin = self.tile().stored.clone();
+        if self.visible_page() != Some(Page::Routines) {
+            self.show(Overlay::Page(Page::Routines), window, cx);
+        }
+        self.management.routine_origin = origin;
+        self.management.routine_script_only =
+            self.routines.snapshot.is_some() && !self.routines.unsupported;
+        self.management
+            .routine_script
+            .update(cx, |editor, cx| editor.set_text(String::new(), cx));
+        self.start_form(Form::Routine, window, cx);
+    }
+
+    pub(super) fn close_routine_form(&mut self) {
+        if self.management.form == Some(Form::Routine) {
+            self.management.form = None;
+            self.management.error = None;
+        }
+    }
+
+    fn submit_routine_form(
+        &mut self,
+        name: String,
+        schedule: String,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let script = self
+            .management
+            .routine_script
+            .read(cx)
+            .text
+            .trim()
+            .to_owned();
+        let script_only = self.management.routine_script_only;
+        if schedule.is_empty()
+            || (script_only && script.is_empty())
+            || (!script_only && prompt.is_empty())
+        {
+            self.management.error = Some("Enter a schedule and a prompt or script path.".into());
+            cx.notify();
+            return;
+        }
+        let modern = self.routines.snapshot.is_some() && !self.routines.unsupported;
+        self.create_routine(
+            CreateRoutine {
+                name: (!name.is_empty()).then_some(name),
+                schedule,
+                prompt: if script_only { String::new() } else { prompt },
+                deliver: "local",
+                routine_lifetime: modern.then_some(Lifetime::Review),
+                routine_notify: modern.then_some(Notify::Changes),
+                origin_session_id: modern
+                    .then(|| self.management.routine_origin.clone())
+                    .flatten(),
+                no_agent: (!script.is_empty()).then_some(script_only),
+                script: (!script.is_empty()).then_some(script),
+            },
+            cx,
+        );
+    }
+
     fn start_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
         self.management.error = None;
         let (detail, instructions) = match (&form, &self.management.agent) {
@@ -483,22 +559,11 @@ impl Workspace {
             Form::RemoveConnection(name) => {
                 self.write_management(Page::Connections, RemoveConnection { name }, cx)
             }
-            Form::Routine if !detail.is_empty() && !instructions.is_empty() => self
-                .write_management(
-                    Page::Routines,
-                    CreateRoutine {
-                        name: (!name.is_empty()).then_some(name),
-                        schedule: detail,
-                        prompt: instructions,
-                        deliver: "local",
-                    },
-                    cx,
-                ),
+            Form::Routine => self.submit_routine_form(name, detail, instructions, cx),
             _ => {
                 self.management.error = Some(
                     match form {
                         Form::Connection => "Enter a name and an HTTP or HTTPS URL.",
-                        Form::Routine => "Enter a schedule and a prompt.",
                         _ => "Enter an agent name.",
                     }
                     .into(),
@@ -563,7 +628,7 @@ impl Workspace {
             Page::Capabilities => self.capability_inventory(palette, cx),
             Page::Connections => self.connection_inventory(palette, cx),
             Page::Agents => self.agent_inventory(palette, cx),
-            Page::Routines => self.routine_inventory(palette, cx),
+            Page::Routines => self.routines_panel(true, palette, cx),
             Page::Library | Page::Machines => unreachable!(),
         };
         column()
@@ -952,42 +1017,6 @@ impl Workspace {
             .child(self.management_scroll(detail, "agent-details"))
     }
 
-    fn routine_inventory(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let sidebar = column()
-            .w(px(340.))
-            .max_w(relative(0.4))
-            .h_full()
-            .p(px(20.))
-            .gap(px(16.))
-            .bg(palette.panel)
-            .child(
-                div()
-                    .font_family("Oswald")
-                    .text_size(px(32.))
-                    .child("Routines"),
-            )
-            .child(self.management_button(
-                "new-routine",
-                "+ New routine",
-                Form::Routine,
-                palette,
-                cx,
-            ));
-        let empty = matches!(self.page_data.0.get(&Page::Routines), Some(Ok(content)) if content.rows.is_empty());
-        let body = column().flex_1().gap(px(14.))
-            .child(div().font_family("Oswald").text_size(px(36.)).child("Routines"))
-            .child(self.workflow_body(Page::Routines, palette, cx))
-            .when(empty, |body| body.child(column().items_center().gap(px(12.)).p(px(16.)).bg(palette.panel)
-                .child(muted("Let an agent do something on its own at the times you choose, and send you the results.", palette))
-                .child(self.management_button("new-routine-empty", "+ New routine", Form::Routine, palette, cx))));
-        row()
-            .flex_1()
-            .min_h_0()
-            .items_start()
-            .child(sidebar)
-            .child(self.management_scroll(body, "routine-inventory"))
-    }
-
     fn management_scroll(&self, body: Div, id: &'static str) -> Div {
         column().flex_1().min_w_0().min_h_0().child(
             column()
@@ -1002,6 +1031,8 @@ impl Workspace {
 
     fn management_form(&self, form: &Form, palette: Palette, cx: &mut Context<Self>) -> Div {
         let state = &self.management;
+        let routine = *form == Form::Routine;
+        let busy = state.busy || routine && self.routines.creating();
         let field = |label: &'static str, key: &'static str, input: &Entity<Editor>| {
             column().gap(px(5.)).child(muted(label, palette)).child(
                 div()
@@ -1050,66 +1081,111 @@ impl Workspace {
                 "New routine",
                 vec![
                     field("Name", "management-name", &state.name),
-                    field("Prompt", "management-instructions", &state.instructions),
+                    field("Schedule", "management-detail", &state.detail),
+                    if state.routine_script_only {
+                        column()
+                    } else {
+                        field("Prompt", "management-instructions", &state.instructions)
+                    },
                     field(
-                        "Schedule (e.g. 0 9 * * 1-5)",
-                        "management-detail",
-                        &state.detail,
+                        if state.routine_script_only {
+                            "Script path"
+                        } else {
+                            "Script path for gating (optional)"
+                        },
+                        "management-routine-script",
+                        &state.routine_script,
                     ),
                 ],
             ),
         };
-        let body =
-            column()
-                .max_w(px(600.))
-                .gap(px(16.))
-                .child(div().font_family("Oswald").text_size(px(32.)).child(title))
-                .children(fields)
-                .when_some(
-                    if let Form::RemoveConnection(name) = form {
-                        Some(name.clone())
-                    } else {
-                        None
-                    },
-                    |body, name| {
-                        body.child(muted(
-                            format!("Remove {name} from this agent’s configured servers?"),
-                            palette,
-                        ))
-                    },
+        let body = column()
+            .max_w(px(600.))
+            .gap(px(16.))
+            .child(
+                div()
+                    .text_size(px(if routine { 18. } else { 32. }))
+                    .when(!routine, |title| title.font_family("Oswald"))
+                    .child(title),
+            )
+            .children(fields)
+            .when(routine, |body| {
+                body.child(
+                    crate::shell_widgets::switch(
+                        "management-script-only",
+                        "Script only · No model calls",
+                        state.routine_script_only,
+                        palette,
+                    )
+                    .probe(probe::region(&self.probe, "management-script-only", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.management.routine_script_only = !app.management.routine_script_only;
+                        cx.notify();
+                    })),
                 )
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(button("cancel-management", "Cancel", palette).on_click(
-                            cx.listener(|app, _, window, cx| {
-                                if !app.management.busy {
+                .when(self.routines.error.is_some(), |body| {
+                    body.child(self.routine_status(false, palette, cx))
+                })
+            })
+            .when_some(
+                if let Form::RemoveConnection(name) = form {
+                    Some(name.clone())
+                } else {
+                    None
+                },
+                |body, name| {
+                    body.child(muted(
+                        format!("Remove {name} from this agent’s configured servers?"),
+                        palette,
+                    ))
+                },
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(
+                        button("cancel-management", "Cancel", palette).on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                if !app.management.busy && !(routine && app.routines.creating()) {
                                     app.management.form = None;
                                     app.management.error = None;
                                     app.overlay_focus.focus(window);
                                     cx.notify();
                                 }
-                            }),
-                        ))
-                        .child(
-                            button(
-                                "save-management",
-                                if state.busy {
-                                    "Saving…"
-                                } else if matches!(form, Form::RemoveConnection(_)) {
-                                    "Remove"
-                                } else {
-                                    "Save"
-                                },
-                                palette,
-                            )
-                            .relative()
-                            .children(probe::region(&self.probe, "management-save", None))
-                            .bg(palette.brand)
-                            .text_color(palette.on_brand)
-                            .on_click(cx.listener(|app, _, _, cx| app.submit_management(cx))),
-                        ),
-                );
+                            },
+                        )),
+                    )
+                    .child(if routine {
+                        self.hub_button(
+                            "management-save",
+                            if busy { "Saving…" } else { "Save" },
+                            self.routines.can_create(),
+                            palette,
+                            |app, _, cx| app.submit_management(cx),
+                            cx,
+                        )
+                        .when(!busy && self.routines.can_create(), |button| {
+                            button.bg(palette.brand).text_color(palette.on_brand)
+                        })
+                    } else {
+                        button(
+                            "save-management",
+                            if busy {
+                                "Saving…"
+                            } else if matches!(form, Form::RemoveConnection(_)) {
+                                "Remove"
+                            } else {
+                                "Save"
+                            },
+                            palette,
+                        )
+                        .relative()
+                        .children(probe::region(&self.probe, "management-save", None))
+                        .bg(palette.brand)
+                        .text_color(palette.on_brand)
+                        .on_click(cx.listener(|app, _, _, cx| app.submit_management(cx)))
+                    }),
+            );
         self.management_scroll(body, "management-editor")
     }
 }

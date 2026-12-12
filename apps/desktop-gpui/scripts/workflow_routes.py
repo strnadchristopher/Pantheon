@@ -9,7 +9,7 @@ def workflow_path(frame, profile):
     if route == "/api/sessions/{session_id}/messages":
         session_id = params.pop("session_id")
         route = f"/api/sessions/{quote(session_id, safe='')}/messages"
-    elif route not in ("/api/profiles/sessions", "/api/cron/jobs", "/api/hermes/fork-runtime/check",
+    elif route not in ("/api/profiles/sessions", "/api/cron/jobs", "/api/routines", "/api/hermes/fork-runtime/check",
                        "/api/git/status", "/api/git/review/list", "/api/git/file-diff",
                        "/api/fs/read-text", "/api/fs/read-data-url"):
         raise ValueError("unsupported_request")
@@ -20,10 +20,15 @@ def workflow_request(frame, profile):
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
     route = frame.get("http_post")
-    if route not in ("/api/cron/jobs", "/api/audio/transcribe",
+    if route not in ("/api/routines/action", "/api/cron/jobs", "/api/audio/transcribe",
                      "/api/git/review/stage", "/api/git/review/revert", "/api/git/review/commit"):
         raise ValueError("unsupported_request")
-    return "POST", route + "?" + urlencode({"profile": profile}), json.dumps(frame["params"]).encode()
+    params = dict(frame["params"])
+    if route == "/api/cron/jobs" and params.get("routine_lifetime"):
+        route = "/api/routines/create"
+    if route in ("/api/routines/action", "/api/routines/create"):
+        params.pop("profile", None)
+    return "POST", route + "?" + urlencode({"profile": profile}), json.dumps(params).encode()
 
 
 def workflow_reply(request_id, *, result=None, error=None, code=-32603):

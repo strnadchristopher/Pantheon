@@ -170,6 +170,8 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
+            ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
+            ("Inbox", Some(Open(Overlay::Tray))),
             ("Check for updates", Some(Open(Overlay::Updates))),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
@@ -427,11 +429,19 @@ mod tests {
     use crate::workspace::Overlay;
 
     #[test]
-    fn mvp_palette_contains_no_page_commands() {
-        let has_page = groups()
+    fn mvp_palette_exposes_only_the_routines_page() {
+        let pages: Vec<_> = groups()
             .iter()
             .flat_map(|(_, rows)| rows.iter())
-            .any(|(_, cmd)| matches!(cmd, Some(Command::Open(Overlay::Page(_)))));
-        assert_eq!(has_page, !crate::mvp::MVP);
+            .filter_map(|(_, cmd)| match cmd {
+                Some(Command::Open(Overlay::Page(page))) => Some(*page),
+                _ => None,
+            })
+            .collect();
+        if crate::mvp::MVP {
+            assert_eq!(pages, vec![crate::pages::Page::Routines]);
+        } else {
+            assert!(pages.contains(&crate::pages::Page::Routines));
+        }
     }
 }

@@ -173,7 +173,8 @@ impl Workspace {
             CLOSED
         };
         let changed = self.right_sidebar.prefs.open != open;
-        if self.right_sidebar.prefs.tab != tab {
+        let tab_changed = self.right_sidebar.prefs.tab != tab;
+        if tab_changed {
             if let Some(panel) = self.right_sidebar.panels.get_mut(&self.active) {
                 panel.selected = None;
                 panel.preview = None;
@@ -208,6 +209,9 @@ impl Workspace {
         }
         if open && tab == RightTab::Changes {
             self.refresh_right_sidebar(cx);
+        }
+        if open && tab == RightTab::Routines && (changed || tab_changed) {
+            self.open_routines(cx);
         }
         cx.notify();
     }
@@ -626,30 +630,32 @@ impl Workspace {
                     .get(&app.active)
                     .and_then(|p| p.commit.as_ref())
                     .is_some_and(|e| e.read(cx).focus.is_focused(window));
-                if !editing_commit {
+                if !editing_commit && app.right_sidebar.prefs.tab != RightTab::Routines {
                     app.focus.focus(window);
                 }
             }));
         let tab = state.prefs.tab;
+        let tight = width < 340.;
         panel = panel.child(
             row()
                 .w_full()
                 .h(px(48.))
-                .px(px(12.))
-                .gap(px(4.))
+                .px(px(if tight { 6. } else { 12. }))
+                .gap(px(if tight { 1. } else { 4. }))
                 .flex_none()
                 .children(
                     [
                         (RightTab::Artifacts, "Artifacts", "rightbar-artifacts"),
                         (RightTab::Changes, "Changes", "rightbar-changes"),
+                        (RightTab::Routines, "Routines", "rightbar-routines"),
                         (RightTab::Praxis, "Praxis", "rightbar-praxis"),
                     ]
                     .into_iter()
                     .map(|(target, label, id)| {
                         button(id, label, palette)
                             .h(px(32.))
-                            .px(px(8.))
-                            .text_size(px(14.5))
+                            .px(px(if tight { 4. } else { 8. }))
+                            .text_size(px(if tight { 12. } else { 14. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if tab == target {
                                 palette.ink
@@ -667,9 +673,13 @@ impl Workspace {
                 )
                 .child(div().flex_1())
                 .when(tab == RightTab::Changes, |header| {
+                    let refresh = if tight {
+                        right_icon("rightbar-refresh", "retry", "Refresh changes", palette, cx)
+                    } else {
+                        button("rightbar-refresh", "Refresh", palette).text_size(px(12.))
+                    };
                     header.child(
-                        button("rightbar-refresh", "Refresh", palette)
-                            .text_size(px(12.))
+                        refresh
                             .children(probe::region(&self.probe, "rightbar-refresh", None))
                             .on_click(cx.listener(|app, _, _, cx| app.refresh_right_sidebar(cx))),
                     )
@@ -686,19 +696,28 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_right_sidebar(cx))),
                 ),
         );
-        let data = state.panels.get(&self.active);
-        panel = panel.child(
-            muted(self.tile().title.clone(), palette)
-                .text_size(px(12.))
-                .px(px(20.))
-                .pb(px(14.))
-                .line_clamp(1)
-                .flex_none(),
-        );
+        let data = if tab == RightTab::Routines {
+            None
+        } else {
+            state.panels.get(&self.active)
+        };
+        panel = panel.when(tab != RightTab::Routines, |panel| {
+            panel.child(
+                muted(self.tile().title.clone(), palette)
+                    .text_size(px(12.))
+                    .px(px(20.))
+                    .pb(px(14.))
+                    .line_clamp(1)
+                    .flex_none(),
+            )
+        });
         panel = panel.child(div().h(px(1.)).flex_none().bg(palette.line));
         panel = match tab {
             RightTab::Artifacts => panel.child(self.right_artifacts(palette, data, cx)),
             RightTab::Changes => panel.child(self.right_changes(palette, data, cx)),
+            RightTab::Routines => panel.when(self.visible_page().is_none(), |panel| {
+                panel.child(self.routines_panel(false, palette, cx))
+            }),
             RightTab::Praxis => panel.child(self.right_praxis(palette, cx)),
         };
         if let Some(data) = data {
