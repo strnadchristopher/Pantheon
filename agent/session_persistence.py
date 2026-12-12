@@ -277,6 +277,15 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     return int(written)
 
 
+def _is_silent_machinery_reply(agent, msg: dict) -> bool:
+    """A final assistant row that is only a silence marker, answering a background-completion turn."""
+    if msg.get("role") != "assistant" or msg.get("tool_calls") or msg.get("display_kind"):
+        return False
+    from gateway.response_filters import is_intentional_silence_response, is_machinery_display_kind
+    return (is_machinery_display_kind(getattr(agent, "_turn_display_kind", None))
+            and is_intentional_silence_response(msg.get("content")))
+
+
 def _db_flush_collect(agent, messages: list[dict], conversation_history: Optional[list[dict]],
                       replay_history: bool = False):
     """Scan for un-flushed messages; returns ``(rows, msgs)`` to write in one transaction. ``replay_history``
@@ -319,6 +328,10 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             # context intact while transcript pollers omit unsolicited presentation.
             msg["display_kind"] = "hidden"
             msg["display_metadata"] = {**(msg.get("display_metadata") or {}), "notification_category": "diagnostic"}
+        elif not is_history and _is_silent_machinery_reply(agent, msg):
+            # The model chose not to answer a background-completion notice (late, duplicate or already
+            # handled). Keep the row for model context; no surface paints it, so a reload stays quiet.
+            msg["display_kind"] = "hidden"
         if msg.get("role") == "tool" and not msg.get(TOOL_CALL_UID):
             # A result whose call was flushed in an earlier batch: pair it with the uid that assistant row
             # minted (same-batch pairing happens inside the insert).
