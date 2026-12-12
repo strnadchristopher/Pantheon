@@ -10,8 +10,17 @@ use hermes_desktop_gpui::{
     gateway::Reply,
     landing::model_label,
     model_catalog::{ModelCatalog, ModelChoice, QuotaAccount, ReadForkQuotas, ReadModelCatalog},
-    wire::{ModelChange, SetModel},
+    wire::{ModelChange, ModelReply, SetModel},
 };
+
+/// A guarded mid-chat pick waiting on the user: the gateway wrote nothing yet.
+#[derive(Clone, Debug)]
+pub struct ModelConfirm {
+    pub session: String,
+    pub choice: Option<ModelChoice>,
+    pub token: String,
+    pub message: String,
+}
 
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
@@ -345,14 +354,43 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tile = self.tile();
-        if self.model_change_unavailable(tile).is_some() {
+        if self.model_change_unavailable(self.tile()).is_some() {
             return;
         }
-        if let Some(snapshot) = &tile.session {
-            let Some(revision) = snapshot.revision else {
+        if let Some(snapshot) = &self.tile().session {
+            if snapshot.revision.is_none() {
                 return;
-            };
+            }
+            self.send_model(model, None, cx);
+        } else if self.model_choice_supported() {
+            if let Some(tile) = self.tile_mut(self.active) {
+                tile.draft_model = model;
+            }
+        } else {
+            return;
+        }
+        self.schedule_save(cx);
+        self.close_overlay();
+        self.return_focus = None;
+        self.focus_draft(window, cx);
+        cx.notify();
+    }
+
+    /// Writes the active chat's model pick; `confirm` is the token a guarded pick handed out.
+    fn send_model(
+        &mut self,
+        model: Option<ModelChoice>,
+        confirm: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tile = self.tile();
+        let Some(snapshot) = &tile.session else {
+            return false;
+        };
+        let Some(revision) = snapshot.revision else {
+            return false;
+        };
+        {
             let key = tile.key;
             let session = snapshot.session_id.clone();
             let previous = tile.draft_model.clone();
@@ -362,6 +400,7 @@ impl Workspace {
                     .as_ref()
                     .map_or("reset".to_owned(), |choice| choice.model.clone()),
                 provider: model.as_ref().map(|choice| choice.provider.clone()),
+                confirm,
             };
             if self.call(
                 Operation::WriteModel {
@@ -383,18 +422,35 @@ impl Workspace {
                 tile.editing_effort = true;
                 tile.model_rollback = Some(previous);
                 tile.draft_model = optimistic;
+                tile.model_confirm = None;
+                return true;
             }
-        } else if self.model_choice_supported() {
-            if let Some(tile) = self.tile_mut(self.active) {
-                tile.draft_model = model;
-            }
-        } else {
+        }
+        false
+    }
+
+    /// Applies the guarded pick the composer is asking about, with its one-time token.
+    pub(crate) fn confirm_model(&mut self, cx: &mut Context<Self>) {
+        let Some(ask) = self.tile().model_confirm.clone() else {
+            return;
+        };
+        let current = self.tile().session.as_ref().map(|s| s.session_id.as_str());
+        if current != Some(ask.session.as_str())
+            || self.model_change_unavailable(self.tile()).is_some()
+        {
             return;
         }
-        self.schedule_save(cx);
-        self.close_overlay();
-        self.return_focus = None;
-        self.focus_draft(window, cx);
+        if self.send_model(ask.choice, Some(ask.token), cx) {
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Declines the guarded pick: nothing was written, so there is nothing to undo.
+    pub(crate) fn keep_model(&mut self, cx: &mut Context<Self>) {
+        if let Some(tile) = self.tile_mut(self.active) {
+            tile.model_confirm = None;
+        }
         cx.notify();
     }
 
@@ -416,15 +472,34 @@ impl Workspace {
         tile.editing_effort = false;
         let previous = tile.model_rollback.take();
         let result = reply.decode::<SetModel>();
-        let saved = matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation);
-        if !matches!(&result, Ok(receipt) if receipt.session_id == session && receipt.execution_generation == tile.generation)
-        {
-            if let Some(previous) = previous {
-                tile.draft_model = previous;
-            }
+        let saved = matches!(&result, Ok(ModelReply::Applied(receipt)) if receipt.session_id == session && receipt.execution_generation == tile.generation);
+        if !saved && let Some(previous) = previous {
+            tile.draft_model = previous;
         }
         match result {
-            Ok(receipt)
+            Ok(ModelReply::Confirm(ask)) => {
+                // The guard wrote nothing: ask, and only the returned token applies the target.
+                let target = ask
+                    .target_model
+                    .or_else(|| choice.as_ref().map(|c| c.model.clone()))
+                    .unwrap_or_else(|| "this model".into());
+                let message = ask.confirm_message.trim();
+                tile.notice = None;
+                tile.model_confirm = Some(ModelConfirm {
+                    session: session.to_owned(),
+                    choice,
+                    token: ask.confirm,
+                    message: if message.is_empty() {
+                        format!("Switch this chat to {target}?")
+                    } else {
+                        message.to_owned()
+                    },
+                });
+            }
+            Ok(ModelReply::Unchanged(noop)) => {
+                tile.notice = Some(noop.note.unwrap_or_else(|| "Model unchanged".into()))
+            }
+            Ok(ModelReply::Applied(receipt))
                 if receipt.session_id == session
                     && receipt.execution_generation == tile.generation =>
             {
@@ -444,7 +519,7 @@ impl Workspace {
                 }
                 self.schedule_save(cx);
             }
-            Ok(_) => {
+            Ok(ModelReply::Applied(_)) => {
                 tile.notice = Some(
                     "Model change returned a stale receipt. Reopen the chat to refresh.".into(),
                 )
