@@ -202,7 +202,7 @@ class TestTerminalSchema:
                 "exit_code": 0, "output": "Reply from mini:\ntail"}
         cut = format_process_notification({**base, "output_cut": 3000})
         assert "3000" in cut and "proc_abc" in cut
-        assert cut.endswith("Reply from mini:\ntail]")
+        assert "Reply from mini:\ntail]\n" in cut  # output tail intact, then the stale-notice note
         assert "cut" not in format_process_notification(base)
 
 

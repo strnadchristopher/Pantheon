@@ -11,6 +11,14 @@ from agent.subagents import config as delegate_tool_config
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
+# The surface already shows every completion as its own status row, so a reply that only explains
+# a late, duplicate or already-handled notice is noise. A bare marker on these machinery turns is
+# delivered as nothing (gateway: is_machinery_display_kind; desktop: tui_gateway.prompt_turn).
+STALE_NOTICE_SILENCE_NOTE = (
+    "If this changes nothing you have already told the user (it arrived after you finished, repeats a "
+    "result you already reported, or concerns work that is already done), reply with exactly [SILENT] "
+    "and nothing else. The user already sees this completion as a status row, so do not write a message "
+    "just to explain a late or duplicate notice.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +40,10 @@ class ProcessNotificationBatch:
         header = (f"[IMPORTANT: {len(messages)} background processes completed. "
                   "Treat these results as one batch and give one consolidated response; "
                   "preserve failures and actionable results.]")
-        return "\n\n".join((header, *messages))
+        # Each single notice carries the silence note; say it once for the batch.
+        suffix = f"\n{STALE_NOTICE_SILENCE_NOTE}"
+        bodies = [m[:-len(suffix)] if m.endswith(suffix) else m for m in messages]
+        return "\n\n".join((header, *bodies, STALE_NOTICE_SILENCE_NOTE))
 
     def display_text(self, registry) -> str:
         return process_completion_display_text([event for event, _text in self._live(registry)])
@@ -336,6 +347,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += _process_accounting_lines(r)
+    lines += ["", STALE_NOTICE_SILENCE_NOTE]
     return "\n".join(lines)
 
 
@@ -395,6 +407,7 @@ def _format_async_delegation(evt: dict) -> str:
             lines += _recovery_lines(evt)
         if summary:
             lines += ["Partial output:", summary]
+    lines += ["", STALE_NOTICE_SILENCE_NOTE]
     return "\n".join(lines)
 
 
@@ -588,4 +601,4 @@ def format_process_notification(evt: dict) -> str | None:
                 f"session_id=\"{_sid}\") has the full output)\n{_out}")
     return (
         f"[IMPORTANT: Background process {_sid} {_completion_status(evt)} (exit code {_exit}{_signal}).\n"
-        f"{attribution}Command: {_cmd}\nOutput:\n{_out}]")
+        f"{attribution}Command: {_cmd}\nOutput:\n{_out}]\n{STALE_NOTICE_SILENCE_NOTE}")
