@@ -17,6 +17,7 @@ pub enum RightTab {
     #[default]
     Artifacts,
     Changes,
+    Routines,
     /// A chat's thinking and tool use, gathered out of the transcript.
     Praxis,
 }

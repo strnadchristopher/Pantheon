@@ -3,21 +3,19 @@ use crate::pages::{Page, PageContent};
 use gpui::Context;
 use hermes_desktop_gpui::{
     gateway::Reply,
-    workflow_reads::{LibraryIndex, LibrarySession, LibrarySessions, LibraryTranscript, Routines},
+    workflow_reads::{LibraryIndex, LibrarySession, LibrarySessions, LibraryTranscript},
 };
 use std::collections::VecDeque;
 
 pub(super) enum WorkflowRead {
     LibrarySessions,
     LibraryTranscript(Box<LibraryLoad>),
-    Routines,
 }
 
 impl WorkflowRead {
     fn page(&self) -> Page {
         match self {
             Self::LibrarySessions | Self::LibraryTranscript(_) => Page::Library,
-            Self::Routines => Page::Routines,
         }
     }
 }
@@ -40,11 +38,6 @@ impl Workspace {
                 LibrarySessions::default(),
                 cx,
             ),
-            Page::Routines => self.call(
-                Operation::Workflow(revision, WorkflowRead::Routines),
-                Routines {},
-                cx,
-            ),
             _ => unreachable!(),
         }
     }
@@ -61,12 +54,6 @@ impl Workspace {
             return;
         }
         let result = match read {
-            WorkflowRead::Routines => reply.decode::<Routines>().map(|jobs| {
-                jobs.into_iter()
-                    .map(|job| job.row())
-                    .collect::<Vec<_>>()
-                    .into()
-            }),
             WorkflowRead::LibrarySessions => match reply.decode::<LibrarySessions>() {
                 Ok(list) => {
                     let failure = list.errors.first().map(|error| {

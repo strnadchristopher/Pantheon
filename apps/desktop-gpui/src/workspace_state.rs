@@ -52,14 +52,16 @@ impl Workspace {
         let Some(state) = state else {
             return;
         };
+        self.home.saved = state.home;
+        self.home.restored = true;
         self.models.selections = state.model_choices;
         self.models.catalog = state.model_catalog.map(Ok);
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
         let mut ids = BTreeSet::new();
-        let tiles = state
-            .tiles
-            .into_iter()
+        let mut saved_tiles = state.tiles.into_iter();
+        let tiles = saved_tiles
+            .by_ref()
             .take(16)
             .filter(|tile| {
                 tile.key > 0
@@ -78,9 +80,10 @@ impl Workspace {
             self.next_tile = *ids.last().unwrap_or(&1);
             self.tabs = tiles;
         }
-        self.parked_drafts = state
-            .parked
-            .into_iter()
+        // Preserve unsent text from older workspaces that opened more than 16 sessions.
+        self.parked_drafts = saved_tiles
+            .filter(|tile| !tile.text.is_empty())
+            .chain(state.parked)
             .take(32)
             .filter(|tile| {
                 tile.key > 0
@@ -89,6 +92,17 @@ impl Workspace {
                     && ids.insert(tile.key)
             })
             .collect();
+        // An unsent linked chat can have a draft but no durable gateway ID.
+        // Keep its local link only while the associated draft still exists.
+        self.home
+            .saved
+            .threads
+            .retain(|thread| thread.session.is_some() || ids.contains(&thread.key));
+        if self.home.saved.session.is_none()
+            && self.home.saved.key.is_some_and(|key| !ids.contains(&key))
+        {
+            self.home.saved.key = None;
+        }
         self.next_tile = *ids.last().unwrap_or(&self.next_tile);
         self.sidebar_width = state
             .sidebar_width
@@ -161,6 +175,7 @@ impl Workspace {
         };
         let state = State {
             active: self.active,
+            home: self.home.saved.clone(),
             model_choices: self.models.selections.clone(),
             model_catalog: self
                 .models

@@ -19,6 +19,7 @@ pub mod model_catalog;
 pub mod mvp;
 pub mod reveal;
 pub mod right_sidebar;
+pub mod routines;
 pub mod sidebar_motion;
 
 pub mod transcript;

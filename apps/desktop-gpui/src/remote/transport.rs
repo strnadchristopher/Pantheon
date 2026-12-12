@@ -607,7 +607,23 @@ fn workflow_route(
         .as_object()
         .cloned()
         .ok_or(Failure::InvalidResponse)?;
+    if frame.get("http_get").is_some() && post {
+        return Err(Failure::InvalidResponse);
+    }
     let route = match (post, route) {
+        (false, crate::routines::SNAPSHOT_ROUTE) if params.is_empty() => route.to_owned(),
+        (true, "/api/cron/jobs") if params.contains_key("routine_lifetime") => {
+            "/api/routines/create".to_owned()
+        }
+        (true, crate::routines::ACTION_ROUTE) => {
+            let action =
+                serde_json::from_value::<crate::routines::Write>(Value::Object(params.clone()))
+                    .map_err(|_| Failure::InvalidResponse)?;
+            if !action.valid() {
+                return Err(Failure::InvalidResponse);
+            }
+            route.to_owned()
+        }
         (false, "/api/sessions/{session_id}/messages") => {
             let sid = params
                 .remove("session_id")
@@ -678,7 +694,13 @@ async fn workflow(
     profile: &str,
 ) -> Result<(u64, Value), Failure> {
     let id = frame["id"].as_u64().ok_or(Failure::InvalidResponse)?;
-    let (method, path, body) = workflow_route(&frame, profile)?;
+    let Ok((method, path, body)) = workflow_route(&frame, profile) else {
+        return Ok((
+            id,
+            json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32602,"message":"unsupported_request"}}),
+        ));
+    };
     let result = session
         .lock()
         .await
@@ -689,6 +711,8 @@ async fn workflow(
         Err(Failure::SignInRequired) => return Err(Failure::SignInRequired),
         Err(error) => {
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message": match error {
+                Failure::Http(404 | 405) if frame["http_get"] == crate::routines::SNAPSHOT_ROUTE => "routines_unsupported",
+                Failure::Http(400 | 409 | 422) if frame["http_post"] == crate::routines::ACTION_ROUTE => "routine_action_rejected",
                 Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
             }}})
         }
@@ -804,6 +828,44 @@ mod tests {
         );
         assert!(workflow_route(&json!({"http_post":"/api/admin","params":{}}), "default").is_err());
     }
+    #[test]
+    fn routine_requests_use_fixed_verbs_typed_actions_and_the_authenticated_profile() {
+        let (method, path, body) = workflow_route(
+            &json!({"http_get":"/api/routines","params":{}}),
+            "a/profile",
+        )
+        .unwrap();
+        assert_eq!(method, reqwest::Method::GET);
+        assert_eq!(path, "/api/routines?profile=a%2Fprofile");
+        let (_, create, _) = workflow_route(
+            &json!({"http_post":"/api/cron/jobs","params":{"routine_lifetime":"review"}}),
+            "current",
+        )
+        .unwrap();
+        assert_eq!(create, "/api/routines/create?profile=current");
+        assert_eq!(body, None);
+        let params = json!({"action":"edit","id":"id/with/slashes","value":"0 9 * * 1-5"});
+        let (method, path, body) = workflow_route(
+            &json!({"http_post":"/api/routines/action","params":params}),
+            "owner",
+        )
+        .unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, "/api/routines/action?profile=owner");
+        assert_eq!(body, Some(params));
+        for frame in [
+            json!({"http_post":"/api/routines","params":{}}),
+            json!({"http_get":"/api/routines/action","params":{}}),
+            json!({"http_get":"/api/routines?profile=foreign","params":{}}),
+            json!({"http_get":"/api/routines","params":{"profile":"foreign"}}),
+            json!({"http_post":"/api/routines/action","params":{"action":"edit","id":"job","value":"@daily","profile":"foreign"}}),
+            json!({"http_post":"/api/routines/action","params":{"action":"run","id":"job"}}),
+            json!({"http_post":"/api/routines/action","params":{"action":"budget","id":"job","value":10}}),
+        ] {
+            assert!(workflow_route(&frame, "owner").is_err(), "{frame}");
+        }
+    }
+
     #[test]
     fn sidebar_routes_use_the_authenticated_profile_and_fixed_endpoints() {
         for route in [

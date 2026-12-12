@@ -690,6 +690,7 @@ impl Workspace {
                 self.parked_drafts
                     .iter()
                     .rev()
+                    .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
                     .filter(|draft| {
                         draft
                             .stored
@@ -728,6 +729,10 @@ impl Workspace {
         let open = self.open_chats();
         let mut ordered: Vec<_> = sessions
             .iter()
+            .filter(|session| {
+                !self.home_session(&crate::workspace::shell_state::session_id(session))
+                    && !self.home_session(&session.session_id)
+            })
             .map(|session| (session, self.row_view(session)))
             .collect();
         if !history {
@@ -959,6 +964,10 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
+            .children(
+                self.home_rail(tile, palette, cx)
+                    .map(|rail| column().items_center().w_full().flex_none().child(rail)),
+            )
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {
@@ -1916,9 +1925,8 @@ impl Workspace {
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
-                Some(Overlay::Page(Page::Library | Page::Routines)) => self.current_overlay().is_some_and(|overlay| {
-                    matches!(overlay, Overlay::Page(page) if matches!(self.page_data.0.get(&page), Some(Ok(content)) if content.warning.is_none()))
-                }),
+                Some(Overlay::Page(Page::Library)) => matches!(self.page_data.0.get(&Page::Library), Some(Ok(content)) if content.warning.is_none()),
+                Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
@@ -1929,6 +1937,7 @@ impl Workspace {
             .position(|other| other.key == self.active)
             .into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
+        state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
@@ -2011,11 +2020,7 @@ impl Workspace {
                 overlay.pt(px(58.)).child(self.library_page(palette, cx))
             })
             .when(page != Page::Library, |overlay| {
-                let top = if matches!(page, Page::Agents | Page::Routines) {
-                    7.
-                } else {
-                    56.
-                };
+                let top = if page == Page::Agents { 7. } else { 56. };
                 overlay.child(
                     column()
                         .flex_1()
@@ -2027,72 +2032,6 @@ impl Workspace {
                 )
             })
             .child(close.absolute().top(px(14.)).right(px(14.)))
-    }
-
-    pub(crate) fn workflow_body(
-        &self,
-        page: Page,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let retry = || {
-            button("page-retry", "Retry", palette).on_click(cx.listener(
-                move |app, _, window, cx| {
-                    app.overlay_focus.focus(window);
-                    app.load_page(page, cx);
-                    cx.notify();
-                },
-            ))
-        };
-        let text = |key: String, value: String| transcript_text::TranscriptText {
-            value,
-            selection: None,
-            links: Vec::new(),
-            code: false,
-            highlighting: None,
-            paint: None,
-            observe: self.probe.clone().map(|probe| (probe, key)),
-            spans: Vec::new(),
-            size: None,
-            accent: None,
-            fade_tail: 0,
-            fade_alphas: Vec::new(),
-        };
-        match self.page_data.0.get(&page) {
-            None => column().child(text("page-status".into(), "Loading…".into())),
-            Some(Err(error)) => column()
-                .gap(px(8.))
-                .items_start()
-                .child(text("page-status".into(), page.read_error().into()))
-                .child(muted(error.clone(), palette))
-                .child(retry()),
-            Some(Ok(content)) if content.rows.is_empty() => {
-                column().child(text("page-status".into(), page.empty().into()))
-            }
-            Some(Ok(content)) => column()
-                .when_some(content.warning.as_ref(), |body, warning| {
-                    body.child(text("page-status".into(), warning.clone()))
-                        .child(retry())
-                })
-                .children(
-                    content
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(index, (title, detail))| {
-                            column()
-                                .w_full()
-                                .py(px(8.))
-                                .border_b_1()
-                                .border_color(palette.line)
-                                .child(text(format!("page-row-{index}-title"), title.clone()))
-                                .child(div().text_color(palette.muted).child(text(
-                                    format!("page-row-{index}-detail"),
-                                    detail.clone(),
-                                )))
-                        }),
-                ),
-        }
     }
 
     fn overlay(
@@ -3284,7 +3223,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.close_open_effort(w, cx) {
+                if a.cancel_routine_input(w, cx) || a.close_open_effort(w, cx) {
                     return;
                 }
                 if a.boot_recovery.visible {

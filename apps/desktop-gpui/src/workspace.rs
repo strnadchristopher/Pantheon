@@ -13,6 +13,10 @@ mod cleanup;
 mod composer_effort;
 #[path = "workspace_dictation.rs"]
 mod dictation;
+#[path = "home.rs"]
+mod home;
+#[path = "home_ui.rs"]
+mod home_ui;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -35,6 +39,12 @@ mod plugin_ui;
 pub(crate) mod praxis_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
+#[path = "routine_detail_ui.rs"]
+mod routine_detail_ui;
+#[path = "routine_hub.rs"]
+mod routine_hub;
+#[path = "routines_ui.rs"]
+mod routines_ui;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
 #[path = "workspace_state.rs"]
@@ -773,6 +783,7 @@ enum Operation {
     Capabilities,
     Manage(u64, management::Request),
     Workflow(u64, WorkflowRead),
+    Routines(routine_hub::Request),
     Describe,
     Setup,
     LandingProfile,
@@ -903,6 +914,8 @@ pub struct Workspace {
     pub tiling_preferences: hermes_desktop_gpui::drafts::TilingPreferences,
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
+    routines: routine_hub::Hub,
+    home: home::Home,
     pub probe: Option<crate::probe::Probe>,
     /// Bundled SVG icons are always available; kept for callers that still
     /// accept a text fallback (e.g. a stripped asset source).
@@ -1050,6 +1063,8 @@ impl Workspace {
             tiling_preferences: Default::default(),
             page_data: Default::default(),
             workflow_revision: 0,
+            routines: routine_hub::Hub::new(cx),
+            home: home::Home::default(),
             probe,
             portal_icons: true,
             portal_art,
@@ -1155,6 +1170,8 @@ impl Workspace {
     fn dial(&mut self, cx: &mut Context<Self>) {
         self.connection += 1;
         let generation = self.connection;
+        self.routines.disconnect();
+        self.home_disconnected();
         self.gateway = None;
         self.requests.clear();
         self.native.host.disconnect();
@@ -1243,6 +1260,8 @@ impl Workspace {
         self.pending_setup = None;
         self.requests.clear();
         self.right_sidebar.disconnect();
+        self.routines.disconnect();
+        self.home_disconnected();
         self.native.host.disconnect();
         self.cleanup.reset();
         self.held.clear();
@@ -1459,6 +1478,7 @@ impl Workspace {
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
                         | Operation::Workflow(..)
+                        | Operation::Routines(..)
                         | Operation::RightSidebar(..)
                         | Operation::Manage(..)
                         | Operation::Activity(_)
@@ -1572,6 +1592,7 @@ impl Workspace {
             Operation::Manage(revision, request) => {
                 self.finish_management(revision, request, reply, cx)
             }
+            Operation::Routines(request) => self.routine_response(request, reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::ReadUpstream => self.finish_upstream_read(reply),
@@ -1867,6 +1888,7 @@ impl Workspace {
                 self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
+                self.reconnect_routines(cx);
                 self.pantheon_connected(cx);
                 self.refresh_upstream(cx);
                 if let Some(status) = self.pending_setup.take() {
@@ -1915,6 +1937,7 @@ impl Workspace {
         let hydrated = match result {
             Ok(hydrated) => hydrated,
             Err(reason) => {
+                let recovered = self.home_resume_failed(key, created, &reason, cx);
                 if let Some(tile) = self.tile_mut(key) {
                     tile.drop_preview();
                     tile.refreshing = false;
@@ -1922,7 +1945,7 @@ impl Workspace {
                     if let Some(send) = &mut tile.optimistic {
                         send.fail(false);
                     }
-                    tile.notice = Some(reason);
+                    tile.notice = (!recovered).then_some(reason);
                 }
                 if !self.tabs.iter().any(|tile| tile.refreshing) {
                     self.held.clear();
@@ -1950,7 +1973,9 @@ impl Workspace {
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
+        let prior;
         if let Some(tile) = self.tile_mut(key) {
+            prior = tile.stored.clone();
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
                 && tile.session.is_none();
@@ -2000,6 +2025,7 @@ impl Workspace {
             );
             return;
         }
+        self.home_snapshot(key, &stored_session_id, prior.as_deref(), created, cx);
         self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
@@ -2469,6 +2495,7 @@ impl Workspace {
             self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
+            self.default_home(cx);
             let keys = self
                 .tabs
                 .iter()
@@ -2490,6 +2517,7 @@ impl Workspace {
         self.welcome_seen = true;
         self.welcome_place = None;
         self.focus_on_landing = self.current_overlay().is_none();
+        self.default_home(cx);
         self.resume_active(cx);
         self.schedule_save(cx);
         cx.notify();
@@ -2506,6 +2534,7 @@ impl Workspace {
                     }
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
+                        app.routine_poll(cx);
                         cx.notify();
                     }
                     true
@@ -2664,14 +2693,18 @@ impl Workspace {
         if self.boot != Boot::Ready || self.tabs.len() >= 8 {
             return;
         }
-        self.next_tile += 1;
-        let key = self.next_tile;
-        let tile = Tile::new(key, cx);
-        Self::watch_draft(&tile.draft, cx);
-        self.tabs.push(tile);
+        let key = self.blank_tile(cx);
         self.schedule_save(cx);
         self.select(key, window, cx);
         self.focus_draft(window, cx);
+    }
+
+    fn blank_tile(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.next_tile += 1;
+        let tile = Tile::new(self.next_tile, cx);
+        Self::watch_draft(&tile.draft, cx);
+        self.tabs.push(tile);
+        self.next_tile
     }
 
     pub fn select(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -2696,12 +2729,16 @@ impl Workspace {
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
+            if self.fullscreen.is_some() {
+                self.fullscreen = Some(key);
+            }
         }
         self.transition_overlay(OverlayAction::Reset);
         self.return_focus = None;
         self.schedule_save(cx);
         self.resume_active(cx);
         self.refresh_right_sidebar(cx);
+        self.home_mark_seen(cx);
         cx.notify();
     }
 
@@ -2721,6 +2758,7 @@ impl Workspace {
             self.schedule_save(cx);
             self.focus.focus(window);
             self.resume_active(cx);
+            self.home_mark_seen(cx);
             cx.notify();
         }
     }
@@ -2733,6 +2771,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.boot != Boot::Ready {
+            return;
+        }
+        // Never open a new session beyond the workspace restoration limit.
+        if self.tabs.len() >= 16
+            && !self
+                .tabs
+                .iter()
+                .any(|tile| tile.stored.as_deref() == Some(&id))
+        {
+            self.banner = Some("Close a tile to open another session.".into());
+            cx.notify();
             return;
         }
         let key = self.stored_tile(id, title, cx);
@@ -2814,6 +2863,7 @@ impl Workspace {
             }
             self.parked_drafts.push(saved);
         }
+        self.home_closed(key);
         let detach = tile.session.as_ref().map(|snapshot| {
             (
                 snapshot.session_id.clone(),
@@ -3278,7 +3328,7 @@ impl Workspace {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
-        if text.is_none() && tile.outbox.is_empty() {
+        if text.is_none() && tile.outbox.is_empty() && !self.home_creating(key) {
             return;
         }
         let request_id = tile.create_id.clone();
@@ -3314,6 +3364,7 @@ impl Workspace {
             tile.refreshing = true;
             tile.creating = text;
         } else {
+            self.home_resume_failed(key, true, "Could not open the linked chat.", cx);
             self.fail_optimistic_send(key, true, cx);
         }
     }
@@ -3324,6 +3375,7 @@ impl Workspace {
             self.route_forward.clear();
             self.active = key;
             self.resume_active(cx);
+            self.home_mark_seen(cx);
             self.schedule_save(cx);
             cx.notify();
         }
