@@ -292,7 +292,9 @@ def _stage_candidate(directory, release):
         _run([*git, "checkout", "--quiet", "--detach", commit], source, env)
         cache = directory.parent.parent / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
-              "--out", str(directory / "venv"), "--extra", "web", "--cache", str(cache)], source, env)
+              "--out", str(directory / "venv"), "--extra", "web",
+              *(["--extra", "pantheon-plugins"] if release.is_beta else []),
+              "--cache", str(cache)], source, env)
         if release.is_beta:
             _stage_plugin_dependencies(directory, source, env, locked_only=True)
         else:
