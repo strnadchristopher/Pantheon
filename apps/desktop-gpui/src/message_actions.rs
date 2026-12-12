@@ -218,11 +218,15 @@ impl Workspace {
                     else {
                         return;
                     };
+                    let compact = self.compact_wire_supported();
                     let sent = self.call(
                         Operation::MessageRewound(key, text, typed),
                         Resume {
                             session_id,
                             display_projection: true,
+                            omit_messages: false,
+                            display_only: compact,
+                            include_inventory: compact.then_some(false),
                         },
                         cx,
                     );

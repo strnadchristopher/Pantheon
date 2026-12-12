@@ -49,11 +49,17 @@ class ProjectInfo(Result):
     auto_created: bool = False
 
 
+class ProjectsListParams(ProfileParams):
+    if_none_match: str | None = None
+
+
 class ProjectsPayload(Result):
     """``methods_projects._projects_payload``: every project (archived included) + the active id."""
 
     projects: list[ProjectInfo]
     active_id: str | None = None
+    etag: str | None = None
+    not_modified: bool | None = None
 
 
 class ProjectResult(Result):
@@ -70,7 +76,7 @@ class ProjectIdParams(ProfileParams):
     id: str
 
 
-method("projects.list", params=ProfileParams, result=ProjectsPayload,
+method("projects.list", params=ProjectsListParams, result=ProjectsPayload,
        doc="Every project of the profile (archived included) plus which one is active.")
 method("projects.get", params=ProjectIdParams, result=ProjectResult,
        doc="One stored project with its folders.")
