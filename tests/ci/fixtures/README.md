@@ -1,5 +1,8 @@
 # GitHub Actions workflows
 
+> Historical reference for the inherited Hermes workflows before Pantheon retired them.
+> The YAML files here are test fixtures. See [Pantheon's current workflow documentation](../../../.github/workflows/PANTHEON.md).
+
 This directory has 39 workflow files. Most of them are **reusable workflows**
 (`on: workflow_call`). They never start on their own; an entry-point workflow
 calls them. This README covers what starts each workflow, which jobs it skips
