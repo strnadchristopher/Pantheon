@@ -340,7 +340,7 @@ fn inspect(
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
     if raw {
         let (text, _) = tool::bounded(&copy, all);
-        body = body.child(crate::ui::render_md_block(
+        body = body.child(fixed(crate::ui::render_md_block(
             &MdBlock::Code {
                 lang: "json".into(),
                 text,
@@ -350,14 +350,14 @@ fn inspect(
             None,
             false,
             None,
-        ));
+        )));
     } else {
         let mut budget = if all { 2048 } else { 256 };
         for (label, source) in [("Arguments", args), ("Result", result)] {
             if source.is_empty() {
                 continue;
             }
-            body = body.child(ink(label, 11., palette.muted)).child(node(
+            body = body.child(fixed(ink(label, 11., palette.muted))).child(fixed(node(
                 &tool::parse(source),
                 label,
                 format!("{id}/{label}"),
@@ -368,10 +368,10 @@ fn inspect(
                 presentation,
                 cx,
                 &mut budget,
-            ));
+            )));
         }
         if result.is_empty() && running {
-            body = body.child(muted("Waiting for output…", palette));
+            body = body.child(fixed(muted("Waiting for output…", palette)));
         }
     }
     column()
@@ -433,6 +433,13 @@ fn inspect(
                 )),
         ))
         .into_any_element()
+}
+
+/// A child of the capped, scrolling tool body keeps its natural height: the
+/// body scrolls instead of squeezing a tall code panel, whose text would
+/// otherwise spill over the rows below it.
+fn fixed(child: impl IntoElement) -> Div {
+    div().flex_none().w_full().min_w_0().child(child)
 }
 
 pub(super) fn thinking(
