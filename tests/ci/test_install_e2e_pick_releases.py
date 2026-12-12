@@ -8,7 +8,7 @@ from ruamel.yaml import YAML
 
 from tests.ci import workflow_steps
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "install-e2e.yml"
+WORKFLOW = Path(__file__).resolve().parent / "fixtures" / "install-e2e.yml"
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

@@ -1,7 +1,8 @@
 """Paths Pantheon removed from upstream on purpose, kept out of every upstream intake.
 
 ``pm/pantheon-removed-paths.txt`` lists them: one git-relative path per line, a trailing ``/``
-for a whole directory, ``#`` comments. A line ``old -> new`` records a file Pantheon kept under a
+for a whole directory, ``!path`` for an exact exception inside it, and ``#`` comments.
+A line ``old -> new`` records a file Pantheon kept under a
 new path (the GPUI client's fonts and images that used to live in the Electron app): upstream
 edits to ``old`` are applied to ``new`` instead of being dropped.
 
@@ -31,6 +32,7 @@ class RemovedPaths:
     prefixes: tuple[str, ...] = ()
     files: frozenset[str] = frozenset()
     moved: dict[str, str] = field(default_factory=dict)
+    kept: frozenset[str] = frozenset()
 
     @classmethod
     def load(cls, tree: Path) -> RemovedPaths:
@@ -40,9 +42,13 @@ class RemovedPaths:
         prefixes: list[str] = []
         files: set[str] = set()
         moved: dict[str, str] = {}
+        kept: set[str] = set()
         for raw in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
+                continue
+            if line.startswith("!"):
+                kept.add(line[1:])
                 continue
             old, arrow, new = (part.strip() for part in line.partition("->"))
             if arrow:
@@ -52,13 +58,13 @@ class RemovedPaths:
                 prefixes.append(old)
             else:
                 files.add(old)
-        return cls(tuple(prefixes), frozenset(files), moved)
+        return cls(tuple(prefixes), frozenset(files), moved, frozenset(kept))
 
     def __bool__(self) -> bool:
         return bool(self.prefixes or self.files)
 
     def matches(self, path: str) -> bool:
-        return path in self.files or path.startswith(self.prefixes)
+        return path in self.files or (path.startswith(self.prefixes) and path not in self.kept)
 
 
 def _git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:

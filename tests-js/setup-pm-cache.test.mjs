@@ -65,7 +65,7 @@ it('only dependency-carrying callers touch the uv cache', () => {
 
 // The payload producer restores and saves its prepared inputs through the build cache action.
 // These declarations guard the caller seam: a cache hit never replaces preparation.
-const payload = action('../.github/workflows/pm-bundle.yml')
+const payload = action('../tests/ci/fixtures/pm-bundle.yml')
 const BUILD_CACHE = './.github/actions/desktop-build-cache'
 // Jobs are found by the cache action they use, not by id.
 const cacheUsers = workflow => Object.entries(workflow.jobs)
