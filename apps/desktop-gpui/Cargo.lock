@@ -2587,6 +2587,7 @@ dependencies = [
  "hermes-native-session-appearance",
  "image",
  "keyring",
+ "libc",
  "objc",
  "pulldown-cmark",
  "rand 0.8.8",

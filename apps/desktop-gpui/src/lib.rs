@@ -18,6 +18,7 @@ pub mod markdown;
 pub mod model_catalog;
 pub mod model_routing;
 pub mod mvp;
+pub mod quota_view;
 pub mod reveal;
 pub mod right_sidebar;
 pub mod routines;
