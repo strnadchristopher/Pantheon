@@ -928,6 +928,8 @@ pub struct Workspace {
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
+    /// Generation of the release watch loop; see `rewatch_release_status`.
+    pub(crate) release_watch: u64,
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
     pub tight_composer: bool,
@@ -1070,6 +1072,7 @@ impl Workspace {
             ui_settings_save: None,
             sidebar_width_dirty: false,
             release_available: None,
+            release_watch: 0,
             native_update: crate::release_status::NativeUpdate::default(),
             landing_focus: false,
             tight_composer: false,
@@ -1551,7 +1554,11 @@ impl Workspace {
             }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
+                    let channel = self.update_channel();
                     self.ui_settings = UiSettings::from_value(doc.settings);
+                    if self.update_channel() != channel {
+                        self.rewatch_release_status(cx);
+                    }
                     self.ui_settings_revision = Some(doc.revision);
                     self.status_open = self.ui_settings.status_open;
                     self.adopt_saved_look();

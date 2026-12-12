@@ -20,12 +20,18 @@ import httpx
 from hermes_platform.resolver import locate_command
 
 FORK = "https://github.com/strnadchristopher/Pantheon"
-FEED = FORK + "/releases/latest/download/latest.json"
+# One feed per release channel. Stable is cut from `main` once its tests pass; beta is every
+# build of the `beta` branch, named by a rolling release (scripts/desktop-fork/publish-release).
+FEEDS = {
+    "stable": FORK + "/releases/latest/download/latest.json",
+    "beta": FORK + "/releases/download/channel-beta/latest.json",
+}
+FEED = FEEDS["stable"]
 BUILD = re.compile(r"(\d{8}\.\d{4})-([0-9a-f]{12})")
 SHA = re.compile(r"[0-9a-f]{40}")
 _FEED_LOCK = Lock()
 _FEED_TTL = 900
-_feed_cache: tuple[float, Release | None] | None = None
+_feed_cache: tuple[float, str, Release | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -42,9 +48,28 @@ class Release:
         return cls(build, commit)
 
 
-def latest() -> Release:
+def channel() -> str:
+    """The release channel this backend follows: ``stable`` unless beta was chosen.
+
+    ``HERMES_FORK_CHANNEL`` wins (the CLI's ``--channel`` sets it). Otherwise it is the choice
+    made in Pantheon's Settings, which the desktop saves as ``backendUpdateChannel`` in the
+    profile's ``desktop/ui-settings.json``.
+    """
+    chosen = os.environ.get("HERMES_FORK_CHANNEL")
+    if not chosen:
+        try:
+            from hermes_constants import get_hermes_home
+
+            saved = json.loads((get_hermes_home() / "desktop" / "ui-settings.json").read_text(encoding="utf-8"))
+            chosen = saved["settings"].get("backendUpdateChannel")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            chosen = None
+    return chosen if chosen in FEEDS else "stable"
+
+
+def latest(name: str | None = None) -> Release:
     with httpx.Client(follow_redirects=True, timeout=15) as client:
-        result = client.get(FEED)
+        result = client.get(FEEDS[name or channel()])
         result.raise_for_status()
         data = result.json()
     return Release.parse(data["buildId"], data["commit"])
@@ -53,14 +78,15 @@ def latest() -> Release:
 def _advertised_release():
     global _feed_cache
     with _FEED_LOCK:
-        now = time.monotonic()
-        if _feed_cache is None or now - _feed_cache[0] >= _FEED_TTL:
+        now, name = time.monotonic(), channel()
+        # A channel switch in Settings shows the other feed at once, not after the cache expires.
+        if _feed_cache is None or _feed_cache[1] != name or now - _feed_cache[0] >= _FEED_TTL:
             try:
-                result = latest()
+                result = latest(name)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 result = None
-            _feed_cache = (now, result)
-        return _feed_cache[1]
+            _feed_cache = (now, name, result)
+        return _feed_cache[2]
 
 
 def runtime_notice(identity, release, running_build=None):
@@ -276,13 +302,15 @@ def check(root):
     release = latest()
     current = _read_selection(root)["current"]
     available = current is None or (release.build != current and release.build[:13] >= current[:13])
-    return {"current": current, "available": release.build if available else None,
+    return {"current": current, "channel": channel(), "available": release.build if available else None,
             "commit": release.commit, "running_commit": status.get("code_sha") if running else None,
             "running_version": status.get("code_version") if running else None}
 
 
 def command(args):
     root = Path(args.root).expanduser().resolve() if args.root else release_root().resolve()
+    if getattr(args, "channel", None):
+        os.environ["HERMES_FORK_CHANNEL"] = args.channel
     try:
         if args.action == "check":
             result = check(root)
@@ -328,6 +356,8 @@ def build_parser(subparsers):
     import argparse
     parser = subparsers.add_parser("fork-runtime", help="Check and select a verified fork agent runtime on Linux")
     parser.add_argument("--root", help="Directory for isolated fork runtime releases")
+    parser.add_argument("--channel", choices=sorted(FEEDS),
+                        help="Release channel to read (default: the one chosen in Pantheon's Settings, else stable)")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("check", help="Report the active and available fork release")
     commands.add_parser("stage", help="Build and verify the named release").add_argument("build")

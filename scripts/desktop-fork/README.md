@@ -18,11 +18,28 @@ The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, a
 `branch`. The defaults use the running checkout and NousResearch's `main`. The
 `--repo`, `--url`, and `--branch` options override those settings for one command.
 
-GitHub Actions builds the native GPUI client (`apps/desktop-gpui`) for Linux x64 and
-Windows x64 on pushes to `main` or by manual dispatch. It is the only desktop client
-Pantheon builds; the Electron client was removed. Releases carry a shared UTC build ID, archive sizes and SHA-256
-hashes. GitHub keeps the latest five fork releases. After reviewing a candidate,
-publish it explicitly with `scripts/desktop-fork/publish-release`.
+GitHub Actions (`fork-release.yml`) builds the native GPUI client (`apps/desktop-gpui`) for
+Linux x64 and Windows x64. It is the only desktop client Pantheon builds; the Electron
+client was removed. There are two release channels, one per branch:
+
+| Channel | Branch | When | Gate | Release |
+| --- | --- | --- | --- | --- |
+| **beta** | `beta` | every push | none: it only has to build | prerelease `fork-<buildId>`, plus the rolling `channel-beta` release that carries the beta `latest.json` and installers |
+| **stable** | `main` | nightly, 03:00 Central, only if `main` has commits no release carries | the Python suite (12 slices) and the GPUI Rust tests, then the install, update and rollback rehearsals | `fork-<buildId>`, marked latest |
+
+The workflow's own `publish` job creates the release with the run's token (the repository's
+Actions setting "Workflow permissions" must stay on read and write). Work lands on `beta`
+first; merging `beta` into `main` promotes it, and the next nightly run tests and releases
+it. Releases carry a shared UTC build ID, archive sizes and SHA-256 hashes. GitHub keeps the
+latest five releases of each channel. To publish by hand, run
+`scripts/desktop-fork/publish-release <sha> [--channel beta]` with the owner's `gh` login.
+
+Each side picks its channel in Pantheon's Settings, under "Release channel":
+
+- **Desktop app** reads the stable or beta `latest.json` and offers that channel's newest
+  build. Until it is chosen, an install follows the channel its own build was published on.
+- **Backend** is saved to the profile as `backendUpdateChannel`; `hermes fork-runtime check`
+  and the backend's update notice read that channel's feed (`--channel` overrides it once).
 
 ### Build caches
 
@@ -38,8 +55,8 @@ anything ships:
   On Windows the exe's `ProductVersion` is compiled as a fixed slot, then
   `scripts/ci/stamp_windows_version.py` writes the real id into the packaged copy. The
   packaging step re-reads the id to confirm it.
-- **Concurrency.** A newer run cancels older runs on feature branches. On `main` it
-  never does, because `publish-release` waits on the run for one exact commit.
+- **Concurrency.** A newer `beta` push cancels the older beta run. Stable runs are never
+  cancelled.
 
 Actions caches are scoped by branch, so a branch's caches never seed `main`. The first
 `main` run after these keys change builds cold (about 11 minutes). Each GPUI entry is
@@ -54,7 +71,9 @@ Windows native Pantheon installs independently under `%LOCALAPPDATA%\Hermes-Fork
 and has its own **Pantheon** Start Menu shortcut. Use the release's `install-gpui.ps1`
 (Windows) or `install-gpui.sh` (Linux x64:
 `curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash`,
-installing to `~/.local/share/pantheon-gpui`) for a first install. `latest.json` lists the native
+installing to `~/.local/share/pantheon-gpui`) for a first install. For beta, use the copies on
+the rolling release: `curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/install-gpui.sh | bash`
+(or set `PANTHEON_CHANNEL=beta` for either script). `latest.json` lists the native
 archives under `linux-x64-gpui` and `win32-x64-gpui` with `name`, `url`, `sha256`, `size`;
 `publish-release` refuses to publish unless both exist. See the [native packaging
 guide](../../apps/desktop-gpui/packaging/README.md) for the PowerShell bootstrap,

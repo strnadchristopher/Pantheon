@@ -8,7 +8,10 @@ use crate::{
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::ui_settings::{Appearance, Backdrop, StatusItem, WindowLook};
+use hermes_desktop_gpui::{
+    native_update::Channel,
+    ui_settings::{Appearance, Backdrop, StatusItem, WindowLook},
+};
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -168,6 +171,34 @@ impl Workspace {
             cx,
         ));
 
+        rows.push(section("Release channel", palette).into_any_element());
+        rows.push(
+            muted(
+                "Stable is the nightly build from main, after its tests pass. Beta is every build from the beta branch, as soon as it compiles.",
+                palette,
+            )
+            .px(px(10.))
+            .pb(px(6.))
+            .text_size(px(12.))
+            .into_any_element(),
+        );
+        rows.push(self.channel_row(
+            "Desktop app",
+            "update-channel",
+            self.update_channel(),
+            palette,
+            cx,
+            |app, channel, cx| app.set_update_channel(channel, cx),
+        ));
+        rows.push(self.channel_row(
+            "Backend",
+            "backend-update-channel",
+            self.backend_update_channel(),
+            palette,
+            cx,
+            |app, channel, cx| app.set_backend_update_channel(channel, cx),
+        ));
+
         rows.push(section("More", palette).into_any_element());
         rows.push(
             nav_row("settings-machines", "Machines", palette)
@@ -214,6 +245,41 @@ impl Workspace {
                 .into_any_element(),
         );
         rows
+    }
+}
+
+impl Workspace {
+    /// One "who follows which channel" row: a label and a Stable/Beta choice.
+    fn channel_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        selected: Channel,
+        palette: Palette,
+        cx: &mut Context<Self>,
+        choose: fn(&mut Self, Channel, &mut Context<Self>),
+    ) -> AnyElement {
+        let this = cx.entity().downgrade();
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(10.))
+            .pb(px(6.))
+            .child(div().text_size(px(13.)).child(label))
+            .child(div().w(px(180.)).child(segmented(
+                id,
+                &Channel::ALL.map(|choice| (choice, choice.label())),
+                selected,
+                palette,
+                |choice| {
+                    probe::region(&self.probe, format!("{id}-{}", choice.to_lowercase()), None)
+                },
+                move |channel, _, cx| {
+                    let _ = this.update(cx, |app, cx| choose(app, channel, cx));
+                },
+            )))
+            .into_any_element()
     }
 }
 
