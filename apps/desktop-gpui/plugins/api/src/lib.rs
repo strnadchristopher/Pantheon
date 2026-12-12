@@ -135,10 +135,119 @@ pub enum Kind {
         kind: String,
         labels: Vec<String>,
         series: Vec<Series>,
+        /// Shown beside the chart title; `Node.text` is the title.
+        #[serde(default)]
+        unit: String,
     },
     TableRow,
     Cell,
     Error,
+    /// A board's own title: larger than a block `Heading`.
+    Title,
+    /// A small uppercase eyebrow over a group of rows.
+    Label,
+    /// A column whose rows sit flush (lists, timelines, checklists).
+    Group,
+    /// An inset tile: a column on a faint raised surface.
+    Card,
+    /// A table's header row (children are `Cell`/`Num`).
+    TableHead,
+    /// A right-aligned, tabular numeric table cell.
+    Num,
+    /// A quiet text button (links, refresh). Needs an action like `Button`.
+    Ghost,
+    /// A small status pill. `tone`: good, warn, bad, accent or empty.
+    Badge {
+        tone: String,
+    },
+    /// A tinted note with an icon. `tone`: tip, info, warn, bad, good.
+    Note {
+        tone: String,
+    },
+    /// A KPI tile. `Node.text` keeps the plain reading ("72275 ₹Cr").
+    Stat {
+        label: String,
+        value: String,
+        /// Unit drawn before the value (a currency sign).
+        prefix: String,
+        unit: String,
+        delta: Option<String>,
+        /// 1 the change is good, -1 bad, 0 neutral.
+        tone: i8,
+        /// 1 the value rose, -1 fell.
+        direction: i8,
+        spark: Vec<f64>,
+    },
+    /// One row of a list. `style`: rank, time, event or plain.
+    Item {
+        style: String,
+        /// Rank number, clock time, or day of month.
+        lead: String,
+        /// Month over an event's day.
+        sub: String,
+        title: String,
+        note: String,
+        meta: String,
+        value: String,
+        /// 0..1 of the list's largest bar.
+        share: Option<f64>,
+        badge: String,
+        first: bool,
+        last: bool,
+    },
+    /// Progress toward a goal with optional stacked segments and step marks.
+    Meter {
+        label: String,
+        value: Option<f64>,
+        max: f64,
+        shown: String,
+        goal: String,
+        marks: Vec<Mark>,
+        segments: Vec<Segment>,
+    },
+    Streak {
+        count: String,
+        unit: String,
+        days: Vec<Day>,
+    },
+    /// A strip of days with event counts.
+    Week {
+        days: Vec<Day>,
+    },
+    Heat {
+        rows: Vec<String>,
+        cols: Vec<String>,
+        values: Vec<Vec<Option<f64>>>,
+        unit: String,
+    },
+    Weather {
+        place: String,
+        condition: String,
+        temp: String,
+        high: Option<f64>,
+        low: Option<f64>,
+        now: Option<f64>,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub label: String,
+    pub at: f64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub label: String,
+    pub value: f64,
+    pub shown: String,
+    pub tone: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Day {
+    pub label: String,
+    pub sub: String,
+    pub done: bool,
+    pub today: bool,
+    pub count: u32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Series {

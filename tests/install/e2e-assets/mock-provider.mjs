@@ -1,5 +1,5 @@
-// Driver-side wrapper around tests-js/scripts/mock-server.ts (the desktop
-// E2E suite's OpenAI-compatible mock): starts the server as a LIBRARY
+// Driver-side wrapper around tests-js/scripts/mock-server.ts (an
+// OpenAI-compatible mock): starts the server as a LIBRARY
 // (importing, not executing, so the dev-launcher block never runs) and
 // publishes its URL to a file for the shell driver to consume.
 //

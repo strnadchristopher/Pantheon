@@ -6,13 +6,27 @@ use crate::{
     ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::native_plugins::{Kind, Node, Series, ViewKey};
+use hermes_desktop_gpui::native_plugins::{Kind, Node, ViewKey};
+#[path = "plugin_widgets.rs"]
+mod widgets;
+use widgets::{accent, mono};
 impl Workspace {
     pub(super) fn native_node(
         &self,
         key: &ViewKey,
         node: Node,
         palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.native_node_in(key, node, palette, 0, cx)
+    }
+    /// `within`: 1 the node is a cell of a table row (controls draw compact), 2 of its header.
+    fn native_node_in(
+        &self,
+        key: &ViewKey,
+        node: Node,
+        palette: Palette,
+        within: u8,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let node_id = SharedString::from(format!(
@@ -36,14 +50,44 @@ impl Workspace {
         let key = key.clone();
         let icon = node.icon.as_deref().and_then(crate::icons::canonical);
         let mut root = match &node.kind {
-            Kind::Row => row().flex_wrap().items_start().gap(px(12.)).w_full(),
-            Kind::TableRow => row().items_start().gap(px(12.)).w_full(),
-            Kind::Column => column().gap(px(8.)).w_full(),
+            Kind::Row => row().flex_wrap().items_start().gap(px(16.)).w_full(),
+            // Table rows are flat, split by a hairline (Gimme's download rows).
+            Kind::TableRow => row()
+                .gap(px(12.))
+                .w_full()
+                .min_h(px(42.))
+                .px(px(14.))
+                .py(px(9.))
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .border_t_1()
+                .border_color(palette.ink.opacity(0.07)),
+            Kind::TableHead => row()
+                .gap(px(12.))
+                .w_full()
+                .h(px(34.))
+                .px(px(14.))
+                .bg(palette.ink.opacity(0.035)),
+            Kind::Column => column().gap(px(14.)).w_full(),
+            Kind::Group => column().w_full(),
+            Kind::Card => widgets::card(palette).overflow_hidden(),
             _ => column().gap(px(4.)).min_w_0(),
         }
-        .text_color(palette.ink)
-        .text_size(px(14.))
-        .line_height(px(21.));
+        .text_color(palette.ink.opacity(0.86))
+        .text_size(px(13.5))
+        .line_height(px(20.))
+        .when(within == 2, |head| {
+            head.text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.muted)
+        });
+        let tabular = within > 0;
+        let cell_text = if within == 2 {
+            node.text.to_uppercase()
+        } else {
+            node.text.clone()
+        };
         match &node.kind {
             Kind::Json => {
                 root = root.w_full().child(crate::activity_rows::tool_ui::json(
@@ -129,10 +173,13 @@ impl Workspace {
                                 }),
                             )
                             .w_full()
-                            .min_h(px(34.))
-                            .p(px(5.))
-                            .rounded(px(4.))
-                            .bg(palette.composer)
+                            .min_h(px(32.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(palette.ink.opacity(0.09))
+                            .bg(palette.ink.opacity(0.04))
                             .relative()
                             .children(probe::region(
                                 &self.probe,
@@ -148,7 +195,7 @@ impl Workspace {
                     );
                 }
             }
-            Kind::Button | Kind::Check(_) if node.action.is_some() => {
+            Kind::Button | Kind::Ghost | Kind::Check(_) if node.action.is_some() => {
                 let check = match node.kind {
                     Kind::Check(true) => Some("checkbox-checked"),
                     Kind::Check(false) => Some("checkbox"),
@@ -168,15 +215,87 @@ impl Workspace {
                     disabled: false,
                 });
                 let parity = key.plugin == "parity-block" && node.key == "activate";
+                let on = node.kind == Kind::Check(true);
+                let ghost = node.kind == Kind::Ghost;
+                let badges: Vec<_> = if check.is_some() {
+                    child_nodes
+                        .iter()
+                        .filter_map(|n| match &n.kind {
+                            Kind::Badge { tone } => Some(widgets::badge(&n.text, tone, palette)),
+                            _ => None,
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                };
                 let mut target = button(node_id.clone(), "", palette)
-                    .gap(px(8.))
-                    .children(check.map(|name| crate::icons::icon(name, palette.muted, 15.)))
-                    .children(icon.map(|name| crate::icons::icon(name, palette.ink, 15.)))
-                    .child(label)
+                    .gap(px(if check.is_some() { 11. } else { 7. }))
+                    .when(check.is_some(), |row| {
+                        row.child(widgets::check_box(on, palette))
+                    })
+                    .children(icon.map(|name| {
+                        crate::icons::icon(
+                            name,
+                            if ghost {
+                                palette.muted
+                            } else if name == "sparkle" {
+                                accent(palette)
+                            } else {
+                                palette.ink
+                            },
+                            if ghost { 13. } else { 14. },
+                        )
+                    }))
+                    .when(!(tabular && check.is_some()), |row| {
+                        row.child(
+                            div()
+                                .when(check.is_some(), |label| label.flex_1().min_w_0())
+                                .when(on, |label| {
+                                    label
+                                        .line_through()
+                                        .text_decoration_color(palette.ink.opacity(0.3))
+                                })
+                                .child(label),
+                        )
+                    })
+                    .children(badges)
                     .relative()
                     .h_auto()
                     .min_h(px(32.))
-                    .py(px(4.))
+                    .py(px(6.))
+                    .px(px(13.))
+                    .rounded(px(10.))
+                    .text_size(px(13.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    // Secondary actions hug their label on a faint raised fill.
+                    .when(check.is_none() && !ghost, |button| {
+                        button
+                            .flex_none()
+                            .bg(palette.ink.opacity(0.05))
+                            .border_color(palette.ink.opacity(0.12))
+                    })
+                    .when(ghost, |button| {
+                        button
+                            .flex_none()
+                            .min_h(px(24.))
+                            .py(px(3.))
+                            .px(px(7.))
+                            .rounded(px(7.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(palette.muted)
+                    })
+                    .when(check.is_some(), |row| {
+                        row.w_full()
+                            .min_h(px(36.))
+                            .px(px(0.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(13.5))
+                            .when(on, |row| row.text_color(palette.muted))
+                            .when(tabular, |row| row.min_h(px(22.)).py(px(0.)))
+                    })
                     .when_some(focus.clone(), |button, focus| button.track_focus(&focus))
                     .children(probe::region(
                         &self.probe,
@@ -207,92 +326,207 @@ impl Workspace {
                         palette,
                     ));
                 }
-                root = root.child(target);
+                // A secondary action hugs its label instead of stretching across the column.
+                root = root
+                    .when(check.is_none(), |r| r.items_start())
+                    .child(target);
+                if check.is_some() {
+                    // A check's children are its trailing badges, drawn inside the row.
+                    return root
+                        .relative()
+                        .children(probe::region(
+                            &self.probe,
+                            observed_name(format!("plugin-node/{}", node.key)),
+                            None,
+                        ))
+                        .into_any_element();
+                }
             }
             Kind::Progress { value, max } => {
-                root = root.w_full().child(node.text.clone()).child(
-                    div()
-                        .h(px(6.))
-                        .w_full()
-                        .rounded(px(3.))
-                        .bg(palette.hover)
-                        .when_some(value.filter(|_| *max > 0.), |bar, v| {
-                            bar.child(
+                let share = value
+                    .filter(|_| *max > 0.)
+                    .map(|v| (v / *max).clamp(0., 1.));
+                root = if tabular {
+                    root.w_full().child(
+                        row()
+                            .gap(px(10.))
+                            .child(widgets::track(share, 6., accent(palette), palette).flex_1())
+                            .child(
                                 div()
-                                    .h_full()
-                                    .w(relative((v / *max).clamp(0., 1.) as f32))
-                                    .rounded(px(3.))
-                                    .bg(palette.brand_ink),
-                            )
-                        }),
-                );
+                                    .w(px(30.))
+                                    .text_right()
+                                    .text_size(px(12.5))
+                                    .text_color(palette.ink.opacity(0.86))
+                                    .child(node.text.clone()),
+                            ),
+                    )
+                } else {
+                    root.w_full()
+                        .gap(px(7.))
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.ink)
+                                        .child(node.text.clone()),
+                                )
+                                .children(share.map(|s| {
+                                    mono(div())
+                                        .text_size(px(12.))
+                                        .text_color(palette.muted)
+                                        .child(format!("{:.0}%", s * 100.))
+                                })),
+                        )
+                        .child(widgets::track(
+                            share,
+                            6.,
+                            if share.is_some_and(|s| s >= 1.) {
+                                palette.online
+                            } else {
+                                accent(palette)
+                            },
+                            palette,
+                        ))
+                };
             }
+            Kind::Stat { .. }
+            | Kind::Item { .. }
+            | Kind::Meter { .. }
+            | Kind::Streak { .. }
+            | Kind::Week { .. }
+            | Kind::Heat { .. }
+            | Kind::Weather { .. }
+            | Kind::Note { .. } => {
+                root = root.w_full().child(widgets::rich(&node, icon, palette));
+            }
+            Kind::Badge { tone } => {
+                root = root
+                    .items_start()
+                    .child(widgets::badge(&node.text, tone, palette));
+            }
+            Kind::Title => {
+                root = root
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(20.))
+                    .line_height(px(26.))
+                    .text_color(palette.ink)
+                    .child(node.text.clone())
+            }
+            Kind::Label => {
+                root = root
+                    .pt(px(4.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .text_color(palette.muted)
+                    .child(node.text.to_uppercase())
+            }
+            Kind::Num => root = root.flex_1().min_w(px(60.)).items_end().child(cell_text),
             Kind::Chart {
                 kind,
                 labels,
                 series,
+                unit,
             } => {
-                root = root
-                    .w_full()
-                    .child(native_chart(kind, labels, series, palette))
+                root = root.w_full().child(widgets::chart(
+                    &node.text, unit, kind, labels, series, palette,
+                ))
             }
             Kind::Image { url } => {
                 root = root
                     .child(
                         img(SharedString::from(url.clone()))
                             .w_full()
-                            .max_h(px(260.))
+                            .max_h(px(240.))
+                            .rounded(px(10.))
                             .object_fit(ObjectFit::Contain),
                     )
                     .child(muted(node.text.clone(), palette))
             }
-            Kind::Divider => root = root.h(px(12.)),
+            Kind::Divider => {
+                root = root
+                    .w_full()
+                    .my(px(0.))
+                    .h(px(1.))
+                    .bg(palette.ink.opacity(0.09))
+            }
             Kind::Heading => {
                 root = root
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(18.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(palette.ink)
                     .child(node.text.clone())
             }
             Kind::Check(on) => {
                 root = root
                     .flex_row()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
+                    .min_h(px(32.))
                     .child(crate::icons::icon(
                         if *on { "circle-check" } else { "circle" },
-                        palette.muted,
-                        14.,
+                        palette.ink.opacity(if *on { 0.86 } else { 0.3 }),
+                        16.,
                     ))
                     .children(icon.map(|name| crate::icons::icon(name, palette.muted, 15.)))
+                    .when(*on, |row| row.text_color(palette.muted))
                     .child(node.text.clone())
             }
             Kind::Metric => {
                 root = root
-                    .text_size(px(22.))
-                    .line_height(px(30.))
+                    .text_size(px(26.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink)
                     .child(node.text.clone())
             }
             Kind::Muted => {
                 root = root
                     .text_color(palette.muted)
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .child(node.text.clone())
             }
-            Kind::Error => root = root.text_color(palette.brand_ink).child(node.text.clone()),
+            Kind::Error => {
+                root = root
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(palette.error)
+                    .child(div().size(px(6.)).rounded(px(3.)).bg(palette.error))
+                    .child(node.text.clone())
+            }
             Kind::Callout => {
                 root = root
-                    .p(px(12.))
-                    .rounded(px(5.))
-                    .bg(palette.bubble)
+                    .pl(px(12.))
+                    .py(px(2.))
+                    .border_l_2()
+                    .border_color(palette.brand)
                     .child(node.text.clone())
             }
-            Kind::Cell => root = root.flex_1().min_w(px(90.)).child(node.text.clone()),
-            Kind::Row | Kind::Column | Kind::TableRow => {}
+            Kind::Cell => root = root.flex_1().min_w(px(60.)).child(cell_text),
+            Kind::Row
+            | Kind::Column
+            | Kind::TableRow
+            | Kind::TableHead
+            | Kind::Group
+            | Kind::Card => {}
             _ => root = root.child(node.text.clone()),
         }
         if !matches!(
             node.kind,
-            Kind::Button | Kind::Check(_) | Kind::Swatch { .. }
+            Kind::Button
+                | Kind::Ghost
+                | Kind::Check(_)
+                | Kind::Swatch { .. }
+                | Kind::Item { .. }
+                | Kind::Note { .. }
         ) {
             if let Some(icon) = icon {
                 root = column().gap(px(4.)).min_w_0().child(
@@ -303,25 +537,51 @@ impl Workspace {
                 );
             }
         }
-        let parallel = matches!(node.kind, Kind::Row | Kind::TableRow);
+        let table = matches!(node.kind, Kind::TableRow | Kind::TableHead);
+        let head = node.kind == Kind::TableHead;
+        let parallel = table || node.kind == Kind::Row;
+        let inset = matches!(node.kind, Kind::Item { .. });
         root = root.children(child_nodes.into_iter().map(|n| {
-            let table = node.kind == Kind::TableRow;
+            // Tick boxes (and the blank over them) keep a narrow column.
+            let narrow = table && matches!(n.kind, Kind::Check(_) | Kind::Muted);
+            let loose =
+                node.kind == Kind::Card && !matches!(n.kind, Kind::TableRow | Kind::TableHead);
             let fill = table
                 || parallel
                     && matches!(
                         n.kind,
                         Kind::Column
                             | Kind::Metric
+                            | Kind::Stat { .. }
                             | Kind::Chart { .. }
                             | Kind::Image { .. }
                             | Kind::Cell
                     );
-            let element = self.native_node(&owner, n, palette, cx);
-            if fill {
+            let element =
+                self.native_node_in(&owner, n, palette, if head { 2 } else { table as u8 }, cx);
+            if narrow {
+                div()
+                    .w(px(22.))
+                    .flex_none()
+                    .child(element)
+                    .into_any_element()
+            } else if fill {
                 div()
                     .flex_1()
-                    .min_w(if table { px(0.) } else { px(140.) })
+                    .min_w(if table { px(0.) } else { px(150.) })
                     .max_w_full()
+                    .child(element)
+                    .into_any_element()
+            } else if loose {
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .child(element)
+                    .into_any_element()
+            } else if inset {
+                div()
+                    .pl(px(36.))
+                    .pb(px(8.))
                     .child(element)
                     .into_any_element()
             } else {
@@ -336,126 +596,4 @@ impl Workspace {
             ))
             .into_any_element()
     }
-}
-fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palette) -> Div {
-    let kind = kind.to_owned();
-    let legend = series.to_vec();
-    let series = series.to_vec();
-    let values: Vec<_> = series
-        .iter()
-        .flat_map(|s| s.values.iter().flatten())
-        .copied()
-        .collect();
-    let extent = if values.is_empty() {
-        "No chart data".into()
-    } else {
-        format!(
-            "Scale: {:.2} to {:.2}",
-            values.iter().copied().fold(0., f64::min),
-            values.iter().copied().fold(0., f64::max)
-        )
-    };
-    column()
-        .w_full()
-        .child(muted(extent, palette))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    let values: Vec<_> = series
-                        .iter()
-                        .flat_map(|s| s.values.iter().flatten())
-                        .copied()
-                        .collect();
-                    let min = values.iter().copied().fold(0., f64::min);
-                    let max = values.iter().copied().fold(0., f64::max);
-                    let range = (max - min).max(1.);
-                    let count = series
-                        .iter()
-                        .map(|s| s.values.len())
-                        .max()
-                        .unwrap_or(1)
-                        .max(1);
-                    for (si, s) in series.iter().enumerate() {
-                        let color = if si == 0 {
-                            palette.brand_ink
-                        } else {
-                            palette.ink.opacity(0.65)
-                        };
-                        let mut path = PathBuilder::stroke(px(2.));
-                        let mut connected = false;
-                        for (i, v) in s.values.iter().enumerate() {
-                            let Some(v) = v else {
-                                connected = false;
-                                continue;
-                            };
-                            let x =
-                                bounds.left() + bounds.size.width * (i as f32 + 0.5) / count as f32;
-                            let y =
-                                bounds.bottom() - bounds.size.height * ((v - min) / range) as f32;
-                            if matches!(kind.as_str(), "bar" | "hbar" | "histogram" | "stacked") {
-                                let width = (f32::from(bounds.size.width)
-                                    / count as f32
-                                    / series.len().max(1) as f32
-                                    * 0.7)
-                                    .max(1.);
-                                let base = bounds.bottom()
-                                    - bounds.size.height * ((0. - min) / range) as f32;
-                                window.paint_quad(fill(
-                                    Bounds::from_corners(
-                                        point(
-                                            x - px(series.len() as f32 * width * 0.5)
-                                                + px(si as f32 * width),
-                                            y.min(base),
-                                        ),
-                                        point(
-                                            x - px(series.len() as f32 * width * 0.5)
-                                                + px((si + 1) as f32 * width),
-                                            y.max(base),
-                                        ),
-                                    ),
-                                    color,
-                                ));
-                            } else {
-                                if connected {
-                                    path.line_to(point(x, y));
-                                } else {
-                                    path.move_to(point(x, y));
-                                }
-                                connected = true;
-                            }
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    }
-                },
-            )
-            .w_full()
-            .h(px(160.)),
-        )
-        .child(
-            row()
-                .justify_between()
-                .children(labels.iter().map(|s| muted(s.clone(), palette))),
-        )
-        .child(
-            row()
-                .gap(px(12.))
-                .flex_wrap()
-                .children(legend.iter().map(|s| {
-                    muted(
-                        format!(
-                            "{} · {}",
-                            s.name,
-                            s.values
-                                .last()
-                                .and_then(|v| *v)
-                                .map(|n| format!("{n:.2}"))
-                                .unwrap_or_else(|| "No data".into())
-                        ),
-                        palette,
-                    )
-                })),
-        )
 }

@@ -1,4 +1,0 @@
-@import "../../../apps/desktop/src/styles.css";
-/* REFERENCE_TAILWIND_SOURCES */
-html,body {margin:0;min-height:100%;background:#0d0d1e;color:#f2f2f2;font-family:system-ui,sans-serif;}
-:root {--ui-text-primary:#f2f2f2;--ui-text-secondary:#a1a1ab;--ui-text-tertiary:#92929c;--ui-text-quaternary:#8a8a94;--ui-bg-base:#0d0d1e;--ui-bg-elevated:#17172a;--ui-bg-subtle:#161626;--ui-bg-hover:#202035;--ui-stroke-primary:#363646;--ui-stroke-secondary:#2a2a3a;--ui-accent:#8880ff;--ui-accent-foreground:#ffffff;}

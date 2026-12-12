@@ -182,6 +182,7 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
     solo_calls: list[Path] = []
     fake_runner = SimpleNamespace(
         _load_durations=lambda _root: {},
+        _load_slice_weights=lambda _root: {},
         _effective_file_timeout=lambda *_a: 60.0,
         _parse_pytest_summary=lambda _out: {},
         _run_one_file=lambda p, *_a: solo_calls.append(p) or (p, 0, "", {"passed": 1}, 0.1),
@@ -220,3 +221,30 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
     passed_rows, failed_files = rp._split_batch_outcomes(fake_runner, [f1, f2], 1, "session teardown error", clean_report, 0.3, tmp_path)
     assert passed_rows == []
     assert failed_files == [f1, f2]
+
+
+def test_cold_pooled_runner_starts_known_long_file_before_short_batch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import run_tests_pooled as rp
+
+    group = tmp_path / "tests" / "a"
+    group.mkdir(parents=True)
+    long_file = group / "test_long.py"
+    short_file = group / "test_short.py"
+    for file in (long_file, short_file):
+        file.write_text("def test_one(): pass\n", encoding="utf-8")
+    fake_runner = SimpleNamespace(
+        _load_durations=lambda _: {},
+        _load_slice_weights=lambda _: {"tests/a/test_long.py": 120.0},
+        _parse_pytest_summary=lambda _: {},
+    )
+    args = SimpleNamespace(batch_size=30, jobs=1, file_timeout=600, file_retries=0)
+    batches = []
+
+    def batch(_runner, files, *_):
+        batches.append(files)
+        return files, 124, "", {}, 0.0
+
+    monkeypatch.setattr(rp, "_run_one_batch", batch)
+    rp.execute_pooled_work(fake_runner, [short_file, long_file], args, [], tmp_path, lambda *_: None)
+    assert batches == [[long_file], [short_file]]

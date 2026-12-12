@@ -336,9 +336,10 @@ native parity driver now accepts `--scene plugin-block`, `plugin-page` and
 activation. Use the existing private display runner in `README.md`; on this
 host GPUI's Vulkan renderer needs private Gamescope because Xvfb lacks DRI3.
 
-The isolated reference harness in [reference harness](../../tools/gpui-parity/native-plugin-reference/README.md)
-builds the actual Electron modules with a synthetic SDK adapter and captures
-all board viewports plus each main surface on a private display.
+The isolated reference harness that built the actual Electron modules with a
+synthetic SDK adapter (and captured all board viewports plus each main surface
+on a private display) has been removed from this repository; recover it from
+git history if a side-by-side reference capture is needed again.
 
 `scripts/native_plugin_probe.py` captures the four ports against synthetic board,
 quota and memory fixtures. `--on-private-gamescope` requires an explicitly

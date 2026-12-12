@@ -324,7 +324,7 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         # OpenAI's own origins have a known per-model ladder; a profile declaration speaks for
         # endpoints the transport cannot know (a custom relay, a catalog-driven router), never
         # for a ``custom:`` entry that merely points at api.openai.com.
-        declared = None
+        declared = params.get("catalog_reasoning_efforts") if is_codex_backend else None
         if not (is_codex_backend or _is_openai_api_origin(base_url)):
             declared = _profile_declared_efforts(params.get("provider"), model, base_url)
         supported = declared if declared is not None else _codex_efforts_for_route(

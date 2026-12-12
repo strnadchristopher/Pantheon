@@ -2,8 +2,8 @@
 
 Covers the cross-platform artifact discovery, the agent/GUI detection the
 desktop UI gates options on, and that ``uninstall_gui`` removes only GUI
-artifacts (built renderer/release/node_modules, packaged bundle, Electron
-userData) while leaving the Python agent + config/sessions/.env intact.
+artifacts an earlier upstream-style Electron install left (built renderer/release/node_modules,
+packaged bundle, Electron userData) while leaving the Python agent + config/sessions/.env intact.
 """
 
 import sys
@@ -24,8 +24,8 @@ def _make_agent(hermes_home: Path) -> Path:
 
 
 def _make_gui_build(hermes_home: Path) -> None:
-    """Create the source-built GUI artifacts a `hermes desktop` run produces."""
-    desktop = hermes_home / "hermes-agent" / "apps" / "desktop"
+    """Create the source-built GUI artifacts an earlier upstream-style `hermes desktop` run left behind."""
+    desktop = hermes_home / "hermes-agent" / "apps" / "desktop"  # upstream's Electron workspace
     (desktop / "dist").mkdir(parents=True)
     (desktop / "dist" / "index.html").write_text("<html>")
     (desktop / "release" / "linux-unpacked").mkdir(parents=True)
@@ -55,35 +55,31 @@ def test_gui_install_summary_shape(tmp_path, monkeypatch):
 def test_uninstall_removes_launcher_entry_and_refreshes_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
-    from hermes_cli import linux_desktop_entry as lde
-
-    entry = lde.desktop_entry_path()
+    # Pantheon no longer installs the Electron launcher's menu entry; uninstall still removes
+    # the one an earlier install left.
+    entry = gu.desktop_entry_path()
     entry.parent.mkdir(parents=True, exist_ok=True)
     entry.write_text("x", encoding="utf-8")
     # The pre-rename entry lives on as a hidden alias of the app-id entry (#124492);
     # a GUI uninstall must take it with the real one.
-    legacy_alias = entry.with_name(lde.LEGACY_DESKTOP_ENTRY_NAME)
+    legacy_alias = entry.with_name(gu.LEGACY_DESKTOP_ENTRY_NAME)
     legacy_alias.write_text("x", encoding="utf-8")
 
     refreshed: list[Path] = []
     monkeypatch.setattr(
-        lde, "refresh_desktop_databases", lambda d: refreshed.append(d) or ["kbuildsycoca6"]
+        gu, "refresh_desktop_databases", lambda d: refreshed.append(d) or ["kbuildsycoca6"]
     )
 
     hermes_home = tmp_path / ".hermes"
     _make_agent(hermes_home)
-    icon = lde.icon_path(hermes_home / "hermes-agent")
-    icon.parent.mkdir(parents=True, exist_ok=True)
-    icon.write_bytes(b"\x89PNG")
     monkeypatch.setattr(gu, "desktop_userdata_dir", lambda: tmp_path / "none")
+    monkeypatch.setattr(gu, "desktop_install_record", lambda: tmp_path / "none.json")
 
     removed = gu.uninstall_gui(hermes_home)
 
     assert entry in removed and not entry.exists()
     assert legacy_alias in removed and not legacy_alias.exists()
     assert refreshed == [entry.parent]
-    # The icon lives in the checkout. A GUI uninstall must not delete it.
-    assert lde.icon_path(hermes_home / "hermes-agent").exists()
     # The agent itself survives a GUI uninstall.
     assert (hermes_home / "hermes-agent" / "hermes_cli").is_dir()
 

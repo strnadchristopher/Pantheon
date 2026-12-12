@@ -8,7 +8,10 @@ use crate::{
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::ui_settings::{Appearance, Backdrop, StatusItem, WindowLook};
+use hermes_desktop_gpui::{
+    native_update::Channel,
+    ui_settings::{Appearance, Backdrop, StatusItem, WindowLook},
+};
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -23,197 +26,345 @@ impl Workspace {
         }
     }
 
+    pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let labels = ["Appearance", "Chats", "Status bar", "System", "About"];
+        row()
+            .flex_none()
+            .px(px(16.))
+            .justify_between()
+            .border_b_1()
+            .border_color(p.hairline)
+            .children(labels.into_iter().enumerate().map(|(index, label)| {
+                let selected = index == self.settings_tab;
+                button(("settings-tab", index), label, p)
+                    .relative()
+                    .h(px(38.))
+                    .px(px(4.))
+                    .text_size(px(13.))
+                    .track_focus(&self.settings_focus[index])
+                    .tab_stop(selected)
+                    .text_color(if selected { p.ink } else { p.muted })
+                    .children(probe::region(
+                        &self.probe,
+                        format!("settings-tab-{index}"),
+                        Some(probe::Control {
+                            role: "tab",
+                            name: label.into(),
+                            focus: self.settings_focus[index].clone(),
+                            disabled: false,
+                        }),
+                    ))
+                    .when(selected, |b| {
+                        b.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(4.))
+                                .right(px(4.))
+                                .h(px(2.))
+                                .bg(p.brand_ink),
+                        )
+                    })
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.settings_tab = index;
+                        app.settings_focus[index].focus(w);
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
+                        let count = app.settings_focus.len();
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => super::step_cursor(index, -1, count),
+                            "right" => super::step_cursor(index, 1, count),
+                            "home" => 0,
+                            "end" => count - 1,
+                            _ => return,
+                        };
+                        app.settings_tab = next;
+                        app.settings_focus[next].focus(w);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+            }))
+    }
+
     pub(super) fn settings_rows(
         &self,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let look = self.ui_settings.look();
-        let mut rows = vec![section("Appearance", palette).pt(px(4.)).into_any_element()];
-        let this = cx.entity().downgrade();
-        rows.push(
-            div()
-                .px(px(10.))
-                .pb(px(6.))
-                .child(segmented(
-                    "appearance",
-                    &Appearance::ALL.map(|choice| (choice, choice.label())),
-                    look.appearance,
-                    palette,
-                    |label| {
-                        probe::region(
-                            &self.probe,
-                            format!("appearance-{}", label.to_lowercase()),
-                            None,
-                        )
-                    },
-                    move |appearance, _, cx| {
-                        let _ = this.update(cx, |app, cx| {
-                            let look = WindowLook {
-                                appearance,
-                                ..app.ui_settings.look()
-                            };
-                            app.set_look(look, cx);
-                        });
-                    },
-                ))
-                .into_any_element(),
-        );
-        if self.shell.walglass_missing {
-            rows.push(
-                muted(
-                    if ArchieColors::available() {
-                        "The wallpaper palette couldn't be read, so Dark colors are used."
-                    } else {
-                        "No wallpaper palette yet, so Dark colors are used."
-                    },
-                    palette,
-                )
-                .px(px(10.))
-                .pb(px(4.))
-                .text_size(px(12.))
-                .into_any_element(),
-            );
-        }
-        rows.extend(self.backdrop_rows(palette, cx));
-        let painted = look.backdrop.artwork().is_some();
-        if painted {
-            rows.push(self.veil_row(look.backdrop_veil, palette, cx));
-        }
-        // Transparent and Blur shape the window look; a painting replaces it.
-        if !painted {
-            rows.push(
-                switch(
-                    "setting-transparent",
-                    "Transparent",
-                    look.transparent,
-                    palette,
-                )
-                .description("Let the desktop show through the window.")
-                .probe(probe::region(&self.probe, "setting-transparent", None))
-                .on_toggle(self.act(cx, |app, _, cx| {
-                    let look = app.ui_settings.look();
-                    app.set_look(
-                        WindowLook {
-                            transparent: !look.transparent,
-                            ..look
-                        },
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-            );
-            rows.push(
-                switch(
-                    "setting-blur",
-                    "Blur",
-                    look.transparent && look.blur,
-                    palette,
-                )
-                .description("Soften what shows through. Needs Transparent.")
-                .disabled(!look.transparent)
-                .probe(probe::region(&self.probe, "setting-blur", None))
-                .on_toggle(self.act(cx, |app, _, cx| {
-                    let look = app.ui_settings.look();
-                    app.set_look(
-                        WindowLook {
-                            blur: !look.blur,
-                            ..look
-                        },
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-            );
-        }
-
-        rows.push(section("Chats", palette).into_any_element());
-        rows.push(
-            switch(
-                "setting-auto-archive",
-                "Auto Archive Inactive Chats",
-                self.auto_archive_on(),
-                palette,
-            )
-            .description("Move chats you haven't touched in 24 hours to Archived.")
-            .probe(probe::region(&self.probe, "setting-auto-archive", None))
-            .on_toggle(self.act(cx, |app, _, cx| {
-                let on = !app.auto_archive_on();
-                app.set_auto_archive(on, cx);
-            }))
-            .into_any_element(),
-        );
-        rows.push(self.writing_style_rows(palette, cx));
-        rows.extend(self.project_settings_rows(palette, cx));
-
-        rows.push(section("Status bar", palette).into_any_element());
-        rows.extend(StatusItem::ALL.into_iter().map(|item| {
-            switch(
-                SharedString::from(format!("status-item-{}", item.label())),
-                item.label(),
-                self.ui_settings.shows(item),
-                palette,
-            )
-            .on_toggle(self.act(cx, move |app, _, cx| {
-                app.ui_settings.toggle(item);
-                app.save_ui_settings(cx);
-                cx.notify();
-            }))
-            .into_any_element()
-        }));
-
-        rows.extend(self.native_nav(
-            hermes_desktop_gpui::native_plugins::Area::Settings,
-            palette,
-            cx,
-        ));
-
-        rows.push(section("More", palette).into_any_element());
-        rows.push(
-            nav_row("settings-machines", "Machines", palette)
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.show(Overlay::Page(crate::pages::Page::Machines), window, cx)
-                }))
-                .into_any_element(),
-        );
-        rows.push(
-            nav_row("open-cleanup-settings", "Disk cleanup", palette)
-                .relative()
-                .children(probe::region(&self.probe, "cleanup-settings", None))
-                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Cleanup, window, cx)))
-                .into_any_element(),
-        );
-        rows.push(
-            nav_row("use-electron", "Use the Electron app instead", palette)
-                .relative()
-                .children(probe::region(&self.probe, "use-electron", None))
-                .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
-                .into_any_element(),
-        );
-        rows.push(
-            row()
-                .mt(px(12.))
-                .gap(px(12.))
-                .px(px(10.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(palette.hairline)
-                .child(crate::brand::mark(palette.dark, 28.))
-                .child(
-                    column()
-                        .gap(px(2.))
-                        .child(crate::brand::wordmark(
-                            palette.dark,
-                            crate::brand::WORDMARK_HEIGHT,
+        let mut rows = Vec::new();
+        match self.settings_tab {
+            0 => {
+                let look = self.ui_settings.look();
+                let this = cx.entity().downgrade();
+                rows.push(
+                    div()
+                        .px(px(10.))
+                        .pb(px(6.))
+                        .child(segmented(
+                            "appearance",
+                            &Appearance::ALL.map(|choice| (choice, choice.label())),
+                            look.appearance,
+                            palette,
+                            |label| {
+                                probe::region(
+                                    &self.probe,
+                                    format!("appearance-{}", label.to_lowercase()),
+                                    None,
+                                )
+                            },
+                            move |appearance, _, cx| {
+                                let _ = this.update(cx, |app, cx| {
+                                    let look = WindowLook {
+                                        appearance,
+                                        ..app.ui_settings.look()
+                                    };
+                                    app.set_look(look, cx);
+                                });
+                            },
                         ))
+                        .into_any_element(),
+                );
+                if self.shell.walglass_missing {
+                    rows.push(
+                        muted(
+                            if ArchieColors::available() {
+                                "The wallpaper palette couldn't be read, so Dark colors are used."
+                            } else {
+                                "No wallpaper palette yet, so Dark colors are used."
+                            },
+                            palette,
+                        )
+                        .px(px(10.))
+                        .pb(px(4.))
+                        .text_size(px(12.))
+                        .into_any_element(),
+                    );
+                }
+                rows.extend(self.backdrop_rows(palette, cx));
+                let painted = look.backdrop.artwork().is_some();
+                if painted {
+                    rows.push(self.veil_row(look.backdrop_veil, palette, cx));
+                }
+                // Transparent and Blur shape the window look; a painting replaces it.
+                if !painted {
+                    rows.push(
+                        switch(
+                            "setting-transparent",
+                            "Transparent",
+                            look.transparent,
+                            palette,
+                        )
+                        .description("Let the desktop show through the window.")
+                        .probe(probe::region(&self.probe, "setting-transparent", None))
+                        .on_toggle(self.act(cx, |app, _, cx| {
+                            let look = app.ui_settings.look();
+                            app.set_look(
+                                WindowLook {
+                                    transparent: !look.transparent,
+                                    ..look
+                                },
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                    );
+                    rows.push(
+                        switch(
+                            "setting-blur",
+                            "Blur",
+                            look.transparent && look.blur,
+                            palette,
+                        )
+                        .description("Soften what shows through. Needs Transparent.")
+                        .disabled(!look.transparent)
+                        .probe(probe::region(&self.probe, "setting-blur", None))
+                        .on_toggle(self.act(cx, |app, _, cx| {
+                            let look = app.ui_settings.look();
+                            app.set_look(
+                                WindowLook {
+                                    blur: !look.blur,
+                                    ..look
+                                },
+                                cx,
+                            );
+                        }))
+                        .into_any_element(),
+                    );
+                }
+            }
+            1 => {
+                rows.push(
+                    switch(
+                        "noah-setting",
+                        format!("Show {} in sidebar", self.home_name()),
+                        self.home_enabled(),
+                        palette,
+                    )
+                    .probe(probe::region(&self.probe, "noah-setting", None))
+                    .on_toggle(self.act(cx, |app, _, cx| app.toggle_home(cx)))
+                    .into_any_element(),
+                );
+                rows.push(
+                    switch(
+                        "setting-auto-archive",
+                        "Auto Archive Inactive Chats",
+                        self.auto_archive_on(),
+                        palette,
+                    )
+                    .description("Move chats you haven't touched in 24 hours to Archived.")
+                    .probe(probe::region(&self.probe, "setting-auto-archive", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        let on = !app.auto_archive_on();
+                        app.set_auto_archive(on, cx);
+                    }))
+                    .into_any_element(),
+                );
+                rows.push(self.writing_style_rows(palette, cx));
+                rows.extend(self.project_settings_rows(palette, cx));
+            }
+            2 => {
+                rows.extend(StatusItem::ALL.into_iter().map(|item| {
+                    switch(
+                        SharedString::from(format!("status-item-{}", item.label())),
+                        item.label(),
+                        self.ui_settings.shows(item),
+                        palette,
+                    )
+                    .on_toggle(self.act(cx, move |app, _, cx| {
+                        app.ui_settings.toggle(item);
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                }));
+            }
+            3 => {
+                rows.extend(self.native_nav(
+                    hermes_desktop_gpui::native_plugins::Area::Settings,
+                    palette,
+                    cx,
+                ));
+
+                rows.push(section("Release channel", palette).into_any_element());
+                rows.push(
+                    muted(
+                        "Stable follows tested releases. Beta builds the latest commit locally.",
+                        palette,
+                    )
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .into_any_element(),
+                );
+                rows.push(self.channel_row(
+                    "Desktop app",
+                    "update-channel",
+                    self.update_channel(),
+                    palette,
+                    cx,
+                    |app, channel, cx| app.set_update_channel(channel, cx),
+                ));
+                rows.push(self.channel_row(
+                    "Backend",
+                    "backend-update-channel",
+                    self.backend_update_channel(),
+                    palette,
+                    cx,
+                    |app, channel, cx| app.set_backend_update_channel(channel, cx),
+                ));
+
+                rows.push(section("More", palette).into_any_element());
+                rows.push(
+                    nav_row("settings-machines", "Machines", palette)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.show(Overlay::Page(crate::pages::Page::Machines), window, cx)
+                        }))
+                        .into_any_element(),
+                );
+                rows.push(
+                    nav_row("open-cleanup-settings", "Disk cleanup", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "cleanup-settings", None))
+                        .on_click(
+                            cx.listener(|app, _, window, cx| {
+                                app.show(Overlay::Cleanup, window, cx)
+                            }),
+                        )
+                        .into_any_element(),
+                );
+                rows.push(
+                    nav_row("use-electron", "Use the Electron app instead", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "use-electron", None))
+                        .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
+                        .into_any_element(),
+                );
+            }
+            _ => {
+                rows.push(
+                    row()
+                        .mt(px(12.))
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .py(px(10.))
+                        .child(crate::brand::mark(palette.dark, 28.))
                         .child(
-                            muted(format!("Version {}", env!("CARGO_PKG_VERSION")), palette)
-                                .text_size(px(12.)),
-                        ),
-                )
-                .into_any_element(),
-        );
+                            column()
+                                .gap(px(2.))
+                                .child(crate::brand::wordmark(
+                                    palette.dark,
+                                    crate::brand::WORDMARK_HEIGHT,
+                                ))
+                                .child(
+                                    muted(
+                                        format!("Version {}", env!("CARGO_PKG_VERSION")),
+                                        palette,
+                                    )
+                                    .text_size(px(12.)),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+                rows.push(muted("Pantheon is an independent fork of Hermes Agent by Nous Research and contributors. It is not affiliated with or endorsed by Nous Research.",palette).px(px(10.)).into_any_element());
+            }
+        }
         rows
+    }
+}
+
+impl Workspace {
+    /// One "who follows which channel" row: a label and a Stable/Beta choice.
+    fn channel_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        selected: Channel,
+        palette: Palette,
+        cx: &mut Context<Self>,
+        choose: fn(&mut Self, Channel, &mut Context<Self>),
+    ) -> AnyElement {
+        let this = cx.entity().downgrade();
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(10.))
+            .pb(px(6.))
+            .child(div().text_size(px(13.)).child(label))
+            .child(div().w(px(180.)).child(segmented(
+                id,
+                &Channel::ALL.map(|choice| (choice, choice.label())),
+                selected,
+                palette,
+                |choice| {
+                    probe::region(&self.probe, format!("{id}-{}", choice.to_lowercase()), None)
+                },
+                move |channel, _, cx| {
+                    let _ = this.update(cx, |app, cx| choose(app, channel, cx));
+                },
+            )))
+            .into_any_element()
     }
 }
 

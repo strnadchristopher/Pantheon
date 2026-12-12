@@ -116,7 +116,17 @@ impl Element for EditorElement {
             editor.reveal_caret.then(|| layout.position(editor.caret).y),
             layout.line_height,
         );
-        layout.origin = bounds.origin - point(px(0.), scroll);
+        // Use one physical-pixel origin for glyphs, IME, selection and hit
+        // testing. Keep the fractional scroll offset independent of snapping.
+        let scale = window.scale_factor();
+        let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+        layout.origin = point(snap(bounds.left()), snap(bounds.top() - scroll));
+        if editor.list_navigation {
+            let x = layout.position(editor.caret).x;
+            let offset = (x - bounds.size.width + px(3.)).max(px(0.));
+            layout.origin.x -= snap(offset);
+        }
+        layout.scroll = scroll;
         layout.viewport = bounds;
         if drag_delta != px(0.) {
             let entity = self.0.clone();
@@ -139,6 +149,7 @@ impl Element for EditorElement {
         let editor = self.0.read(cx);
         let focus = editor.focus.clone();
         let caret = editor.caret;
+        let caret_rect = layout.caret_rect(caret, window.scale_factor());
         let accent = editor.accent;
         let muted = editor.muted;
         let observing = editor.observation.is_some();
@@ -169,8 +180,9 @@ impl Element for EditorElement {
             };
             probe.record(key.clone(), bounds, Some(ax.report(window)), text);
             probe.record(format!("editor-state/{key}"), bounds, None, Some(serde_json::json!({
-                "frame": frame,
-                "scroll": crate::probe::units(bounds.origin.y - layout.origin.y),
+                "frame": frame, "scale": window.scale_factor(), "family": editor.text_family(),
+                "caretXY": crate::probe::rect(caret_rect),
+                "scroll": crate::probe::units(layout.scroll),
                 "contentHeight": crate::probe::units(layout.height), "caret": caret,
                 "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
                 "lineSizes": layout.lines.iter().map(|line| crate::probe::units(line.font_size)).collect::<Vec<_>>()
@@ -308,7 +320,7 @@ impl Element for EditorElement {
                     * (f32::from(bounds.size.height) / f32::from(layout.height)))
                 .max(px(18.));
                 let max_scroll = layout.height - bounds.size.height;
-                let fraction = f32::from(bounds.origin.y - layout.origin.y) / f32::from(max_scroll);
+                let fraction = f32::from(layout.scroll) / f32::from(max_scroll);
                 let thumb_top = bounds.top() + (bounds.size.height - thumb_height) * fraction;
                 window.paint_quad(quad(
                     Bounds::new(
@@ -323,15 +335,14 @@ impl Element for EditorElement {
                 ));
             }
         });
-        if !observing && focus.is_focused(window) && window.is_window_active() {
-            let position = layout.origin + layout.position(caret);
-            window.paint_quad(fill(
-                Bounds::new(position, size(px(1.5), layout.line_height)),
-                accent,
-            ));
+        if (!observing || std::env::var_os("PARITY_TYPE_FACE").is_some())
+            && focus.is_focused(window)
+            && window.is_window_active()
+        {
+            window.paint_quad(fill(caret_rect, accent));
         }
         self.0.update(cx, |editor, _| {
-            editor.scroll = bounds.origin.y - layout.origin.y;
+            editor.scroll = layout.scroll;
             editor.reveal_caret = false;
             if editor.dragging
                 && editor.focus_pointer.is_none()
@@ -350,6 +361,7 @@ impl Element for EditorElement {
                 layout,
                 Layout {
                     origin: bounds.origin,
+                    scroll: px(0.),
                     lines: Vec::new(),
                     height: px(0.),
                     line_height: LINE,

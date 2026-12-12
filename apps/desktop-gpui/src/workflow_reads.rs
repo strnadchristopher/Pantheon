@@ -388,6 +388,16 @@ pub struct CreateRoutine {
     pub schedule: String,
     pub prompt: String,
     pub deliver: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_lifetime: Option<crate::routines::Lifetime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_notify: Option<crate::routines::Notify>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_agent: Option<bool>,
 }
 
 impl Method for CreateRoutine {

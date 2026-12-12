@@ -16,7 +16,7 @@ import difflib
 import hashlib
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -152,12 +152,12 @@ def job_has_monitor(job: dict) -> bool:
     return bool(_field(job, "monitor_script") or _field(job, "monitor_url"))
 
 
-def check_monitor(job: dict) -> MonitorOutcome:
+def check_monitor(job: dict, *, before_change: Callable[[], str | None] | None = None) -> MonitorOutcome:
     """Run the monitor source and decide whether the agent should run.
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
     time is the state boundary, so a failed agent run doesn't re-alert on the same content forever.
-    On failure nothing is persisted.
+    A source failure or a refusal from before_change leaves the previous observation in place.
     """
     job_id = str(job.get("id") or "")
     ok, output = _run_monitor_source(job)
@@ -170,6 +170,9 @@ def check_monitor(job: dict) -> MonitorOutcome:
 
     if last_hash is not None and new_hash == last_hash:
         return MonitorOutcome(ok=True, changed=False)
+
+    if before_change is not None and (reason := before_change()):
+        return MonitorOutcome(ok=False, changed=True, error=reason)
 
     first_run = last_hash is None
     old_output = "" if first_run else _read_last_output(job_id)

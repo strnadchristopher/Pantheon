@@ -2,7 +2,7 @@
 """Regenerate apps/shared/src/slash-exec-verdicts.json: for every registry command and alias, whether
 the shared gateway's slash.exec runs the bare command for a local session (``command_verdict``).
 
-The client tests (ui-tui, apps/desktop) read it as the owner's truth: a command a client offers and
+The client tests (ui-tui) read it as the owner's truth: a command a client offers and
 forwards to slash.exec must be one the owner runs. It is the same value ``commands.catalog`` serves as
 ``slash_exec``. ``tests/hermes_cli/test_slash_exec_verdicts.py`` fails until the committed copy matches;
 ``--check`` writes nothing and exits 1 on drift.

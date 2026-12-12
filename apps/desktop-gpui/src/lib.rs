@@ -12,12 +12,15 @@ pub mod drafts;
 pub mod tiling;
 
 pub mod frame_stats;
+pub mod kpi;
 pub mod landing;
 pub mod markdown;
 pub mod model_catalog;
+pub mod model_routing;
 pub mod mvp;
 pub mod reveal;
 pub mod right_sidebar;
+pub mod routines;
 pub mod sidebar_motion;
 
 pub mod transcript;
@@ -31,3 +34,4 @@ pub mod activity_state;
 pub mod dictation;
 
 pub mod optimistic_send;
+pub mod praxis;

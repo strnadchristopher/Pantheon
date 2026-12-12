@@ -1,4 +1,4 @@
-# Hermes Desktop fork releases
+# Pantheon fork releases
 
 Pantheon reviews upstream changes through `hermes upstream scan` and the Updates
 workspace. Use `hermes upstream register-weekly` in the profile that owns the checkout
@@ -7,80 +7,111 @@ new groups and is silent when there are none. Each `hermes upstream take` create
 local review branch and worktree based on the checkout that was scanned. The owner can
 record a manual adaptation with `hermes upstream adapt GROUP --commit SHA --reason TEXT`.
 
+Pantheon deletes low-value test files on purpose and records them in
+`pm/pantheon-pruned-tests.txt`. Upstream edits to those files do not count as
+conflicts. `take` resolves them in favor of the deletion, and a group that only
+edits pruned tests is listed as CONSIDER. A take that adds new upstream test files
+names the `scripts/test_value_audit.py --paths ...` command to score them. See
+"Pruning low-value tests" in `CONTRIBUTING.md`.
+
 The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, and
 `branch`. The defaults use the running checkout and NousResearch's `main`. The
 `--repo`, `--url`, and `--branch` options override those settings for one command.
 
-GitHub Actions builds the Linux x64 and Windows x64 releases on pushes to `main` or
-by manual dispatch. Releases carry a shared UTC build ID, archive sizes and SHA-256
-hashes. GitHub keeps the latest five fork releases. After reviewing a candidate,
-publish it explicitly with `scripts/desktop-fork/publish-release`.
+## Pantheon release channels
 
-## Client updates
+| Channel | Source | Apply |
+| --- | --- | --- |
+| **Beta** | Full commit SHA at `strnadchristopher/Pantheon:beta` | Build that commit locally from locked dependencies |
+| **Stable** | Versioned `fork-<buildId>` release from `main` | Verify and install the published archive, or build the tagged runtime |
 
-Fork releases also include native GPUI archives (`Hermes-gpui-…`) alongside
-Electron (`Hermes-fork-…`). Windows native Pantheon installs independently under
-`%LOCALAPPDATA%\Hermes-Fork\gpui` and has its own **Pantheon** Start Menu shortcut.
-Use the release's `install-gpui.ps1` (Windows) or `install-gpui.sh` (Linux x64:
-`curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash`,
-installing to `~/.local/share/pantheon-gpui`) for a first install. `latest.json` lists the native
-archives under `linux-x64-gpui` and `win32-x64-gpui` with `name`, `url`, `sha256`, `size`;
-`publish-release` refuses to publish unless both exist. See the [native packaging
-guide](../../apps/desktop-gpui/packaging/README.md) for the PowerShell bootstrap,
-in-app updates, rollback and cross-build commands.
+Desktop and backend channels are selectable independently. See the
+[native packaging guide](../../apps/desktop-gpui/packaging/README.md) for the stable
+bootstrap, one-time beta migration, toolchain recovery and rollback.
 
-Desktop checks the fork release feed shortly after launch and every 30 minutes. **Update
-available** downloads and installs the release. **Restart to finish updating** reopens
-Desktop with the launch arguments it received. URL and cloud gateways and the canonical
-local gateway outlive Desktop. If Desktop owns the backend for a running turn, the
-restart waits for that turn to finish.
+The stable workflow checks `main` nightly and can also be started manually by the
+maintainer. When there is a new release candidate, all twelve Python slices, the
+Linux GPUI test suite and both packaging legs start independently. The packages
+must pass the Linux and Windows install rehearsals. The stable publish job
+requires every result to be successful and rechecks that the tested commit is
+still the tip of `main`. The workflow token publishes both verified archives,
+their installers and the shared size and SHA-256 manifest. Only the latest five
+stable releases are kept.
 
-Linux uses `~/.local/share/hermes-desktop-fork` and the existing launcher if present.
-Windows uses `%LOCALAPPDATA%\Hermes-Fork` with directory junctions for `current` and
-`previous` and a per-user **Hermes** Start Menu shortcut. A release-aware app can update
-from a hand-extracted Windows folder and leaves that original folder in place. A binary
-shipped before this updater needs a one-time bootstrap to a release-aware build. On Linux,
-the existing `install` script can bootstrap from an extracted Linux archive. On Windows,
-extract the first release ZIP and start `Hermes.exe` as with the original manual install.
-IdeaPad uses the same release feed as Archie.
+### Timing comparisons
 
-Desktop keeps its layout, per-pane active tab, last session route, sidebar state and
-transcript scroll anchors. Composer text is written under Electron's user-data directory
-before a typed edit is acknowledged. Draft rows are local to Desktop and use the normal
-session Send path.
+The provided audit measured beta run `48917575343` at 3m33s with test jobs skipped.
+Across three beta GPUI runs, Windows took a median 224s including 41s setup, and
+Linux took 103s including 43s setup. Those are packaging controls. Use
+`db5d8050357805f7fa8f366bbb8942370cdc6206` as the pre-change workflow baseline
+for the stable critical path.
+
+For matched verification, use disposable runners with the same OS images, CPU
+counts, locked dependencies and commit inputs. Repeat each baseline and candidate
+measurement three times with cold caches, then three times with warmed caches.
+Keep publish disabled for timing runs. Use the stand-in GitHub command in
+`python3 -B tests/scripts/test_fork_stable_publication.py` to exercise publication
+admission, including failed, cancelled and skipped predecessors.
+
+- Run every slice with `HERMES_TEST_POOLED=1 HERMES_TEST_FORKSERVER=1
+  HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_SLICE=I/12 scripts/run_tests.sh`.
+  Record tool/dependency setup, pre-compile, batch and isolated file counts,
+  per-file and slice wall times, and the slowest-to-median slice spread. Compare
+  the exact test-file union and failure/skip counts. Use the same locked test
+  environment for a separate pooled versus `--no-pooled` comparison, excluding
+  the repeat's prior `test_durations.json` from fresh-cache measurements.
+- Record cache restore/save times and bytes, Rust test time, desktop build time,
+  package/install rehearsal time, and plan-to-publish eligibility. The new
+  critical path is the maximum of the test fan-out and the packaging fan-out.
+  Release Cargo cache entries use the compiler, lockfile and native input hashes.
+  Cached source mtimes are restored only when content matches.
+- Replay identical pre-push hook input with `python3 -B scripts/pre_push.py
+  --from-stdin` on clean and dirty checkouts with the same preinstalled tools. Use
+  two refs pointing to the same candidate and destination SHA to test deduplication.
+  Compare snapshot, Python and JS stage wall times and verify both failure paths.
+  `--dry-run` exercises the hook's snapshot and planning path without running
+  the selected checks. Snapshot Python and JS checks can overlap because
+  `scripts/check --commit` uses its own isolated tree.
+
+Three local dirty-tree dry runs with duplicate refs took a median of 6.22s
+before and 3.00s after, with two materializations before and one after.
+The host had no JS test dependencies, so this measures snapshot and planning time.
+With the committed weights, the local planner found 7,533 files and estimated
+2,018–2,020 seconds of work per shard. A four-worker simulation of batch
+scheduling reduced the longest shard from 338.0s to 298.8s. The simulation
+uses the committed estimates and omits interpreter startup and CI cache transfer.
+
+### Electron builds installed before the removal
+
+Earlier releases also shipped an Electron client (`Hermes-fork-…`, feed keys `linux-x64` and
+`win32-x64`). Copies already installed (Linux `~/.local/share/hermes-desktop-fork`, Windows
+`%LOCALAPPDATA%\Hermes-Fork`) keep working against the Pantheon gateway: every HTTP and
+WebSocket surface they use is unchanged. Their updater polls this feed every 30 minutes;
+the feed no longer has an entry for their platform, so the check fails to parse the release,
+logs it and returns to idle. They never see an update and keep running the build they have.
 
 ## Isolated verification
 
-Fork release CI builds Linux x64 on Ubuntu 22.04 and compiles `node-pty` from
-source. Before uploading, it extracts the tarball, checks shipped ELF requirements
-against GLIBC 2.35 and GLIBCXX 3.4.30, and uses the archived Electron and addon to
-write to a PTY and read the shell's response.
+Release CI builds the Linux archive on Ubuntu 22.04. Before uploading, it checks the
+binary's ELF requirements against GLIBC 2.35 (`scripts/bundles/glibc_floor.py`) and
+runs `scripts/desktop-fork/test-gpui-linux-update` (install, update and rollback on an
+isolated root). Windows runs `apps/desktop-gpui/packaging/test-install.ps1` the same way.
 
-On Noah, run the same gate on the downloaded CI candidate before publishing:
+To repeat the Linux gate on a downloaded candidate before publishing:
 
 ```bash
-sha256sum /path/to/Hermes-fork-BUILD-linux-x64.tar.gz
-bash scripts/desktop-fork/verify-linux-archive /path/to/Hermes-fork-BUILD-linux-x64.tar.gz
+sha256sum /path/to/Hermes-gpui-BUILD-linux-x64.tar.gz
+bash scripts/desktop-fork/test-gpui-linux-update /path/to/Hermes-gpui-BUILD-linux-x64.tar.gz \
+  apps/desktop-gpui/target/release/examples/native_update_cli
 ```
 
 Record the commit, archive SHA-256, and gate output for the publish handoff.
-`scripts/desktop-fork/release-test-files.txt` lists the desktop Vitest files run by release CI.
-
-Run the archive integration test on a Linux host that permits a local TCP listener.
-
-```sh
-HERMES_FORK_UPDATE_LOOPBACK=1 pnpm --dir apps/desktop exec vitest run \
-  electron/fork-update.loopback.test.ts --maxWorkers=3
-```
-
-Visual tests use an isolated user-data directory and Xvfb. The compositor's blur is
-validated separately on a real Wayland desktop.
 
 ## Hermes GenUI
 
-Hermes GenUI 0.4.0 draws interactive boards inside replies. A fresh fork backend discovers `plugins/hermes-genui` and Desktop registers its renderer from the application bundle. Open a new Desktop conversation and ask for a comparison table. The default Tool Search bridge supports `show_blocks`. A clean install creates no scheduled jobs and reads no mail. [Source, revision, credits and fork compatibility notes](../../plugins/hermes-genui/FORK.md)
+Hermes GenUI 0.4.0 draws interactive boards inside replies. A fresh fork backend discovers `plugins/hermes-genui`; the GPUI client renders its boards through the native port (`apps/desktop-gpui/PLUGINS.md`), and installed Electron builds load the plugin's `desktop/plugin.js` from the backend. Open a new conversation and ask for a comparison table. The default Tool Search bridge supports `show_blocks`. A clean install creates no scheduled jobs and reads no mail. [Source, revision, credits and fork compatibility notes](../../plugins/hermes-genui/FORK.md)
 
-Both release archives carry the plugin, its MIT license and upstream credits under `resources/plugins/hermes-genui/`. A fresh local bootstrap uses the release's installer from `resources/fork-bootstrap/scripts/` and clones the backend at the application's fork commit. The Python process discovers plugins in its own installed checkout. Merely extracting an Electron archive does not add tools to a separately managed process.
+`python scripts/desktop-fork/verify-genui.py` exercises the bundled tools, bridge and HTTP reader in fresh backend homes (clean, disabled, same-name collision, duplicate boards).
 
 When connecting to a separately managed Hermes backend, its operator controls installation. A backend running this fork already has the plugin. For an upstream backend running 0.22.5 or later, the operator can inspect and install the reviewed revision in the intended profile using the ordinary CLI. Use the backend's profile option if necessary. Existing copies and explicit disables should be reviewed before installation.
 
@@ -89,7 +120,7 @@ hermes plugins show hermes-genui
 hermes plugins install sagarmainkar/hermes-genui --ref 4d20b252a47b61df1e43465ce8b0bba4ce5410af --enable
 ```
 
-To opt out, run `hermes plugins disable hermes-genui` on the backend. Desktop also remembers its own switch under **Capabilities → Plugins → Hermes GenUI**. Start a new chat to see changes to tools and prompt instructions.
+To opt out, run `hermes plugins disable hermes-genui` on the backend. Start a new chat to see changes to tools and prompt instructions.
 
 ## Noah subscription routing
 
@@ -149,26 +180,46 @@ seat's quota is unread. A chat can still open when every subscription is out;
 the first turn may need a different model. The selected seat survives resume
 independently of the DirectSDK login pool order. Use the model picker to change it.
 
-## Fork agent runtime updates on Linux
+## Fork agent runtime updates on Linux and Windows
 
-The Desktop sidebar reports a fork inference release against the connected
-backend's running commit. It shows version evidence and directs the operator to
-the backend host. `hermes fork-runtime check` reads the manifest and reports the
-selected CLI build, available build, and the owning profile's gateway version
-when available. The Electron application uses its own updater.
+Run the updater on the backend host, with Git on PATH and from the profile that
+owns the runtime. Stable checks the versioned manifest and verifies its tag.
+Beta checks the full branch tip SHA. Both channels in Pantheon's Updates panel
+use these feeds. The panel shows the connected backend's running version and
+commit alongside the selected runtime. The CLI `check` reports the live
+gateway's `running_commit` and `running_version` for the owning profile, and
+reports the selection separately as `current` (build ID) and `selected_commit`.
 
 ```sh
-hermes fork-runtime check
-hermes fork-runtime stage <available-build>
-hermes fork-runtime activate <verified-build>
-hermes fork-runtime rollback
-hermes fork-runtime run -- --version
+hermes fork-runtime --channel beta check
+hermes fork-runtime --channel beta apply FULL_SHA_FROM_CHECK
 ```
 
-Staging verifies the release tag's full commit against the manifest, builds its
-runtime from the release lock, prebuilds the dashboard, and checks the package
-version and imports in a disposable profile. CLI activation and rollback update
-one atomic selection file used by future `fork-runtime run` invocations.
+For Stable, pass `--channel stable` and the versioned build ID returned by
+`check`. `apply` builds from the release locks, verifies the resulting imports
+and dashboard, and atomically selects the verified runtime for future
+`fork-runtime run` invocations. The result includes `selection_only` and the
+manual handoff steps. If the feed or the selection changes during staging,
+check again before applying. Use `stage` followed by `activate` for an explicit
+selection, including when moving a legacy versioned beta runtime to a Stable
+build whose timestamp predates it. Beta staging checks enabled plugin
+requirements against the locked graph.
+
+For a foreground gateway, let active work finish, stop the existing gateway,
+and launch the replacement with `hermes fork-runtime run -- gateway run`. Use
+the same profile, launch arguments and environment as the previous process.
+On Windows, retarget an existing Scheduled Task or Startup launcher to that
+command using the original `hermes` executable as the launcher, then start it
+again. For local startup from Pantheon, launch Desktop with `--python` pointing
+to `%LOCALAPPDATA%\hermes-fork-runtime\releases\<build>\venv\Scripts\python.exe`
+after stopping the existing owner. Use the same `--root` for all `fork-runtime`
+commands if you chose a custom release store, and use its path for `--python`.
+
+After relaunch, reconnect Desktop and choose **Check again**, or repeat the CLI
+`check` from the gateway's owning profile. Confirm that `running_commit` equals
+`selected_commit` and check the running version. `fork-runtime run -- --version`
+prints the selected executable's version before handoff. To restore a previous
+selection, use `hermes fork-runtime rollback` and repeat the launcher handoff.
 
 For Linux systemd user services, arrange a maintenance window with both gateway
 and dashboard users. Let work finish and stop both units before applying. The
@@ -180,6 +231,7 @@ Supported launchers include a direct `hermes` command, `python -m hermes_cli.mai
 `python /…/hermes_cli/main.py`, and Hermes' generated inline source launcher.
 
 ```sh
+systemctl --user stop hermes-gateway.service hermes-dashboard.service
 hermes fork-runtime services apply <verified-build>
 systemctl --user start hermes-gateway.service hermes-dashboard.service
 hermes fork-runtime services verify
@@ -187,8 +239,8 @@ hermes fork-runtime services verify
 
 Verification checks both main processes against the staged build and reports
 the commit and package version. Check that the messaging gateway answers and
-that Desktop connects to the dashboard. If either service fails, use the same
-maintenance window to stop both units and run
+that Desktop connects to the backend and shows the target running commit. If
+either service fails, use the same maintenance window to stop both units and run
 `hermes fork-runtime services rollback`. It restores the previous service
 definitions for an explicit start. Rehearse profile data recovery separately
 before deploying a release that changes its storage schema.

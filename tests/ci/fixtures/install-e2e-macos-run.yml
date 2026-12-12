@@ -1,0 +1,65 @@
+# Reusable runner for ONE macOS install/update combination.
+#
+# tests/install/installer-script-e2e.sh - the OS-agnostic git-redirect
+# driver shared with linux - runs on a macOS runner: installer-script
+# installs, hermes-update / installer-script updates.
+#
+# Method pairs without a driver arm yet NATIVELY SKIP (grey check, no
+# runner): the capability knowledge lives here and in install-e2e-run.yml.
+
+name: install-e2e macos leg
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to test and build. Empty keeps the triggering commit.
+        type: string
+        default: ''
+      install-method:
+        description: 'How OLD gets installed. Supported: installer-script (the curl | bash one-liner).'
+        required: true
+        type: string
+      update-method:
+        description: 'How the install updates to HEAD. Supported: hermes-update / installer-script.'
+        required: true
+        type: string
+      install-ref:
+        description: 'What to install before updating: a branch, a tag, or a SHA reachable from main.'
+        required: false
+        type: string
+        default: refs/heads/main
+      update-ref:
+        description: 'What to update TO: HEAD (the commit under test), or NEXT -- a synthetic child of install-ref that the driver mints, so a leg that installs HEAD still has an update to take (HEAD''s own updater).'
+        required: false
+        type: string
+        default: HEAD
+      leg-id:
+        description: 'Artifact-safe matrix leg id (from generate-e2e-matrix.mjs legId). Names this leg''s logs + player artifacts so the report job can link a row to its zip.'
+        required: true
+        type: string
+      timeout-minutes:
+        description: 'Job timeout.'
+        required: false
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: install & update
+    if: >-
+      inputs.install-method == 'installer-script'
+      && contains(fromJSON('["hermes-update", "installer-script"]'), inputs.update-method)
+    uses: ./.github/workflows/install-e2e-run.yml
+    with:
+      commit: ${{ inputs.commit }}
+      install-method: ${{ inputs.install-method }}
+      update-method: ${{ inputs.update-method }}
+      install-ref: ${{ inputs.install-ref }}
+      update-ref: ${{ inputs.update-ref }}
+      leg-id: ${{ inputs.leg-id }}
+      runner: blacksmith-6vcpu-macos-latest
+      timeout-minutes: ${{ inputs.timeout-minutes }}

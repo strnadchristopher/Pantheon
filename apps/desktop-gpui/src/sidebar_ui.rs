@@ -16,6 +16,8 @@ use std::time::Instant;
 pub(crate) const ROW_GROUP: &str = "sidebar-row";
 const ICON_BUTTON: f32 = 28.;
 const ICON: f32 = 16.;
+/// The update key's visible chip, centred in an ICON_BUTTON target.
+const UPDATE_KEY: f32 = 20.;
 /// Space between a sidebar row's icon and its label.
 const ROW_ICON_GAP: f32 = 10.;
 
@@ -120,7 +122,9 @@ impl Workspace {
         let visible_rows = self
             .rows
             .iter()
-            .filter(|row| !shell_state::is_blank(row))
+            .filter(|row| {
+                !shell_state::is_blank(row) && !self.home_session(&shell_state::session_id(row))
+            })
             .count();
         let no_chats = !self.listing && visible_rows == 0 && self.parked_drafts.is_empty();
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
@@ -160,48 +164,19 @@ impl Workspace {
                 ))
                 .child(div().flex_1())
                 .child(
-                    row()
-                        .gap(px(2.))
-                        .flex_none()
-                        .when(self.update_count() > 0, |actions| {
-                            actions.child(
-                                update_button(
-                                    self.sidebar_icon_button(
-                                        "sidebar-update",
-                                        "download",
-                                        "",
-                                        rgb(0x171719).into(),
-                                        palette,
-                                    ),
-                                    palette,
-                                )
-                                .child(update_badge(palette))
-                                .tooltip(tooltip(
-                                    if self.update_count() == 1 {
-                                        "Update available"
-                                    } else {
-                                        "Updates available"
-                                    },
-                                    palette,
-                                ))
-                                .on_click(cx.listener(
-                                    |app, _, window, cx| app.show(Overlay::Updates, window, cx),
-                                )),
-                            )
-                        })
-                        .child(
-                            self.sidebar_icon_button(
-                                "sidebar-settings",
-                                "settings",
-                                "",
-                                palette.ink.opacity(0.75),
-                                palette,
-                            )
-                            .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
-                            .on_click(cx.listener(
-                                |app, _, window, cx| app.show(Overlay::Appearance, window, cx),
-                            )),
-                        ),
+                    row().gap(px(2.)).flex_none().child(
+                        self.sidebar_icon_button(
+                            "hide-sidebar",
+                            "sidebar-collapse",
+                            "",
+                            palette.ink.opacity(0.75),
+                            palette,
+                        )
+                        .tooltip(tooltip_with("Hide sidebar", Some(shortcut("D")), palette))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.toggle_sidebar(window, cx);
+                        })),
+                    ),
                 ),
         )
         .child(div().px(px(12.)).child(self.sidebar_tiling(palette, cx)))
@@ -242,6 +217,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
+                .children(self.home_sidebar(palette, cx))
                 .when(!online, |column| {
                     column.child(
                         row()
@@ -350,6 +326,47 @@ impl Workspace {
                     .when(self.flipped, |button| button.bg(palette.selected))
                     .tooltip(tooltip_with("Flip layout", Some("Ctrl Alt /"), palette))
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
+            )
+            .child(div().flex_1())
+            .when(self.update_count() > 0, |row| {
+                row.child(
+                    button("sidebar-update", "", palette)
+                        .relative()
+                        .size(px(ICON_BUTTON))
+                        .flex_none()
+                        .mr(px(6.))
+                        .px(px(0.))
+                        .rounded(px(6.))
+                        .justify_center()
+                        .children(probe::region(&self.probe, "sidebar-update", None))
+                        .child(update_key(palette))
+                        .tooltip(tooltip(
+                            if self.update_count() == 1 {
+                                "Update available"
+                            } else {
+                                "Updates available"
+                            },
+                            palette,
+                        ))
+                        .on_click(
+                            cx.listener(|app, _, window, cx| {
+                                app.show(Overlay::Updates, window, cx)
+                            }),
+                        ),
+                )
+            })
+            .child(
+                self.sidebar_icon_button(
+                    "sidebar-settings",
+                    "settings",
+                    "",
+                    palette.ink.opacity(0.75),
+                    palette,
+                )
+                .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
+                .on_click(
+                    cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
+                ),
             )
     }
 
@@ -494,6 +511,10 @@ impl Workspace {
         // Only live chats get the menu; archived rows keep Restore alone.
         let has_menu = archive;
         let note = self.pantheon.note(&sid).map(str::to_owned);
+        let project_bar = view
+            .project
+            .as_ref()
+            .map(|project| crate::ui::pantheon_ui::project_fill(Some(project), palette.muted));
         let name = self.row_label(&sid, &view, selected, palette, cx);
         let bounds_store = self.pantheon.row_bounds.clone();
         let bounds_sid = sid.clone();
@@ -502,7 +523,14 @@ impl Workspace {
         let right_sid = sid.clone();
         let more_id = SharedString::from(format!("more:{sid}"));
         let has_control = control.is_some();
-        button(SharedString::from(format!("stored:{sid}")), "", palette)
+        // Hover actions sit over the row's end; the title runs under them and
+        // fades out just before the first one, rather than ellipsizing early.
+        let actions = 1 + usize::from(has_menu) + usize::from(has_control);
+        let clear = 6. + 26. * actions as f32 + 2.;
+        let hovered = self.pantheon.hovered.as_deref() == Some(sid.as_str());
+        let fade = (!renaming && (hovered || menu_open)).then_some(clear);
+        let hover_sid = sid.clone();
+        let row = button(SharedString::from(format!("stored:{sid}")), "", palette)
             // A scroll column has a definite height, so shrinkable rows with
             // overflow (min-height 0) collapsed once history outgrew it.
             .h(px(SESSION_ROW_HEIGHT))
@@ -512,9 +540,32 @@ impl Workspace {
             .rounded(px(8.))
             .relative()
             .group(ROW_GROUP)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(12.))
+                    .right(px(10.))
+                    .h(px(1.))
+                    .bg(palette.ink.opacity(0.065)),
+            )
             .children(probe::region(&self.probe, format!("stored:{sid}"), None))
             .when(selected, |item| item.bg(palette.selected))
             .when(busy, |item| item.opacity(0.5))
+            // The project's colour as an inset bar on the row's leading edge.
+            // Absolute, so the title never moves for it.
+            .when_some(project_bar, |item, fill| {
+                item.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(11.))
+                        .bottom(px(11.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(fill),
+                )
+            })
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -525,21 +576,16 @@ impl Workspace {
                 .absolute()
                 .inset_0(),
             )
-            // Hover actions sit over the row's end: the title yields them room.
-            .child({
-                let room =
-                    px(6. + 26. * (1 + usize::from(has_menu) + usize::from(has_control)) as f32);
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .when(!renaming, |name| {
-                        name.group_hover(ROW_GROUP, move |style| style.pr(room))
-                    })
-                    .when(menu_open, move |name| name.pr(room))
-                    .child(name)
-            })
+            .on_hover(cx.listener(move |app, hovered: &bool, _, cx| {
+                let now = hovered.then(|| hover_sid.clone());
+                if *hovered || app.pantheon.hovered.as_deref() == Some(hover_sid.as_str()) {
+                    if app.pantheon.hovered != now {
+                        app.pantheon.hovered = now;
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(div().flex_1().min_w_0().flex().items_center().child(name))
             .when_some(note, |item, note| {
                 // A refused change: quiet, on the row it concerns, then gone.
                 item.child(
@@ -554,16 +600,11 @@ impl Workspace {
                         .child(note),
                 )
             })
-            .when_some(status.filter(|_| !renaming), |item, status| {
-                item.child(
-                    row()
-                        .flex_none()
-                        .gap(px(8.))
-                        .group_hover(ROW_GROUP, |style| style.invisible())
-                        .when(menu_open, |status| status.invisible())
-                        .child(status),
-                )
-            })
+            // The status yields its room to the actions (and the fading title).
+            .when_some(
+                status.filter(|_| fade.is_none() && !renaming),
+                |item, status| item.child(row().flex_none().gap(px(8.)).child(status)),
+            )
             .when(has_menu, |item| {
                 item.on_mouse_down(
                     MouseButton::Right,
@@ -681,8 +722,12 @@ impl Workspace {
             })
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.open_stored(open_sid.clone(), open_title.clone(), window, cx)
-            }))
-            .into_any_element()
+            }));
+        crate::ui::row_fade::Scope {
+            content: row.into_any_element(),
+            clear: fade,
+        }
+        .into_any_element()
     }
 }
 
@@ -692,25 +737,37 @@ pub(crate) enum RowAction {
     Restore,
 }
 
-/// The update button is a white key in both themes (the gear's size), so an
-/// available update reads at a glance without the old brand-blue fill.
-fn update_button(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+/// The update key: a white chip in both themes, so an available update reads
+/// at a glance. It is drawn at the gear glyph's optical size inside the same
+/// 28px target as its neighbours, with a dot on its corner.
+fn update_key(palette: Palette) -> Div {
     let white = gpui::white();
-    button
-        .bg(white)
-        .border_color(if palette.dark { white } else { palette.line })
-        .hover(move |style| style.bg(white.opacity(0.86)))
-}
-
-/// A small dot on the update button's corner: there is something to install.
-fn update_badge(palette: Palette) -> Div {
     div()
-        .absolute()
-        .top(px(-3.))
-        .right(px(-3.))
-        .size(px(9.))
-        .rounded_full()
-        .bg(palette.brand_ink)
-        .border_2()
-        .border_color(palette.backdrop.opacity(1.))
+        .relative()
+        .size(px(UPDATE_KEY))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(white)
+        .border_1()
+        .border_color(if palette.dark { white } else { palette.line })
+        .child(crate::theme::icon(
+            "download",
+            "",
+            rgb(0x171719).into(),
+            13.,
+            true,
+        ))
+        .child(
+            div()
+                .absolute()
+                .top(px(-3.))
+                .right(px(-3.))
+                .size(px(8.))
+                .rounded_full()
+                .bg(palette.brand_ink)
+                .border_2()
+                .border_color(palette.backdrop.opacity(1.)),
+        )
 }

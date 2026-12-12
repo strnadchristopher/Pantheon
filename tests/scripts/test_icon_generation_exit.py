@@ -56,7 +56,7 @@ def test_write_status_includes_every_target(tmp_path, monkeypatch, capsys, failu
     spec.loader.exec_module(module)
     source = tmp_path / "immutable source"
     source.mkdir()
-    monkeypatch.setattr(module, "build_art", lambda root: (root, root))
+    monkeypatch.setattr(module, "IconArt", lambda root: root)
     monkeypatch.setattr(sys, "argv", [str(script), "--source", str(source), "--out", str(tmp_path)])
 
     image = io.BytesIO()
@@ -90,10 +90,8 @@ def test_write_status_includes_every_target(tmp_path, monkeypatch, capsys, failu
     assert ("FAILED" in output) is (failure is not None)
 
 
-@pytest.mark.parametrize("platform", ["", "mac-"])
 @pytest.mark.parametrize("appearance,girl", [("light", "black"), ("dark", "white")])
-@pytest.mark.parametrize("colors", [None, ("#f5cc32", "#443808"), ("#e34850", "#4a1117")])
-def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkeypatch, platform, appearance, girl, colors):
+def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkeypatch, appearance, girl):
     """The tile keeps the background's own geometry and fill with no stroke
     (the ring is disabled), the portrait is clipped to that outline and its
     lowest nodes are dragged past the bottom edge so the clip crops her."""
@@ -105,10 +103,10 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     spec.loader.exec_module(module)
     assert module.BORDER_ENABLED is False
     art = SimpleNamespace(
-        backgrounds=source / "assets/backgrounds", colors=colors, commit="0123456", helmet={},
+        backgrounds=source / "assets/backgrounds",
         bboxes={girl: (0, 0, 100, 90)}, paths={girl: '<path d="M 0 0 L 100 0 L 100 90 L 0 90 z"/>'},
     )
-    name = f"squircle-{platform}{appearance}.svg"
+    name = f"squircle-{appearance}.svg"
     ns = {"svg": "http://www.w3.org/2000/svg"}
     original = SafeET.parse(art.backgrounds / name).find("svg:rect", ns)
     result = SafeET.fromstring(module.compose_svg(art, girl, name))
@@ -117,7 +115,7 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     geometry = tuple(float(original.attrib[key]) for key in ("x", "y", "width", "height", "rx"))
     assert tuple(float(tile.attrib[key]) for key in ("x", "y", "width", "height", "rx")) == geometry
     assert tile.get("stroke") is None and tile.get("stroke-width") is None
-    expected_fill = (colors or ("#ffffff", module.DARK_HEX))[appearance == "dark"]
+    expected_fill = ("#ffffff", module.DARK_HEX)[appearance == "dark"]
     assert tile.get("fill") == expected_fill
     clip = result.find("svg:defs/svg:clipPath/svg:rect", ns)
     assert clip is not None
@@ -126,16 +124,14 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     portrait = group[-1]
     portraits = [child for child in group if child.tag == f"{{{ns['svg']}}}svg"]
     assert portraits == [portrait], "extend the existing contour, not a duplicate strip"
-    # The commit badge rides inside the same clip, so its anti-aliased edge can
-    # never add alpha outside the plate (visible at targetsize-16..30).
-    assert [child.tag for child in group[:-1]] == [f"{{{ns['svg']}}}g"]
+    assert list(group) == [portrait]
     assert portrait.get("preserveAspectRatio") == "xMidYMax meet"
     assert tuple(float(portrait.attrib[key]) for key in ("x", "y", "width", "height")) == module.GIRL_BOXES[name]
     clip_path = result.find("svg:defs/svg:clipPath", ns)
     assert clip_path is not None
     assert group.get("clip-path") == f"url(#{clip_path.attrib['id']})"
     assert portrait.get("overflow") == "visible"
-    assert len(result.findall(".//svg:path", ns)) == 2  # one badge and one portrait
+    assert len(result.findall(".//svg:path", ns)) == 1  # the portrait alone
     # The dragged bottom node lands below the tile: the clip, not a gap, ends her.
     _x, y, width, height, _ = geometry
     _, by, bw, bh = art.bboxes[girl]

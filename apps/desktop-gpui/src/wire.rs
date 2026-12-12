@@ -39,7 +39,7 @@ method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub expected_generation: u64,
     pub payload: ReasoningChange,
 });
-method!(SetModel, "session.mutate", ModelReceipt, {
+method!(SetModel, "session.mutate", ModelReply, {
     pub session_id: String,
     pub request_id: String,
     pub operation: &'static str,
@@ -49,16 +49,61 @@ method!(SetModel, "session.mutate", ModelReceipt, {
 });
 #[derive(Debug, Serialize)]
 pub struct ModelChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Effort>,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The token a `confirmation_required` reply handed out: only that exact token applies the
+    /// guarded target (gateway/session_mutation_model.py::_selection_guard_refusal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+/// What a `model` mutation answers. Mid-chat the selection guards (large-context switch, cost,
+/// data policy) may refuse a target with `status: confirmation_required`; that reply wrote
+/// nothing and carries no revision, so it is its own shape, not a failed receipt.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ModelReply {
+    /// Committed, or deferred to the next turn (`status: deferred` carries the same fields).
+    Applied(ModelReceipt),
+    Confirm(ModelConfirmation),
+    Unchanged(ModelNoop),
 }
 #[derive(Debug, Deserialize)]
 pub struct ModelReceipt {
+    #[serde(default)]
+    pub provider: Option<String>,
     pub session_id: String,
     pub revision: u64,
     pub execution_generation: u64,
     pub model: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationRequired {
+    ConfirmationRequired,
+}
+#[derive(Debug, Deserialize)]
+pub struct ModelConfirmation {
+    pub status: ConfirmationRequired,
+    pub confirm: String,
+    #[serde(default)]
+    pub confirm_message: String,
+    #[serde(default)]
+    pub target_model: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Noop {
+    Noop,
+}
+/// A reset with no configured default to return to: nothing was written.
+#[derive(Debug, Deserialize)]
+pub struct ModelNoop {
+    pub status: Noop,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 /// The connected backend's own update state; the same routes Electron's updates store calls.
 #[derive(Debug, Serialize)]
@@ -176,6 +221,7 @@ pub struct CleanupLastRun {
 
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
+pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
 
@@ -213,9 +259,16 @@ method!(List, "session.list", SessionPage, {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 });
 method!(ReadActivity, "session.activity", SessionActivity, { pub session_id: String });
-method!(ReadActiveList, "session.active_list", ActiveSessions, {});
+method!(ReadActiveList, "session.active_list", ActiveSessions, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+});
 method!(Create, "session.create", Snapshot, {
     pub source: &'static str,
     pub request_id: String,
@@ -229,6 +282,12 @@ method!(Create, "session.create", Snapshot, {
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_messages: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_inventory: Option<bool>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -407,6 +466,7 @@ pub enum ReasoningKey {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    Auto,
     #[serde(alias = "false", alias = "disabled")]
     None,
     Minimal,
@@ -453,9 +513,40 @@ pub struct Guide {
 pub struct SessionPage {
     pub sessions: Vec<SessionRow>,
     pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+/// The page-1 `session.list` reply an etag names: (etag, rows, next_cursor).
+pub type ListedPage = (String, Vec<SessionRow>, Option<String>);
+
+/// Turns a page-1 `session.list` reply into the full page it stands for. A `not_modified` reply takes
+/// the cached rows and cursor it matched; a full reply replaces the cache. False when a
+/// `not_modified` matches nothing cached: the caller must list again without `if_none_match`.
+pub fn expand_listed_page(cache: &mut Option<ListedPage>, page: &mut SessionPage) -> bool {
+    if page.not_modified == Some(true) {
+        let Some((_, rows, cursor)) = cache
+            .as_ref()
+            .filter(|(etag, ..)| page.etag.as_ref() == Some(etag))
+        else {
+            *cache = None;
+            return false;
+        };
+        page.sessions = rows.clone();
+        page.next_cursor = cursor.clone();
+        page.not_modified = None;
+        return true;
+    }
+    *cache = page
+        .etag
+        .clone()
+        .map(|etag| (etag, page.sessions.clone(), page.next_cursor.clone()));
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct SessionRow {
     pub session_id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -463,6 +554,7 @@ pub struct SessionRow {
     #[serde(default, deserialize_with = "null_default")]
     pub preview: String,
     pub running: bool,
+    #[serde(default)]
     pub resolved_id: Option<String>,
     /// Present only when the list is requested with `picker: true`.
     #[serde(default)]
@@ -689,6 +781,10 @@ pub struct SessionActivity {
 #[derive(Debug, Deserialize)]
 pub struct ActiveSessions {
     pub sessions: Vec<ActiveSession>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -701,10 +797,15 @@ pub struct ActiveSession {
 pub struct Snapshot {
     pub session_id: String,
     pub stored_session_id: String,
+    #[serde(default)]
     pub messages: Vec<Message>,
+    #[serde(default)]
     pub display_messages: Option<Vec<Message>>,
     #[serde(default)]
+    pub message_count: Option<usize>,
+    #[serde(default)]
     pub todo_state: Value,
+    #[serde(default)]
     pub stream_text: Option<String>,
     pub running: bool,
     pub authority_epoch: u64,
@@ -713,7 +814,9 @@ pub struct Snapshot {
     pub subscription_id: String,
     pub execution_generation: u64,
     pub revision: Option<u64>,
+    #[serde(default)]
     pub pending: Vec<PendingAdmission>,
+    #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
 }
@@ -726,12 +829,19 @@ pub struct Replay {
 
 #[derive(Debug, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
     pub profile_id: Option<String>,
+    #[serde(default)]
     pub profile_name: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// Round 5 Auto mode: the pinned route and whether Auto chose it.
     #[serde(default)]
@@ -814,15 +924,30 @@ impl Message {
             })
     }
 
+    /// Zero-copy borrow of the message's displayed words when stored as a plain string.
+    pub fn text_str(&self) -> std::borrow::Cow<'_, str> {
+        if self.role == "user"
+            && let Some(original) = self
+                .original_text
+                .as_deref()
+                .filter(|text| !text.is_empty())
+        {
+            return std::borrow::Cow::Borrowed(original);
+        }
+        if let Some(text) = self.text.as_deref() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        match &self.content {
+            Some(Value::String(text)) => std::borrow::Cow::Borrowed(text.as_str()),
+            Some(Value::Array(_)) => std::borrow::Cow::Owned(self.sent_text()),
+            _ => std::borrow::Cow::Borrowed(""),
+        }
+    }
+
     /// The words shown for this message. A user row whose stored text was
     /// rewritten (an enhanced prompt, a project block) shows what was typed.
     pub fn text(&self) -> String {
-        if self.role == "user"
-            && let Some(original) = self.original_text.as_ref().filter(|text| !text.is_empty())
-        {
-            return original.clone();
-        }
-        self.sent_text()
+        self.text_str().into_owned()
     }
 
     /// The text the agent actually received (enhanced prompt included).
@@ -1101,5 +1226,144 @@ mod updates_tests {
                 serde_json::from_value(json!({"count": count, "groups": []})).unwrap();
             assert_eq!(status.badge().as_deref(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod listed_page_tests {
+    use super::*;
+
+    fn page(value: serde_json::Value) -> SessionPage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn not_modified_reinstalls_exactly_the_page_its_etag_named() {
+        let mut cache = None;
+        let mut full = page(
+            serde_json::json!({"sessions": [{"session_id": "a", "title": "A", "running": false}],
+            "next_cursor": "c2", "etag": "e1"}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut full));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e1", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert_eq!(hit.sessions.len(), 1);
+        assert_eq!(hit.sessions[0].session_id, "a");
+        assert_eq!(hit.next_cursor.as_deref(), Some("c2"));
+        assert_eq!(hit.not_modified, None);
+        // An empty first page is a page too (the welcome screen depends on seeing it empty).
+        let mut empty =
+            page(serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0"}));
+        assert!(expand_listed_page(&mut cache, &mut empty));
+        let mut hit = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e0", "not_modified": true}),
+        );
+        assert!(expand_listed_page(&mut cache, &mut hit));
+        assert!(hit.sessions.is_empty());
+    }
+
+    #[test]
+    fn unmatched_not_modified_forces_an_unconditional_read() {
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut stray = page(
+            serde_json::json!({"sessions": [], "next_cursor": null, "etag": "e9", "not_modified": true}),
+        );
+        assert!(!expand_listed_page(&mut cache, &mut stray));
+        assert!(cache.is_none());
+        // A gateway without etags leaves nothing to match later.
+        let mut cache = Some(("e1".to_owned(), Vec::new(), None));
+        let mut plain = page(serde_json::json!({"sessions": [], "next_cursor": null}));
+        assert!(expand_listed_page(&mut cache, &mut plain));
+        assert!(cache.is_none());
+    }
+}
+
+#[cfg(test)]
+mod model_reply_tests {
+    use super::{Method, ModelReply, SetModel};
+    use serde_json::json;
+
+    fn decode(value: serde_json::Value) -> <SetModel as Method>::Reply {
+        serde_json::from_value(value).expect("every model mutation reply decodes")
+    }
+
+    #[test]
+    fn concrete_subscription_and_effort_travel_together_on_create_and_switch() {
+        let choice = crate::model_catalog::ModelChoice {
+            provider: "claude-1".into(),
+            model: "claude-opus-5-5".into(),
+        };
+        let create = super::Create {
+            source: "gui",
+            request_id: "create".into(),
+            client: None,
+            model: Some(choice.clone()),
+            reasoning: Some(super::Effort::Xhigh),
+        };
+        let wire = serde_json::to_value(&create).unwrap();
+        assert_eq!(wire["provider"], "claude-1");
+        assert_eq!(wire["model"], "claude-opus-5-5");
+        assert_eq!(wire["reasoning"], "xhigh");
+        let switch = SetModel {
+            session_id: "session".into(),
+            request_id: "switch".into(),
+            operation: "model",
+            expected_revision: 3,
+            expected_generation: 2,
+            payload: super::ModelChange {
+                model: choice.model,
+                provider: Some(choice.provider),
+                reasoning: create.reasoning,
+                confirm: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(switch).unwrap()["payload"],
+            json!({"provider":"claude-1","model":"claude-opus-5-5","reasoning":"xhigh"})
+        );
+        let auto = serde_json::to_value(super::Create {
+            model: None,
+            reasoning: None,
+            ..create
+        })
+        .unwrap();
+        assert!(auto.get("provider").is_none() && auto.get("model").is_none());
+    }
+
+    #[test]
+    fn a_committed_or_deferred_pick_is_a_receipt() {
+        let committed = json!({"session_id": "s", "operation": "model", "revision": 4,
+            "execution_generation": 2, "model": "m", "provider": "p"});
+        let deferred = json!({"session_id": "s", "operation": "model", "status": "deferred",
+            "model": "m", "revision": 4, "execution_generation": 2});
+        for reply in [committed, deferred] {
+            assert!(
+                matches!(decode(reply), ModelReply::Applied(r) if r.revision == 4 && r.model == "m")
+            );
+        }
+    }
+
+    #[test]
+    fn a_guarded_mid_chat_pick_asks_instead_of_failing_to_decode() {
+        let reply = decode(json!({"session_id": "s", "operation": "model",
+            "status": "confirmation_required", "confirm_required": true, "confirm": "tok",
+            "target_model": "small", "target_provider": "p",
+            "confirm_message": "This chat is larger than small's context window.",
+            "warnings": [{"kind": "context", "title": "t", "message": "m"}]}));
+        assert!(matches!(reply, ModelReply::Confirm(c) if c.confirm == "tok"
+            && c.target_model.as_deref() == Some("small")));
+    }
+
+    #[test]
+    fn a_reset_with_nothing_to_reset_is_unchanged() {
+        let reply = decode(
+            json!({"session_id": "s", "operation": "model", "status": "noop",
+            "model": "m", "note": "Already on m"}),
+        );
+        assert!(
+            matches!(reply, ModelReply::Unchanged(n) if n.note.as_deref() == Some("Already on m"))
+        );
     }
 }

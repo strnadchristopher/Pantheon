@@ -1,7 +1,8 @@
 # Per-user native Pantheon bootstrap. No administrator privileges or Python needed.
 [CmdletBinding()]
 param(
-    [string]$Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json',
+    # Empty uses the Pantheon stable bootstrap feed.
+    [string]$Feed = '',
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'),
     [string]$ManifestPath,
     [string]$ArchivePath,
@@ -60,6 +61,10 @@ function Switch-GpuiRelease([string]$InstallRoot, [string]$Release, [string]$Sta
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if (!$Rollback -and $env:PANTHEON_CHANNEL -and $env:PANTHEON_CHANNEL -cne 'stable') {
+    throw 'Install the stable bootstrap, then choose Beta in Pantheon Settings.'
+}
+if (!$Feed) { $Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'releases') | Out-Null
 $lockPath = Join-Path $Root '.update-lock'
 $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)

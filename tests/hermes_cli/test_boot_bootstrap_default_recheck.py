@@ -18,7 +18,9 @@ from hermes_cli import boot_bootstrap, default_plugins, post_update
 def install(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
-    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    # Exercise the legacy cache lifecycle only with an explicitly configured feed.
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://example.invalid/catalog.json")
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     tree = tmp_path / "payload"

@@ -70,9 +70,10 @@
     "kind": "bare_which"
   },
   {
-    "path": "apps/desktop/electron/fixtures/source-backend.py",
+    "path": "apps/desktop-gpui/scripts/windows_cross.py",
     "symbol": "main",
-    "kind": "bare_which"
+    "kind": "bare_which",
+    "reason": "build-host cross-compile script asks whether the host has wine; not Hermes-owned subprocess resolution"
   },
   {
     "path": "cron/scheduler_script.py",
@@ -148,11 +149,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/doctor_platform.py",
-    "symbol": "_macos_desktop_dr",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/doctor_tools.py",
     "symbol": "_safe_which",
     "kind": "bare_which"
@@ -208,18 +204,14 @@
     "kind": "bare_which"
   },
   {
+    "path": "hermes_cli/gui_uninstall.py",
+    "symbol": "refresh_desktop_databases",
+    "kind": "bare_which",
+    "reason": "reindexes the menu caches with the OS's own update-desktop-database/kbuildsycoca; an absent tool is skipped"
+  },
+  {
     "path": "hermes_cli/kanban_db_dispatch.py",
     "symbol": "_resolve_hermes_argv",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/linux_desktop_entry.py",
-    "symbol": "_refresh_hicolor_cache",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/linux_desktop_entry.py",
-    "symbol": "refresh_desktop_databases",
     "kind": "bare_which"
   },
   {
@@ -235,46 +227,6 @@
   {
     "path": "hermes_cli/main_container.py",
     "symbol": "exec_in_container",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_sandbox_fixup",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_linux_userns_sandbox_available",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_macos_has_valid_real_signature",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_macos_local_codesign",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_desktop_macos_relaunchable_fixup",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop_tcc.py",
-    "symbol": "_desktop_macos_setup_tcc_identity",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "_install_rebuilt_macos_bundles",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_desktop.py",
-    "symbol": "cmd_gui",
     "kind": "bare_which"
   },
   {
@@ -306,11 +258,6 @@
   {
     "path": "hermes_cli/setup_tts.py",
     "symbol": "_install_neutts_deps",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/source_build.py",
-    "symbol": "_build_desktop_product",
     "kind": "bare_which"
   },
   {

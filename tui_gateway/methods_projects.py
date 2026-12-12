@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import hashlib
 import json
 import os
 import threading
@@ -86,7 +87,15 @@ _register_project_mutator("set_primary", "set_primary", True, lambda p: {})
 
 @_projects_method("projects.list")
 def _(rid, params, pdb, conn) -> dict:
-    return _ok(rid, _projects_payload(conn))
+    payload = _projects_payload(conn)
+    if "if_none_match" in params:
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8", "surrogatepass")
+        etag = hashlib.sha256(encoded).hexdigest()[:16]
+        if params.get("if_none_match") and params.get("if_none_match") == etag:
+            payload = {"projects": [], "etag": etag, "not_modified": True}
+        else:
+            payload = {**payload, "etag": etag}
+    return _ok(rid, payload)
 
 
 @_projects_method("projects.get")
@@ -365,7 +374,7 @@ def _discover_repos_payload(
 # Messaging-platform rows are user conversations, but the desktop lists them in their own
 # per-platform Messaging section. With no workspace cwd they would all fall into Home too, so the
 # same chat showed twice. Keep in step with MESSAGING_SESSION_SOURCE_IDS in
-# apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
+# upstream apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
     "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",

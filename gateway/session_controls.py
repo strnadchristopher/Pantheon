@@ -1,6 +1,8 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import re
 from dataclasses import asdict
@@ -146,12 +148,76 @@ def model_only(row):
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
-async def _resume_transcript(authority, ref, snapshot, history, omit):
+def _wire_etag(payload) -> str:
+    """Short deterministic ETag for conditional RPC reads (``if_none_match``)."""
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf-8', 'surrogatepass')
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _compact_list_row(row: dict) -> dict:
+    """Slim projection of one ``session.list`` row for ``compact: true`` callers."""
+    sid = row['session_id']
+    title = row.get('title') or ''
+    out: dict = {'session_id': sid, 'title': title, 'running': bool(row.get('running'))}
+    resolved = row.get('resolved_id')
+    if resolved and resolved != sid:
+        out['resolved_id'] = resolved
+    # Preview is only needed as a title fallback when title is blank or "Untitled".
+    stripped = title.strip()
+    if (not stripped or stripped.lower() == 'untitled') and row.get('preview'):
+        out['preview'] = row['preview']
+    if row.get('last_active_at') is not None:
+        out['last_active_at'] = row['last_active_at']
+    if row.get('pinned') is True:
+        out['pinned'] = True
+    if row.get('project') is not None:
+        out['project'] = row['project']
+    if row.get('unread') is not None:
+        out['unread'] = bool(row['unread'])
+    if row.get('archived') is True:
+        out['archived'] = True
+    return out
+
+
+def _artifact_scan_text(text: str) -> str:
+    """What the GPUI artifact scan (``right_sidebar::collect_artifacts``) reads from a tool result: whether
+    it is a JSON object with ``"ok": false`` (a failed deliverable) and its ``MEDIA:`` lines. Lines are
+    split on LF only and kept on a substring match, a superset of the client's trimmed-prefix test."""
+    try:
+        parsed = json.loads(text, parse_constant=_reject_json_constant)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get('ok') is False:
+        return '{"ok":false}'
+    return '\n'.join(line for line in text.split('\n') if 'MEDIA:' in line)
+
+
+def _reject_json_constant(name):
+    raise ValueError(name)  # serde_json rejects NaN/Infinity: never call such a result a JSON object
+
+
+def _artifact_scan_row(row):
+    """*row* with its tool-result text reduced to :func:`_artifact_scan_text`; every other row unchanged."""
+    if not isinstance(row, dict) or row.get('role') != 'tool':
+        return row
+    slim = dict(row)
+    for key in ('content', 'text'):
+        if isinstance(row.get(key), str):
+            slim[key] = _artifact_scan_text(row[key])
+    return slim
+
+
+async def _resume_transcript(authority, ref, snapshot, history, omit, *, display_only=False):
     """A resume reply's transcript fields. *omit* (``omit_messages``): no rows and ``messages_omitted``, the
     stored count and the todo plan of the physical target the attach resolved, as the stdio resume answers
-    it; the display-row lineage read is skipped (the todo lookup still walks the lineage's todo rows)."""
+    it; the display-row lineage read is skipped (the todo lookup still walks the lineage's todo rows).
+    *display_only* (with ``display_projection``): the caller renders ``display_messages``, so ``messages``
+    keeps every row but tool results carry only what an artifact scan reads (:func:`_artifact_scan_row`)."""
     # Its home module, not tui_gateway.server: importing the stdio sidecar points sys.stdout at stderr.
     from tui_gateway.tool_progress import _todo_state_from_history
+    if display_only and not omit:
+        return {'messages': [_artifact_scan_row(row) for row in history], 'message_count': len(history),
+                'todo_state': _todo_state_from_history(history)}
     if not omit:
         # The newest todo result in the transcript, the snapshot the session's agent hydrates
         # from and its ``todo.updated`` frames carried: a viewer attaching shows the plan now.
@@ -169,6 +235,27 @@ _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was ca
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
+def _finalize_stored_list_page(page: dict, *, compact: bool, has_inm: bool, if_none_match: str | None) -> dict:
+    if compact:
+        page['sessions'] = [_compact_list_row(row) for row in page['sessions']]
+    if compact or has_inm:
+        etag = _wire_etag((page['sessions'], page.get('next_cursor')))
+        if if_none_match and if_none_match == etag:
+            return {'sessions': [], 'scope': 'stored', 'next_cursor': page.get('next_cursor'),
+                    'etag': etag, 'not_modified': True}
+        page['etag'] = etag
+    return page
+
+
+def _parse_resume_wire_options(params: dict) -> tuple[bool, bool, bool]:
+    omit = params.get('omit_messages') is True
+    display_only = params.get('display_only') is True and bool(params.get('display_projection'))
+    include_inventory = params.get('include_inventory', True)
+    if type(include_inventory) is not bool:
+        raise AuthorityRefusal('invalid_params', field='include_inventory')
+    return omit, display_only, include_inventory
 
 
 class AuthorityConnection:
@@ -671,7 +758,7 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1', 'session-list-open-v1'],
+                                 'pantheon-r5-v1', 'session-list-open-v1', 'compact-wire-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -694,11 +781,16 @@ class AuthorityConnection:
         chats_only = params.get('chats_only', False)
         archived_explicit = 'archived' in params
         archived = params.get('archived', 'exclude')
+        compact = params.get('compact', False)
+        has_inm = 'if_none_match' in params
+        if_none_match = params.get('if_none_match')
         if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor',
-                           'chats_only', 'archived'}
+                           'chats_only', 'archived', 'compact', 'if_none_match'}
                 or type(limit) is not int or not 1 <= limit <= 200 or type(chats_only) is not bool
                 or (workspace is not None and not (isinstance(workspace, str) and workspace))
                 or type(picker) is not bool
+                or type(compact) is not bool
+                or (if_none_match is not None and not isinstance(if_none_match, str))
                 or archived not in {'exclude', 'only', 'include'}):
             raise AuthorityRefusal('invalid_params')
         if (params.get('scope', 'live') not in {'live', 'stored'}
@@ -712,7 +804,10 @@ class AuthorityConnection:
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
             page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
-            return page
+            if params.get('cursor') is None and params.get('query') is None:
+                self._read_ahead(page['sessions'])
+            return _finalize_stored_list_page(
+                page, compact=compact, has_inm=has_inm, if_none_match=if_none_match)
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here
@@ -779,7 +874,7 @@ class AuthorityConnection:
         rows = await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
         return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
 
-    async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
+    async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None or live.source.platform != Platform.LOCAL:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
@@ -789,7 +884,7 @@ class AuthorityConnection:
         if opening is not None:
             opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
-        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
+        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, include_inventory=include_inventory)
 
     async def resume(self, ref, params):
         requested = ref.session_id
@@ -857,7 +952,7 @@ class AuthorityConnection:
                 self.authority, ref, attached=(ref.session_id in self.subscriptions or live_reconnect))
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
-        omit = params.get('omit_messages') is True
+        omit, display_only, include_inventory = _parse_resume_wire_options(params)
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -876,26 +971,33 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
+            # The transcript's annotation and display rows are storage reads and CPU only: a worker
+            # builds them while the launch-policy info is gathered.
+            transcript = asyncio.ensure_future(asyncio.to_thread(
+                self._resume_rows, ref.session_id, list(snapshot.history), bool(params.get('display_projection'))))
+            try:
+                info = await self._resume_local_info(
+                    snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
+                    include_inventory=include_inventory)
+            except BaseException:
+                transcript.cancel()
+                raise
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
-        from gateway.session_assist import annotate_history
-        history, display = await asyncio.to_thread(
-            annotate_history, self.authority, ref.session_id, list(snapshot.history)), {}
-        if params.get('display_projection'):
-            # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = await asyncio.to_thread(
-                annotate_history, self.authority, ref.session_id,
-                display_projection([row for row in history if not model_only(row)], self.authority.profile_id))
+        history, shown = await transcript
+        display = {}
+        if shown is not None:
+            display['display_messages'] = shown
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
+                **await _resume_transcript(self.authority, ref, snapshot, history, omit, display_only=display_only),
+                **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
@@ -908,6 +1010,26 @@ class AuthorityConnection:
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
+
+    def _resume_rows(self, session_id, history, display_projection_wanted):
+        """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
+        was typed carry ``original_text``; the prompt submissions are read once for both lists. A
+        micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows."""
+        from gateway.session_assist import annotate_history_and_display
+        return annotate_history_and_display(
+            self.authority, session_id, history,
+            (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
+            if display_projection_wanted else None)
+
+    def _read_ahead(self, rows):
+        """The sidebar's first chats are the ones opened next: read their resume history now, off the reply's
+        path, into the cache their resume takes while nothing moved (``warm_recent``)."""
+        from gateway.session_local_recovery import warm_recent
+        ids = [(row.get('session_id'), row.get('resolved_id')) for row in rows if isinstance(row, dict)]
+        task = asyncio.get_running_loop().create_task(asyncio.to_thread(warm_recent, self.authority, ids))
+        tasks = self.__dict__.setdefault('_read_ahead_tasks', set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""

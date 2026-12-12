@@ -670,6 +670,11 @@ class ClientLifecycleMixin:
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
+        from hermes_cli.fork_subscriptions import OPENAI_ROUTE, read_rotated_codex_access
+
+        if getattr(self, "requested_provider", None) == OPENAI_ROUTE:
+            key = read_rotated_codex_access(self.api_key, self.base_url)
+            return bool(key and self._adopt_openai_credentials(key, self.base_url, reason="fork_codex_token_adoption"))
         # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
         # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
         try:
@@ -706,12 +711,6 @@ class ClientLifecycleMixin:
             logger.debug("%s credential refresh failed: %s", self.provider, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
-        from hermes_cli.fork_subscriptions import OPENAI_ROUTE
-        if getattr(self, "requested_provider", None) == OPENAI_ROUTE:
-            from agent.account_usage import _codex_snapshot_identity
-            principal = _codex_snapshot_identity(old_key)
-            if not principal or _codex_snapshot_identity(api_key) != principal or base_url != self.base_url:
-                return False
         if not _valid_credential_pair(api_key, base_url):
             return False
         # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.

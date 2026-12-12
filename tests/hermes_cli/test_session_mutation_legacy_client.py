@@ -3,7 +3,7 @@
 0.22.2's session PATCH/DELETE carry no ``request_id``/``expected_revision``. The owner never
 commits an unfenced write (the revision boundary holds on every transport), so it refuses with
 ``client_upgrade_required``, worded so 0.22.2's own toast summariser (``readableError`` ->
-``rpcOutOfSync``, ``apps/desktop/src/store/notifications.ts`` at v0.22.2) shows "The app and the
+``rpcOutOfSync``; upstream's Electron client, ``apps/desktop/src/store/notifications.ts`` upstream at v0.22.2) shows "The app and the
 backend are on different versions. Update both." with its Update action instead of a raw code.
 """
 import re
@@ -33,7 +33,7 @@ def _app(tmp_path, monkeypatch):
 
 
 def _renders_as_upgrade(response):
-    # Electron's httpStatusError builds ``f"{status}: {body}"``; the renderer reads it back.
+    # Upstream's Electron client's httpStatusError builds ``f"{status}: {body}"``; the renderer reads it back.
     message = f'{response.status_code}: {response.text}'
     detail = _DETAIL_RE.search(message).group(1)
     return detail.startswith('client_upgrade_required') and bool(_OUT_OF_SYNC_RE.search(detail))

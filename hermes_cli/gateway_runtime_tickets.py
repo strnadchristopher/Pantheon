@@ -6,7 +6,7 @@ call. It never starts a gateway (that is ``hermes gateway attach --start``). A t
 credential for the process that asked: it goes to stdout only, never to stderr or a log.
 
 A request may name another profile of the same gateway (``"profile"``), as Desktop's local
-connection does for a ``?profile=`` route (apps/desktop/electron/local-gateway.ts,
+connection does for a ``?profile=`` route (upstream apps/desktop/electron/local-gateway.ts,
 ``routedGatewayEndpoint``): the ticket is asked of the same control socket for that profile's home,
 and the gateway refuses a home it does not serve.
 """
@@ -21,7 +21,7 @@ TICKETS_PROTOCOL = 1
 # for ``POST /api/profiles``, ``native-profile-registry`` for ``PATCH``/``DELETE /api/profiles/<name>``
 # (hermes_cli/dashboard_auth/native_http.py decides what each one may do).
 # ``interactive`` is the WebSocket's ticket as Desktop's local connection asks for it
-# (apps/desktop/electron/local-gateway.ts ``ticketScope``): scope ``host``, so the one socket selects
+# (upstream apps/desktop/electron/local-gateway.ts ``ticketScope``): scope ``host``, so the one socket selects
 # every profile the gateway serves. ``hermes gateway attach`` still returns its own, bound to one profile.
 TICKET_PURPOSES = ("native-http", "native-profile-create", "native-profile-registry", "interactive")
 # Longest request line ``--serve`` reads, its LF or CRLF excluded. A longer one is refused unread.

@@ -13,7 +13,7 @@ import subprocess
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -462,6 +462,14 @@ _NON_APPLYABLE_MESSAGES = {
 def _source_release_label(status: dict[str, Any]) -> str:
     version = status.get("sourceVersion")
     return f"{status.get('channel') or 'stable'} release" + (f" v{version}" if version else "")
+
+
+@router.get("/api/hermes/fork-runtime/check")
+async def check_fork_runtime_update(channel: Literal["stable", "beta"]):
+    """Read the requested Pantheon release feed for the connected backend."""
+    from hermes_cli.fork_runtime_release import runtime_update_status
+
+    return await asyncio.to_thread(runtime_update_status, channel)
 
 
 @router.get("/api/hermes/update/check")

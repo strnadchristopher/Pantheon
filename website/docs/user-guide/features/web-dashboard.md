@@ -1078,7 +1078,7 @@ loopback origin (`localhost`, `127.0.0.1`, `[::1]`) on the port the server is bo
 port a Desktop backend binds. The packaged desktop app loads from `file://` and is not affected.
 
 A backend spawned by a desktop dev build also trusts that build's own renderer (the loopback
-`HERMES_DESKTOP_DEV_SERVER` it inherits, such as an [`hgui` slot](../../developer-guide/worktree-ui-dev.md#hgui--desktop-app-from-the-worktree)
+`HERMES_DESKTOP_DEV_SERVER` it inherits, such as a per-checkout Vite port
 on `5174+N`). No fixed dev-server port is trusted: pages served from any other local port, including
 Vite apps on `5173` or `5174`, get no CORS headers and their WebSocket upgrades are refused, so they
 cannot read the session token or open the terminal.

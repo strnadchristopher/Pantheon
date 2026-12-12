@@ -13,8 +13,9 @@ impl Render for Editor {
             .id("editor")
             .w_full()
             .overflow_hidden()
-            .when(!self.single_line, |view| {
-                view.font_family("Pantheon Editor")
+            .when(!self.single_line || self.list_navigation, |view| {
+                view.font_family(self.text_family())
+                    .font_weight(FontWeight::NORMAL)
             })
             .key_context("Editor")
             .track_focus(&self.focus)
@@ -128,13 +129,25 @@ impl Render for Editor {
                 );
             }))
             .on_action(cx.listener(|this, _: &Up, _, cx| {
-                if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
+                if this.list_navigation {
+                    if !this.is_composing() {
+                        cx.propagate();
+                    }
+                } else if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
                     this.set_text(this.last_sent.clone(), cx);
                 } else {
                     this.vertical(false, false, false, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(true, false, false, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| {
+                if this.list_navigation {
+                    if !this.is_composing() {
+                        cx.propagate();
+                    }
+                } else {
+                    this.vertical(true, false, false, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &SelectLeft, _, cx| this.move_to(this.before(), true, cx)),
             )

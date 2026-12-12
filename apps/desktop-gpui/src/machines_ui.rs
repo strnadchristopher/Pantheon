@@ -262,6 +262,9 @@ impl Workspace {
         self.connection += 1;
         self.gateway = None;
         self.state_store = None;
+        self.routines = super::routine_hub::Hub::new(cx);
+        self.home = Default::default();
+        self.agent_name = None;
         self.save_task = None;
         self.identity = None;
         self.runtime = None;

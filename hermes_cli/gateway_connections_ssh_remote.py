@@ -1,6 +1,6 @@
 """Remote ``hermes serve`` lifecycle over an SSH ControlMaster (Linux/macOS remotes).
 
-Server-side port of ``apps/desktop/electron/remote-lifecycle.ts``: locate the remote Hermes, gate
+Server-side port of upstream ``apps/desktop/electron/remote-lifecycle.ts``: locate the remote Hermes, gate
 the platform, refuse while a remote install update is in progress, reuse a provably-owned
 ``serve --isolated`` through its lockfile + an authenticated ownership proof, otherwise spawn a
 fresh detached one under the update-marker mutex and scrape its READY port, and reap a stale

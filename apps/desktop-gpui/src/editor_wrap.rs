@@ -162,7 +162,7 @@ mod tests {
     fn row_runs_partition_the_requested_byte_range() {
         let run = TextRun {
             len: 3,
-            font: font("Pantheon Editor"),
+            font: font("Geist"),
             color: white(),
             background_color: None,
             underline: None,

@@ -1067,7 +1067,7 @@ def _slice_files(
     files: list[Path],
     slice_index: int,
     slice_count: int,
-    durations: dict[str, float],
+    _durations: dict[str, float],
     repo_root: Path,
 ) -> list[Path]:
     """Return the subset of *files* belonging to slice *slice_index*.
@@ -1103,13 +1103,11 @@ def _slice_files(
               "regenerate them (--write-slice-weights)", flush=True)
 
     target = bucket_files[slice_index - 1]
-    target_dur = sum(_estimated_duration(f, durations, repo_root) for f in target)
-    total_dur = sum(
-        _estimated_duration(f, durations, repo_root) for bucket in bucket_files for f in bucket
-    )
+    estimates = [sum(_estimated_duration(f, by_file, repo_root) for f in bucket) for bucket in bucket_files]
     print(
         f"Slice {slice_index}/{slice_count}: {len(target)} files "
-        f"(~{target_dur:.0f}s estimated of {total_dur:.0f}s total)",
+        f"(~{estimates[slice_index - 1]:.0f}s of {sum(estimates):.0f}s estimated; "
+        f"slice range {min(estimates):.0f}–{max(estimates):.0f}s)",
         flush=True,
     )
 

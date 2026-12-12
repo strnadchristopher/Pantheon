@@ -7,7 +7,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::PromptKind;
 
-const COMPACT_TOOLBAR_WIDTH: f32 = 440.;
+#[path = "strike.rs"]
+mod strike;
+pub(crate) use strike::Strike;
+const COMPACT_TOOLBAR_WIDTH: f32 = 610.;
 
 impl Workspace {
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
@@ -57,6 +60,7 @@ impl Workspace {
             None
         };
         let disabled = tile.staging
+            || tile.draft.read(cx).is_composing()
             || tile
                 .images
                 .iter()
@@ -67,17 +71,24 @@ impl Workspace {
         let width = tile.composer_width.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
-        let model = tile
-            .draft_model
-            .as_ref()
-            .map(|choice| choice.model.clone())
-            .or_else(|| {
-                tile.session
-                    .as_ref()
-                    .and_then(|session| session.info.model.clone())
-            })
-            .or_else(|| self.landing_model.clone())
-            .unwrap_or_default();
+        let inset = if !landing && self.tight_composer {
+            12.
+        } else {
+            CONTENT_PAD
+        };
+        let strike = tile.strike.clone();
+        strike.update(cx, |key, _| {
+            key.configure(tile, palette, disabled, inset, probe.clone())
+        });
+        let instruments = row()
+            .min_w_0()
+            .gap(px(4.))
+            .justify_end()
+            .when(compact, |r| r.w_full().flex_wrap())
+            .child(self.model_pill(tile, palette, cx))
+            .children(self.effort_chip(tile, palette, cx))
+            .children(self.subscription_trigger(tile, palette, cx));
+        let mut instruments = Some(instruments);
         column()
             .relative()
             .w_full()
@@ -85,16 +96,42 @@ impl Workspace {
             .px(px(0.))
             .gap(px(8.))
             .child(self.status_stack(tile, palette, cx))
+            .when_some(tile.notice.clone(), |view, notice| {
+                view.child(muted(notice, palette).text_color(palette.error))
+            })
             .when_some(
-                tile.notice.clone().filter(|_| {
-                    !tile.optimistic.as_ref().is_some_and(|send| {
-                        matches!(
-                            send.phase,
-                            hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
-                        )
-                    })
+                tile.model_confirm.clone().filter(|ask| {
+                    !tile.running
+                        && tile
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.session_id == ask.session)
                 }),
-                |view, notice| view.child(muted(notice, palette).text_color(palette.error)),
+                |view, ask| {
+                    view.child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(muted(ask.message, palette).flex_1())
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(
+                                        button("model-confirm-keep", "Keep current model", palette)
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| app.keep_model(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        button("model-confirm-switch", "Switch anyway", palette)
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| app.confirm_model(cx)),
+                                            ),
+                                    ),
+                            ),
+                    )
+                },
             )
             .when_some(
                 tile.submission
@@ -269,7 +306,45 @@ impl Workspace {
                     .when(!tile.images.is_empty(), |card| {
                         card.child(self.attachment_chips(tile, palette, cx))
                     })
+                    .when(cfg!(windows) && palette.dark && palette.glass, |card| {
+                        // Keep the text opaque. A small optical correction for
+                        // bright body copy only, leaving secondary ink alone.
+                        card.text_color(Hsla {
+                            l: palette.ink.l.min(0.915),
+                            ..palette.ink
+                        })
+                    })
+                    .when(
+                        cfg!(windows)
+                            && probe.is_some()
+                            && std::env::var_os("PARITY_TYPE_FACE").is_some(),
+                        |card| {
+                            let family = match std::env::var("PARITY_TYPE_FACE").as_deref() {
+                                Ok("variable") => "Segoe UI Variable Text",
+                                Ok("segoe") => "Segoe UI",
+                                _ => "Geist",
+                            };
+                            card.child(
+                                column()
+                                    .font_family(family)
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
+                                    .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
+                                    .child(
+                                        div()
+                                            .text_color(palette.ink)
+                                            .child("Bright letters on glass. Il1 O0 Wm 0123456789"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(palette.muted)
+                                            .child("Bright letters on glass. Il1 O0 Wm 0123456789"),
+                                    ),
+                            )
+                        },
+                    )
                     .child(tile.draft.clone())
+                    .when(compact, |card| card.children(instruments.take()))
                     .child(
                         row()
                             .min_w_0()
@@ -296,8 +371,7 @@ impl Workspace {
                             )
                             .child(self.dictation_button(tile, palette, cx).flex_none())
                             .child(div().flex_auto().min_w_0())
-                            .child(self.model_pill(tile, model, palette, cx))
-                            .children(self.effort_pill(tile, palette, cx))
+                            .children(instruments.take())
                             .when(tile.running, |footer| {
                                 let label = if tile.interrupting {
                                     "Stopping…"
@@ -342,59 +416,82 @@ impl Workspace {
                                 )
                             })
                             .child(
-                                button(
-                                    "send",
-                                    if tile.running { "Steer" } else { "Send" },
-                                    palette,
-                                )
-                                .h(px(28.))
-                                .flex_none()
-                                .px(px(8.))
-                                .gap(px(6.))
-                                .text_size(px(12.))
-                                .text_color(palette.ink.opacity(if disabled { 0.45 } else { 1. }))
-                                .child(crate::icons::icon(
-                                    "enter",
-                                    palette.ink.opacity(if disabled { 0.45 } else { 0.8 }),
-                                    13.,
-                                ))
-                                .tooltip(move |_, cx| {
-                                    hint("Enter to send or steer · Alt+Enter to queue", palette, cx)
-                                })
-                                .relative()
-                                .track_focus(&tile.send_focus)
-                                .children(probe::region(
-                                    &probe,
-                                    "send",
-                                    Some(Control {
-                                        role: "button",
-                                        name: "Send".into(),
-                                        focus: tile.send_focus.clone(),
-                                        disabled,
-                                    }),
-                                ))
-                                .when(disabled, |button| button.cursor_default())
-                                .when(!disabled, |button| {
-                                    button.bg(palette.selected).on_click(cx.listener(
-                                        move |app, _, _, cx| {
-                                            app.activate_tile(key, cx);
-                                            app.click_send(cx);
-                                        },
+                                div()
+                                    .id(("send", key))
+                                    .tab_index(0)
+                                    .tab_stop(!disabled)
+                                    .w(px(90.))
+                                    .h(px(32.))
+                                    .flex_none()
+                                    .relative()
+                                    .child(strike.clone())
+                                    .on_hover(move |over, _, cx| {
+                                        strike.update(cx, |s, cx| {
+                                            s.hover = *over;
+                                            cx.notify();
+                                        })
+                                    })
+                                    .tooltip(move |_, cx| {
+                                        hint(
+                                            "Enter to send or steer · Alt+Enter to queue",
+                                            palette,
+                                            cx,
+                                        )
+                                    })
+                                    .relative()
+                                    .track_focus(&tile.send_focus)
+                                    .children(probe::region(
+                                        &probe,
+                                        "send",
+                                        Some(Control {
+                                            role: "button",
+                                            name: "Send".into(),
+                                            focus: tile.send_focus.clone(),
+                                            disabled,
+                                        }),
                                     ))
-                                }),
+                                    .when(disabled, |button| button.cursor_default())
+                                    .when(!disabled, |button| {
+                                        button
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |app, _, _, cx| {
+                                                    app.press_key(key, true, cx)
+                                                }),
+                                            )
+                                            .on_mouse_up(
+                                                MouseButton::Left,
+                                                cx.listener(move |app, _, _, cx| {
+                                                    app.press_key(key, false, cx)
+                                                }),
+                                            )
+                                            .on_mouse_up_out(
+                                                MouseButton::Left,
+                                                cx.listener(move |app, _, _, cx| {
+                                                    app.press_key(key, false, cx)
+                                                }),
+                                            )
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.activate_tile(key, cx);
+                                                app.click_send(cx);
+                                            }))
+                                    }),
                             ),
                     ),
             )
-            .children(self.effort_popover(
-                tile,
-                palette,
-                if !landing && self.tight_composer {
-                    12.
-                } else {
-                    CONTENT_PAD
-                },
-                cx,
-            ))
+            .children(self.subscription_menu(tile, palette, compact, cx))
+    }
+
+    fn press_key(&self, key: u64, down: bool, cx: &mut Context<Self>) {
+        if let Some(tile) = self.tabs.iter().find(|t| t.key == key) {
+            tile.strike.update(cx, |s, cx| {
+                if s.pressed != down {
+                    s.pressed = down;
+                    cx.notify();
+                }
+            });
+        }
     }
 }
 

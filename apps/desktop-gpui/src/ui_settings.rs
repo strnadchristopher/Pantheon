@@ -1,3 +1,4 @@
+use crate::native_update::Channel;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -145,6 +146,15 @@ pub struct UiSettings {
     /// `prompt.submit { enhance }` when the backend offers it.
     #[serde(default = "yes")]
     pub enhance_prompts: bool,
+    /// The release channel this app updates from. Unset follows the installed build's own
+    /// channel (`native_update::installed_channel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<Channel>,
+    /// The release channel the backend's runtime follows. The backend reads this key from the
+    /// profile's `desktop/ui-settings.json` (hermes_cli/fork_runtime_release.py). Unset means
+    /// stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_update_channel: Option<Channel>,
 }
 
 impl Default for UiSettings {
@@ -160,6 +170,8 @@ impl Default for UiSettings {
             backdrop_veil: VEIL_DEFAULT,
             auto_archive_inactive: true,
             enhance_prompts: true,
+            update_channel: None,
+            backend_update_channel: None,
         }
     }
 }
@@ -257,6 +269,29 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["enhancePrompts"], false);
         assert!(!UiSettings::from_value(value).enhance_prompts);
+    }
+
+    #[test]
+    fn release_channels_round_trip_and_stay_unset_until_chosen() {
+        let fresh = serde_json::to_value(UiSettings::default()).unwrap();
+        assert!(
+            fresh.get("updateChannel").is_none() && fresh.get("backendUpdateChannel").is_none()
+        );
+        let s = UiSettings::from_value(serde_json::json!({
+            "updateChannel": "beta", "backendUpdateChannel": "beta",
+        }));
+        assert_eq!(s.update_channel, Some(Channel::Beta));
+        assert_eq!(s.backend_update_channel, Some(Channel::Beta));
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["updateChannel"], "beta");
+        assert_eq!(v["backendUpdateChannel"], "beta");
+        assert_eq!(UiSettings::from_value(v), s);
+        // A channel this build has never heard of is stable, not a discarded document.
+        let future = UiSettings::from_value(
+            serde_json::json!({"updateChannel": "canary", "statusOpen": false}),
+        );
+        assert_eq!(future.update_channel, Some(Channel::Stable));
+        assert!(!future.status_open);
     }
 
     #[test]

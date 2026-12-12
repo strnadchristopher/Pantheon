@@ -30,10 +30,6 @@ def test_python_owners_require_typed_status_comparisons(path, raw, typed, rule, 
 @pytest.mark.parametrize(("path", "raw", "typed", "rule", "fix"), [
     ("apps/shared/src/json-rpc-gateway.ts", "obj.connectionState === 'open'",
      "obj.connectionState === Connection.Open", "HX024", "Connection"),
-    ("apps/desktop/electron/fork-update.ts", "'ready_to_restart' !== obj.phase",
-     "ForkUpdatePhase.Ready !== obj.phase", "HX025", "ForkUpdatePhase"),
-    ("apps/desktop/src/components/gateway-connecting-overlay.tsx", "obj.phase === 'gone'",
-     "obj.phase === ConnectingOverlayPhase.Gone", "HX026", "ConnectingOverlayPhase"),
 ])
 def test_typescript_owners_require_typed_status_comparisons(path, raw, typed, rule, fix, tmp_path, capsys):
     repo, base = _ts_base(tmp_path, {})

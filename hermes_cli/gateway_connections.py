@@ -3,7 +3,7 @@ machine's Webapp read and write.
 
 The file is ``<root>/gateway-connections.json`` beside the machine's UI preferences store (same
 root rule as :func:`hermes_cli.ui_preferences.store_path`: a profile home names its root), mode
-0600. Its document is Electron's v2 connection registry (``apps/desktop/electron/connection-registry.ts``)
+0600. Its document is Electron's v2 connection registry (upstream ``apps/desktop/electron/connection-registry.ts``)
 plus a ``revision`` counter and ``importedFrom`` (the Desktop userData directories already merged in,
 so a connection removed here is never re-imported). Writers share the ``<store>.lock`` directory lock,
 replace the file whole by temp + rename, keep an unparseable file aside as ``.corrupt-<ms>``, and

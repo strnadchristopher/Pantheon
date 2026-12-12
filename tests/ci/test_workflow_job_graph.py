@@ -13,17 +13,27 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 JOB_REFERENCE = re.compile(r"\bneeds\.([A-Za-z0-9_-]+)")
 
 
+def _workflow_paths(directory: Path) -> list[Path]:
+    return sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
+
+
 def _loaded():
     yaml = YAML(typ="base")
     return {
-        path.name: yaml.load(path.read_text(encoding="utf-8"))
-        for path in sorted(WORKFLOWS.glob("*.y*ml"))
+        path: yaml.load(path.read_text(encoding="utf-8"))
+        for path in (*_workflow_paths(WORKFLOWS), *_workflow_paths(FIXTURES))
     }
+
+
+def test_only_fork_release_is_active():
+    assert [path.name for path in _workflow_paths(WORKFLOWS)] == ["fork-release.yml"]
+    assert (WORKFLOWS / "fork-release.yml").is_file()
 
 
 def _referenced_jobs(node, key=None):
@@ -43,7 +53,7 @@ def _referenced_jobs(node, key=None):
 
 def test_jobs_only_read_declared_dependencies():
     violations = []
-    for filename, workflow in _loaded().items():
+    for path, workflow in _loaded().items():
         for name, job in ((workflow or {}).get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
@@ -52,20 +62,20 @@ def test_jobs_only_read_declared_dependencies():
                 declared = [declared]
             for read in sorted(set(_referenced_jobs(job))):
                 if read not in declared:
-                    violations.append(f"{filename}: {name} reads '{read}' without needing it")
+                    violations.append(f"{path.name}: {name} reads '{read}' without needing it")
     assert not violations, "workflow job graph:\n" + "\n".join(violations)
 
 
 def test_no_workflow_runs_from_a_tag_push():
     violations = []
-    for filename, workflow in _loaded().items():
+    for path, workflow in _loaded().items():
         triggers = (workflow or {}).get("on") or {}
         if not isinstance(triggers, dict) or "push" not in triggers:
             continue
         push = triggers["push"]
         # This nightly canary also gates releases with dedicated spend-capped keys.
-        if filename == "live-providers.yml" and push == {"tags": ["v*"]}:
+        if path == FIXTURES / "live-providers.yml" and push == {"tags": ["v*"]}:
             continue
         if not isinstance(push, dict) or not ({"branches", "branches-ignore"} & set(push)) or {"tags", "tags-ignore"} & set(push):
-            violations.append(filename)
+            violations.append(path.name)
     assert not violations, "tag-triggered workflows: " + ", ".join(violations)

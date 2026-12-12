@@ -37,8 +37,8 @@ test('selection fails closed on implicit, unknown or missing workspaces', () => 
   expect(() => prepareNodeDependencies({ env, source, workspaces: [] })).toThrow(/workspace/)
   expect(() => prepareNodeDependencies({ env, source, workspaces: ['missing'] })).toThrow(/workspace/)
   expect(() => prepareNodeDependencies({ env, source, workspaces: ['.'] })).toThrow(/workspace/)
-  rmSync(join(source, 'apps/desktop'), { recursive: true })
-  expect(() => prepareNodeDependencies({ env, source, workspaces: ['apps/desktop'] })).toThrow(/workspace/)
+  rmSync(join(source, 'apps/shared'), { recursive: true })
+  expect(() => prepareNodeDependencies({ env, source, workspaces: ['apps/shared'] })).toThrow(/workspace/)
   expect(existsSync(join(source, 'node_modules'))).toBe(false)
 }, 30000)
 
@@ -88,7 +88,7 @@ test('native toolchain admission rejects a changed compiler without breaking ord
   prepareNodeDependencies({ ...options, install: false })
 }, 30000)
 
-test('one locked preparation retains the requested union without provisioning desktop', () => {
+test('one locked preparation retains the requested union without provisioning unselected workspaces', () => {
   const { env, source } = fixture()
   const lock = readFileSync(join(source, 'pnpm-lock.yaml'))
   prepareNodeDependencies({ env, source, workspaces: ['ui-tui', 'web', 'ui-tui'] })
@@ -98,33 +98,18 @@ test('one locked preparation retains the requested union without provisioning de
   }
 
   expect(createRequire(join(source, 'package.json'))('root-only')).toBe('root-only')
-  expect(existsSync(join(source, 'apps/desktop/node_modules'))).toBe(false)
-  expect(existsSync(join(source, 'apps/desktop/electron-provisioned'))).toBe(false)
+  expect(existsSync(join(source, 'apps/shared/node_modules'))).toBe(false)
+  expect(existsSync(join(source, 'apps/shared/provisioned'))).toBe(false)
   expect(readFileSync(join(source, 'pnpm-lock.yaml'))).toEqual(lock)
   execFileSync(process.execPath, cli(source, '--workspace', 'ui-tui', '--workspace', 'web'), { cwd: tmpdir(), env, stdio: 'pipe' })
   expect(createRequire(join(source, 'web/package.json'))('web-only')).toBe('web-only')
 }, 30000)
 
-test('electron: false installs Desktop without preparing its Electron binary', () => {
-  const { env, source } = fixture()
-  json(join(source, 'vendor/electron/package.json'), { name: 'electron', version: '1.0.0' })
-  json(join(source, 'apps/desktop/package.json'), {
-    devDependencies: { electron: 'file:../../vendor/electron' },
-    name: 'desktop',
-    version: '1.0.0'
-  })
-  execFileSync(pnpmCommand(), ['install', '--lockfile-only'], { cwd: source, env, stdio: 'pipe' })
-  expect(() => prepareNodeDependencies({ env, source, workspaces: ['apps/desktop'] })).toThrow(/lock-pinned/)
-  prepareNodeDependencies({ electron: false, env, source, workspaces: ['apps/desktop'] })
-  expect(existsSync(join(source, 'apps/desktop/node_modules/electron/package.json'))).toBe(true)
-}, 30000)
-
 test('web-only selection excludes siblings and rejects stale locks without rewriting them', () => {
   const { env, source } = fixture()
-  rmSync(join(source, 'apps/desktop'), { recursive: true })
   prepareNodeDependencies({ env, source, workspaces: ['web'] })
   expect(existsSync(join(source, 'ui-tui/node_modules'))).toBe(false)
-  expect(existsSync(join(source, 'apps/desktop/electron-provisioned'))).toBe(false)
+  expect(existsSync(join(source, 'apps/shared/provisioned'))).toBe(false)
   const lock = readFileSync(join(source, 'pnpm-lock.yaml'))
   json(join(source, 'web/package.json'), { dependencies: { 'web-only': '9.0.0' }, name: 'web', version: '1.0.0' })
   expect(() => prepareNodeDependencies({ env, source, workspaces: ['web'] })).toThrow()

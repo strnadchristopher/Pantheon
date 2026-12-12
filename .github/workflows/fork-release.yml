@@ -1,137 +1,134 @@
-name: Fork Desktop release
+name: Pantheon stable release
+# Beta is the fork's branch tip. Only main produces versioned releases.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '0 9 * * *' # 03:00 America/Chicago (CST)
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and retest a commit that already has a stable release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  identity:
+  plan:
+    if: github.repository == 'strnadchristopher/Pantheon' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.stamp.outputs.build }}
       time: ${{ steps.stamp.outputs.time }}
+      run: ${{ steps.stamp.outputs.run }}
     steps:
       - id: stamp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        shell: bash
         run: |
-          echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
-          echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$FORCE" != true ]; then
+            released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq "[.[] | select(.draft == false and .prerelease == false) | select(.tag_name | endswith(\"-${GITHUB_SHA:0:12}\"))] | length" | paste -sd+ | bc)
+            if [ "${released:-0}" -gt 0 ]; then run=false; echo "::notice::$GITHUB_SHA already has a release; nothing to do."; fi
+          fi
+          {
+            echo "run=$run"
+            echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}"
+            echo "time=$(date -u +%FT%TZ)"
+          } >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: identity
+  tests:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    name: Python tests (${{ matrix.slice }}/12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Match the upstream Linux x64 ABI floor (GLIBC 2.35).
-          - runner: ubuntu-22.04
-            target: linux-x64
-          - runner: windows-latest
-            target: win32-x64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    env:
-      BUILD_ID: ${{ needs.identity.outputs.build }}
-      BUILT_AT: ${{ needs.identity.outputs.time }}
-      NODE_OPTIONS: --max-old-space-size=6144
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Install ripgrep
+        run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y ripgrep
+      - name: Set up locked Python and test dependencies
+        id: pm
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: 26
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: runner.os == 'Linux'
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: |
-          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
-          pnpm install --frozen-lockfile --ignore-scripts
-      - name: Install Linux HUD build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxi-dev
-      - name: Rebuild Linux native dependencies
-        if: runner.os == 'Linux'
-        run: |
-          pnpm rebuild esbuild
-          # node-pty's install script removes its npm prebuilds with this flag.
-          # Staging otherwise copies both build/Release and the target prebuild.
-          npm_config_build_from_source=true pnpm rebuild node-pty
-          pty=apps/desktop/node_modules/node-pty
-          test -s "$pty/build/Release/pty.node"
-          test ! -e "$pty/prebuilds/linux-x64"
-      - name: Rebuild Windows native dependencies
-        if: runner.os == 'Windows'
-        run: |
-          pnpm rebuild esbuild node-pty
-      - name: Verify desktop
-        if: runner.os == 'Linux'
-        run: |
-          pnpm --dir apps/desktop typecheck
-          mapfile -t tests < scripts/desktop-fork/release-test-files.txt
-          HERMES_PYTHON="$(command -v python3)" pnpm --dir apps/desktop exec vitest run "${tests[@]}" --maxWorkers=3
-      - name: Prepare Electron and build identity
-        run: |
-          node scripts/build/electron-runtime.mjs --source "$PWD"
-          mkdir -p apps/desktop/build/fork-release artifacts
-          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" \
-            '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > apps/desktop/build/fork-release/fork-build.json
-      - name: Package Linux archive
-        if: runner.os == 'Linux'
+          packages: pnpm
+          extras: '["all", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+      - name: Run tests
+        run: scripts/run_tests.sh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HERMES_PYTHON: ${{ steps.pm.outputs.python-path }}
+          __HERMES_TESTS_REEXEC: "1"
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/12
+          HERMES_TEST_FORKSERVER: "1"
+          HERMES_TEST_POOLED: "1"
+          HERMES_TEST_FILE_TIMEOUT: 600
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
+  tests-gpui:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    name: GPUI tests
+    env:
+      CARGO_INCREMENTAL: '0'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install Linux GPUI dependencies
         run: |
-          # `pnpm pack` is pnpm's npm-tarball builtin; the app script needs `run`.
-          pnpm --dir apps/desktop run pack
-          unpacked=apps/desktop/release/linux-unpacked
-          test -x "$unpacked/Hermes"
-          test -s "$unpacked/resources/fork-build.json"
-          # Bundle-level SyntaxErrors (e.g. a duplicate banner import) pass tsc but kill the main process.
-          node --check apps/desktop/dist/electron-main.mjs
-          tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
-      - name: Verify Linux archive ABI and terminal
-        if: runner.os == 'Linux'
-        run: bash scripts/desktop-fork/verify-linux-archive "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
-      - name: Build Windows junction helper
-        if: runner.os == 'Windows'
-        shell: pwsh
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang lld cmake pkg-config
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Select stable Rust
+        id: rust
         run: |
-          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $source = Join-Path $env:GITHUB_WORKSPACE 'scripts\desktop-fork\fork-junction.cs'
-          $output = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\build\fork-release\fork-junction.exe'
-          & $compiler /nologo /target:exe "/out:$output" $source
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "Missing junction helper at $output" }
-      - name: Package Windows zip
-        if: runner.os == 'Windows'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          pnpm --dir apps/desktop run build
-          pnpm --dir apps/desktop run builder --win zip --x64 --publish never
-          mapfile -t zips < <(find apps/desktop/release -maxdepth 1 -name '*.zip')
-          test "${#zips[@]}" -eq 1
-          "$(cygpath -u "$WINDIR")/System32/tar.exe" -tf "${zips[0]}" |
-            tr -d '\r' | sed 's#^\./##' > artifacts/windows-members.txt
-          grep -Fxq 'Hermes.exe' artifacts/windows-members.txt
-          grep -Fxq 'resources/fork-build.json' artifacts/windows-members.txt
-          grep -Fxq 'resources/fork-junction.exe' artifacts/windows-members.txt
-          rm artifacts/windows-members.txt
-          mv "${zips[0]}" "artifacts/Hermes-fork-$BUILD_ID-win32-x64.zip"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+          ver="$(rustc --version | awk '{print $2}')"
+          if [ "$(printf '%s' "$ver" | cut -d. -f2)" -lt 88 ]; then
+            rustup update stable --no-self-update && rustup default stable
+          fi
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: fork-${{ matrix.target }}
-          path: artifacts/*
-          compression-level: 0
-          if-no-files-found: error
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-gpui/target/debug
+          key: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
+      - name: Check GPUI formatting
+        working-directory: apps/desktop-gpui
+        run: cargo fmt --check
+      # remote_gateway launches the real Python gateway with a clean child environment.
+      - name: Set up locked gateway fixture dependencies
+        id: gateway-pm
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '["all", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+      - name: Run every GPUI test
+        working-directory: apps/desktop-gpui
+        env:
+          HERMES_PYTHON: ${{ steps.gateway-pm.outputs.python-path }}
+        run: cargo test --locked
+      - name: Verify minimal Linux native contracts
+        working-directory: apps/desktop-gpui
+        run: cargo test --locked --no-default-features --lib
 
   gpui:
-    needs: identity
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -143,9 +140,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
-      HERMES_FORK_BUILD_ID: ${{ needs.identity.outputs.build }}
-      BUILD_ID: ${{ needs.identity.outputs.build }}
-      BUILT_AT: ${{ needs.identity.outputs.time }}
+      BUILD_ID: ${{ needs.plan.outputs.build }}
+      BUILT_AT: ${{ needs.plan.outputs.time }}
+      CHANNEL: stable
+      # Same length as BUILD_ID (YYYYMMDD.HHMM-<12 hex>); see the Windows build step.
+      GPUI_VERSION_SLOT: PANTHEON-BUILD-ID-SLOT-000
       CARGO_INCREMENTAL: '0'
     defaults:
       run:
@@ -155,14 +154,24 @@ jobs:
       - name: Install Linux GPUI dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang cmake pkg-config
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang lld cmake pkg-config
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         if: runner.os == 'Windows'
         with:
           python-version: "3.12"
       - name: Select stable Rust
-        run: rustup update stable --no-self-update && rustup default stable
+        id: rust
+        run: |
+          ver="$(rustc --version 2>/dev/null | awk '{print $2}' || true)"
+          minor="$(printf '%s' "$ver" | cut -d. -f2)"
+          if [ -z "$minor" ] || [ "$minor" -lt 88 ] 2>/dev/null; then
+            rustup update stable --no-self-update && rustup default stable
+            ver="$(rustc --version | awk '{print $2}')"
+          fi
+          echo "Using rustc $ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Locate Windows shader compiler
         if: runner.os == 'Windows'
         shell: pwsh
@@ -170,14 +179,39 @@ jobs:
           $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'Windows SDK shader compiler is missing' }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      # Two-tier cache: exact hit on Cargo.lock + Rust/embedded inputs skips recompilation on
+      # non-Rust pushes; lock-keyed fallback reuses all ~715 compiled dependency crates.
+      # Skip ~/.cargo/registry/src (tens of thousands of tiny unpacked files that slow restore).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            apps/desktop-gpui/target
-          key: gpui-${{ runner.os }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}
-          restore-keys: gpui-${{ runner.os }}-
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-gpui/target/release
+            apps/desktop-gpui/target/debug
+            apps/desktop-gpui/target/.cargo-source-mtimes.json
+          key: gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
+          restore-keys: |
+            gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
+      - name: Restore unchanged source mtimes for Cargo fingerprint reuse
+        # actions/checkout stamps every checked-out file with NOW. Restore the cached
+        # mtime ONLY for files whose SHA-256 still matches the cached build (fail-closed:
+        # any edited, added, or unlisted file keeps NOW so Cargo always recompiles it).
+        run: |
+          py="$(command -v python3 || command -v python)"
+          "$py" scripts/ci/cargo_mtime_cache.py restore \
+            --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
+            apps/desktop-gpui/Cargo.toml \
+            apps/desktop-gpui/Cargo.lock \
+            apps/desktop-gpui/build.rs \
+            apps/desktop-gpui/src \
+            apps/desktop-gpui/plugins \
+            apps/desktop-gpui/examples \
+            apps/desktop-gpui/scripts \
+            apps/desktop-gpui/tests/fixtures \
+            apps/desktop-gpui/assets \
+            apps/desktop-gpui/packaging
       - name: Build native Windows junction helper
         if: runner.os == 'Windows'
         shell: pwsh
@@ -187,45 +221,77 @@ jobs:
           & $compiler /nologo /target:exe /out:apps\desktop-gpui\target\fork-junction.exe scripts\desktop-fork\fork-junction.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native contracts
+        if: runner.os == 'Windows'
         working-directory: apps/desktop-gpui
         run: cargo test --locked --no-default-features --lib
-      - name: Build native desktop
-        working-directory: apps/desktop-gpui
-        run: cargo build --locked --release
-      - name: Build native updater driver
+      - name: Build native desktop (Linux)
         if: runner.os == 'Linux'
         working-directory: apps/desktop-gpui
-        run: cargo build --locked --release --example native_update_cli
+        run: cargo build --locked --release --bin hermes-desktop-gpui --example native_update_cli
+      - name: Build native desktop (Windows)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop-gpui
+        env:
+          # A fixed slot, not the per-run build id: build.rs bakes this into the version resource,
+          # and a changing value would recompile the crate on every release. The packaging step
+          # stamps the real id into the copied exe (scripts/ci/stamp_windows_version.py).
+          HERMES_FORK_BUILD_ID: ${{ env.GPUI_VERSION_SLOT }}
+        # native_update_cli doubles as the runtime build-id probe in test-install.ps1.
+        run: cargo build --locked --release --bins --example native_update_cli
+      - name: Save source mtimes for Cargo fingerprint reuse
+        run: |
+          py="$(command -v python3 || command -v python)"
+          "$py" scripts/ci/cargo_mtime_cache.py save \
+            --state apps/desktop-gpui/target/.cargo-source-mtimes.json \
+            apps/desktop-gpui/Cargo.toml \
+            apps/desktop-gpui/Cargo.lock \
+            apps/desktop-gpui/build.rs \
+            apps/desktop-gpui/src \
+            apps/desktop-gpui/plugins \
+            apps/desktop-gpui/examples \
+            apps/desktop-gpui/scripts \
+            apps/desktop-gpui/tests/fixtures \
+            apps/desktop-gpui/assets \
+            apps/desktop-gpui/packaging
       - name: Stage native release identity
         run: |
-          mkdir -p artifacts apps/desktop-gpui/target/package
-          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" \
-            '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > apps/desktop-gpui/target/package/fork-build.json
+          rm -rf "$RUNNER_TEMP/gpui-package"
+          mkdir -p artifacts "$RUNNER_TEMP/gpui-package"
+          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" --arg channel "$CHANNEL" \
+            '{buildId:$buildId,commit:$commit,builtAt:$builtAt,channel:$channel}' > "$RUNNER_TEMP/gpui-package/fork-build.json"
       - name: Package Linux GPUI archive
         if: runner.os == 'Linux'
         run: |
-          cp apps/desktop-gpui/target/release/hermes-desktop-gpui apps/desktop-gpui/target/package/
-          cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop apps/desktop-gpui/target/package/
-          cp apps/desktop-gpui/assets/brand/pantheon-gpui.png apps/desktop-gpui/target/package/ai.nous.hermes.gpui.png
-          tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C apps/desktop-gpui/target/package .
+          pkg="$RUNNER_TEMP/gpui-package"
+          cp apps/desktop-gpui/target/release/hermes-desktop-gpui "$pkg/"
+          cp apps/desktop-gpui/packaging/ai.nous.hermes.gpui.desktop "$pkg/"
+          cp apps/desktop-gpui/assets/brand/pantheon-gpui.png "$pkg/ai.nous.hermes.gpui.png"
+          if command -v pigz >/dev/null 2>&1; then
+            tar -I 'pigz -9' -cf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
+          else
+            tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
+          fi
           cp apps/desktop-gpui/packaging/install-gpui.sh artifacts/
-      - name: Verify Linux GPUI archive ABI, install and update
+      - name: Check the Linux binary runs on the glibc floor
         if: runner.os == 'Linux'
         run: |
-          archive="artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz"
           check=$(mktemp -d)
-          tar -xzf "$archive" -C "$check"
+          tar -xzf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$check"
           # The GPUI binary must not need a newer glibc than Ubuntu 22.04 / Debian 12 (2.35).
           python3 -m scripts.bundles.glibc_floor --arch x64 "$check"
-          bash scripts/desktop-fork/test-gpui-linux-update "$archive" apps/desktop-gpui/target/release/examples/native_update_cli
+      - name: Rehearse Linux install, update and rollback
+        if: runner.os == 'Linux'
+        run: bash scripts/desktop-fork/test-gpui-linux-update "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" apps/desktop-gpui/target/release/examples/native_update_cli
       - name: Package Windows GPUI archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $package = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop-gpui\target\package'
+          $package = Join-Path $env:RUNNER_TEMP 'gpui-package'
           Copy-Item apps\desktop-gpui\target\fork-junction.exe $package
           Copy-Item apps\desktop-gpui\target\release\hermes-desktop-gpui.exe $package
           $exe = Join-Path $package 'hermes-desktop-gpui.exe'
+          python scripts/ci/stamp_windows_version.py $exe --placeholder $env:GPUI_VERSION_SLOT --build-id $env:BUILD_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stamp the native build id' }
           $version = (Get-Item $exe).VersionInfo
           if ($version.ProductName -ne 'Pantheon' -or $version.ProductVersion -ne $env:BUILD_ID) { throw 'Native version resource is missing or wrong' }
           $pe = [IO.File]::ReadAllBytes($exe)
@@ -242,7 +308,7 @@ jobs:
       - name: Verify Windows install and rollback on isolated root
         if: runner.os == 'Windows'
         shell: pwsh
-        run: apps/desktop-gpui/packaging/test-install.ps1 -Package apps/desktop-gpui/target/package
+        run: apps/desktop-gpui/packaging/test-install.ps1 -Package "$env:RUNNER_TEMP\gpui-package" -IdentityProbe apps\desktop-gpui\target\release\examples\native_update_cli.exe
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fork-gpui-${{ matrix.target }}
@@ -250,5 +316,28 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-# Publishing is a manual step (scripts/desktop-fork/publish-release) with the
-# owner's gh login: this fork's GITHUB_TOKEN gets HTTP 403 creating releases.
+  publish:
+    concurrency:
+      group: pantheon-stable-publication
+      cancel-in-progress: false
+    needs: [plan, tests, tests-gpui, gpui]
+    if: ${{ success() && needs.plan.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: fork-gpui-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PLAN: ${{ needs.plan.result }}
+          RELEASE_PYTHON: ${{ needs.tests.result }}
+          RELEASE_GPUI_TESTS: ${{ needs.tests-gpui.result }}
+          RELEASE_PACKAGES: ${{ needs.gpui.result }}
+        run: scripts/desktop-fork/publish-release "$GITHUB_SHA" --artifacts "$RUNNER_TEMP/release"

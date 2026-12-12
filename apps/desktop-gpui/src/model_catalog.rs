@@ -10,6 +10,10 @@ pub struct ModelChoice {
 #[derive(Serialize)]
 pub struct ReadModelCatalog {
     pub explicit_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 }
 
 impl Method for ReadModelCatalog {
@@ -20,6 +24,14 @@ impl Method for ReadModelCatalog {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelCatalog {
     pub providers: Vec<ModelProvider>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -37,8 +49,29 @@ pub struct ModelProvider {
 pub struct ModelCapabilities {
     #[serde(default = "reasoning_enabled")]
     pub reasoning: bool,
-    #[serde(default)]
+    #[serde(default = "full_ladder", deserialize_with = "optional_levels")]
     pub reasoning_efforts: Vec<crate::wire::Effort>,
+}
+// model.options: omitted or null means the full ladder, [] means no controls.
+fn full_ladder() -> Vec<crate::wire::Effort> {
+    use crate::wire::Effort::*;
+    vec![Minimal, Low, Medium, High, Xhigh, Max]
+}
+fn optional_levels<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::wire::Effort>, D::Error> {
+    let mut levels = Vec::new();
+    let Some(names) = Option::<Vec<String>>::deserialize(d)? else {
+        return Ok(full_ladder());
+    };
+    for name in names {
+        if let Ok(level) = serde_json::from_value(serde_json::Value::String(name))
+            && !levels.contains(&level)
+        {
+            levels.push(level);
+        }
+    }
+    Ok(levels)
 }
 fn reasoning_enabled() -> bool {
     true
@@ -60,12 +93,58 @@ pub struct ForkQuotas {
 
 #[derive(Deserialize)]
 pub struct QuotaAccount {
+    /// The account's stable id. For Claude seats it is the provider slug
+    /// (`claude-max`, `claude-1`, `claude-2`); routing matches on it, never on the label.
+    #[serde(default)]
+    pub id: String,
     pub label: String,
     five_hour: QuotaWindow,
     weekly: QuotaWindow,
 }
 
+/// What a subscription can still spend, as far as fresh readings tell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Headroom {
+    /// Every window the provider has was read recently: the smallest remaining percent.
+    Fresh(f64),
+    /// A recent reading says a window is used up.
+    Exhausted,
+    /// Missing, stale or unreadable: no basis for comparing.
+    Unknown,
+}
+
 impl QuotaAccount {
+    /// Min remaining across the windows the provider supports. Stale or
+    /// unknown readings never count as fresh; a fresh spent window wins.
+    pub fn headroom(&self) -> Headroom {
+        let windows: Vec<&QuotaWindow> = [&self.five_hour, &self.weekly]
+            .into_iter()
+            .filter(|window| !matches!(window.status, QuotaStatus::Unsupported))
+            .collect();
+        let known = |window: &&QuotaWindow| {
+            matches!(window.status, QuotaStatus::Known)
+                .then_some(window.remaining_pct)
+                .flatten()
+                .filter(|pct| pct.is_finite())
+        };
+        if windows
+            .iter()
+            .filter_map(known)
+            .any(|remaining| remaining <= 0.)
+        {
+            return Headroom::Exhausted;
+        }
+        if windows.is_empty() || windows.iter().any(|window| known(window).is_none()) {
+            return Headroom::Unknown;
+        }
+        Headroom::Fresh(
+            windows
+                .iter()
+                .filter_map(known)
+                .fold(f64::INFINITY, f64::min),
+        )
+    }
+
     /// False when neither window carries a number (all Unknown/Unsupported).
     pub fn has_data(&self) -> bool {
         self.five_hour.has_data() || self.weekly.has_data()
@@ -125,6 +204,37 @@ mod tests {
             "weekly": {"status": weekly, "remaining_pct": 37.0},
         }))
         .unwrap()
+    }
+
+    fn seat(id: &str, five_hour: (&str, Option<f64>), weekly: (&str, Option<f64>)) -> QuotaAccount {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": "Same label",
+            "five_hour": {"status": five_hour.0, "remaining_pct": five_hour.1},
+            "weekly": {"status": weekly.0, "remaining_pct": weekly.1},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn headroom_is_the_smallest_fresh_window_and_never_trusts_stale_readings() {
+        let fresh = seat("claude-1", ("known", Some(80.)), ("known", Some(30.)));
+        assert_eq!(fresh.headroom(), Headroom::Fresh(30.));
+        let one_window = seat("claude-1", ("unsupported", None), ("known", Some(55.)));
+        assert_eq!(one_window.headroom(), Headroom::Fresh(55.));
+        let stale = seat("claude-1", ("known", Some(80.)), ("stale", Some(90.)));
+        assert_eq!(stale.headroom(), Headroom::Unknown);
+        let spent = seat("claude-1", ("known", Some(0.)), ("stale", Some(90.)));
+        assert_eq!(spent.headroom(), Headroom::Exhausted);
+        let unread = seat("claude-1", ("unknown", None), ("unknown", None));
+        assert_eq!(unread.headroom(), Headroom::Unknown);
+        let none = seat("claude-1", ("unsupported", None), ("unsupported", None));
+        assert_eq!(none.headroom(), Headroom::Unknown);
+    }
+
+    #[test]
+    fn accounts_without_an_id_still_parse() {
+        assert_eq!(account("known", "known").id, "");
     }
 
     #[test]

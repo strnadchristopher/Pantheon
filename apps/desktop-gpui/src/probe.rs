@@ -71,6 +71,15 @@ impl Probe {
         self.path.with_extension("sidebar-animation-hold").is_file()
     }
 
+    pub(crate) fn release_frame(&self) -> Option<f32> {
+        let ms = std::fs::read_to_string(self.path.with_extension("strike-ms"))
+            .ok()?
+            .trim()
+            .parse::<u16>()
+            .ok()?;
+        (ms < 260).then_some(ms as f32 / 260.)
+    }
+
     pub fn reply_target(&self, text: &str) -> bool {
         text == self.reply.0 || text == self.reply.1
     }
@@ -140,6 +149,7 @@ pub fn shaped_text(
     cx: &App,
 ) -> Option<Value> {
     let mut fonts = BTreeSet::new();
+    let mut faces = BTreeSet::new();
     let mut rects = Vec::new();
     for (pos, line) in lines {
         let runs = line.runs();
@@ -154,6 +164,10 @@ pub fn shaped_text(
         });
         for run in runs {
             let font = cx.text_system().get_font_for_id(run.font_id)?;
+            faces.insert(format!(
+                "{} {:?} {:?}",
+                font.family, font.weight, font.style
+            ));
             fonts.insert(font.family.to_string());
         }
         let mut y = pos.y;
@@ -170,5 +184,7 @@ pub fn shaped_text(
     if fonts.is_empty() || rects.is_empty() {
         return None;
     }
-    Some(json!({"value": text, "fonts": fonts, "size": units(font_size), "lineRects": rects}))
+    Some(
+        json!({"value": text, "fonts": fonts, "faces":faces, "size": units(font_size), "lineRects": rects}),
+    )
 }

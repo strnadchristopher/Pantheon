@@ -29,7 +29,10 @@ def _status(live, handle, pending) -> str:
 
 
 async def active_list(connection, ref, params):
-    if set(params) - {'profile', 'current_session_id'}:
+    has_inm = 'if_none_match' in params
+    if_none_match = params.get('if_none_match')
+    if (set(params) - {'profile', 'current_session_id', 'if_none_match'}
+            or (if_none_match is not None and not isinstance(if_none_match, str))):
         raise AuthorityRefusal('invalid_params')
     if 'session:read' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
@@ -49,4 +52,11 @@ async def active_list(connection, ref, params):
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': _status(entry.live, entry.handle, entry.pending)})
-    return {'sessions': await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))}
+    sessions = await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))
+    if has_inm:
+        from gateway.session_controls import _wire_etag
+        etag = _wire_etag(sessions)
+        if if_none_match and if_none_match == etag:
+            return {'sessions': [], 'etag': etag, 'not_modified': True}
+        return {'sessions': sessions, 'etag': etag}
+    return {'sessions': sessions}

@@ -34,7 +34,55 @@ def run_git(cwd: str, *args: str) -> str:
     return bounded_git_probe(["git", "-C", cwd, *args], timeout=_GIT_TIMEOUT)
 
 
+def _find_git_dir(cwd: str) -> str | None:
+    """Walk up from *cwd* to its ``.git`` (a directory, or a worktree/submodule ``gitdir:`` file), else ``None``."""
+    cur = os.path.abspath(cwd)
+    while True:
+        dot_git = os.path.join(cur, ".git")
+        if os.path.isdir(dot_git):
+            return dot_git
+        if os.path.isfile(dot_git):
+            try:
+                with open(dot_git, encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+            except OSError:
+                return None
+            if not first.startswith("gitdir:"):
+                return None
+            target = first[len("gitdir:"):].strip()
+            return target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _head_branch(cwd: str) -> str | None:
+    """The checked-out branch read from ``HEAD`` without spawning ``git``, or ``None`` when only ``git`` can
+    answer exactly what it would: no repository found, a detached HEAD (git's short hash length depends on
+    the repository), a reftable repository's placeholder HEAD, or a repository this user does not own (git
+    refuses those)."""
+    if not cwd or not os.path.isdir(cwd) or any(
+            key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")):
+        return None
+    git_dir = _find_git_dir(cwd)
+    if git_dir is None:
+        return None
+    try:
+        if os.stat(git_dir).st_uid != os.getuid():
+            return None
+        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8", errors="replace") as fh:
+            head = fh.readline().strip()
+    except (OSError, AttributeError):
+        return None
+    name = head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") else ""
+    return name if name and name != ".invalid" else None
+
+
 def branch(cwd: str) -> str:
+    fast = _head_branch(cwd)
+    if fast is not None:
+        return fast
     return run_git(cwd, "branch", "--show-current") or run_git(cwd, "rev-parse", "--short", "HEAD")
 
 
