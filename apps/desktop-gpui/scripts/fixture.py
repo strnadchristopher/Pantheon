@@ -121,7 +121,9 @@ class Fixture:
             messages = [{"role": "user", "content": self.parity["prompt"]},
                         {"role": "assistant", "content": self.parity["tail"] + "\n\n::parity"}]
         else:
-            messages = [{"role": "assistant", "content": "::blocks{id=7f3a09bc}"},
+            # Prose beside a block must render as markdown, not raw `**`.
+            messages = [{"role": "assistant", "content": "::blocks{id=7f3a09bc}\n\n**No new regressions in #15.** "
+                         "See [the notes](https://example.com/notes)."},
                         {"role": "assistant", "content": "::parity"}]
         self.sessions[SEED] = {"title": "Native plugin fixture", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": []}

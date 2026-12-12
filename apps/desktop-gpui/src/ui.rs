@@ -2402,6 +2402,23 @@ pub(crate) fn render_transcript_block(
     render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new(), None)
 }
 
+/// Markdown prose as transcript blocks (bold, links, lists, headings).
+pub(crate) fn render_markdown(
+    text: &str,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
+) -> Div {
+    column()
+        .w_full()
+        .gap(px(10.))
+        .children(
+            crate::markdown::parse(text)
+                .iter()
+                .map(|block| render_md_block(block, palette, probe, highlighting, false, None)),
+        )
+}
+
 fn render_transcript_block_with_fade(
     block: Block<'_>,
     palette: Palette,
