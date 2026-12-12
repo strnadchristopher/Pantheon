@@ -7,6 +7,13 @@ new groups and is silent when there are none. Each `hermes upstream take` create
 local review branch and worktree based on the checkout that was scanned. The owner can
 record a manual adaptation with `hermes upstream adapt GROUP --commit SHA --reason TEXT`.
 
+Pantheon deletes low-value test files on purpose and records them in
+`pm/pantheon-pruned-tests.txt`. Upstream edits to those files do not count as
+conflicts. `take` resolves them in favor of the deletion, and a group that only
+edits pruned tests is listed as CONSIDER. A take that adds new upstream test files
+names the `scripts/test_value_audit.py --paths ...` command to score them. See
+"Pruning low-value tests" in `CONTRIBUTING.md`.
+
 The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, and
 `branch`. The defaults use the running checkout and NousResearch's `main`. The
 `--repo`, `--url`, and `--branch` options override those settings for one command.

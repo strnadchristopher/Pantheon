@@ -301,6 +301,32 @@ subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
+
+### Pruning low-value tests
+
+Pantheon deletes test files that give no signal the rest of the suite does not
+already give. A static score alone is not enough evidence: in review most
+statically flagged files were the only check of some behaviour. Pruning
+therefore takes two steps:
+
+```bash
+# Per-file coverage of the whole suite (branch + per-test contexts). Slow:
+# about 3 h with 8 workers on 24 cores. coverage and pytest-cov are not project
+# dependencies: pip install --target /var/tmp/tv-tools coverage pytest-cov
+python scripts/test_value_coverage.py collect /var/tmp/tv-cov --tools-dir /var/tmp/tv-tools --workers 8
+# Static candidates, gated so the survivors still execute every production arc.
+python scripts/test_value_audit.py --coverage-dir /var/tmp/tv-cov --no-module-floor --prune --summary
+# Add --apply to delete them; it also appends them to pm/pantheon-pruned-tests.txt.
+```
+
+Files coverage cannot judge are never pruned: tests that start a child process
+(directly or through a fixture or helper), tests of helper modules under
+`tests/`, tests that read repo artifacts, Windows/macOS-only tests, and tests
+any other repo file names. `scripts/test_value_keep.txt` lists files that must stay despite both signals
+(for example, the only test to catch a seeded bug). Upstream intake resolves
+upstream edits to paths in `pm/pantheon-pruned-tests.txt` in favor of the
+deletion. When a take adds new upstream test files, its decision note gives the
+`--paths` command to score them.
 See [Package management](website/docs/reference/package-management.md) for PM commands and runtime ownership.
 
 ---
