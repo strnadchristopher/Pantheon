@@ -230,7 +230,9 @@ impl Workspace {
                 };
                 let mut target = button(node_id.clone(), "", palette)
                     .gap(px(if check.is_some() { 11. } else { 7. }))
-                    .when(check.is_some(), |row| row.child(widgets::check_box(on, palette)))
+                    .when(check.is_some(), |row| {
+                        row.child(widgets::check_box(on, palette))
+                    })
                     .children(icon.map(|name| {
                         crate::icons::icon(
                             name,
@@ -325,7 +327,9 @@ impl Workspace {
                     ));
                 }
                 // A secondary action hugs its label instead of stretching across the column.
-                root = root.when(check.is_none(), |r| r.items_start()).child(target);
+                root = root
+                    .when(check.is_none(), |r| r.items_start())
+                    .child(target);
                 if check.is_some() {
                     // A check's children are its trailing badges, drawn inside the row.
                     return root
@@ -339,7 +343,9 @@ impl Workspace {
                 }
             }
             Kind::Progress { value, max } => {
-                let share = value.filter(|_| *max > 0.).map(|v| (v / *max).clamp(0., 1.));
+                let share = value
+                    .filter(|_| *max > 0.)
+                    .map(|v| (v / *max).clamp(0., 1.));
                 root = if tabular {
                     root.w_full().child(
                         row()
@@ -398,7 +404,9 @@ impl Workspace {
                 root = root.w_full().child(widgets::rich(&node, icon, palette));
             }
             Kind::Badge { tone } => {
-                root = root.items_start().child(widgets::badge(&node.text, tone, palette));
+                root = root
+                    .items_start()
+                    .child(widgets::badge(&node.text, tone, palette));
             }
             Kind::Title => {
                 root = root
@@ -417,13 +425,7 @@ impl Workspace {
                     .text_color(palette.muted)
                     .child(node.text.to_uppercase())
             }
-            Kind::Num => {
-                root = root
-                    .flex_1()
-                    .min_w(px(60.))
-                    .items_end()
-                    .child(cell_text)
-            }
+            Kind::Num => root = root.flex_1().min_w(px(60.)).items_end().child(cell_text),
             Kind::Chart {
                 kind,
                 labels,
@@ -542,7 +544,8 @@ impl Workspace {
         root = root.children(child_nodes.into_iter().map(|n| {
             // Tick boxes (and the blank over them) keep a narrow column.
             let narrow = table && matches!(n.kind, Kind::Check(_) | Kind::Muted);
-            let loose = node.kind == Kind::Card && !matches!(n.kind, Kind::TableRow | Kind::TableHead);
+            let loose =
+                node.kind == Kind::Card && !matches!(n.kind, Kind::TableRow | Kind::TableHead);
             let fill = table
                 || parallel
                     && matches!(
@@ -554,9 +557,14 @@ impl Workspace {
                             | Kind::Image { .. }
                             | Kind::Cell
                     );
-            let element = self.native_node_in(&owner, n, palette, if head { 2 } else { table as u8 }, cx);
+            let element =
+                self.native_node_in(&owner, n, palette, if head { 2 } else { table as u8 }, cx);
             if narrow {
-                div().w(px(22.)).flex_none().child(element).into_any_element()
+                div()
+                    .w(px(22.))
+                    .flex_none()
+                    .child(element)
+                    .into_any_element()
             } else if fill {
                 div()
                     .flex_1()
@@ -565,9 +573,17 @@ impl Workspace {
                     .child(element)
                     .into_any_element()
             } else if loose {
-                div().px(px(8.)).pb(px(6.)).child(element).into_any_element()
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .child(element)
+                    .into_any_element()
             } else if inset {
-                div().pl(px(36.)).pb(px(8.)).child(element).into_any_element()
+                div()
+                    .pl(px(36.))
+                    .pb(px(8.))
+                    .child(element)
+                    .into_any_element()
             } else {
                 element
             }
