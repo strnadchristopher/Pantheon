@@ -10,11 +10,7 @@ tests/acp_adapter/test_gateway_catalog_local_rows.py
 tests/acp_adapter/test_gateway_catalog_reset_owner.py
 tests/acp_adapter/test_gateway_delivery_shapes.py
 tests/acp_adapter/test_gateway_editor_cwd.py
-tests/acp_adapter/test_gateway_editor_mcp_held.py
 tests/acp_adapter/test_gateway_editor_v4a.py
-tests/acp_adapter/test_gateway_model_pick_provider.py
-tests/acp_adapter/test_gateway_overlay_home.py
-tests/acp_adapter/test_gateway_registry_commands.py
 tests/acp_adapter/test_policy_identity_compat.py
 tests/acp_adapter/test_restore_alternation_repair.py
 tests/acp_adapter/test_session_db_private_access.py
@@ -294,6 +290,11 @@ tests/cron/test_canonical_firer_give_up.py
 tests/cron/test_compute_next_run_dst.py
 tests/cron/test_compute_next_run_last_run_at.py
 tests/cron/test_cron_as_document_delivery.py
+tests/cron/test_cron_incidents_resolve.py
+tests/cron/test_cron_journal_terminal_exits.py
+tests/cron/test_cron_memory_contract.py
+tests/cron/test_cron_multiplex_shared_route_delivery.py
+tests/cron/test_cron_multiplex_terminal_hermes_home.py
 tests/cron/test_cron_next_run_profile_timezone.py
 tests/cron/test_cron_pre_agent_fallback_notice.py
 tests/cron/test_cron_reconnect_only_rejection.py
@@ -317,7 +318,6 @@ tests/cron/test_scheduler_wrap_response.py
 tests/cron/test_stale_module_leaf_imports.py
 tests/cron/test_warning_delivery_policy.py
 tests/cron/test_warning_transport_contract.py
-tests/fixtures/test_storage_read.py
 tests/gateway/outbound/test_send_message_multiplex_profile_adapter.py
 tests/gateway/outbound/test_send_message_surrogate_sanitization.py
 tests/gateway/relay/test_handoff_relay_aliasing.py
@@ -405,7 +405,6 @@ tests/gateway/test_claim_reopen_off_loop.py
 tests/gateway/test_clarify_active_session_bypass.py
 tests/gateway/test_clarify_send_timeout_ambiguity.py
 tests/gateway/test_clean_shutdown_marker.py
-tests/gateway/test_cli_plugin_command_own_socket.py
 tests/gateway/test_compaction_heartbeat_gateway_filter.py
 tests/gateway/test_completion_owner_retry.py
 tests/gateway/test_completion_ownership_proof.py
@@ -606,7 +605,6 @@ tests/gateway/test_scratch_prune_housekeeping.py
 tests/gateway/test_secondary_local_pick_multiplex.py
 tests/gateway/test_send_error_classification.py
 tests/gateway/test_send_voice_reply_notify.py
-tests/gateway/test_session_activity.py
 tests/gateway/test_session_authority_adopted_stop.py
 tests/gateway/test_session_authority_late_stop.py
 tests/gateway/test_session_authority_receipt_offloop.py
@@ -619,7 +617,6 @@ tests/gateway/test_session_db_corrupt_fallback.py
 tests/gateway/test_session_dm_thread_seeding.py
 tests/gateway/test_session_group_closed_admission.py
 tests/gateway/test_session_group_local_observation.py
-tests/gateway/test_session_group_peer_daemons_lossy.py
 tests/gateway/test_session_hosted_service_fast_path.py
 tests/gateway/test_session_id_cache_coherence.py
 tests/gateway/test_session_identity_restore.py
@@ -819,7 +816,6 @@ tests/hermes_cli/test_gateway_scm_feature_removed.py
 tests/hermes_cli/test_gateway_service_dbus_wait.py
 tests/hermes_cli/test_gateway_service_paths.py
 tests/hermes_cli/test_gateway_skill_commands_profile.py
-tests/hermes_cli/test_gateway_tickets_live.py
 tests/hermes_cli/test_gateway_unit_paths.py
 tests/hermes_cli/test_gateway_unnamed_default_home_verbs.py
 tests/hermes_cli/test_gateway_wait_for_pid_exit.py
@@ -982,7 +978,6 @@ tests/hermes_cli/test_top_level_value_flags_parity.py
 tests/hermes_cli/test_transcript_read_pool.py
 tests/hermes_cli/test_update_channel_stable.py
 tests/hermes_cli/test_update_fleet_probe_resume_token.py
-tests/hermes_cli/test_update_no_gateway_restart.py
 tests/hermes_cli/test_update_receipt_scope.py
 tests/hermes_cli/test_update_zip_sync_failure.py
 tests/hermes_cli/test_upstage_provider.py
@@ -1178,7 +1173,6 @@ tests/plugins/test_telegram_clarify_multi_ptb.py
 tests/pm/test_custom_root_union.py
 tests/pm/test_download_progress.py
 tests/pm/test_generation_durability.py
-tests/pm/test_generation_retirement.py
 tests/pm/test_git_package.py
 tests/pm/test_long_path_exits.py
 tests/pm/test_node_release_candidates.py
@@ -1199,8 +1193,6 @@ tests/providers/test_profile_home_layers.py
 tests/providers/test_profile_miss_ttl.py
 tests/providers/test_profile_wiring.py
 tests/providers/test_provider_registry.py
-tests/scripts/test_code_health_utils_facade_rule.py
-tests/scripts/test_pooled_state_reset.py
 tests/scripts/test_release_changelog.py
 tests/session_rules/test_legacy_local.py
 tests/session_rules/test_session_ids.py
@@ -1242,7 +1234,6 @@ tests/tools/test_bot_mode_dm_peer_collision.py
 tests/tools/test_bot_mode_hermes_handle.py
 tests/tools/test_bot_profile_relay.py
 tests/tools/test_browser_computer_use_profile_cache_keys.py
-tests/tools/test_build_subprocess_env.py
 tests/tools/test_capability_fingerprint_skill_scope.py
 tests/tools/test_child_env_supervisor_identity.py
 tests/tools/test_code_execution_hook_identity.py
@@ -1267,7 +1258,6 @@ tests/tools/test_hosted_process_host_state.py
 tests/tools/test_hub_lock_non_utf8.py
 tests/tools/test_kanban_persisted_identity.py
 tests/tools/test_line_ending_preservation.py
-tests/tools/test_local_env_dashboard_ws_credential.py
 tests/tools/test_local_persistent_shell.py
 tests/tools/test_login_shell_path_preservation.py
 tests/tools/test_managed_scope_network_settings.py

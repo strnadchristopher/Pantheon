@@ -318,7 +318,10 @@ python scripts/test_value_audit.py --coverage-dir /var/tmp/tv-cov --no-module-fl
 # Add --apply to delete them; it also appends them to pm/pantheon-pruned-tests.txt.
 ```
 
-`scripts/test_value_keep.txt` lists files that must stay despite both signals
+Files coverage cannot judge are never pruned: tests that start a child process
+(directly or through a fixture or helper), tests of helper modules under
+`tests/`, tests that read repo artifacts, Windows/macOS-only tests, and tests
+any other repo file names. `scripts/test_value_keep.txt` lists files that must stay despite both signals
 (for example, the only test to catch a seeded bug). Upstream intake resolves
 upstream edits to paths in `pm/pantheon-pruned-tests.txt` in favor of the
 deletion. When a take adds new upstream test files, its decision note gives the

@@ -7,5 +7,6 @@ tests/agent/test_relay_nested_execution.py  # agent/relay_runtime.py:946 arith_s
 tests/gateway/test_discord_triggering_note_persistence.py  # gateway/run_inbound.py:1705 cmp_swap
 tests/persistence_sqlite/conversation/test_lineage_latest_page_cost.py  # persistence/sqlite/conversation/_store/lineage_tail.py:158 negate_cond
 tests/tui_gateway/test_persistence_seam_handles.py  # tui_gateway/agent_factory.py:713 cmp_swap
+tests/cron/test_cron_manual_run_excerpt_reach.py  # cron/scheduler_delivery.py:1633 cmp_swap (re-gated set)
 # Imported by its helper's only importer (tests/computer_use/live_cua_0_9_smoke.py would dangle).
 tests/computer_use/test_live_smoke_window_elements.py  # sole importer of live_cua_0_9_smoke
