@@ -26,6 +26,11 @@ fn main() {
             }
             None => Ok(println!("up to date")),
         }),
+        // The identity the app itself reports: `fork-build.json` beside this executable.
+        Some("installed-id") => {
+            println!("{}", native_update::installed_build_id().unwrap_or("none"));
+            Ok(())
+        }
         Some("rollback") => native_update::root(platform)
             .and_then(|root| native_update::rollback_in(&root, platform))
             .map(|()| println!("rolled back")),

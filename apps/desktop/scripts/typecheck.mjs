@@ -1,5 +1,5 @@
 // Keep the release check and the repeated local check on the same tsc commands.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -121,17 +121,38 @@ function compilerStatus(result) {
   return result.status
 }
 
-function runCheck(app, tsc, args) {
-  return compilerStatus(spawnSync(process.execPath, [tsc, ...args], { cwd: app, stdio: 'inherit' }))
+function runCheckAsync(app, tsc, args) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [tsc, ...args], {
+      cwd: app,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const stdout = []
+    const stderr = []
+    child.stdout.on('data', chunk => stdout.push(chunk))
+    child.stderr.on('data', chunk => stderr.push(chunk))
+    child.on('error', rejectPromise)
+    child.on('close', (status, signal) => {
+      if (status === null) {
+        rejectPromise(new Error(`Desktop typecheck interrupted by ${signal}`))
+        return
+      }
+      resolvePromise({
+        status,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      })
+    })
+  })
 }
 
-function runIncrementalCheck({ app, ts, tsc, compiler, state, scratch, check }) {
+async function runIncrementalCheck({ app, ts, tsc, compiler, state, scratch, check }) {
   const identity = checkIdentity(ts, app, check, compiler)
-  if (identity === null) return runCheck(app, tsc, check.args)
+  if (identity === null) return runCheckAsync(app, tsc, check.args)
   const snapshot = join(state, `${check.name}.json`)
   const buildInfo = join(scratch, `${check.name}.tsbuildinfo`)
   restoreState(snapshot, buildInfo, identity)
-  const status = runCheck(app, tsc, [...check.args, '--incremental', '--tsBuildInfoFile', buildInfo,
+  const result = await runCheckAsync(app, tsc, [...check.args, '--incremental', '--tsBuildInfoFile', buildInfo,
     '--assumeChangesOnlyAffectDirectDependencies', 'false'])
 
   // Publish a complete snapshot for the next invocation. Each concurrent check
@@ -143,10 +164,20 @@ function runIncrementalCheck({ app, ts, tsc, compiler, state, scratch, check }) 
     writeFileSync(pending, JSON.stringify({ identity, buildInfo: saved }), { mode: 0o600 })
     renameSync(pending, snapshot)
   }
-  return status
+  return result
 }
 
-function main() {
+function flushResults(results) {
+  let exitCode = 0
+  for (const result of results) {
+    if (result.stdout.length) process.stdout.write(result.stdout)
+    if (result.stderr.length) process.stderr.write(result.stderr)
+    if (exitCode === 0 && result.status !== 0) exitCode = result.status
+  }
+  return exitCode
+}
+
+async function main() {
   const args = process.argv.slice(2)
   if (args.length > 1 || (args.length === 1 && args[0] !== '--incremental')) {
     throw new Error('Usage: node apps/desktop/scripts/typecheck.mjs [--incremental]')
@@ -164,24 +195,20 @@ function main() {
   const tsc = require.resolve('typescript/bin/tsc')
   const state = args.length ? stateDirectory(source) : null
   if (!state) {
-    for (const { args } of checks) {
-      const status = runCheck(app, tsc, args)
-      if (status !== 0) return status
-    }
-    return 0
+    const results = await Promise.all(checks.map(({ args: checkArgs }) => runCheckAsync(app, tsc, checkArgs)))
+    return flushResults(results)
   }
   const ts = require('typescript')
   const compiler = compilerIdentity(source, tsc, require)
   const scratch = mkdtempSync(join(state, 'run-'))
   try {
-    for (const check of checks) {
-      const status = runIncrementalCheck({ app, ts, tsc, compiler, state, scratch, check })
-      if (status !== 0) return status
-    }
-    return 0
+    const results = await Promise.all(
+      checks.map(check => runIncrementalCheck({ app, ts, tsc, compiler, state, scratch, check })),
+    )
+    return flushResults(results)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
 }
 
-if (isMain(import.meta.url)) process.exitCode = main()
+if (isMain(import.meta.url)) process.exitCode = await main()

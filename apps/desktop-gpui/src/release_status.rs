@@ -50,7 +50,7 @@ impl Workspace {
                 let release = cx
                     .background_executor()
                     .spawn(async move {
-                        native_update::check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
+                        native_update::check(&feed, platform, native_update::installed_build_id())
                     })
                     .await;
                 let failed = release.is_err();

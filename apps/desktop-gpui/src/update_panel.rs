@@ -291,7 +291,7 @@ impl Workspace {
 
         // This app.
         let app = &self.native_update;
-        let build = option_env!("HERMES_FORK_BUILD_ID").unwrap_or("dev");
+        let build = hermes_desktop_gpui::native_update::installed_build_id().unwrap_or("dev");
         let ready = app.ready.is_some();
         let app_label = if app.busy {
             "Downloading…"
