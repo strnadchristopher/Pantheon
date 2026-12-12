@@ -40,12 +40,55 @@ def assert_list_geometry(window):
         require(above[3] <= below[1] + 1, f'wrapped markdown list items overlap: {above} / {below}')
 
 
+def open_praxis(window, anchor):
+    """Thinking and tool rows live in the right sidebar's Praxis view now."""
+    window.click(anchor)
+    window.wait(lambda f: 'praxis-view' in f['anchors'] and 'rightbar-close' in f['anchors'], 'Praxis view did not open')
+    time.sleep(.35)
+
+
+def praxis_journey(window, out):
+    from shell_acceptance import set_appearance
+    for look, appearance, glass in [('dark', 'Dark', False), ('glass', 'Walglass', True), ('light', 'Light', False)]:
+        set_appearance(window, appearance, glass)
+        select(window, 'transcript-file')
+        require('praxis-widget/1' in window.read()['anchors'], 'tool run did not draw a Praxis widget')
+        require('transcript-tool/file' not in window.read()['anchors'], 'tool row still listed in the transcript')
+        capture(window, out, 'praxis-widget-' + look)
+    set_appearance(window, 'Dark', False)
+    # Clicking the status line opens the run.
+    open_praxis(window, 'praxis-status/1')
+    require('transcript-tool/file' in window.read()['anchors'], 'Praxis view is missing the tool row')
+    capture(window, out, 'praxis-view-dark')
+    set_appearance(window, 'Walglass', True)
+    capture(window, out, 'praxis-view-glass')
+    set_appearance(window, 'Dark', False)
+    window.click('rightbar-close')
+    # A long run wraps its pills into even lines rather than slivers.
+    select(window, 'praxis-many')
+    frame = window.read()
+    pills = [apply_rect(v) for k, v in frame['anchors'].items() if k.startswith('praxis-pill/')]
+    require(len(pills) == 48, f'expected 48 pills, saw {len(pills)}')
+    lines = sorted({round(rect[1]) for rect in pills})
+    widths = [rect[2] - rect[0] for rect in pills]
+    require(len(lines) >= 2, 'a 48-step run did not wrap its pills')
+    require(min(widths) >= 21, f'pills got too narrow: {min(widths):.1f}px')
+    capture(window, out, 'praxis-widget-wrapped')
+    # A pill opens the view on that exact step.
+    open_praxis(window, 'praxis-pill/33')
+    require('praxis-step/33' in window.read()['anchors'], 'pill did not reveal its step')
+    capture(window, out, 'praxis-view-step')
+    window.click('rightbar-close')
+
+
 def transcript_details_journey(window, out):
     from shell_acceptance import set_appearance, reset_journey_chat
     set_appearance(window, 'Dark', False)
+    praxis_journey(window, out)
     for kind in ('terminal', 'file', 'search', 'generic', 'failed', 'running'):
         select(window, 'transcript-' + kind)
         capture(window, out, 'transcript-tool-' + kind + '-collapsed')
+        open_praxis(window, 'praxis-pill/1')
         window.click('transcript-tool/' + kind)
         window.wait(lambda f: 'transcript-tool-body/' + kind in f['anchors'], 'expanded tool body did not paint')
         time.sleep(.3)
@@ -96,6 +139,7 @@ def transcript_details_journey(window, out):
             set_appearance(window, 'Dark', False)
 
     select(window, 'transcript-thinking')
+    open_praxis(window, 'praxis-pill/1')
     capture(window, out, 'transcript-thinking-collapsed')
     window.click('transcript-thinking')
     capture(window, out, 'transcript-thinking-expanded')
@@ -112,11 +156,16 @@ def transcript_details_journey(window, out):
         window.wait(lambda f: 'transcript-thinking-live' in f['anchors'], 'reasoning delta did not create a live row')
         roles = [row[0] for row in window.read()['state']['messages']]
         require(roles[-2:] == ['user', 'assistant'], 'live reasoning appeared before its admitted user row')
+        live = len(roles) - 1
+        status = window.read()['anchors'].get(f'praxis-status/{live}', {}).get('text', {})
+        require(f'praxis-widget/{live}' in window.read()['anchors'], 'live thinking drew no Praxis widget')
+        capture(window, out, 'praxis-widget-live')
         window.click('transcript-thinking-live')
         capture(window, out, 'transcript-thinking-live')
     finally:
         hold.unlink(missing_ok=True)
     window.wait(lambda f: not f['state']['running'] and not f['state']['refreshing'], 'reasoning stream did not settle')
+    window.click('rightbar-close')
     select(window, 'transcript-polish')
     for look, appearance, glass in [('dark', 'Dark', False), ('glass', 'Walglass', True)]:
         set_appearance(window, appearance, glass)
@@ -136,7 +185,7 @@ def transcript_details_journey(window, out):
             window.click('transcript-bottom')
             time.sleep(.4)
     select(window, 'transcript-file')
-    window.click('transcript-tool/file')
+    window.click('draft')
     time.sleep(.3)
     window.ids.key('Return', 'Control_L', 'Alt_L')
     window.ids.key('Return', 'Control_L', 'Alt_L')

@@ -31,6 +31,8 @@ mod plugin_install;
 pub(crate) mod plugin_render;
 #[path = "plugin_ui.rs"]
 mod plugin_ui;
+#[path = "praxis_ui.rs"]
+pub(crate) mod praxis_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "shell_state.rs"]
