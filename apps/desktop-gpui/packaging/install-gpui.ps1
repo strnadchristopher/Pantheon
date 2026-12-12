@@ -1,7 +1,8 @@
 # Per-user native Pantheon bootstrap. No administrator privileges or Python needed.
 [CmdletBinding()]
 param(
-    [string]$Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json',
+    # Empty means: the feed of the channel below (PANTHEON_CHANNEL, else this script's own default).
+    [string]$Feed = '',
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'),
     [string]$ManifestPath,
     [string]$ArchivePath,
@@ -60,6 +61,13 @@ function Switch-GpuiRelease([string]$InstallRoot, [string]$Release, [string]$Sta
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# publish-release rewrites the default below to the channel a copy of this script was published on.
+$Channel = if ($env:PANTHEON_CHANNEL) { $env:PANTHEON_CHANNEL } else { 'stable' } # default-channel
+if ($Channel -cne 'stable' -and $Channel -cne 'beta') { throw 'PANTHEON_CHANNEL must be stable or beta' }
+if (!$Feed) {
+    $Feed = if ($Channel -ceq 'beta') { 'https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json' }
+        else { 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'releases') | Out-Null
 $lockPath = Join-Path $Root '.update-lock'
 $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
