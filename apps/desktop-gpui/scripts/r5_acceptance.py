@@ -376,7 +376,7 @@ def row_marks(window, out):
     titles = {row["id"]: row["title"] for row in frame["state"]["pantheon"]["rows"]}
     shown = [name.split(":", 1)[1] for name in shell_visible_rows(frame)]
     target = max((sid for sid in shown if sid in titles), key=lambda sid: len(titles[sid]))
-    left, top, right, bottom = apply_rect(frame["anchors"][f"stored:{target}"])
+    left, top, _right, bottom = apply_rect(frame["anchors"][f"stored:{target}"])
     window.ids.move_in_client(window.window, round(left + 24), round((top + bottom) / 2))
     window.wait(lambda f: f"archive:{target}" in f["anchors"], "hover actions did not appear")
     shot(window, out, "row-hover-fade", settle=0.4, park=False)
