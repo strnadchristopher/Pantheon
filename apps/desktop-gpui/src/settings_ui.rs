@@ -10,7 +10,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     native_update::Channel,
-    ui_settings::{Appearance, Backdrop, StatusItem, WindowLook},
+    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
 };
 
 impl Workspace {
@@ -219,6 +219,36 @@ impl Workspace {
                         app.set_auto_archive(on, cx);
                     }))
                     .into_any_element(),
+                );
+                let this = cx.entity().downgrade();
+                rows.push(
+                    row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .child(div().text_size(px(13.)).child("Group chats by"))
+                        .child(div().w(px(180.)).child(segmented(
+                            "session-grouping",
+                            &SessionGrouping::ALL.map(|choice| (choice, choice.label())),
+                            self.ui_settings.session_grouping,
+                            palette,
+                            |label| {
+                                probe::region(
+                                    &self.probe,
+                                    format!("session-grouping-{}", label.to_lowercase()),
+                                    None,
+                                )
+                            },
+                            move |grouping, _, cx| {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.ui_settings.session_grouping = grouping;
+                                    app.save_ui_settings(cx);
+                                    cx.notify();
+                                });
+                            },
+                        )))
+                        .into_any_element(),
                 );
                 rows.push(self.writing_style_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
