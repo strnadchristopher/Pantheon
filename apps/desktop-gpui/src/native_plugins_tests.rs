@@ -513,7 +513,7 @@ fn financial_change_and_file_sources_keep_their_meaning() {
     let h = host();
     let p = h.plugin("hermes-genui").unwrap();
     let tree=p.render(&View{data:json!({"blocks":[{"type":"kpis","items":[{"label":"Churn","value":2.4,"previous":3.1,"unit":"%"}]},{"type":"source","items":[{"label":"Export","kind":"file","accessed":"2026-11-18","note":"Screener CSV"}]}]}),..View::default()});
-    assert!(tree.walk().any(|n| n.text == "-0.70 pt"));
+    assert!(tree.walk().any(|n| matches!(&n.kind, Kind::Stat { delta: Some(delta), direction: -1, .. } if delta == "-0.70 pt")));
     assert!(tree.walk().any(
         |n| n.text.contains("Export · file · 2026-11-18 · Screener CSV") && n.action.is_none()
     ));

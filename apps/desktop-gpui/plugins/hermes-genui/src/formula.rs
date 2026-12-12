@@ -431,15 +431,15 @@ fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node 
         })
         .collect();
     Node::new(key, Kind::Column, "").children([
-        Node::new(format!("{key}/title"), Kind::Heading, title(chart)),
         Node::new(
             format!("{key}/plot"),
             Kind::Chart {
                 kind: word(chart, &["kind"]),
                 labels: samples.iter().map(|n| format!("{n}")).collect(),
                 series,
+                unit: String::new(),
             },
-            "",
+            title(chart),
         ),
     ])
 }
