@@ -120,6 +120,14 @@ impl Palette {
         self
     }
 
+    /// Keep the original midpoint for both dark and pale wallpapers.
+    pub fn walglass(self, level: u8) -> Self {
+        let mut palette = self.glass();
+        let default = hermes_desktop_gpui::ui_settings::GLASS_DEFAULT;
+        palette.backdrop.a += (f32::from(default) - f32::from(level.clamp(1, 5))) * 0.05;
+        palette
+    }
+
     /// Over a painted backdrop: glass surfaces, with the window's veil at
     /// `veil` (0..1) of the theme's canvas, so the painting dims (or pales,
     /// in Light) to keep text legible.
@@ -341,6 +349,21 @@ mod tests {
                 .a,
             1.
         );
+    }
+
+    #[test]
+    fn transparency_changes_only_the_window_veil() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let base = Palette::new(theme, WindowAppearance::Dark);
+            assert_eq!(base.walglass(3).backdrop, base.glass().backdrop);
+            let dense = base.walglass(0);
+            let clear = base.walglass(255);
+            assert!(dense.backdrop.a < 0.93 && clear.backdrop.a >= 0.69);
+            assert!(dense.backdrop.a > base.glass().backdrop.a);
+            assert!(clear.backdrop.a < base.glass().backdrop.a);
+            assert_eq!(clear.elevated, base.elevated);
+            assert_eq!(dense.sidebar, clear.sidebar);
+        }
     }
 
     #[test]

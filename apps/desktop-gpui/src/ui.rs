@@ -3135,6 +3135,8 @@ impl Workspace {
             palette
         } else if self.ui_settings.backdrop.artwork().is_some() {
             palette.veiled(f32::from(self.ui_settings.backdrop_veil) / 100.)
+        } else if self.ui_settings.window_transparent && self.archie.is_some() {
+            palette.walglass(self.ui_settings.walglass_transparency)
         } else if self.ui_settings.window_transparent {
             palette.glass()
         } else {
