@@ -144,7 +144,7 @@ impl Workspace {
                 rows.extend(self.backdrop_rows(palette, cx));
                 let painted = look.backdrop.artwork().is_some();
                 if painted {
-                    rows.push(self.veil_row(look.backdrop_veil, palette, cx));
+                    rows.push(self.background_slider(look, palette, cx));
                 }
                 // Transparent and Blur shape the window look; a painting replaces it.
                 if !painted {
@@ -169,6 +169,13 @@ impl Workspace {
                         }))
                         .into_any_element(),
                     );
+                    if look.appearance == Appearance::Walglass
+                        && look.transparent
+                        && self.archie.is_some()
+                        && !self.classic
+                    {
+                        rows.push(self.background_slider(look, palette, cx));
+                    }
                     rows.push(
                         switch(
                             "setting-blur",
@@ -494,35 +501,37 @@ impl Workspace {
         ]
     }
 
-    /// How strongly the theme veils the painting: five stops on a short
-    /// track, clickable and stepped with the arrow keys.
-    fn veil_row(&self, veil: u8, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let current = VEIL_STOPS
+    fn set_backdrop_veil(&mut self, level: u8, cx: &mut Context<Self>) {
+        let mut look = self.ui_settings.look();
+        look.backdrop_veil = level;
+        self.set_look(look, cx);
+    }
+
+    fn background_slider(
+        &self,
+        look: WindowLook,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let glass = look.backdrop == Backdrop::Window;
+        let (id, label, stops, value) = if glass {
+            (
+                "walglass-transparency",
+                "Transparency",
+                [1, 2, 3, 4, 5],
+                look.walglass_transparency,
+            )
+        } else {
+            ("backdrop-veil", "Veil", VEIL_STOPS, look.backdrop_veil)
+        };
+        let current = stops
             .iter()
             .enumerate()
-            .min_by_key(|(_, stop)| stop.abs_diff(veil))
+            .min_by_key(|(_, stop)| stop.abs_diff(value))
             .map_or(2, |(index, _)| index);
-        let this = cx.entity().downgrade();
-        let set = |index: usize| {
-            let this = this.clone();
-            move |_: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |app, cx| {
-                    let look = app.ui_settings.look();
-                    app.set_look(
-                        WindowLook {
-                            backdrop_veil: VEIL_STOPS[index],
-                            ..look
-                        },
-                        cx,
-                    );
-                });
-            }
-        };
-        let step_back = set(current.saturating_sub(1));
-        let step_on = set((current + 1).min(VEIL_STOPS.len() - 1));
         const STOP: f32 = 24.;
         let track = div()
-            .id("backdrop-veil")
+            .id(id)
             .relative()
             .flex()
             .items_center()
@@ -532,7 +541,7 @@ impl Workspace {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus(move |track| track.border_color(palette.ink.opacity(0.28)))
-            .children(probe::region(&self.probe, "backdrop-veil", None))
+            .children(probe::region(&self.probe, id, None))
             .child(
                 // The rail between the first and last stop.
                 div()
@@ -544,11 +553,11 @@ impl Workspace {
                     .rounded_full()
                     .bg(palette.ink.opacity(0.14)),
             )
-            .children(VEIL_STOPS.iter().enumerate().map(|(index, stop)| {
-                let pick = set(index);
+            .children(stops.iter().enumerate().map(|(index, stop)| {
+                let level = *stop;
                 let on = index == current;
                 div()
-                    .id(("backdrop-veil-stop", index))
+                    .id((id, index))
                     .relative()
                     .size(px(STOP))
                     .flex()
@@ -557,7 +566,7 @@ impl Workspace {
                     .cursor_pointer()
                     .children(probe::region(
                         &self.probe,
-                        format!("backdrop-veil-{stop}"),
+                        format!("{id}-{stop}"),
                         None,
                     ))
                     .child(
@@ -577,16 +586,52 @@ impl Workspace {
                                 }))
                             }),
                     )
-                    .on_click(move |_, window, cx| pick(window, cx))
+                    .when(glass, |dot| {
+                        dot.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, _, cx| {
+                                app.shell.dragging_transparency = true;
+                                app.set_transparency(level, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+                            if event.dragging() && app.shell.dragging_transparency {
+                                app.set_transparency(level, cx);
+                            }
+                        }))
+                    })
+                    .when(!glass, |dot| {
+                        dot.on_click(cx.listener(move |app, _, _, cx| {
+                            app.set_backdrop_veil(level, cx);
+                        }))
+                    })
             }))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" | "down" => step_back(window, cx),
-                    "right" | "up" => step_on(window, cx),
+            .when(glass, |track| {
+                track
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, _| app.shell.dragging_transparency = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, _| app.shell.dragging_transparency = false),
+                    )
+            })
+            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
+                let index = match event.keystroke.key.as_str() {
+                    "home" if glass => 0,
+                    "end" if glass => stops.len() - 1,
+                    "left" | "down" => current.saturating_sub(1),
+                    "right" | "up" => (current + 1).min(stops.len() - 1),
                     _ => return,
+                };
+                if glass {
+                    app.set_transparency(stops[index], cx);
+                } else {
+                    app.set_backdrop_veil(stops[index], cx);
                 }
                 cx.stop_propagation();
-            });
+            }));
         row()
             .px(px(10.))
             .py(px(8.))
@@ -596,11 +641,13 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(px(14.)).child("Veil"))
-                    .child(
-                        muted("Dims the painting so text stays easy to read.", palette)
-                            .text_size(px(12.)),
-                    ),
+                    .child(div().text_size(px(14.)).child(label))
+                    .when(!glass, |column| {
+                        column.child(
+                            muted("Dims the painting so text stays easy to read.", palette)
+                                .text_size(px(12.)),
+                        )
+                    }),
             )
             .child(track)
             .into_any_element()

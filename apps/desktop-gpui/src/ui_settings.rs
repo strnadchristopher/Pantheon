@@ -111,6 +111,9 @@ pub const VEIL_DEFAULT: u8 = 62;
 pub const VEIL_MIN: u8 = 35;
 pub const VEIL_MAX: u8 = 90;
 
+/// Five steps relative to the wallpaper palette's original glass opacity.
+pub const GLASS_DEFAULT: u8 = 3;
+
 fn veil() -> u8 {
     VEIL_DEFAULT
 }
@@ -134,6 +137,7 @@ pub struct UiSettings {
     pub backdrop: Backdrop,
     #[serde(default = "veil")]
     pub backdrop_veil: u8,
+    pub walglass_transparency: u8,
     /// The backend's auto-archiver reads this key from the profile's
     /// `desktop/ui-settings.json`, so it keeps its snake_case name on disk.
     #[serde(
@@ -168,6 +172,7 @@ impl Default for UiSettings {
             window_blur: true,
             backdrop: Backdrop::Window,
             backdrop_veil: VEIL_DEFAULT,
+            walglass_transparency: GLASS_DEFAULT,
             auto_archive_inactive: true,
             enhance_prompts: true,
             update_channel: None,
@@ -187,6 +192,7 @@ pub struct WindowLook {
     pub blur: bool,
     pub backdrop: Backdrop,
     pub backdrop_veil: u8,
+    pub walglass_transparency: u8,
 }
 
 impl Default for WindowLook {
@@ -231,6 +237,7 @@ impl UiSettings {
             blur: self.window_blur,
             backdrop: self.backdrop,
             backdrop_veil: self.backdrop_veil,
+            walglass_transparency: self.walglass_transparency.clamp(1, 5),
         }
     }
 
@@ -239,6 +246,7 @@ impl UiSettings {
         self.window_transparent = look.transparent;
         self.window_blur = look.blur;
         self.backdrop = look.backdrop;
+        self.walglass_transparency = look.walglass_transparency.clamp(1, 5);
         self.backdrop_veil = look.backdrop_veil.clamp(VEIL_MIN, VEIL_MAX);
     }
 
@@ -377,6 +385,21 @@ mod tests {
     }
 
     #[test]
+    fn walglass_transparency_defaults_clamps_and_round_trips() {
+        let mut settings = UiSettings::from_value(serde_json::json!({}));
+        assert_eq!(settings.look().walglass_transparency, 3);
+        for (input, expected) in [(0, 1), (4, 4), (255, 5)] {
+            settings.set_look(WindowLook {
+                walglass_transparency: input,
+                ..settings.look()
+            });
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["walglassTransparency"], expected);
+            assert_eq!(UiSettings::from_value(value), settings);
+        }
+    }
+
+    #[test]
     fn window_look_cache_round_trips_and_tolerates_garbage() {
         let dir = std::env::temp_dir().join(format!("ui-look-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -387,6 +410,7 @@ mod tests {
             blur: true,
             backdrop: Backdrop::Conclave,
             backdrop_veil: 70,
+            walglass_transparency: 4,
         };
         look.store(Some(&dir));
         assert_eq!(WindowLook::load(Some(&dir)), look);

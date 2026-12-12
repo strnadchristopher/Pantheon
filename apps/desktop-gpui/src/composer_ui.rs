@@ -380,6 +380,10 @@ impl Workspace {
                                 };
                                 footer.child(
                                     button("interrupt", if compact { "" } else { label }, palette)
+                                        .rounded(px(9.))
+                                        .bg(palette.elevated)
+                                        .border_color(palette.ink.opacity(0.16))
+                                        .active(move |style| style.bg(palette.selected))
                                         .h(px(28.))
                                         .w(px(if compact { 28. } else { 90. }))
                                         .flex_none()
