@@ -3231,7 +3231,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(backdrop)
-            .font_family("Mona Sans")
+            .font_family("Geist")
             .text_size(px(14.))
             .text_color(palette.ink)
             .track_focus(&self.focus)

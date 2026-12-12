@@ -36,21 +36,24 @@ impl Workspace {
         let key = key.clone();
         let icon = node.icon.as_deref().and_then(crate::icons::canonical);
         let mut root = match &node.kind {
-            Kind::Row => row().flex_wrap().items_start().gap(px(12.)).w_full(),
+            Kind::Row => row().flex_wrap().items_start().gap(px(16.)).w_full(),
             // Table rows are flat, split by a hairline (Gimme's download rows).
             Kind::TableRow => row()
                 .items_start()
                 .gap(px(12.))
                 .w_full()
+                .min_h(px(34.))
                 .py(px(8.))
+                .text_size(px(13.))
+                .line_height(px(18.))
                 .border_b_1()
                 .border_color(palette.ink.opacity(0.09)),
-            Kind::Column => column().gap(px(8.)).w_full(),
+            Kind::Column => column().gap(px(12.)).w_full(),
             _ => column().gap(px(4.)).min_w_0(),
         }
-        .text_color(palette.ink)
-        .text_size(px(14.))
-        .line_height(px(21.));
+        .text_color(palette.ink.opacity(0.86))
+        .text_size(px(13.5))
+        .line_height(px(20.));
         match &node.kind {
             Kind::Json => {
                 root = root.w_full().child(crate::activity_rows::tool_ui::json(
@@ -136,10 +139,13 @@ impl Workspace {
                                 }),
                             )
                             .w_full()
-                            .min_h(px(34.))
-                            .p(px(5.))
-                            .rounded(px(4.))
-                            .bg(palette.composer)
+                            .min_h(px(32.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(palette.ink.opacity(0.09))
+                            .bg(palette.ink.opacity(0.04))
                             .relative()
                             .children(probe::region(
                                 &self.probe,
@@ -177,13 +183,26 @@ impl Workspace {
                 let parity = key.plugin == "parity-block" && node.key == "activate";
                 let mut target = button(node_id.clone(), "", palette)
                     .gap(px(8.))
-                    .children(check.map(|name| crate::icons::icon(name, palette.muted, 15.)))
+                    .children(check.map(|name| {
+                        crate::icons::icon(name, palette.ink.opacity(0.5), 16.)
+                    }))
                     .children(icon.map(|name| crate::icons::icon(name, palette.ink, 15.)))
                     .child(label)
                     .relative()
                     .h_auto()
-                    .min_h(px(32.))
-                    .py(px(4.))
+                    .min_h(px(30.))
+                    .py(px(6.))
+                    .px(px(12.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    // Secondary actions hug their label: a 1px quiet outline, no fill.
+                    .when(check.is_none(), |button| {
+                        button.flex_none().border_color(palette.ink.opacity(0.14))
+                    })
+                    .when(check.is_some(), |row| row.w_full().min_h(px(32.)).px(px(0.)))
                     .when_some(focus.clone(), |button, focus| button.track_focus(&focus))
                     .children(probe::region(
                         &self.probe,
@@ -214,25 +233,49 @@ impl Workspace {
                         palette,
                     ));
                 }
-                root = root.child(target);
+                // A secondary action hugs its label instead of stretching across the column.
+                root = root.when(check.is_none(), |r| r.items_start()).child(target);
             }
             Kind::Progress { value, max } => {
-                root = root.w_full().child(node.text.clone()).child(
-                    div()
-                        .h(px(6.))
-                        .w_full()
-                        .rounded(px(3.))
-                        .bg(palette.hover)
-                        .when_some(value.filter(|_| *max > 0.), |bar, v| {
-                            bar.child(
+                let share = value.filter(|_| *max > 0.).map(|v| (v / *max).clamp(0., 1.));
+                root = root
+                    .w_full()
+                    .gap(px(7.))
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
                                 div()
-                                    .h_full()
-                                    .w(relative((v / *max).clamp(0., 1.) as f32))
-                                    .rounded(px(3.))
-                                    .bg(palette.brand_ink),
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.ink)
+                                    .child(node.text.clone()),
                             )
-                        }),
-                );
+                            .children(share.map(|s| {
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child(format!("{:.0}%", s * 100.))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .h(px(4.))
+                            .w_full()
+                            .rounded(px(999.))
+                            .bg(palette.ink.opacity(0.09))
+                            .when_some(share, |bar, s| {
+                                bar.child(
+                                    div()
+                                        .h_full()
+                                        .min_w(px(4.))
+                                        .w(relative(s as f32))
+                                        .rounded(px(999.))
+                                        .bg(if s >= 1. { palette.online } else { palette.ink }),
+                                )
+                            }),
+                    );
             }
             Kind::Chart {
                 kind,
@@ -248,50 +291,73 @@ impl Workspace {
                     .child(
                         img(SharedString::from(url.clone()))
                             .w_full()
-                            .max_h(px(260.))
+                            .max_h(px(240.))
+                            .rounded(px(10.))
                             .object_fit(ObjectFit::Contain),
                     )
                     .child(muted(node.text.clone(), palette))
             }
-            Kind::Divider => root = root.h(px(12.)),
+            Kind::Divider => {
+                root = root
+                    .w_full()
+                    .my(px(0.))
+                    .h(px(1.))
+                    .bg(palette.ink.opacity(0.09))
+            }
             Kind::Heading => {
                 root = root
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(18.))
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .text_color(palette.ink)
                     .child(node.text.clone())
             }
             Kind::Check(on) => {
                 root = root
                     .flex_row()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
+                    .min_h(px(32.))
                     .child(crate::icons::icon(
                         if *on { "circle-check" } else { "circle" },
-                        palette.muted,
-                        14.,
+                        palette.ink.opacity(if *on { 0.86 } else { 0.3 }),
+                        16.,
                     ))
                     .children(icon.map(|name| crate::icons::icon(name, palette.muted, 15.)))
+                    .when(*on, |row| row.text_color(palette.muted))
                     .child(node.text.clone())
             }
             Kind::Metric => {
                 root = root
-                    .text_size(px(22.))
-                    .line_height(px(30.))
+                    .text_size(px(26.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink)
                     .child(node.text.clone())
             }
             Kind::Muted => {
                 root = root
                     .text_color(palette.muted)
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .child(node.text.clone())
             }
-            Kind::Error => root = root.text_color(palette.brand_ink).child(node.text.clone()),
+            Kind::Error => {
+                root = root
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(palette.error)
+                    .child(div().size(px(6.)).rounded(px(3.)).bg(palette.error))
+                    .child(node.text.clone())
+            }
             Kind::Callout => {
                 root = root
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(12.))
-                    .bg(palette.ink.opacity(0.05))
+                    .pl(px(12.))
+                    .py(px(2.))
+                    .border_l_2()
+                    .border_color(palette.brand)
                     .child(node.text.clone())
             }
             Kind::Cell => root = root.flex_1().min_w(px(90.)).child(node.text.clone()),
@@ -365,6 +431,7 @@ fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palet
     };
     column()
         .w_full()
+        .gap(px(6.))
         .child(muted(extent, palette))
         .child(
             canvas(
@@ -385,12 +452,12 @@ fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palet
                         .unwrap_or(1)
                         .max(1);
                     for (si, s) in series.iter().enumerate() {
-                        let color = if si == 0 {
-                            palette.brand_ink
-                        } else {
-                            palette.ink.opacity(0.65)
+                        let color = match si {
+                            0 => palette.ink.opacity(0.85),
+                            1 => palette.brand,
+                            _ => palette.ink.opacity(0.35),
                         };
-                        let mut path = PathBuilder::stroke(px(2.));
+                        let mut path = PathBuilder::stroke(px(1.5));
                         let mut connected = false;
                         for (i, v) in s.values.iter().enumerate() {
                             let Some(v) = v else {
@@ -440,7 +507,7 @@ fn native_chart(kind: &str, labels: &[String], series: &[Series], palette: Palet
                 },
             )
             .w_full()
-            .h(px(160.)),
+            .h(px(120.)),
         )
         .child(
             row()

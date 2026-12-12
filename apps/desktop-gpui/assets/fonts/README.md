@@ -8,3 +8,7 @@ Both families use the SIL Open Font License; the complete licenses are here.
 
 Regenerate explicitly with `python apps/desktop-gpui/scripts/editor_fonts.py`
 in an environment with fontTools and Brotli. This is not a build dependency.
+
+`Geist` and `Geist Mono` (Vercel, v1.10.0) are the UI and composer faces, bundled as
+static weights (Geist 400/500/600/700 + italic, Geist Mono 400/500) from the
+official release. SIL Open Font License: `Geist-OFL.txt`.

@@ -14,7 +14,7 @@ impl Render for Editor {
             .w_full()
             .overflow_hidden()
             .when(!self.single_line, |view| {
-                view.font_family("Pantheon Editor")
+                view.font_family("Geist")
             })
             .key_context("Editor")
             .track_focus(&self.focus)
