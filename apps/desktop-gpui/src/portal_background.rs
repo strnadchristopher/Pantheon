@@ -117,8 +117,10 @@ pub(crate) fn backdrop_tile(
         )
 }
 
-pub(crate) const TILE_W: f32 = 112.;
-pub(crate) const TILE_H: f32 = 70.;
+// Four framed previews and three 10px gaps fit the 482px Settings grid.
+// Two rows leave the glass controls visible below the thumbnails.
+pub(crate) const TILE_W: f32 = 107.;
+pub(crate) const TILE_H: f32 = 66.;
 
 /// The thumbnail inside an artwork's tile.
 pub(crate) fn backdrop_thumb(backdrop: Backdrop) -> Option<AnyElement> {
