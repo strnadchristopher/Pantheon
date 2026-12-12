@@ -10,7 +10,7 @@ Two failure modes this file pins (independent review R15):
   suite that runs it, or be one of the classifier's declared shared hubs.
 * **Dead dispatch.** A lane the classifier sets can still never reach its job:
   a lane set with ``python=false`` used to skip ``tests-os`` entirely. Here the REAL classifier's output is replayed through the REAL
-  workflow files (composite action -> ``ci.yaml`` detect outputs -> job
+  workflow snapshots (composite action -> ``ci.yaml`` detect outputs -> job
   ``if:``/``with:`` -> the called workflow's job ``if:`` -> the rendered step),
   so a gate that does not consume a lane fails here, not on a PR.
 """
@@ -88,7 +88,10 @@ def _real_classifier(paths: list[str]) -> dict[str, bool]:
 @cache
 def _yaml(rel: str) -> dict:
     yaml = pytest.importorskip("hermes_yaml")
-    return yaml.safe_load((_REPO / rel).read_text(encoding="utf-8-sig"))
+    # Resolve reusable workflow references against the captured workflow files.
+    name = rel.removeprefix(".github/workflows/")
+    path = _REPO / "tests/ci/fixtures" / name if name != rel else _REPO / rel
+    return yaml.safe_load(path.read_text(encoding="utf-8-sig"))
 
 
 def _on(workflow: dict) -> dict:

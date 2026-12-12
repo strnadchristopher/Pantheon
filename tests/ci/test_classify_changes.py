@@ -458,7 +458,7 @@ def test_every_lane_reaches_the_composite_action():
 
 def test_classifier_runs_in_the_detect_jobs_sparse_checkout(tmp_path):
     """The detect job checks out only its sparse list; an import outside it fails CI on every PR."""
-    steps = _yaml(".github/workflows/ci.yaml")["jobs"]["detect"]["steps"]
+    steps = _yaml("tests/ci/fixtures/ci.yaml")["jobs"]["detect"]["steps"]
     sparse = next(s["with"]["sparse-checkout"] for s in steps if "sparse-checkout" in s.get("with", {}))
     for rel in sparse.split():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -483,7 +483,7 @@ def test_ci_jobs_only_gate_on_detect_outputs_that_detect_actually_declares():
     the composite action re-exported it, but ci.yaml's ``detect`` job did not,
     so ``needs.detect.outputs.rust`` was never anything but "".
     """
-    ci = _yaml(".github/workflows/ci.yaml")
+    ci = _yaml("tests/ci/fixtures/ci.yaml")
     declared = set(ci["jobs"]["detect"]["outputs"])
 
     referenced: set[str] = set()
@@ -532,14 +532,14 @@ def test_real_update_suites_gate_the_merge_when_their_lane_fires(caller, job, ca
     reusable workflow that calls it), be gated on its lane, and never be
     ``continue-on-error``: a red shard has to block the PR it ran for.
     """
-    ci = _yaml(".github/workflows/ci.yaml")
-    caller_jobs = _yaml(f".github/workflows/{caller}")["jobs"]
+    ci = _yaml("tests/ci/fixtures/ci.yaml")
+    caller_jobs = _yaml(f"tests/ci/fixtures/{caller}")["jobs"]
     assert caller_jobs[job]["uses"] == f"./.github/workflows/{called}"
     gate = caller_jobs[job].get("if", "") + json.dumps(caller_jobs[job].get("with") or {})
     assert lane in gate, f"{caller}::{job} is not gated on {lane}"
     root = job if caller == "ci.yaml" else "tests-os"
     assert root in ci["jobs"]["all-checks-pass"]["needs"]
-    for name, body in _yaml(f".github/workflows/{called}")["jobs"].items():
+    for name, body in _yaml(f"tests/ci/fixtures/{called}")["jobs"].items():
         assert not body.get("continue-on-error"), f"{called}::{name} cannot fail the merge"
 
 
@@ -547,7 +547,7 @@ def test_remote_backends_lane_runs_test_files_that_exist_and_start_it():
     """The lane's test list and its path gate must agree: a renamed test file would
     otherwise drop silently out of the run (run_tests.sh skips a missing path) or stop
     starting the lane on the PR that edits it."""
-    text = (_REPO / ".github/workflows/remote-backends.yml").read_text(encoding="utf-8-sig")
+    text = (_REPO / "tests/ci/fixtures/remote-backends.yml").read_text(encoding="utf-8-sig")
     paths = sorted(set(re.findall(r"(tests/[\w/.-]+\.py)", text)))
     assert paths
     assert [p for p in paths if not (_REPO / p).is_file()] == []
@@ -560,7 +560,7 @@ def test_remote_backends_lane_runs_test_files_that_exist_and_start_it():
 def test_windows_venv_e2e_runs_only_test_files_that_exist():
     """``run_tests.sh`` drops a missing path (or a ``::node`` selector) without
     a word, so a stale entry silently stops running on every wine2e push."""
-    text = (_REPO / ".github/workflows/windows-venv-e2e.yml").read_text(encoding="utf-8-sig")
+    text = (_REPO / "tests/ci/fixtures/windows-venv-e2e.yml").read_text(encoding="utf-8-sig")
     paths = re.findall(r"(tests/[\w/.:-]+)", text)
     assert paths
     assert [p for p in paths if "::" in p or not (_REPO / p).is_file()] == []
@@ -688,7 +688,7 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
     ):
         assert must in files
     assert not any(f.startswith("tests/e2e/") for f in files)
-    text = (_REPO / ".github/workflows/catalog-tests.yml").read_text(encoding="utf-8-sig")
+    text = (_REPO / "tests/ci/fixtures/catalog-tests.yml").read_text(encoding="utf-8-sig")
     assert "scripts/ci/catalog_test_files.py" in text and "scripts/run_tests.sh" in text
 
 

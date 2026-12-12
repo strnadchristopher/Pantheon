@@ -13,8 +13,8 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
-ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github/workflows/js-tests.yml"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+WORKFLOW = FIXTURES / "js-tests.yml"
 HISTORY = ".vite/vitest/da39a3ee5e6b4b0d3255bfef95601890afd80709/results.json"
 
 

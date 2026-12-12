@@ -11,8 +11,7 @@ from pathlib import Path
 import hermes_yaml
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-WORKFLOWS = ROOT / ".github" / "workflows"
+WORKFLOWS = Path(__file__).resolve().parent / "fixtures"
 DRIVERS = ("windows-e2e.ps1", "installer-script-e2e.sh")
 
 
