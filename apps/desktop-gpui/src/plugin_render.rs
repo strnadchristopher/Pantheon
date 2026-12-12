@@ -37,7 +37,14 @@ impl Workspace {
         let icon = node.icon.as_deref().and_then(crate::icons::canonical);
         let mut root = match &node.kind {
             Kind::Row => row().flex_wrap().items_start().gap(px(12.)).w_full(),
-            Kind::TableRow => row().items_start().gap(px(12.)).w_full(),
+            // Table rows are flat, split by a hairline (Gimme's download rows).
+            Kind::TableRow => row()
+                .items_start()
+                .gap(px(12.))
+                .w_full()
+                .py(px(8.))
+                .border_b_1()
+                .border_color(palette.ink.opacity(0.09)),
             Kind::Column => column().gap(px(8.)).w_full(),
             _ => column().gap(px(4.)).min_w_0(),
         }
@@ -281,9 +288,10 @@ impl Workspace {
             Kind::Error => root = root.text_color(palette.brand_ink).child(node.text.clone()),
             Kind::Callout => {
                 root = root
-                    .p(px(12.))
-                    .rounded(px(5.))
-                    .bg(palette.bubble)
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(12.))
+                    .bg(palette.ink.opacity(0.05))
                     .child(node.text.clone())
             }
             Kind::Cell => root = root.flex_1().min_w(px(90.)).child(node.text.clone()),
