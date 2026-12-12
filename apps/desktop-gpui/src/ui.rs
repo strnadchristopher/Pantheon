@@ -31,6 +31,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
+use hermes_desktop_gpui::ui_settings::SessionGrouping;
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::window_chrome;
 use hermes_desktop_gpui::wire::{ActivityState, Message, SessionRow};
@@ -785,20 +786,36 @@ impl Workspace {
             })
             .map(|session| (session, self.row_view(session)))
             .collect();
+        let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
         if !history {
-            ordered.sort_by_key(|(session, view)| {
-                let sid = crate::workspace::shell_state::session_id(session);
-                if view.pinned {
-                    0
-                } else if open.contains(&sid) || open.contains(&session.session_id) {
-                    1
-                } else {
-                    2
-                }
-            });
+            if by_project {
+                // The list is in activity order: rank each project by its latest chat.
+                let ranks = hermes_desktop_gpui::ui_settings::project_ranks(
+                    &ordered
+                        .iter()
+                        .map(|(_, view)| {
+                            (view.pinned, view.project.as_ref().map(|p| p.id.as_str()))
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                let mut ranked: Vec<_> = ranks.into_iter().zip(ordered).collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                ordered = ranked.into_iter().map(|(_, item)| item).collect();
+            } else {
+                ordered.sort_by_key(|(session, view)| {
+                    let sid = crate::workspace::shell_state::session_id(session);
+                    if view.pinned {
+                        0
+                    } else if open.contains(&sid) || open.contains(&session.session_id) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            }
             rows.extend(self.undo_row(palette, cx));
         }
-        let mut group = "";
+        let mut group = String::new();
         for (session, view) in ordered {
             // Chats with no title and no preview are noise ("Untitled"). Keep
             // one only while it is the chat on screen.
@@ -811,13 +828,24 @@ impl Workspace {
             if !history {
                 let sid = crate::workspace::shell_state::session_id(session);
                 let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let label = session_group(session, view.pinned, is_open, now);
-                if label != group {
+                let (key, label) = if by_project {
+                    match (&view.project, view.pinned) {
+                        (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
+                        (Some(project), _) => {
+                            (format!("project:{}", project.id), project.name.clone())
+                        }
+                        (None, _) => ("none".to_owned(), "No project".to_owned()),
+                    }
+                } else {
+                    let label = session_group(session, view.pinned, is_open, now);
+                    (label.to_owned(), label.to_owned())
+                };
+                if key != group {
                     let first = group.is_empty();
-                    group = label;
+                    group = key;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
-                        muted(label, palette)
+                        muted(label.clone(), palette)
                             .relative()
                             .children(probe::region(&self.probe, format!("group-{label}"), None))
                             .flex_none()

@@ -967,6 +967,12 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return session_project_and_unread_batch(holder, session_ids)
 
+    def inferable_workspaces_batch(self, session_ids: Sequence[str]) -> dict[str, tuple[str, ...]]:
+        from ._store.session_list import session_inferable_workspaces_batch
+        holder = self._store.holder()
+        with refusals(holder):
+            return session_inferable_workspaces_batch(holder, session_ids)
+
     def search_by_id(
         self,
         text: str,
