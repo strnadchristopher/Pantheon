@@ -78,27 +78,6 @@ def test_removed_paths_file_parses_prefixes_files_and_moves(tmp_path):
     assert not RemovedPaths.load(tmp_path / "missing")
 
 
-def test_upstream_cannot_add_workflows_alongside_pantheon_release(fork):
-    intake, remote, repo = fork
-    manifest = "pm/pantheon-removed-paths.txt"
-    release = ".github/workflows/fork-release.yml"
-    policy = (Path(__file__).resolve().parents[2] / manifest).read_bytes()
-    commit(repo, {manifest: policy, release: "name: Pantheon\n"}, "Keep Pantheon release")
-    commit(remote, {
-        ".github/workflows/new-upstream.yaml": "name: New\n",
-        ".github/workflows/plugin-catalog-review-relay.yml": "name: Relay\n",
-        "gateway/server.py": "PORT = 3\n",
-    }, "fix: change server port and add upstream automation")
-    [group] = intake.scan(use_llm=False)
-    assert not group.conflict
-    intake.decide(group.id, State.TAKEN)
-    [worktree] = (intake.directory / "takes").iterdir()
-    assert git(worktree, "ls-files", ".github/workflows").stdout.splitlines() == [release]
-    assert (worktree / release).read_bytes() == b"name: Pantheon\n"
-    assert (worktree / "gateway/server.py").read_bytes() == b"PORT = 3\n"
-    assert git(worktree, "status", "--porcelain").stdout == ""
-
-
 def test_weekly_upstream_work_on_the_removed_client_stays_out(fork):
     intake, remote, repo = fork
     edit = commit(remote, {"apps/desktop/src/app.ts": "export const app = 2\n"}, "Edit the Electron app")

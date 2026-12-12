@@ -1,5 +1,4 @@
-# Paths Pantheon removed from upstream on purpose, including the Electron desktop client
-# and inherited Hermes workflows.
+# Paths Pantheon removed from upstream on purpose: the Electron desktop client and what only it used.
 # `hermes upstream` (hermes_cli/upstream/removed.py) keeps them out of every intake: upstream edits to
 # them are dropped, new upstream files under a listed directory are dropped, and `old -> new` lines
 # carry upstream edits of a file Pantheon kept under a new path. Regenerate after removing more.
@@ -17,10 +16,19 @@ optional-skills/software-development/inspecting-hermes-desktop-dom/
 scripts/desktop-update/
 tests/install/e2e-assets/launch-capture/
 tests/scripts/desktop_update/
-# Keep new upstream workflow names out too. List Pantheon-owned exceptions explicitly.
-.github/workflows/
-!.github/workflows/fork-release.yml
-!.github/workflows/PANTHEON.md
+.github/workflows/bootstrap-installer-build.yml
+.github/workflows/canary-e2e.yml
+.github/workflows/canary-release.yml
+.github/workflows/desktop-bundle-smoke.yml
+.github/workflows/desktop-bundled-release.yml
+.github/workflows/e2e-desktop-core.yml
+.github/workflows/e2e-desktop-update.yml
+.github/workflows/install-e2e-red.yml
+.github/workflows/rust-tests.yml
+.github/workflows/stable-release-publication.yml
+.github/workflows/stable-release.yml
+.github/workflows/windows-bundle-sdk.yml
+.github/workflows/windows-desktop-attach-e2e.yml
 apps/shared/src/catalog-browse.ts
 apps/shared/src/catalog-featured.test.ts
 apps/shared/src/catalog-featured.ts
