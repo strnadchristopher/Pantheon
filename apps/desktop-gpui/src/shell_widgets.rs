@@ -80,7 +80,7 @@ impl Render for Tooltip {
             .bg(palette.elevated)
             .border_1()
             .border_color(palette.line)
-            .font_family("Mona Sans")
+            .font_family("Geist")
             .text_size(px(12.))
             .text_color(palette.ink)
             .child(self.text.clone())

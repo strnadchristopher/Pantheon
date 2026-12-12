@@ -1290,20 +1290,21 @@ impl Workspace {
     }
 }
 
-/// A GenUI board in the chat sits on one quiet panel, after Gimme's agent
-/// widgets: a see-through dark ground, a mild 1px edge, an 18px corner, no
-/// shadow. The blocks inside keep their own drawing.
+/// A GenUI board in the chat: one quiet outlined sheet (after Gimme's agent
+/// widgets). Inside it only type, hairlines and thin bars; no shadow.
 fn gimme_panel(board: Div, palette: Palette) -> Div {
-    let (ground, edge) = if palette.dark {
-        (hsla(0., 0., 0., 0.22), palette.ink.opacity(0.09))
+    let fill = if palette.glass {
+        palette.canvas.opacity(0.55)
     } else {
-        (palette.ink.opacity(0.03), palette.ink.opacity(0.10))
+        palette.elevated
     };
     board
+        .max_w(px(520.))
         .px(px(18.))
         .py(px(16.))
         .rounded(px(18.))
+        .overflow_hidden()
         .border_1()
-        .border_color(edge)
-        .bg(ground)
+        .border_color(palette.ink.opacity(if palette.glass { 0.12 } else { 0.10 }))
+        .bg(fill)
 }

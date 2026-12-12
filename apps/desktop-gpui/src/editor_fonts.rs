@@ -8,6 +8,15 @@ pub fn register(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/PantheonEditor-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/PantheonEditor-Italic.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
+        // Geist is the UI and composer face: static weights, so the Linux
+        // shaper never falls back to a variable font's default instance.
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Italic.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/GeistMono-Medium.ttf")),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("Editor font registration failed: {error}");
