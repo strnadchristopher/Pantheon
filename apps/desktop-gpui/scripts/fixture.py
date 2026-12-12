@@ -690,6 +690,10 @@ class Fixture:
         if route["path"].endswith("/state"):
             return None
         today = route["path"] == "/dashboard"
+        # Design renders: a synthetic showcase board in place of the small one.
+        showcase = os.environ.get("PARITY_GENUI_SHOWCASE")
+        if showcase:
+            return json.loads(Path(showcase).read_text(encoding="utf-8"))
         return {"version": 2, "blocks": [
             {"type": "heading", "text": "Today at the observatory" if today else "Release observatory"},
             {"type": "text", "text": "One clear view of the work ahead."},
