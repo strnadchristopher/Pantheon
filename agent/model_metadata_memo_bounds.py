@@ -33,4 +33,4 @@ def bound_codex_caches(cache_key: str) -> None:
     """Before storing ``cache_key``, evict the stalest Codex token entry from both context memos.
     Caller holds ``MEMO_LOCK`` through its publish."""
     from agent import model_metadata as mm  # facade seam: tests swap the memo dicts there
-    evict_oldest(mm._codex_oauth_context_cache, cache_key, lambda entry: entry[1], CODEX_CACHE_MAX, mm._codex_oauth_max_context_cache)
+    evict_oldest(mm._codex_oauth_context_cache, cache_key, lambda entry: entry[1], CODEX_CACHE_MAX, mm._codex_oauth_max_context_cache, mm._codex_account_metadata)

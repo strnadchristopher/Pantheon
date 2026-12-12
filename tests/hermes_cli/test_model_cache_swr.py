@@ -242,8 +242,6 @@ class TestCatalogSWR:
         import hermes_cli.model_catalog as mc
 
         manifest = {"version": 1, "providers": {"nous": {"models": [{"id": "hermes-4"}]}}}
-        monkeypatch.setattr(mc, "_catalog_cache", None)
-        monkeypatch.setattr(mc, "_catalog_cache_source_mtime", 0.0)
         with patch.object(mc, "_load_catalog_config", return_value={
                  "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
                  "providers": {}}), \
@@ -255,23 +253,18 @@ class TestCatalogSWR:
         spawn.assert_called_once()
         fetch.assert_not_called()
 
-    def test_cold_cache_still_blocks_on_fetch(self, monkeypatch):
+    def test_cold_catalog_returns_while_background_refresh_starts(self):
         import hermes_cli.model_catalog as mc
 
-        manifest = {"version": 1, "providers": {}}
-        monkeypatch.setattr(mc, "_catalog_cache", None)
-        monkeypatch.setattr(mc, "_catalog_cache_source_mtime", 0.0)
+        url = "https://example/cat.json"
         with patch.object(mc, "_load_catalog_config", return_value={
-                 "enabled": True, "ttl_hours": 1.0, "url": "https://example/cat.json",
-                 "providers": {}}), \
+                 "enabled": True, "ttl_hours": 1.0, "url": url, "providers": {}}), \
              patch.object(mc, "_read_disk_cache", return_value=(None, 0.0)), \
              patch.object(mc, "_spawn_catalog_swr_refresh") as spawn, \
-             patch.object(mc, "_write_disk_cache"), \
-             patch.object(mc, "_fetch_manifest_with_fallback", return_value=manifest) as fetch:
-            out = mc.get_catalog()
-        assert out == manifest
-        fetch.assert_called_once()
-        spawn.assert_not_called()
+             patch.object(mc, "_fetch_manifest") as fetch:
+            assert mc.get_catalog() == {}
+        spawn.assert_called_once_with(url)
+        fetch.assert_not_called()
 
 
 class TestCorruptCacheRowDegradation:

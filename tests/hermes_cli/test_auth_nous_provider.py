@@ -14,6 +14,9 @@ import pytest
 from hermes_cli.auth import AuthError
 
 
+
+
+
 # =============================================================================
 # _resolve_verify: CA bundle path validation
 # =============================================================================
@@ -191,6 +194,7 @@ def test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead():
         {"agent_key": token, "agent_key_obtained_at": long_ago, "obtained_at": received}, 120)
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_resolve_nous_runtime_credentials_prefers_invoke_jwt_and_mirrors(
     tmp_path,
     monkeypatch,
@@ -224,6 +228,7 @@ def test_resolve_nous_runtime_credentials_prefers_invoke_jwt_and_mirrors(
     assert pool_entries[0]["agent_key"] == token
     assert pool_entries[0]["source"] == auth_mod.NOUS_DEVICE_CODE_SOURCE
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
     tmp_path,
     monkeypatch,
@@ -303,6 +308,7 @@ def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
         == original_obtained_at
     )
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_resolve_nous_runtime_credentials_reauths_when_invoke_scope_missing(
     tmp_path,
     monkeypatch,
@@ -336,6 +342,7 @@ def test_resolve_nous_runtime_credentials_reauths_when_invoke_scope_missing(
     assert payload["providers"]["nous"]["agent_key"] is None
     assert "credential_pool" not in payload or not payload["credential_pool"].get("nous")
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_nous_inference_auth_logs_do_not_include_secret_values(
     tmp_path,
     monkeypatch,
@@ -387,6 +394,7 @@ def test_nous_inference_auth_logs_do_not_include_secret_values(
     assert refreshed_token not in logged
     assert refresh_token not in logged
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_get_nous_auth_status_checks_credential_pool(tmp_path, monkeypatch):
     """get_nous_auth_status() should find Nous credentials in the pool
     even when the auth store has no Nous provider entry — this is the
@@ -427,6 +435,7 @@ def test_get_nous_auth_status_checks_credential_pool(tmp_path, monkeypatch):
     assert status["logged_in"] is True
     assert "example.com" in str(status.get("portal_base_url", ""))
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_get_nous_auth_status_empty_returns_not_logged_in(tmp_path, monkeypatch):
     """get_nous_auth_status() returns logged_in=False when both pool
     and auth store are empty.
@@ -449,6 +458,7 @@ def test_get_nous_auth_status_empty_returns_not_logged_in(tmp_path, monkeypatch)
 # =============================================================================
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 class TestLoginNousSkipKeepsCurrent:
     """When a user runs `hermes model` → Nous Portal → Skip (keep current) after
     a successful OAuth login, the prior provider and model MUST be preserved.
@@ -510,6 +520,9 @@ class TestLoginNousSkipKeepsCurrent:
             lambda *a, **kw: prompt_returns,
         )
         monkeypatch.setattr(models_pricing, "get_pricing_for_provider", lambda p: {})
+        monkeypatch.setattr(models_pricing, "nous_policy_allowed_ids", lambda: None)
+        monkeypatch.setattr(models_mod, "get_curated_nous_model_ids", lambda: ["xiaomi/mimo-v2-pro"])
+        monkeypatch.setattr(models_mod, "union_with_portal_paid_recommendations", lambda ids, prices, _url: (ids, prices))
         free_tier_calls = []
 
         def _check_nous_free_tier(**kwargs):
@@ -689,6 +702,7 @@ def test_persist_nous_credentials_idempotent_no_duplicate_pool_entries(tmp_path,
         e["source"].startswith("manual:") for e in pool_entries
     )
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_refresh_token_reuse_detection_surfaces_actionable_message():
     """Regression for #15099.
 
@@ -750,6 +764,7 @@ def test_refresh_token_reuse_detection_surfaces_actionable_message():
         (401, ValueError("not json"), {"x-vercel-mitigated": "deny"}, "invalid_grant", True),
     ],
 )
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_refresh_token_exchange_error_classification(
     status_code, body, headers, expected_code, expected_terminal
 ):
@@ -801,6 +816,7 @@ def test_refresh_token_exchange_error_classification(
     ],
     ids=["portal-503", "edge-deny-403", "edge-challenge-429"],
 )
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_runtime_refresh_503_preserves_nous_oauth_credentials(
     tmp_path, monkeypatch, status_code, headers, json_body, expected_code
 ):
@@ -856,6 +872,7 @@ def test_runtime_refresh_503_preserves_nous_oauth_credentials(
     assert exc_info.value.retryable is True
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_refresh_token_exchange_sends_refresh_token_header():
     """Nous refresh tokens must be sent in a header so sandbox proxies can
     substitute placeholder credentials without parsing form bodies.
@@ -1069,6 +1086,7 @@ class TestStalePortalBaseUrlMigration:
         nous = store["providers"]["nous"]
         assert nous["portal_base_url"] == DEFAULT_NOUS_PORTAL_URL
 
+    @pytest.mark.usefixtures("legacy_nous_policy")
     def test_runtime_credentials_rejects_http_for_production_portal(
         self, tmp_path, monkeypatch,
     ):
@@ -1122,6 +1140,7 @@ class TestStalePortalBaseUrlMigration:
 # =============================================================================
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_poll_for_token_timeout_raises_actionable_message():
     """The poll deadline must raise the CAPTCHA-aware guidance at the SOURCE,
     so both the CLI login and the dashboard poller (web_server_oauth._nous_poller,
@@ -1171,6 +1190,7 @@ def _run_device_login_with_portal_inference_url(monkeypatch, portal_inference_ur
     return auth._nous_device_code_login(open_browser=False, on_verification=lambda url, code: None)
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_device_login_refuses_portal_inference_url_outside_allowlist(monkeypatch):
     from hermes_cli.auth import PROVIDER_REGISTRY
 
@@ -1178,6 +1198,7 @@ def test_device_login_refuses_portal_inference_url_outside_allowlist(monkeypatch
     assert state["inference_base_url"] == PROVIDER_REGISTRY["nous"].inference_base_url.rstrip("/")
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_device_login_refuses_non_https_portal_inference_url(monkeypatch):
     from hermes_cli.auth import PROVIDER_REGISTRY
 
@@ -1186,6 +1207,7 @@ def test_device_login_refuses_non_https_portal_inference_url(monkeypatch):
     assert state["inference_base_url"] == PROVIDER_REGISTRY["nous"].inference_base_url.rstrip("/")
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 def test_device_login_keeps_allowlisted_portal_inference_url(monkeypatch):
     state = _run_device_login_with_portal_inference_url(
         monkeypatch, "https://inference-api.nousresearch.com/v2/")
@@ -1197,6 +1219,7 @@ def test_device_login_keeps_allowlisted_portal_inference_url(monkeypatch):
 # =============================================================================
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 class TestDeviceCodeGrantLifetime:
     """The grant hard-expires 30 days after the human approved it, and an access-token
     refresh does NOT extend it. A headless gateway refreshed every 45-60 min rewrote
@@ -1316,3 +1339,54 @@ class TestDeviceCodeGrantLifetime:
         assert "grant expires:" in out
         # ...and it names the remediation, because a date alone is not actionable.
         assert "hermes auth add nous" in out
+
+
+class TestPantheonNousPolicy:
+    @pytest.mark.parametrize("client_id", [None, "hermes-cli", "nas-anonymous", "unregistered-client"])
+    def test_device_login_and_refresh_reject_unapproved_client(self, client_id):
+        from hermes_cli import auth, auth_nous
+
+        with httpx.Client(transport=httpx.MockTransport(
+            lambda request: pytest.fail(f"Unexpected Portal request to {request.url.path}")
+        )) as client:
+            exchanges = (
+                lambda: auth._request_device_code(client, auth.DEFAULT_NOUS_PORTAL_URL, client_id, None),
+                lambda: auth._poll_for_token(client, auth.DEFAULT_NOUS_PORTAL_URL, client_id, "device", 1, 1),
+                lambda: auth_nous._refresh_access_token(
+                    client=client, portal_base_url=auth.DEFAULT_NOUS_PORTAL_URL,
+                    client_id=client_id, refresh_token="fixture-refresh"),
+            )
+            for exchange in exchanges:
+                with pytest.raises(AuthError) as exc:
+                    exchange()
+                assert exc.value.code == "nous_client_not_approved"
+
+    def test_stale_login_cannot_activate_public_billing(self, monkeypatch, tmp_path):
+        from hermes_cli import auth, auth_nous
+        from tests.hermes_cli.anon_portal import install_portal
+
+        portal = install_portal(monkeypatch, tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _setup_nous_auth(tmp_path, access_token=_invoke_jwt())
+        stored = (tmp_path / "auth.json").read_bytes()
+        monkeypatch.setenv("NOUS_API_KEY", "fixture-public-key")
+
+        assert auth._logged_in_oauth_active_provider() is None
+        assert auth._env_key_auto_detected(
+            lambda name: "fixture-public-key" if name == "NOUS_API_KEY" else "", None
+        ) is None
+        with pytest.raises(AuthError, match="Nous Portal inference is disabled"):
+            auth.resolve_nous_runtime_credentials(force_refresh=True, stale_access_token="old-bearer")
+        assert auth.resolve_provider("nous") == "nous"
+        assert auth_nous.public_api_credentials()["api_key"] == "fixture-public-key"
+        assert auth.get_nous_auth_status()["credential_source"] == "nous-public-api"
+        assert (tmp_path / "auth.json").read_bytes() == stored
+        assert portal.calls == []
+
+    @pytest.mark.parametrize("key", ["anon_fixture", _invoke_jwt()])
+    def test_public_api_rejects_portal_bearers(self, key):
+        from hermes_cli.auth_nous import public_api_credentials
+
+        with pytest.raises(AuthError) as exc:
+            public_api_credentials(api_key=key)
+        assert exc.value.code == "nous_public_key_required"

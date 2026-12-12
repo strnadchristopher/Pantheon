@@ -156,6 +156,10 @@ def anon_failure_copy(code: str, *, retry_after: Any = None) -> str:
 
 def guest_allowed() -> bool:
     """``nous.guest`` (default True) has not switched guests off: no connector guest, no trial."""
+    from hermes_cli.auth_nous import nous_distribution_policy
+
+    if not nous_distribution_policy().allow_guests:
+        return False
     try:
         from hermes_cli.config import load_config_readonly
         nous_cfg = load_config_readonly().get("nous")
@@ -381,6 +385,10 @@ def mint_request_body() -> dict[str, Any]:
 
 def mint_guest(client: httpx.Client, portal_base_url: str) -> dict[str, Any]:
     """``POST /api/anonymous/create`` -> ``{user_id, org_id, token, idle_ttl_days}``. Token shown once."""
+    from hermes_cli.auth_nous import nous_distribution_policy
+
+    if not nous_distribution_policy().allow_guests:
+        raise AuthError("Pantheon has no approved Nous guest client.", provider="nous", code="nous_client_not_approved")
     response = client.post(
         f"{portal_base_url.rstrip('/')}/api/anonymous/create", headers=_anon_headers(), json=mint_request_body())
     payload = _raise_for_anon_status(response, action="sign-up")
@@ -428,6 +436,10 @@ def exchange_anon_jwt(
     :class:`~hermes_cli.anon_challenge.AnonChallengeRequired` (carrying what the status poll needs:
     portal, credential, and the *auth_state* whose ``tls`` block the mint used) on a browser challenge.
     """
+    from hermes_cli.auth_nous import nous_distribution_policy
+
+    if not nous_distribution_policy().allow_guests:
+        raise AuthError("Pantheon has no approved Nous guest client.", provider="nous", code="nous_client_not_approved")
     from hermes_cli import anon_challenge
     response = client.post(
         f"{portal_base_url.rstrip('/')}/api/anonymous/token", headers=_anon_headers(),

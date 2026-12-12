@@ -136,21 +136,63 @@ def _ranked_slugs(entries: object) -> list[str]:
         if not isinstance(item, dict):
             continue
         slug = item.get("slug")
-        if not isinstance(slug, str) or not slug.strip():
+        if not isinstance(slug, str) or not 0 < len(slug) <= 256 or any(char.isspace() or not char.isprintable() for char in slug):
             continue
         visibility = item.get("visibility")
         if isinstance(visibility, str) and visibility.strip().lower() in {"hide", "hidden"}:
             continue
         priority = item.get("priority")
-        rank = int(priority) if isinstance(priority, (int, float)) else 10_000
+        rank = priority if type(priority) is int else 10_000
         sortable.append((rank, slug.strip()))
 
     sortable.sort()
     return _dedupe(slug for _, slug in sortable)
 
 
-def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) -> list[str]:
-    """Fetch available models from the Codex API. Returns visible models sorted by priority.
+def _account_metadata_key(access_token: str, base_url: str) -> str:
+    from hashlib import sha256
+    from agent.account_usage import _codex_snapshot_identity
+    from agent.codex_headers import is_official_codex_base_url
+
+    if not is_official_codex_base_url(base_url) or not (identity := _codex_snapshot_identity(access_token)):
+        return ""
+    return sha256(f"{identity}\n{normalize_route_base_url(base_url)}".encode()).hexdigest()
+
+
+def _publish_account_metadata(access_token: str, base_url: str, entries: list[dict]) -> None:
+    from hermes_cli.models import _cache_entry, _store_cache_entry
+
+    if not entries or not (key := _account_metadata_key(access_token, base_url)):
+        return
+    from agent.reasoning_effort import catalog_reasoning_efforts
+
+    sanitized = []
+    for item in entries:
+        row = {"slug": item["slug"]}
+        for field in ("context_window", "max_context_window", "max_input_tokens", "max_output_tokens"):
+            if type(value := item.get(field)) is int and 0 < value <= 100_000_000:
+                row[field] = value
+        if (efforts := catalog_reasoning_efforts(item)) is not None:
+            row["reasoning_efforts"] = list(efforts)
+        sanitized.append(row)
+    _store_cache_entry(f"codex-metadata:{key}", {
+        **_cache_entry(key, [item["slug"] for item in entries]), "metadata": sanitized})
+
+
+def load_account_metadata(access_token: str, base_url: str) -> None:
+    """Hydrate the verified account's last-good metadata during offline session resolution."""
+    from hermes_cli.models import _cache_entry_valid, _load_provider_models_cache
+    from agent.model_metadata import remember_codex_account_catalog
+
+    if not (key := _account_metadata_key(access_token, base_url)):
+        return
+    row = _load_provider_models_cache().get(f"codex-metadata:{key}")
+    if _cache_entry_valid(row, key) and isinstance(entries := row.get("metadata"), list):
+        remember_codex_account_catalog(access_token, base_url, entries)
+
+
+def fetch_account_catalog(access_token: str, base_url: Optional[str] = None) -> list[dict]:
+    """Fetch model records through the authenticated Codex catalog.
 
     ``base_url`` is the host the credential is routed to (resolved together with it); the
     catalog is fetched there, never from a host the credential does not belong to (#121486).
@@ -169,10 +211,26 @@ def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) ->
         from agent.model_metadata import fetch_codex_catalog_entries
         entries, _status = fetch_codex_catalog_entries(
             lambda url: httpx.get(url, headers=headers, timeout=10), base_url=catalog_base)
-    except Exception as exc:
-        logger.debug("Failed to fetch Codex models from API: %s", exc)
+    except Exception as exc:  # health: allow BLE001 -- a failed discovery preserves the account cache
+        logger.debug("Failed to fetch Codex models from API: %s", type(exc).__name__)
         return []
 
+    if len(entries) > 2048:
+        return []
+    # Hidden rows still set limits for a manually typed ID; never list them.
+    metadata = entries
+    visible = set(_ranked_slugs(entries))
+    entries = [entry for entry in entries if isinstance(entry, dict)
+               and isinstance(entry.get("slug"), str) and entry["slug"].strip() in visible]
+    from agent.model_metadata import remember_codex_account_catalog
+
+    remember_codex_account_catalog(access_token, catalog_base, metadata)
+    _publish_account_metadata(access_token, catalog_base, entries)
+    return entries
+
+
+def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) -> list[str]:
+    entries = fetch_account_catalog(access_token, base_url)
     return _finalize_codex_models(_ranked_slugs(entries), _catalog_windows(entries))
 
 

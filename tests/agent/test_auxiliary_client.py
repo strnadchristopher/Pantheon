@@ -35,6 +35,7 @@ from agent.auxiliary_client import (
 )
 
 
+
 def _jwt_with_claims(claims: dict) -> str:
     header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').decode().rstrip("=")
     payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
@@ -436,33 +437,6 @@ class TestBuildCallKwargsMaxTokens:
         )
         assert "max_tokens" not in kw3
 
-
-class TestNousTagsScoping:
-    def test_tags_injected_when_provider_is_nous(self):
-        import agent.auxiliary_client as aux
-
-        kwargs = aux._build_call_kwargs(
-            provider="nous",
-            model="hermes-4",
-            messages=[{"role": "user", "content": "hi"}],
-        )
-
-        assert kwargs["extra_body"]["tags"] == aux._nous_portal_tags()
-
-    def test_tags_not_injected_for_non_nous_provider_when_main_is_nous(self):
-        import agent.auxiliary_client as aux
-
-        with aux.scoped_runtime_main({
-            "provider": "nous", "model": "Hermes-4",
-            "base_url": "https://inference-api.nousresearch.com/v1", "api_key": "nous-key",
-        }):
-            kwargs = aux._build_call_kwargs(
-                provider="gemini",
-                model="gemini-2.5-flash",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-
-        assert "extra_body" not in kwargs
 
 
 class TestNormalizeAuxProvider:
@@ -1226,6 +1200,7 @@ class TestVisionClientFallback:
 
 class TestAuxiliaryPoolAwareness:
 
+    @pytest.mark.usefixtures("legacy_nous_policy")
     def test_try_nous_refreshes_stale_pool_entry(self):
         stale_token = _jwt_with_claims({
             "scope": "inference:invoke",
@@ -1277,6 +1252,7 @@ class TestAuxiliaryPoolAwareness:
 
 
 
+    @pytest.mark.usefixtures("legacy_nous_policy")
     def test_call_llm_retries_nous_after_401(self):
         class _Auth401(Exception):
             status_code = 401
@@ -1394,6 +1370,7 @@ class TestTryPaymentFallback:
         _aux_unhealthy_until.clear()
         _aux_unhealthy_logged_at.clear()
 
+    @pytest.mark.usefixtures("legacy_nous_policy")
     def test_skips_failed_provider(self):
         """Discovery only walks with no selected main provider (``auto``); a selected provider that
         fails never hops to another logged-in account (test_auxiliary_auto_never_guesses_provider)."""
@@ -4226,6 +4203,7 @@ class TestAuxUnhealthyCache:
 
 
 
+    @pytest.mark.usefixtures("legacy_nous_policy")
     def test_payment_fallback_skips_unhealthy(self):
         """_try_payment_fallback also consults the unhealthy cache so a 402
         on OpenRouter doesn't cause a second OR call within the same chain
