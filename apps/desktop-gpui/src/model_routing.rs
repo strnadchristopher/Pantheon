@@ -14,13 +14,35 @@ pub const CLAUDE_SEATS: [&str; 3] = ["claude-max", "claude-1", "claude-2"];
 
 /// What the model picker's Auto row does, in the backend's own terms
 /// (`auto_pick`): one short sentence for its tooltip.
-pub const AUTO_MODEL_HINT: &str = "Prefers Claude Max, then other Claude plans, then OpenAI.";
+pub const AUTO_MODEL_HINT: &str = "Prefers Claude Max, then other Claude plans, then ChatGPT.";
 
 /// The subscription dropdown's Auto choice.
 pub const AUTO_SUBSCRIPTION_HINT: &str = "Uses the subscription with the most quota left.";
 
 pub fn is_seat(provider: &str) -> bool {
     CLAUDE_SEATS.contains(&provider)
+}
+
+/// Picker section order: provider families, never individual subscriptions.
+const GROUP_ORDER: [&str; 3] = ["Claude", "ChatGPT", "Local Inference"];
+
+/// The picker section a provider's rows belong to: its family (Claude,
+/// ChatGPT, Local Inference), not which subscription seat serves it.
+pub fn provider_group(slug: &str, name: &str) -> String {
+    match slug {
+        _ if is_seat(slug) => "Claude",
+        "fork-openai" | "openai-codex" => "ChatGPT",
+        "fork-switchboard" => "Local Inference",
+        _ => name,
+    }
+    .to_owned()
+}
+
+fn group_rank(group: &str) -> usize {
+    GROUP_ORDER
+        .iter()
+        .position(|g| *g == group)
+        .unwrap_or(GROUP_ORDER.len())
 }
 
 /// One picker row. Claude seats that offer the same model id share a row.
@@ -116,11 +138,7 @@ pub fn model_rows(catalog: &ModelCatalog, query: &str, favorites: &[String]) -> 
             rows.push(ModelRow {
                 model: model.clone(),
                 label: model_label(model),
-                group: if seat {
-                    "Claude".to_owned()
-                } else {
-                    provider.name.clone()
-                },
+                group: provider_group(&provider.slug, &provider.name),
                 providers: vec![provider.slug.clone()],
                 favorite: false,
             });
@@ -140,9 +158,10 @@ pub fn model_rows(catalog: &ModelCatalog, query: &str, favorites: &[String]) -> 
             .sort_by_key(|slug| CLAUDE_SEATS.iter().position(|seat| seat == slug));
         row.favorite = favorites.contains(&row.favorite_key());
     }
-    let (mut first, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.favorite);
-    first.extend(rest);
-    first
+    // Favorites first, then each block grouped by provider family; the stable
+    // sort keeps catalog order inside a group.
+    rows.sort_by_key(|row| (!row.favorite, group_rank(&row.group)));
+    rows
 }
 
 /// Adds or removes a favorite, keeping the stored order stable.
@@ -313,6 +332,27 @@ mod tests {
             seats(&["claude-1"]),
             "a singleton seat row"
         );
+    }
+
+    #[test]
+    fn rows_group_by_provider_family_inside_favorites_and_the_rest() {
+        let favorites = vec!["fork-openai:gpt-6.2-sol".to_owned(), "claude-haiku-5-5".to_owned()];
+        let rows = model_rows(&catalog(), "", &favorites);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|r| (r.favorite, r.group.as_str(), r.model.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (true, "Claude", "claude-haiku-5-5"),
+                (true, "ChatGPT", "gpt-6.2-sol"),
+                (false, "Claude", "claude-opus-5-5"),
+                (false, "Claude", "claude-sonnet-5-5"),
+                (false, "ChatGPT", "claude-opus-5-5"),
+            ]
+        );
+        assert!(!model_rows(&catalog(), "chatgpt", &[]).is_empty());
     }
 
     #[test]
