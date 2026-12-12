@@ -191,7 +191,7 @@ def transcript_details_journey(window, out):
     time.sleep(.5)
     select(window, 'transcript-file', single=False)
     window.click('layout-columns')
-    window.ids.key('b', 'Control_L')
+    window.ids.key('d', 'Control_L')
     window.wait(lambda f: 'show-sidebar' in f['anchors'], 'sidebar did not close for three narrow columns')
     time.sleep(.25)
     left, top, right, bottom = apply_rect(window.read()['anchors']['chat'])

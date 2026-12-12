@@ -57,6 +57,10 @@ def in_view(frame, name):
 
 def scroll_to(window, name, over):
     """Wheel the settings sheet until `name` sits inside the window."""
+    tab = 3 if "update-channel" in name else 1 if name.startswith(("project-", "helper-")) else None
+    if tab is not None and window.read()["state"].get("settingsTab") != tab:
+        window.click(f"settings-tab-{tab}")
+        window.state(settingsTab=tab)
     for _ in range(16):
         frame = window.read()
         if in_view(frame, name):

@@ -1,6 +1,6 @@
 //! Session-owned effort selection, optimistic writes and pointer interaction.
 use super::{Boot, Operation, Tile, Workspace};
-use crate::{probe, theme::Palette, ui::column, ui::row};
+use crate::{probe, theme::Palette, ui::row};
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{gateway::Reply, wire::*};
 use std::{
@@ -10,6 +10,7 @@ use std::{
 };
 pub(super) fn effort_label(effort: Effort) -> &'static str {
     match effort {
+        Effort::Auto => "Auto",
         Effort::None => "Off",
         Effort::Minimal => "Minimal",
         Effort::Low => "Low",
@@ -23,6 +24,8 @@ pub(super) fn effort_label(effort: Effort) -> &'static str {
 impl Workspace {
     fn can_edit_effort(&self, tile: &Tile) -> bool {
         self.boot == Boot::Ready
+            && !tile.create_pending
+            && !tile.routing
             && !tile.running
             && !tile.refreshing
             && tile.model_rollback.is_none()
@@ -165,191 +168,32 @@ impl Workspace {
             .or(self.chrome.default_effort)
     }
 
-    fn supported_efforts(&self, tile: &Tile) -> Vec<Effort> {
-        let model = tile
-            .draft_model
-            .as_ref()
-            .map(|pick| pick.model.as_str())
-            .or_else(|| {
-                tile.session
-                    .as_ref()
-                    .and_then(|session| session.info.model.as_deref())
-            })
-            .or(self.landing_model.as_deref());
-        if let Some(caps) = self
-            .models
-            .catalog
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|catalog| {
-                catalog
-                    .providers
-                    .iter()
-                    .filter(|provider| {
-                        tile.draft_model
-                            .as_ref()
-                            .is_none_or(|pick| pick.provider == provider.slug)
-                    })
-                    .find_map(|provider| provider.capabilities.get(model.unwrap_or_default()))
-            })
-        {
-            if !caps.reasoning {
-                return Vec::new();
-            }
-            return caps.reasoning_efforts.clone();
-        }
-        Vec::new()
-    }
-
-    /// The composer's effort trigger: the current level, opening the slider
-    /// popover above it (the ChatGPT pattern Christopher asked for). It is
-    /// present at every tile width, so narrow tiles keep the control.
-    pub fn effort_pill(
-        &self,
-        tile: &Tile,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let levels = self.supported_efforts(tile);
-        if levels.is_empty() {
-            return None;
-        }
-        let effort = self.shown_effort(tile)?;
-        let shown = tile
-            .effort_drag
-            .map(|p| levels[stop(p, levels.len())])
-            .unwrap_or(effort);
-        let key = tile.key;
-        let open = tile.effort_open;
-        let tip: SharedString = if tile.running {
-            "Effort can be changed after this turn".into()
+    pub(super) fn supported_efforts(&self, tile: &Tile) -> Vec<Effort> {
+        let Some(Ok(catalog)) = &self.models.catalog else {
+            return vec![];
+        };
+        let (model, provider) = if let Some(choice) = &tile.draft_model {
+            (Some(choice.model.as_str()), Some(choice.provider.as_str()))
+        } else if let Some(session) = &tile.session {
+            (
+                session.info.model.as_deref(),
+                session.info.provider.as_deref(),
+            )
         } else {
-            format!("Thinking effort · {}", effort_label(shown)).into()
+            let model = catalog
+                .model
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(self.landing_model.as_deref());
+            (model, catalog.provider.as_deref().filter(|s| !s.is_empty()))
         };
-        let bounds = tile.effort_pill_bounds.clone();
-        Some(
-            crate::ui::button(("composer-effort-pill", key), "", palette)
-                .relative()
-                .h(px(28.))
-                .flex_none()
-                .px(px(8.))
-                .gap(px(5.))
-                .text_size(px(12.))
-                .when(open, |pill| pill.bg(palette.hover))
-                .child(
-                    canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0(),
-                )
-                .child(crate::icons::icon("lightbulb", palette.muted, 13.))
-                .child(div().whitespace_nowrap().child(effort_label(shown)))
-                .child(crate::icons::icon(
-                    if open { "chevron-up" } else { "chevron-down" },
-                    palette.muted,
-                    12.,
-                ))
-                .tooltip(move |_, cx| crate::composer_ui::hint(tip.clone(), palette, cx))
-                .when(tile.key == self.active, |pill| {
-                    pill.children(probe::region(&self.probe, "composer-effort-pill", None))
-                })
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    app.activate_tile(key, cx);
-                    let Some(tile) = app.tile_mut(key) else {
-                        return;
-                    };
-                    tile.effort_open = !tile.effort_open;
-                    if tile.effort_open {
-                        tile.effort_focus.focus(window);
-                    } else {
-                        tile.draft.read(cx).focus.focus(window);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
-        )
+        model
+            .and_then(|m| {
+                hermes_desktop_gpui::model_routing::reasoning_efforts(catalog, m, provider)
+            })
+            .unwrap_or_default()
     }
 
-    /// Escape closes an open effort popover before anything else it would dismiss.
-    pub(crate) fn close_open_effort(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(key) = self
-            .tabs
-            .iter()
-            .find(|tile| tile.effort_open)
-            .map(|tile| tile.key)
-        else {
-            return false;
-        };
-        self.close_effort(key, window, cx);
-        true
-    }
-
-    pub(super) fn close_effort(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tile) = self.tile_mut(key).filter(|tile| tile.effort_open) else {
-            return;
-        };
-        tile.effort_open = false;
-        tile.draft.read(cx).focus.focus(window);
-        cx.notify();
-    }
-
-    /// The popover above the pill: label and level on one line, then the
-    /// tall slider and its range. Anchored to the composer's bottom-right.
-    pub fn effort_popover(
-        &self,
-        tile: &Tile,
-        palette: Palette,
-        right: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !tile.effort_open {
-            return None;
-        }
-        let slider = self.effort_chip(tile, palette, cx)?;
-        let key = tile.key;
-        let pill = tile.effort_pill_bounds.clone();
-        let panel = column()
-            .id(("effort-popover", key))
-            .occlude()
-            .w(px(248.))
-            .p(px(12.))
-            .rounded(px(10.))
-            .bg(palette.elevated)
-            .border_1()
-            .border_color(palette.line)
-            .child(slider)
-            .on_mouse_down_out(cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                if !pill.get().contains(&event.position) {
-                    app.close_effort(key, window, cx);
-                }
-            }));
-        let panel = if crate::shell_widgets::reduced_motion() {
-            panel.into_any_element()
-        } else {
-            panel
-                .with_animation(
-                    ("effort-popover-in", key),
-                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-                    |panel, t| panel.mb(px(4. * (1. - t))),
-                )
-                .into_any_element()
-        };
-        Some(
-            div()
-                .absolute()
-                .right(px(right))
-                .bottom(px(48.))
-                .children(probe::region(&self.probe, "composer-effort-popover", None))
-                .child(panel)
-                .into_any_element(),
-        )
-    }
-
-    /// The slider itself: used inside the effort popover and inline by the
-    /// classic shell.
     pub fn effort_chip(
         &self,
         tile: &Tile,
@@ -360,48 +204,42 @@ impl Workspace {
         if levels.is_empty() {
             return None;
         }
-        let effort = self.shown_effort(tile)?;
+        let effort = self.shown_effort(tile).filter(|v| levels.contains(v));
         let current = levels
             .iter()
-            .position(|level| *level == effort)
+            .position(|level| Some(*level) == effort)
             .unwrap_or(0);
         let target = current as f32 / levels.len().saturating_sub(1).max(1) as f32;
         let dragging = tile.effort_drag;
-        let shown = dragging
-            .map(|p| levels[stop(p, levels.len())])
-            .unwrap_or(effort);
+        let shown = dragging.map(|p| levels[stop(p, levels.len())]).or(effort);
+        let label = shown.map(effort_label).unwrap_or("—");
         let key = tile.key;
         let enabled = self.can_edit_effort(tile);
         let bounds = tile.effort_bounds.clone();
+        let observed = self.probe.clone().filter(|_| tile.key == self.active);
         let pointer_bounds = bounds.clone();
         let move_bounds = bounds.clone();
         let keyboard = levels.clone();
         let released = levels.clone();
         let released_out = levels.clone();
-        let first = effort_label(levels[0]);
-        let last = effort_label(levels[levels.len() - 1]);
-        let status = if tile.running {
-            Some("after this turn")
-        } else if tile.editing_effort {
-            Some("saving")
-        } else {
-            None
-        };
         Some(
-            column()
+            row()
                 .id(("effort-slider", key))
                 .relative()
-                .w_full()
-                .min_w(px(160.))
-                .gap(px(8.))
+                .h(px(32.))
+                .min_w(px(102.))
+                .max_w(px(170.))
+                .w(px(170.))
+                .rounded(px(6.))
+                .focus(move |s| s.bg(palette.brand_ink.opacity(0.07)))
                 .track_focus(&tile.effort_focus)
                 .tab_stop(enabled)
                 .children(probe::region(
-                    &self.probe,
+                    &observed,
                     "composer-effort",
                     Some(probe::Control {
                         role: "slider",
-                        name: format!("Thinking effort: {}", effort_label(shown)),
+                        name: format!("Thinking effort: {}", label),
                         focus: tile.effort_focus.clone(),
                         disabled: !enabled,
                     }),
@@ -413,10 +251,8 @@ impl Workspace {
                         "home" => 0,
                         "end" => keyboard.len() - 1,
                         "escape" | "enter" => {
-                            if app.tile_mut(key).is_some_and(|tile| tile.effort_open) {
-                                app.close_effort(key, window, cx);
-                                cx.stop_propagation();
-                            }
+                            app.close_composer_menu(window, cx);
+                            cx.stop_propagation();
                             return;
                         }
                         _ => return,
@@ -425,44 +261,15 @@ impl Workspace {
                     cx.stop_propagation();
                 }))
                 .child(
-                    row()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.muted)
-                                .child("Thinking effort"),
-                        )
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .when_some(status, |value, status| {
-                                    value.child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.muted)
-                                            .child(status),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.ink)
-                                        .child(effort_label(shown)),
-                                ),
-                        ),
-                )
-                .child(
                     div()
                         .id(("effort-track-hit", key))
                         .relative()
                         .h(px(32.))
-                        .w_full()
+                        .flex_1()
+                        .min_w(px(36.))
                         .cursor_pointer()
                         .opacity(if enabled { 1. } else { 0.4 })
-                        .children(probe::region(&self.probe, "composer-effort-track", None))
+                        .children(probe::region(&observed, "composer-effort-track", None))
                         .tooltip(move |_, cx| {
                             crate::composer_ui::hint(
                                 "Drag to choose effort · Arrow keys · Home / End",
@@ -522,17 +329,15 @@ impl Workspace {
                                 )
                         }),
                 )
-                .when(levels.len() > 1, |slider| {
-                    slider.child(
-                        row()
-                            .justify_between()
-                            .px(px(4.))
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child(first)
-                            .child(last),
-                    )
-                })
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(66.))
+                        .whitespace_nowrap()
+                        .text_size(px(12.))
+                        .text_color(palette.ink)
+                        .child(label),
+                )
                 .into_any_element(),
         )
     }
@@ -604,7 +409,7 @@ impl RenderOnce for EffortTrack {
                 } else {
                     motion.position()
                 },
-                motion.at.elapsed() < Duration::from_millis(180),
+                !self.dragging && motion.at.elapsed() < Duration::from_millis(180),
             )
         });
         if moving && !crate::shell_widgets::reduced_motion() {
@@ -614,8 +419,6 @@ impl RenderOnce for EffortTrack {
         let palette = self.palette;
         let fill = palette.brand_ink;
         let stops = self.stops;
-        // A 28 px pill. Stop centres sit 14 px in from each end, so the thumb
-        // and the filled part stay inside the rounded track at both limits.
         div()
             .relative()
             .size_full()
@@ -627,72 +430,49 @@ impl RenderOnce for EffortTrack {
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(2.))
-                    .h(px(28.))
+                    .left(px(14.))
+                    .right(px(14.))
+                    .top(px(15.))
+                    .h(px(2.))
                     .rounded_full()
-                    .bg(palette.ink.opacity(0.09))
+                    .bg(palette.ink.opacity(0.15))
                     .child(
                         div()
                             .absolute()
                             .left_0()
-                            .top_0()
-                            .size(px(28.))
+                            .h_full()
+                            .w(relative(position))
                             .rounded_full()
-                            .bg(fill),
+                            .bg(fill.opacity(0.82)),
                     )
-                    .child(
+                    .children((0..stops).map(|i| {
+                        let at = i as f32 / stops.saturating_sub(1).max(1) as f32;
                         div()
                             .absolute()
-                            .left(px(14.))
-                            .right(px(14.))
-                            .top_0()
-                            .h_full()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .h_full()
-                                    .w(relative(position))
-                                    .bg(fill),
-                            )
-                            .child(
+                            .left(relative(at))
+                            .ml(px(-2.))
+                            .top(px(-1.))
+                            .size(px(4.))
+                            .rounded_full()
+                            .bg(if at <= position { fill } else { palette.muted })
+                    }))
+                    .children(
+                        [(18., 0.09), (12., 0.28), (10., 0.85), (8., 1.)]
+                            .into_iter()
+                            .map(|(d, a)| {
                                 div()
                                     .absolute()
                                     .left(relative(position))
-                                    .ml(px(-14.))
-                                    .top_0()
-                                    .size(px(28.))
+                                    .ml(px(-d / 2.))
+                                    .top(px(1. - d / 2.))
+                                    .size(px(d))
                                     .rounded_full()
-                                    .bg(fill),
-                            )
-                            .children((0..stops).map(|index| {
-                                let at = index as f32 / stops.saturating_sub(1).max(1) as f32;
-                                div()
-                                    .absolute()
-                                    .left(relative(at))
-                                    .top(px(12.))
-                                    .ml(px(-2.))
-                                    .size(px(4.))
-                                    .rounded_full()
-                                    .bg(if at <= position + 0.001 {
-                                        gpui::white().opacity(0.5)
+                                    .bg(if d == 8. {
+                                        gpui::white()
                                     } else {
-                                        palette.ink.opacity(0.3)
+                                        fill.opacity(a)
                                     })
-                            }))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(relative(position))
-                                    .ml(px(-11.))
-                                    .top(px(3.))
-                                    .size(px(22.))
-                                    .rounded_full()
-                                    .bg(gpui::white()),
-                            ),
+                            }),
                     ),
             )
     }

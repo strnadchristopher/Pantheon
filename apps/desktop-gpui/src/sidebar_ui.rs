@@ -170,7 +170,7 @@ impl Workspace {
                             palette.ink.opacity(0.75),
                             palette,
                         )
-                        .tooltip(tooltip_with("Hide sidebar", Some("Ctrl B"), palette))
+                        .tooltip(tooltip_with("Hide sidebar", Some(shortcut("D")), palette))
                         .on_click(cx.listener(|app, _, window, cx| {
                             app.toggle_sidebar(window, cx);
                         })),
@@ -537,6 +537,15 @@ impl Workspace {
             .rounded(px(8.))
             .relative()
             .group(ROW_GROUP)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(12.))
+                    .right(px(10.))
+                    .h(px(1.))
+                    .bg(palette.ink.opacity(0.065)),
+            )
             .children(probe::region(&self.probe, format!("stored:{sid}"), None))
             .when(selected, |item| item.bg(palette.selected))
             .when(busy, |item| item.opacity(0.5))

@@ -1,6 +1,7 @@
 use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
+pub(crate) use palette_ui::step_cursor;
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
 #[path = "settings_projects.rs"]
@@ -49,6 +50,7 @@ actions!(
         Sidebar,
         RightSidebar,
         PaletteOpen,
+        StarModel,
         HistoryOpen,
         AppearanceOpen,
         Notifications,
@@ -77,6 +79,7 @@ actions!(
 
 pub fn bind(cx: &mut App, primary: &str) {
     cx.bind_keys([
+        KeyBinding::new("ctrl-shift-f", StarModel, Some("Workspace")),
         KeyBinding::new("alt-enter", Queue, Some("Workspace")),
         KeyBinding::new("ctrl-alt-enter", NewTile, Some("Workspace")),
         KeyBinding::new("ctrl-alt-w", CloseChat, Some("Workspace")),
@@ -85,7 +88,6 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-f", FullscreenTile, Some("Workspace")),
         KeyBinding::new("ctrl-alt-o", WorkspacePicker, Some("Workspace")),
         KeyBinding::new("ctrl-alt-s", SaveWorkspace, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-b", RightSidebar, Some("Workspace")),
         // Between chats: the tile beside the active one, else the next chat.
         // Ctrl+Alt+Arrow has no text-editing meaning, so it works from the
         // composer too (Electron's #115980 rebinding of Next/Previous chat).
@@ -99,8 +101,14 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-shift-down", MoveTileDown, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
-        KeyBinding::new(&format!("{primary}-b"), Sidebar, Some("Workspace")),
-        KeyBinding::new(&format!("{primary}-shift-b"), Sidebar, Some("Workspace")),
+        // Ctrl+D / Ctrl+Shift+D: the left and right sidebars. Ctrl+B stays Bold
+        // in the editor, so a sidebar key never fights a formatting key.
+        KeyBinding::new(&format!("{primary}-d"), Sidebar, Some("Workspace")),
+        KeyBinding::new(
+            &format!("{primary}-shift-d"),
+            RightSidebar,
+            Some("Workspace"),
+        ),
         KeyBinding::new(&format!("{primary}-k"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-p"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(
@@ -225,7 +233,46 @@ pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
-fn tint_editor(entity: &Entity<Editor>, palette: Palette, cx: &mut Context<Workspace>) {
+pub(crate) fn search_strip(input: Entity<crate::editor::Editor>, p: Palette) -> Div {
+    row()
+        .flex_none()
+        .h(px(44.))
+        .px(px(16.))
+        .gap(px(10.))
+        .border_b_1()
+        .border_color(p.hairline)
+        .child(crate::icons::icon("search", p.muted, 16.))
+        .child(div().min_w_0().flex_1().child(input))
+}
+
+pub(crate) fn list_row(id: impl Into<ElementId>, selected: bool, p: Palette) -> Stateful<Div> {
+    row()
+        .id(id)
+        .relative()
+        .h(px(36.))
+        .flex_none()
+        .px(px(12.))
+        .gap(px(8.))
+        .rounded(px(7.))
+        .text_size(px(14.))
+        .text_color(p.ink)
+        .cursor_pointer()
+        .when(selected, |r| {
+            r.bg(p.brand_ink.opacity(0.11)).child(
+                div()
+                    .absolute()
+                    .left(px(3.))
+                    .top(px(10.))
+                    .w(px(2.))
+                    .h(px(16.))
+                    .rounded_full()
+                    .bg(p.brand_ink),
+            )
+        })
+        .when(!selected, |r| r.hover(move |s| s.bg(p.hover)))
+}
+
+pub(crate) fn tint_editor(entity: &Entity<Editor>, palette: Palette, cx: &mut Context<Workspace>) {
     if entity.read(cx).accent != palette.brand_ink || entity.read(cx).muted != palette.muted {
         entity.update(cx, |editor, cx| {
             editor.accent = palette.brand_ink;
@@ -269,7 +316,10 @@ impl Workspace {
             self.sidebar = !self.sidebar;
             // Focus inside the closing sidebar (say, the Settings gear after
             // Settings closed) would vanish with it and strand the shortcuts.
-            if !self.sidebar && !self.tile().pane_focus.contains_focused(window, cx) {
+            if !self.sidebar
+                && self.current_overlay().is_none()
+                && !self.tile().pane_focus.contains_focused(window, cx)
+            {
                 self.focus_draft(window, cx);
             }
             self.schedule_save(cx);
@@ -1944,6 +1994,19 @@ impl Workspace {
                 "manual": tile.draft_model.as_ref().map(|c| c.model.clone()),
             })
         };
+        state["composerProvider"] = json!(tile.draft_model.as_ref().map(|m| &m.provider));
+        state["subscriptionPinned"] = tile.subscription_pinned.into();
+        state["routing"] = tile.routing.into();
+        state["favorites"] = json!(self.models.favorites);
+        state["paletteFocused"] = self.palette_input.read(cx).focus.is_focused(window).into();
+        state["paletteIndex"] = json!(self.palette_cursor.1);
+        state["acceptedSends"] = json!(tile.send_count);
+        state["sendAgeMs"] = json!(
+            tile.send_accepted
+                .filter(|at| at.elapsed().as_millis() < 260)
+                .map(|at| at.elapsed().as_millis())
+        );
+        state["settingsTab"] = self.settings_tab.into();
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
@@ -2118,190 +2181,194 @@ impl Workspace {
             | Overlay::ModelPicker => unreachable!(),
             Overlay::Page(page) => page.title(),
         };
-        let card =
-            column()
-                .id("portal-overlay-card")
-                .track_focus(&self.overlay_focus)
-                .relative()
-                .children(probe::region(
-                    &self.probe,
-                    match mode {
-                        Overlay::Palette => "palette",
-                        Overlay::Workspaces => "workspaces",
-                        _ => "dialog",
-                    },
-                    None,
-                ))
-                .when(mode == Overlay::Tray, |card| {
-                    card.children(probe::region(&self.probe, "notifications", None))
-                })
-                .occlude()
-                .min_h_0()
-                .w(px(match mode {
-                    Overlay::NativePlugin => 920.,
-                    Overlay::Palette => 544.,
-                    Overlay::Tray => 344.,
-                    _ => 520.,
-                }))
-                .max_w_full()
-                .max_h(relative(0.86))
-                .when(mode == Overlay::NativePlugin, |card| {
-                    card.h(px(f32::from(size.height) * 0.86))
-                })
-                .bg(palette.elevated)
-                .border_1()
-                .border_color(palette.line)
-                .rounded(px(8.))
-                .shadow_lg()
-                .when(mode == Overlay::Tray, |card| {
+        let card = column()
+            .id("portal-overlay-card")
+            .track_focus(&self.overlay_focus)
+            .relative()
+            .children(probe::region(
+                &self.probe,
+                match mode {
+                    Overlay::Palette => "palette",
+                    Overlay::Workspaces => "workspaces",
+                    _ => "dialog",
+                },
+                None,
+            ))
+            .when(mode == Overlay::Tray, |card| {
+                card.children(probe::region(&self.probe, "notifications", None))
+            })
+            .occlude()
+            .min_h_0()
+            .w(px(match mode {
+                Overlay::NativePlugin => 920.,
+                Overlay::Palette | Overlay::Appearance => 544.,
+                Overlay::Tray => 344.,
+                _ => 520.,
+            }))
+            .max_w_full()
+            .max_h(relative(0.86))
+            .when(mode == Overlay::NativePlugin, |card| {
+                card.h(px(f32::from(size.height) * 0.86))
+            })
+            .bg(palette.elevated)
+            .when(mode == Overlay::Appearance, |card| {
+                card.h(px(556.))
+                    .bg(if self.ui_settings.look().transparent && palette.glass {
+                        palette.elevated.opacity(0.965)
+                    } else {
+                        palette.elevated.opacity(1.)
+                    })
+            })
+            .border_1()
+            .border_color(palette.line)
+            .rounded(px(12.))
+            .shadow_lg()
+            .when(mode == Overlay::Tray, |card| {
+                card.child(
+                    div()
+                        .px(px(16.))
+                        .pt(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+            })
+            .when(
+                !matches!(
+                    mode,
+                    Overlay::Palette | Overlay::Tray | Overlay::NativePlugin
+                ),
+                |card| {
+                    // Quiet header: semibold title, icon close, hairline below.
+                    card.child(
+                        row()
+                            .flex_none()
+                            .justify_between()
+                            .h(px(52.))
+                            .pl(px(20.))
+                            .pr(px(12.))
+                            .border_b_1()
+                            .border_color(palette.hairline)
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(label),
+                            )
+                            .child(
+                                button("close-overlay", "", palette)
+                                    .size(px(28.))
+                                    .px(px(0.))
+                                    .rounded(px(6.))
+                                    .justify_center()
+                                    .child(crate::theme::icon(
+                                        "close",
+                                        "",
+                                        palette.ink.opacity(0.6),
+                                        16.,
+                                        true,
+                                    ))
+                                    .tooltip(crate::shell_widgets::tooltip_with(
+                                        "Close",
+                                        Some("Esc"),
+                                        palette,
+                                    ))
+                                    .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
+                            ),
+                    )
+                },
+            )
+            .when(mode == Overlay::Appearance, |card| {
+                card.child(self.settings_tabs(palette, cx))
+            })
+            .when(mode == Overlay::Palette, |card| {
+                card.child(search_strip(self.palette_input.clone(), palette))
+            })
+            .when(mode == Overlay::History, |card| {
+                card.child(
+                    row()
+                        .mx(px(20.))
+                        .mt(px(12.))
+                        .mb(px(10.))
+                        .gap(px(8.))
+                        .p(px(6.))
+                        .bg(palette.composer)
+                        .rounded(px(6.))
+                        .child(div().flex_1().child(self.search.clone()))
+                        .child(
+                            button("run-search", "Search", palette).on_click(
+                                cx.listener(|app, _, _, cx| app.search_history(false, cx)),
+                            ),
+                        ),
+                )
+            })
+            .child(
+                column()
+                    .id((
+                        "overlay-content",
+                        if mode == Overlay::Appearance {
+                            1 + self.settings_tab
+                        } else {
+                            0
+                        },
+                    ))
+                    .when(mode == Overlay::Appearance, |list| list.flex_1())
+                    .min_h_0()
+                    .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                    .when(mode != Overlay::NativePlugin, |list| {
+                        list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
+                    })
+                    .when(mode == Overlay::Tray, |list| {
+                        list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                    })
+                    .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
+                    .when(mode == Overlay::Palette, |list| {
+                        list.max_h(px(360.))
+                            .px(px(6.))
+                            .pt(px(2.))
+                            .pb(px(6.))
+                            .track_scroll(&self.palette_scroll)
+                    })
+                    .children(match mode {
+                        Overlay::NativePlugin => vec![self.native_page(palette, cx)],
+                        Overlay::Palette => self.palette_rows(palette, cx),
+                        Overlay::History => self.session_rows(true, palette, cx),
+                        Overlay::Appearance => self.appearance_rows(palette, cx),
+                        Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                        Overlay::Updates => self.update_rows(palette, cx),
+                        Overlay::Tray => self.tray_rows(palette, cx),
+                        Overlay::Workspaces => self.workspace_rows(palette, cx),
+                        Overlay::Approval
+                        | Overlay::FooterApproval
+                        | Overlay::Reasoning
+                        | Overlay::TilingMenu
+                        | Overlay::ModelPicker
+                        | Overlay::Page(_) => Vec::new(),
+                    }),
+            )
+            // A long sheet cut by the card's edge read as clipped. A soft
+            // fade says "more below"; at the end it only covers padding.
+            .when(
+                matches!(
+                    mode,
+                    Overlay::Cleanup | Overlay::Updates | Overlay::History | Overlay::Workspaces
+                ),
+                |card| {
                     card.child(
                         div()
-                            .px(px(16.))
-                            .pt(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
-                    )
-                })
-                .when(
-                    !matches!(
-                        mode,
-                        Overlay::Palette | Overlay::Tray | Overlay::NativePlugin
-                    ),
-                    |card| {
-                        // Quiet header: semibold title, icon close, hairline below.
-                        card.child(
-                            row()
-                                .flex_none()
-                                .justify_between()
-                                .h(px(52.))
-                                .pl(px(20.))
-                                .pr(px(12.))
-                                .border_b_1()
-                                .border_color(palette.hairline)
-                                .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(label),
-                                )
-                                .child(
-                                    button("close-overlay", "", palette)
-                                        .size(px(28.))
-                                        .px(px(0.))
-                                        .rounded(px(6.))
-                                        .justify_center()
-                                        .child(crate::theme::icon(
-                                            "close",
-                                            "",
-                                            palette.ink.opacity(0.6),
-                                            16.,
-                                            true,
-                                        ))
-                                        .tooltip(crate::shell_widgets::tooltip_with(
-                                            "Close",
-                                            Some("Esc"),
-                                            palette,
-                                        ))
-                                        .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
-                                ),
-                        )
-                    },
-                )
-                .when(mode == Overlay::Palette, |card| {
-                    card.child(
-                        row()
-                            .h(px(44.))
-                            .flex_none()
-                            .gap(px(8.))
-                            .border_b_1()
-                            .border_color(palette.line)
-                            .px(px(12.))
-                            .child(crate::theme::icon(
-                                "search",
-                                "",
-                                palette.muted,
-                                15.,
-                                self.portal_icons,
-                            ))
-                            .child(div().flex_1().child(self.palette_input.clone())),
-                    )
-                })
-                .when(mode == Overlay::History, |card| {
-                    card.child(
-                        row()
-                            .mx(px(20.))
-                            .mt(px(12.))
-                            .mb(px(10.))
-                            .gap(px(8.))
-                            .p(px(6.))
-                            .bg(palette.composer)
-                            .rounded(px(6.))
-                            .child(div().flex_1().child(self.search.clone()))
-                            .child(button("run-search", "Search", palette).on_click(
-                                cx.listener(|app, _, _, cx| app.search_history(false, cx)),
+                            .absolute()
+                            .left(px(1.))
+                            .right(px(1.))
+                            .bottom(px(1.))
+                            .h(px(28.))
+                            .rounded_b(px(7.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(palette.elevated.opacity(0.), 0.),
+                                linear_color_stop(palette.elevated, 1.),
                             )),
                     )
-                })
-                .child(
-                    column()
-                        .id("overlay-content")
-                        .min_h_0()
-                        .when(mode == Overlay::NativePlugin, |list| list.flex_1())
-                        .when(mode != Overlay::NativePlugin, |list| {
-                            list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
-                        })
-                        .when(mode == Overlay::Tray, |list| {
-                            list.px(px(12.)).pt(px(12.)).pb(px(12.))
-                        })
-                        .when(mode == Overlay::Palette, |list| {
-                            list.max_h(px(320.)).px(px(5.)).pt(px(5.)).pb(px(0.))
-                        })
-                        .gap(px(4.))
-                        .children(match mode {
-                            Overlay::NativePlugin => vec![self.native_page(palette, cx)],
-                            Overlay::Palette => self.palette_rows(palette, cx),
-                            Overlay::History => self.session_rows(true, palette, cx),
-                            Overlay::Appearance => self.appearance_rows(palette, cx),
-                            Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                            Overlay::Updates => self.update_rows(palette, cx),
-                            Overlay::Tray => self.tray_rows(palette, cx),
-                            Overlay::Workspaces => self.workspace_rows(palette, cx),
-                            Overlay::Approval
-                            | Overlay::FooterApproval
-                            | Overlay::Reasoning
-                            | Overlay::TilingMenu
-                            | Overlay::ModelPicker
-                            | Overlay::Page(_) => Vec::new(),
-                        }),
-                )
-                // A long sheet cut by the card's edge read as clipped. A soft
-                // fade says "more below"; at the end it only covers padding.
-                .when(
-                    matches!(
-                        mode,
-                        Overlay::Appearance
-                            | Overlay::Cleanup
-                            | Overlay::Updates
-                            | Overlay::History
-                            | Overlay::Workspaces
-                    ),
-                    |card| {
-                        card.child(
-                            div()
-                                .absolute()
-                                .left(px(1.))
-                                .right(px(1.))
-                                .bottom(px(1.))
-                                .h(px(28.))
-                                .rounded_b(px(7.))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(palette.elevated.opacity(0.), 0.),
-                                    linear_color_stop(palette.elevated, 1.),
-                                )),
-                        )
-                    },
-                );
+                },
+            );
         div()
             .id("portal-overlay")
             .absolute()
@@ -3284,7 +3351,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.close_open_effort(w, cx) {
+                if a.current_overlay().is_none() && a.close_composer_menu(w, cx) {
                     return;
                 }
                 if a.boot_recovery.visible {
@@ -3301,14 +3368,17 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|a, _: &Expand, w, cx| a.toggle_expanded(w, cx)))
             .on_action(cx.listener(|a, _: &Queue, w, cx| a.queue_draft(w, cx)))
-            .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.tabs
-                    .iter()
-                    .any(|tile| tile.effort_open && tile.effort_focus.is_focused(w))
-                    && a.close_open_effort(w, cx)
-                {
-                    return;
+            // Up/Down from a list search field (palette, model picker) move its highlight.
+            .on_action(cx.listener(|a, _: &crate::editor::Up, _, cx| a.step_list(-1, cx)))
+            .on_action(cx.listener(|a, _: &crate::editor::Down, _, cx| a.step_list(1, cx)))
+            .on_action(cx.listener(|a, _: &StarModel, _, cx| {
+                if a.current_overlay() == Some(Overlay::ModelPicker) {
+                    a.star_highlighted_model(cx)
+                } else {
+                    cx.propagate()
                 }
+            }))
+            .on_action(cx.listener(|a, _: &Send, w, cx| {
                 if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
                 } else if a
@@ -3319,9 +3389,11 @@ impl Render for Workspace {
                 {
                     a.save_project_edit(cx);
                 } else if a.current_overlay() == Some(Overlay::ModelPicker) {
-                    a.choose_first_model(w, cx);
+                    a.choose_highlighted_model(w, cx);
                 } else if a.current_overlay() == Some(Overlay::Palette) {
-                    a.select_palette(w, cx);
+                    if !a.palette_input.read(cx).is_composing() {
+                        a.select_palette(w, cx);
+                    }
                 } else {
                     a.send_draft(w, cx);
                 }

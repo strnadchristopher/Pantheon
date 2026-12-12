@@ -85,12 +85,12 @@ def journey(window, out, log):
             look(appearance)
             capture(f'integration-{count}tiles-{appearance}')
             # The populated tiles must reflow at every animation frame too.
-            window.ids.key('b', 'Control_L', 'Shift_L')
+            window.ids.key('d', 'Control_L')
             window.wait(lambda f: f['state']['shell']['sidebarShown'] == 0, 'combined sidebar did not close')
             hold_motion = window.observe.with_suffix('.sidebar-animation-hold')
             hold_motion.touch()
             try:
-                window.ids.key('b', 'Control_L', 'Shift_L')
+                window.ids.key('d', 'Control_L')
                 window.wait(lambda f: f['state']['shell']['sidebarMoving'] and 0 < f['state']['shell']['sidebarShown'] < 340,
                             'populated sidebar did not animate')
                 frame = window.read()
