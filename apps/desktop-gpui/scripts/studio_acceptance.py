@@ -98,6 +98,11 @@ def journey(window, out, log):
     frame = window.wait(lambda f: "model-option-Claude Opus 5.5" in f["anchors"], "favorite absent")
     require(apply_rect(frame["anchors"]["model-option-Claude Opus 5.5"])[1] <
             apply_rect(frame["anchors"]["model-option-Mock Model"])[1], "favorite not first")
+    tops = {k: apply_rect(v)[1] for k, v in frame["anchors"].items() if k.startswith("model-section-")}
+    require(tops.get("model-section-Favorites", 1e9) < tops.get("model-section-Favorites/Claude", -1)
+            < apply_rect(frame["anchors"]["model-option-Claude Opus 5.5"])[1]
+            < tops.get("model-section-Mock", -1),
+            f"favorites are not grouped by provider: {tops}")
     capture("favorite")
     key("Escape")
     window.click("subscription")
