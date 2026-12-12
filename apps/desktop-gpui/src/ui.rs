@@ -31,8 +31,8 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
-use hermes_desktop_gpui::ui_settings::SessionGrouping;
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
+use hermes_desktop_gpui::ui_settings::SessionGrouping;
 use hermes_desktop_gpui::window_chrome;
 use hermes_desktop_gpui::wire::{ActivityState, Message, SessionRow};
 use serde_json::json;
@@ -2439,14 +2439,11 @@ pub(crate) fn render_markdown(
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
 ) -> Div {
-    column()
-        .w_full()
-        .gap(px(10.))
-        .children(
-            crate::markdown::parse(text)
-                .iter()
-                .map(|block| render_md_block(block, palette, probe, highlighting, false, None)),
-        )
+    column().w_full().gap(px(10.)).children(
+        crate::markdown::parse(text)
+            .iter()
+            .map(|block| render_md_block(block, palette, probe, highlighting, false, None)),
+    )
 }
 
 fn render_transcript_block_with_fade(

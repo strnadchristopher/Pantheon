@@ -594,11 +594,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .children(probe::region(
-                        &self.probe,
-                        format!("{id}-{stop}"),
-                        None,
-                    ))
+                    .children(probe::region(&self.probe, format!("{id}-{stop}"), None))
                     .child(
                         div()
                             .rounded_full()
@@ -624,11 +620,13 @@ impl Workspace {
                                 app.set_transparency(level, cx);
                             }),
                         )
-                        .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
-                            if event.dragging() && app.shell.dragging_transparency {
-                                app.set_transparency(level, cx);
-                            }
-                        }))
+                        .on_mouse_move(cx.listener(
+                            move |app, event: &MouseMoveEvent, _, cx| {
+                                if event.dragging() && app.shell.dragging_transparency {
+                                    app.set_transparency(level, cx);
+                                }
+                            },
+                        ))
                     })
                     .when(!glass, |dot| {
                         dot.on_click(cx.listener(move |app, _, _, cx| {

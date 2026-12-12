@@ -83,18 +83,13 @@ impl Workspace {
             .collect();
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
-        if leaving.is_empty()
-            && children.is_empty()
-            && state.todos.is_empty()
-            && git.is_none()
-        {
+        if leaving.is_empty() && children.is_empty() && state.todos.is_empty() && git.is_none() {
             return div().into_any_element();
         }
         let grouped = children.len() > 2;
         let collapsed = grouped && !state.expanded.contains("subagents");
         let observed = tile.key == self.active;
-        let stoppable = !children.is_empty()
-            || !leaving.is_empty();
+        let stoppable = !children.is_empty() || !leaving.is_empty();
         let action = if stoppable { ACTION } else { 0. };
         // Hairlines go between rows, never above the first one.
         let has_subagents = grouped || !children.is_empty() || !leaving.is_empty();
@@ -694,11 +689,7 @@ impl Workspace {
                                         .when(failed, |view| view.text_color(palette.error))
                                         .child(crate::icons::icon(
                                             if failed { "cross" } else { "check" },
-                                            if failed {
-                                                palette.error
-                                            } else {
-                                                palette.muted
-                                            },
+                                            if failed { palette.error } else { palette.muted },
                                             13.,
                                         )),
                                 )
@@ -744,11 +735,13 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.stop_stack_work(key, stop_id.clone(), true, cx);
-                                // The button leaves with the process; keep keys live.
-                                app.focus_draft(window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| {
+                                    app.stop_stack_work(key, stop_id.clone(), true, cx);
+                                    // The button leaves with the process; keep keys live.
+                                    app.focus_draft(window, cx);
+                                },
+                            )),
                         )
                     })),
             )

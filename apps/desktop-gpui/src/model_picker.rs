@@ -894,7 +894,11 @@ impl Workspace {
                             .pt(px(if top && i > 0 { 10. } else { 4. }))
                             .pb(px(2.))
                             .text_size(px(11.))
-                            .font_weight(if top { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .font_weight(if top {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(palette.muted.opacity(if top { 1. } else { 0.8 }))
                             .when(!top, |d| d.pl(px(14.)))
                             .children(probe::region(

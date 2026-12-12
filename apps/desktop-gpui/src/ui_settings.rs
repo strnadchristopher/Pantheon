@@ -331,7 +331,10 @@ mod tests {
 
     #[test]
     fn session_grouping_defaults_to_date_and_round_trips() {
-        assert_eq!(UiSettings::default().session_grouping, SessionGrouping::Date);
+        assert_eq!(
+            UiSettings::default().session_grouping,
+            SessionGrouping::Date
+        );
         // A document saved before the toggle existed keeps the date grouping.
         let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
         assert_eq!(old.session_grouping, SessionGrouping::Date);

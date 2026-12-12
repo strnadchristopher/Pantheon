@@ -336,7 +336,10 @@ mod tests {
 
     #[test]
     fn rows_group_by_provider_family_inside_favorites_and_the_rest() {
-        let favorites = vec!["fork-openai:gpt-6.2-sol".to_owned(), "claude-haiku-5-5".to_owned()];
+        let favorites = vec![
+            "fork-openai:gpt-6.2-sol".to_owned(),
+            "claude-haiku-5-5".to_owned(),
+        ];
         let rows = model_rows(&catalog(), "", &favorites);
         let shape: Vec<_> = rows
             .iter()
