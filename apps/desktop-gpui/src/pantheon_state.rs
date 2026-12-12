@@ -521,6 +521,9 @@ impl Workspace {
 
     /// The chat's name as rows show it (edits included), for headers.
     pub(crate) fn tile_title(&self, tile: &super::Tile) -> String {
+        if self.is_home(tile) {
+            return self.home_name().to_owned();
+        }
         tile.stored
             .as_deref()
             .and_then(|sid| self.pantheon.edits.get(sid))

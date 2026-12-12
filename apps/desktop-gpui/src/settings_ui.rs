@@ -133,6 +133,17 @@ impl Workspace {
         rows.push(section("Chats", palette).into_any_element());
         rows.push(
             switch(
+                "noah-setting",
+                format!("Show {} in sidebar", self.home_name()),
+                self.home_enabled(),
+                palette,
+            )
+            .probe(probe::region(&self.probe, "noah-setting", None))
+            .on_toggle(self.act(cx, |app, _, cx| app.toggle_home(cx)))
+            .into_any_element(),
+        );
+        rows.push(
+            switch(
                 "setting-auto-archive",
                 "Auto Archive Inactive Chats",
                 self.auto_archive_on(),

@@ -122,7 +122,9 @@ impl Workspace {
         let visible_rows = self
             .rows
             .iter()
-            .filter(|row| !shell_state::is_blank(row))
+            .filter(|row| {
+                !shell_state::is_blank(row) && !self.home_session(&shell_state::session_id(row))
+            })
             .count();
         let no_chats = !self.listing && visible_rows == 0 && self.parked_drafts.is_empty();
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
@@ -215,6 +217,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
+                .children(self.home_sidebar(palette, cx))
                 .when(!online, |column| {
                     column.child(
                         row()
