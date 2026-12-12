@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 COMBINED = (("repo-guards.yml", "guards"), ("lint.yml", "lint"))
 # Steps that must keep the default success(): the clean-worktree check skips after a failed step
 # on purpose (that step may have left its own temp files; tests/ci/test_clean_worktree_check.py).
@@ -21,7 +21,7 @@ SUCCESS_ONLY = "./.github/actions/check-clean-worktree"
 
 
 def _steps(filename: str, job: str) -> list[dict]:
-    workflow = YAML(typ="base").load((ROOT / ".github/workflows" / filename).read_text(encoding="utf-8"))
+    workflow = YAML(typ="base").load((FIXTURES / filename).read_text(encoding="utf-8"))
     return workflow["jobs"][job]["steps"]
 
 

@@ -6,7 +6,7 @@ from ruamel.yaml import YAML
 
 from tests.ci import _gha_expr as gha
 
-DOCKER = Path(__file__).resolve().parents[2] / ".github/workflows/docker.yml"
+DOCKER = Path(__file__).resolve().parent / "fixtures" / "docker.yml"
 
 
 def concurrency(*, run, phase="", event="workflow_dispatch", ref="refs/heads/main", pr=""):
