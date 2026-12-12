@@ -2,10 +2,13 @@
 
 
 from __future__ import annotations
-from typing import Any
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 from persistence.sqlite.conversation._store.compression import get_compression_chain
 from persistence.sqlite.conversation._store.portability import _get_session_rich_rows_batch
-from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
+from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders, _sql_session_last_active
+
+if TYPE_CHECKING:
+    from persistence.sqlite._holder import StoreHolder
 
 
 def project_compression_tips(
@@ -61,3 +64,25 @@ def project_compression_tips(
         merged["continuation_kind"] = "compression"
         projected.append(merged)
     return projected
+
+
+def session_project_and_unread_batch(
+    holder: StoreHolder, session_ids: Sequence[str],
+) -> dict[str, tuple[Optional[str], bool]]:
+    """Return ``{session_id: (project_id, unread)}`` in one batched read instead of per-row rich-row CTEs."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    if not unique:
+        return {}
+    out: dict[str, tuple[Optional[str], bool]] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, s.project_id, s.last_read_at, s.started_at, "
+            f"{_sql_session_last_active('s')} AS last_active "
+            f"FROM sessions s WHERE s.id IN ({_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            last_read = row["last_read_at"]
+            unread = False if last_read is None else float((row["last_active"] or row["started_at"]) or 0) > float(last_read)
+            out[str(row["id"])] = (row["project_id"] or None, unread)
+    return out

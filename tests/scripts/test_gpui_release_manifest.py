@@ -1,4 +1,4 @@
-"""Exercise the publisher's native/Electron feed without contacting GitHub."""
+"""Exercise the publisher's native GPUI feed without contacting GitHub."""
 import hashlib
 import json
 import os
@@ -15,24 +15,25 @@ BUILD = "20261208.1200-aaaaaaaaaaaa"
 
 
 def archives(directory):
-    for client in ("fork", "gpui"):
-        for suffix in ("linux-x64.tar.gz", "win32-x64.zip"):
-            (directory / f"Hermes-{client}-{BUILD}-{suffix}").write_bytes(f"{client}/{suffix}".encode())
+    for suffix in ("linux-x64.tar.gz", "win32-x64.zip"):
+        (directory / f"Hermes-gpui-{BUILD}-{suffix}").write_bytes(f"gpui/{suffix}".encode())
 
 
-def test_real_manifest_entrypoint_writes_all_four_hashes_and_sizes(tmp_path):
+def test_real_manifest_entrypoint_writes_both_native_hashes_and_sizes(tmp_path):
     archives(tmp_path)
     subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), COMMIT, "owner/fork"], check=True)
     manifest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8-sig"))
     assert manifest["buildId"] == BUILD
     assert manifest["commit"] == COMMIT
-    assert set(manifest["assets"]) == {"linux-x64", "win32-x64", "linux-x64-gpui", "win32-x64-gpui"}
+    # No Electron keys: installed Electron fork builds read linux-x64 / win32-x64, find neither and
+    # stay on the build they have (they never see a release they could try to install).
+    assert set(manifest["assets"]) == {"linux-x64-gpui", "win32-x64-gpui"}
     for key, asset in manifest["assets"].items():
         body = (tmp_path / asset["name"]).read_bytes()
         assert asset["size"] == len(body)
         assert asset["sha256"] == hashlib.sha256(body).hexdigest()
         assert asset["url"] == f"https://github.com/owner/fork/releases/download/fork-{BUILD}/{asset['name']}"
-        assert ("Hermes-gpui-" in asset["name"]) == key.endswith("-gpui")
+        assert asset["name"].startswith("Hermes-gpui-") and key.endswith("-gpui")
 
 
 def _break_artifacts(directory, problem):
@@ -58,7 +59,7 @@ def test_incomplete_or_mismatched_artifacts_never_produce_a_feed(tmp_path, probl
     assert not (tmp_path / "latest.json").exists()
 
 
-def test_publisher_downloads_and_uploads_both_clients_with_the_shared_feed(tmp_path):
+def test_publisher_downloads_and_uploads_the_native_archives_with_the_feed(tmp_path):
     fixtures = tmp_path / "artifacts"
     fixtures.mkdir()
     archives(fixtures)
@@ -91,9 +92,10 @@ else:
            "FIXTURE_COMMIT": COMMIT, "FIXTURE_ARCHIVES": str(fixtures), "FIXTURE_OUTPUT": str(output)}
     subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, check=True, capture_output=True)
     published = json.loads(output.read_text(encoding="utf-8-sig"))
-    assert set(published["manifest"]["assets"]) == {"linux-x64", "win32-x64", "linux-x64-gpui", "win32-x64-gpui"}
+    assert set(published["manifest"]["assets"]) == {"linux-x64-gpui", "win32-x64-gpui"}
     for asset in published["manifest"]["assets"].values():
         assert asset["name"] in published["args"]
+    assert not any(arg.startswith("Hermes-fork-") for arg in published["args"])
     assert "install-gpui.ps1" in published["args"]
     assert "install-gpui.sh" in published["args"]
     assert "install-gpui.sh | bash" in published["notes"]
@@ -121,4 +123,4 @@ def test_publisher_refuses_a_release_without_the_linux_installer(tmp_path):
     env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "C": COMMIT, "A": str(fixtures)}
     result = subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, capture_output=True, text=True, check=False)
     assert result.returncode != 0
-    assert "found 5" in result.stderr
+    assert "found 3" in result.stderr

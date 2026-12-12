@@ -24,7 +24,7 @@ on:
         type: string
         default: ''
       release:
-        description: 'Stable-release candidate run (ignored by the jobs; uniform callable surface).'
+        description: 'Release-mode run (ignored by the jobs; uniform callable surface).'
         required: false
         type: boolean
         default: false
@@ -33,7 +33,7 @@ permissions:
   contents: read
   actions: read
 
-# A workflow_call run (stable release) is never cancelled: its group uses
+# A release-mode workflow_call run is never cancelled: its group uses
 # github.run_id so a parent rerun cannot kill this child mid-flight.
 concurrency:
   group: termux-verify-${{ inputs.release == true && github.run_id || github.ref }}
@@ -86,10 +86,9 @@ jobs:
           # tests-js generates real icons; the wrapper needs core Pillow/resvg.
           extras: '[]'
           cache-node: false
-      # tests-js builds desktop fixtures with apps/desktop's own toolchain (vite,
-      # node-pty): pnpm installs only the selected workspaces, so select it too.
+      # pnpm installs only the selected workspaces.
       - name: Install the locked JS workspace
-        run: pnpm install --frozen-lockfile --filter "{./ui-tui}..." --filter "{./tests-js}..." --filter "{./apps/desktop}..."
+        run: pnpm install --frozen-lockfile --filter "{./ui-tui}..." --filter "{./tests-js}..."
       - name: Check and bundle the TUI
         run: |
           pnpm --dir tests-js run check
@@ -119,7 +118,7 @@ jobs:
   native-runtime:
     name: Verify bionic runtime tools
     needs: r2-provisioned
-    # A stable-release candidate run still fails loudly on missing R2: the
+    # A release candidate run (inputs.release) still fails loudly on missing R2: the
     # release must not pass on a skipped verification.
     if: needs.r2-provisioned.outputs.configured == 'true' || inputs.release == true
     runs-on: blacksmith-4vcpu-ubuntu-2404-arm

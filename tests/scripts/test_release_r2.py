@@ -37,16 +37,10 @@ from scripts.releases.r2 import (
     auth_header,
     canonical_query,
     canonical_request,
-    channel_page_key_for,
-    commit_page_key_for,
-    commit_prefix_for,
     encode_key_path,
-    feed_referenced_keys,
     public_base_url,
     public_url_for,
-    referenced_feed_bundle_filenames,
     rfc3986_encode,
-    stale_feed_bundle_keys,
 )
 
 from scripts.releases.r2_scope import R2Scope, channel_public_base
@@ -55,6 +49,12 @@ AKID = "AKIDEXAMPLE"
 SECRET = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
 NOW = "20150830T123600Z"
 EMPTY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+def _put(key, file, immutable=False):
+    creds, base, bucket = r2.credentials()
+    r2.put_object(creds, base, bucket, key, str(file), r2.amz_timestamp(), r2.content_type_for(key),
+                  {"If-None-Match": "*"} if immutable else {})
 
 
 def _auth(**kwargs):
@@ -116,13 +116,6 @@ def test_disposable_scope_streams_lists_and_never_touches_production(r2_server, 
     monkeypatch.delenv("R2_DISPOSABLE_RUN")
     # Scoping is opt-in via R2_DISPOSABLE_RUN alone: there is no fork isolation
     # to assert after the fork-conditional dispatch was dropped.
-    assert r2_server.requests == before
-    from scripts.releases.channel_disposable import probe
-    from scripts.releases.channels import ChannelPublisher, R2ChannelStore
-    unscoped = ChannelPublisher(R2ChannelStore(creds, base, bucket), "fixture/fork", root,
-                                authorize=lambda *_: None)
-    with pytest.raises(ValueError, match="disposable"):
-        probe(unscoped, "a" * 40, "1.2.3", "b" * 40)
     assert r2_server.requests == before
 
 
@@ -199,13 +192,7 @@ def test_relative_artifact_path_rejects_windows_reserved_names_without_ntpath(mo
 
 
 
-def test_download_page_keys_and_public_urls():
-    assert channel_page_key_for("stable") == "releases/stable/index.html"
-    assert channel_page_key_for("canary") == "releases/canary/index.html"
-    assert r2.channel_dmg_key_for("stable") == "releases/darwin/stable/HermesBundled-mac-arm64.dmg"
-    commit = "a" * 40
-    assert commit_page_key_for(commit) == f"releases/commit/{commit}/index.html"
-    assert commit_prefix_for(commit) == f"releases/commit/{commit}/"
+def test_public_urls():
     assert public_url_for("https://cdn.example.com/", "releases/tag/v1/Hermes-1-x64.msix") == (
         "https://cdn.example.com/releases/tag/v1/Hermes-1-x64.msix"
     )
@@ -238,16 +225,10 @@ def test_channel_public_base_defaults_to_production(monkeypatch):
 
 
 @pytest.mark.parametrize('key,content_type,immutable', [
-    ('releases/tag/v1.2.3/app.msix', 'application/msix', None),
-    ('releases/tag/v1.2.3/app.msixbundle', 'application/msixbundle', None),
-    ('releases/win32/stable/X.APPINSTALLER', 'application/appinstaller', None),
-    ('releases/win32/stable/stable.appinstaller', 'application/appinstaller', False),
-    ('releases/stable/INDEX.HTML', 'text/html; charset=utf-8', False),
+    ('releases/stable/INDEX.HTML', 'text/html; charset=utf-8', None),
     ('releases/canary/index.html', 'text/html; charset=utf-8', False),
-    (f'releases/commit/{"a" * 40}/index.html', 'text/html; charset=utf-8', False),
-    ('releases/tag/v1.2.3/app.dmg', None, None),
-    ('releases/darwin/stable/HermesBundled-mac-arm64.dmg', None, False),
-    ('releases/tag/v1.2.3/latest-mac.yml', None, None),
+    ('releases/tag/v1.2.3/app.bin', None, None),
+    ('ci-cache/inputs/tool.tar.gz', 'application/gzip', 'private'),
     ('releases/termux/canary/key.asc', 'text/plain', False),
     ('releases/termux/canary/dists/hermes-canary/InRelease', 'text/plain', False),
     ('releases/termux/canary/dists/hermes-canary/Release', 'text/plain', False),
@@ -258,11 +239,12 @@ def test_channel_public_base_defaults_to_production(monkeypatch):
 def test_object_headers_on_real_upload(tmp_path, r2_server, key, content_type, immutable):
     file = tmp_path / 'content'
     file.write_bytes(b'header transport fixture')
-    r2.put(tag='', key=key, file=file, key_is_full=True)
+    _put(key, file)
     assert r2_server.store[key][0] == file.read_bytes()
     headers = next(headers for method, _, headers in r2_server.requests if method == 'PUT')
     assert headers.get('Content-Type') == content_type
-    assert headers.get('Cache-Control') == {None: None, False: 'no-store', True: 'public, max-age=31536000, immutable'}[immutable]
+    assert headers.get('Cache-Control') == {None: None, False: 'no-store', True: 'public, max-age=31536000, immutable',
+                                                'private': 'private, no-store'}[immutable]
 
 
 def test_canonical_request_reads_mixed_case_header_values():
@@ -282,52 +264,6 @@ def test_canonical_request_reads_mixed_case_header_values():
     assert "content-type:application/msix" in canon
     assert "undefined" not in canon
     assert "content-type;host;x-amz-content-sha256;x-amz-date" in canon
-
-
-# ── C22: canary feed-dir retention (fail-closed, keep-days grace) ───────────
-
-CANARY_FEED_XML = (
-    '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<AppInstaller Uri="https://r2.example/releases/win32/canary/canary.appinstaller" '
-    'Version="0.27.2.9" xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2">\n'
-    '  <MainPackage Name="NousResearch.HermesBundled" Publisher="CN=..." Version="0.27.2.9" '
-    'Uri="https://r2.example/releases/win32/canary/HermesBundled-0.27.2.9-win.msixbundle" />\n'
-    "</AppInstaller>\n"
-)
-
-
-def test_referenced_feed_bundle_filenames_reads_main_package_only():
-    names = referenced_feed_bundle_filenames(CANARY_FEED_XML)
-    assert names == ["HermesBundled-0.27.2.9-win.msixbundle"]
-    # The AppInstaller ROOT Uri (the feed pointer itself) must NOT count.
-    assert "canary.appinstaller" not in names
-    assert referenced_feed_bundle_filenames("") == []
-    assert referenced_feed_bundle_filenames("<html>ServiceUnavailable</html>") == []
-    # A bundle Uri OUTSIDE MainPackage/MainBundle is not a reference.
-    assert referenced_feed_bundle_filenames('<Foo Uri="https://x/HermesBundled-1.0.0-win.msixbundle" />') == []
-
-
-def test_feed_referenced_keys_protects_bundle_and_absolute_tag_uris():
-    tag_feed = CANARY_FEED_XML.replace(
-        'Uri="https://r2.example/releases/win32/canary/HermesBundled-0.27.2.9-win.msixbundle"',
-        'Uri="https://r2.example/releases/tag/canary.20260829T000000Z-v0.27.2/HermesBundled-0.27.2-win-x64.msix"',
-    )
-    keys = feed_referenced_keys("releases/win32/canary", tag_feed)
-    assert "releases/win32/canary/HermesBundled-0.27.2-win-x64.msix" in keys
-    assert "releases/tag/canary.20260829T000000Z-v0.27.2/HermesBundled-0.27.2-win-x64.msix" in keys
-
-
-CANARY_DIR = "releases/win32/canary"
-CUTOFF_MS = 1787356800  # 2026-08-21T00:00:00Z
-
-
-@pytest.mark.parametrize("unknown", [None, float("nan"), float("inf")])
-def test_stale_feed_bundle_keys_missing_lastmodified_keeps_object(unknown):
-    keys = [f'{CANARY_DIR}/unreferenced.msixbundle']
-    metadata = {key: unknown for key in keys}
-    doomed = stale_feed_bundle_keys(keys, {CANARY_DIR: [CANARY_FEED_XML]}, metadata, CUTOFF_MS)
-    assert doomed == []
-    assert stale_feed_bundle_keys(keys, {CANARY_DIR: [None]}, {keys[0]: 0}, CUTOFF_MS) == []
 
 
 # ── Real loopback HTTP protocol tests ───────────────────────────────────────
@@ -592,17 +528,17 @@ def r2_server(monkeypatch):
 
 @pytest.mark.parametrize("failure", [None, "part", "complete", "transient", "disconnect", "lost-response"])
 def test_multipart_publication_is_atomic_and_retryable(r2_server, tmp_path, failure):
-    path = tmp_path / "bundle.msixbundle"
+    path = tmp_path / "payload.tar.gz"
     payload = b"a" * (5 * 1024 * 1024) + b"b" * (5 * 1024 * 1024) + b"last"
     path.write_bytes(payload)
     state = r2_server.multipart
     state.failure, state.reject_existing = failure, failure is not None
-    key = "releases/stable/bundle.msixbundle"
+    key = "ci-cache/inputs/payload.tar.gz"
     creds, base, bucket = r2.credentials()
 
     def upload():
         r2.put_object(creds, base, bucket, key, path, r2.amz_timestamp(),
-                      "application/msixbundle", {"If-None-Match": "*"}, multipart_part_size=5 * 1024 * 1024)
+                      "application/gzip", {"If-None-Match": "*"}, multipart_part_size=5 * 1024 * 1024)
 
     if failure in {"part", "complete"}:
         with pytest.raises(r2.R2RequestError):
@@ -619,7 +555,7 @@ def test_multipart_publication_is_atomic_and_retryable(r2_server, tmp_path, fail
         if method == "POST":
             assert headers["If-None-Match"] == "*"
     metadata = next(headers for method, url, headers in r2_server.requests if "uploads=" in url)
-    assert metadata["Content-Type"] == "application/msixbundle" and metadata["Cache-Control"] == "no-store"
+    assert metadata["Content-Type"] == "application/gzip" and metadata["Cache-Control"] == "private, no-store"
     upload()
     path.write_bytes(payload[:-1] + b"!")
     with pytest.raises(ValueError, match="checksum mismatch"):
@@ -627,25 +563,13 @@ def test_multipart_publication_is_atomic_and_retryable(r2_server, tmp_path, fail
     assert r2_server.store[key][0] == payload
 
 
-def test_cli_reuses_an_immutable_multipart_object(r2_server, tmp_path):
-    path = tmp_path / "bundle.msixbundle"
+def test_put_reuses_an_immutable_multipart_object(r2_server, tmp_path):
+    path = tmp_path / "payload.bin"
     payload = b"x" * (64 * 1024 * 1024 + 1)
     path.write_bytes(payload)
-    r2_server.store["releases/tag/v1.0.0/bundle.msixbundle"] = (payload, '"existing"')
+    r2_server.store["releases/tag/v1.0.0/payload.bin"] = (payload, '"existing"')
     r2_server.multipart.reject_existing = True
-    # Redirect only sockets: CLI and sibling imports must keep one exception identity.
-    script = (
-        "import http.client, runpy, sys\n"
-        f"http.client.HTTPSConnection = lambda *a, **k: http.client.HTTPConnection('127.0.0.1', {r2_server.server_port})\n"
-        "sys.argv = ['r2', *sys.argv[1:]]\n"
-        "runpy.run_module('scripts.releases.r2', run_name='__main__')\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script, "put", "--tag", "v1.0.0", "--key", path.name, "--file", str(path), "--immutable"],
-        cwd=Path(__file__).resolve().parents[2], env=os.environ, capture_output=True, text=True, timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    _put("releases/tag/v1.0.0/payload.bin", path, immutable=True)
     assert [method for method, _, _ in r2_server.requests] == ["POST", "GET", "HEAD"]
 
 
@@ -657,7 +581,7 @@ def test_put_streams_a_file_and_verifies_size(r2_server):
         handle.write(payload)
         path = handle.name
     try:
-        r2.put("v0.28.0", "artifact.bin", path)
+        _put("releases/tag/v0.28.0/artifact.bin", path)
     finally:
         os.unlink(path)
     key = "releases/tag/v0.28.0/artifact.bin"
@@ -687,7 +611,7 @@ def test_put_page_object_carries_html_type_and_no_store(r2_server):
         handle.write(page)
         path = handle.name
     try:
-        r2.put(tag="", key=r2.channel_page_key_for("stable"), file=path, key_is_full=True)
+        _put("releases/stable/index.html", path)
     finally:
         os.unlink(path)
     stored, _etag = r2_server.store["releases/stable/index.html"]
@@ -701,13 +625,13 @@ def test_put_immutable_conflict_verifies_remote_bytes(r2_server):
     import tempfile
 
     existing = b"already published artifact"
-    key = "releases/tag/v0.28.0/HermesBundled-0.28.0-mac-arm64.zip"
+    key = "releases/tag/v0.28.0/payload-0.28.0-arm64.tar.gz"
     r2_server.store[key] = (existing, '"etag-1"')
     with tempfile.NamedTemporaryFile(delete=False) as handle:
         handle.write(existing)
         path = handle.name
     try:
-        r2.put("v0.28.0", "HermesBundled-0.28.0-mac-arm64.zip", path, immutable=True)
+        _put(key, path, immutable=True)
     finally:
         os.unlink(path)
     # Nothing was overwritten: the remote bytes are unchanged.
@@ -717,20 +641,20 @@ def test_put_immutable_conflict_verifies_remote_bytes(r2_server):
 def test_put_immutable_conflict_with_corrupt_remote_fails(r2_server):
     import tempfile
 
-    key = "releases/tag/v0.28.0/HermesBundled-0.28.0-mac-x64.zip"
+    key = "releases/tag/v0.28.0/payload-0.28.0-x64.tar.gz"
     r2_server.store[key] = (b"corrupt different bytes", '"etag-1"')
     with tempfile.NamedTemporaryFile(delete=False) as handle:
         handle.write(b"local truth")
         path = handle.name
     try:
         with pytest.raises(ValueError, match="checksum mismatch"):
-            r2.put("v0.28.0", "HermesBundled-0.28.0-mac-x64.zip", path, immutable=True)
+            _put(key, path, immutable=True)
     finally:
         os.unlink(path)
     assert r2_server.store[key][0] == b"corrupt different bytes"
 
 
-def test_list_cli_paginates_and_decodes_keys(r2_server, capsys):
+def test_list_paginates_and_decodes_keys(r2_server):
     r2_server.page_size = 1
     keys = ['releases/tag/v1.2.3/a&b.msix', 'releases/tag/v1.2.3/nested space/b.yml']
     r2_server.store.update({key: (b'x', '"e"') for key in keys})
@@ -740,47 +664,6 @@ def test_list_cli_paginates_and_decodes_keys(r2_server, capsys):
     assert result == {'keys': keys, 'lastModified': {keys[0]: 1787011200, keys[1]: 1785542400}}
     queries = [parse_qs(urlsplit(path).query) for method, path, _ in r2_server.requests if method == 'GET']
     assert len(queries) == 2 and queries[1]['continuation-token'] == ['page+/=1']
-    r2.main(['list', '--prefix', 'releases/tag/v1.2.3/'])
-    assert capsys.readouterr().out.splitlines() == keys
-
-
-@pytest.mark.parametrize('bad_feed', [None, b'', b'<html>boom</html>',
-    b'<Foo Uri="https://x/old.msixbundle" />', b'<MainPackage Uri="https://x/old.msixbundle" />',
-    b'<AppInstaller><MainBundle Uri="https://x/old.msixbundle" />'])
-def test_real_prune_retention_and_second_feed_failure(r2_server, capsys, bad_feed):
-    tag_reference = 'releases/tag/canary.20260801T000000Z-v0.27.2/live.msixbundle'
-    second = f'<AppInstaller><MainBundle Uri="https://cdn.example/{tag_reference}" /></AppInstaller>'
-    doomed = {f'{CANARY_DIR}/old.msixbundle', 'releases/tag/canary.20260801T000000Z-v0.27.2/old.zip'}
-    kept = {f'{CANARY_DIR}/HermesBundled-0.27.2.9-win.msixbundle', f'{CANARY_DIR}/live.msixbundle',
-            f'{CANARY_DIR}/fresh.msixbundle', f'{CANARY_DIR}/unknown.msixbundle', tag_reference,
-            'releases/win32/stable/old.msixbundle', 'releases/unknown/old.msixbundle',
-            'releases/tag/v0.28.0/old.zip', 'releases/tag/canary.20260904T000000Z-v0.28.0/today.zip'}
-    r2_server.store.update({key: (b'artifact', '"e"') for key in doomed | kept})
-    r2_server.store[f'{CANARY_DIR}/canary.appinstaller'] = (CANARY_FEED_XML.encode(), '"e"')
-    r2_server.store[f'{CANARY_DIR}/second.appinstaller'] = (second.encode() if bad_feed is None else bad_feed, '"e"')
-    r2_server.store['releases/win32/stable/stable.appinstaller'] = (CANARY_FEED_XML.encode(), '"e"')
-    r2_server.last_modified[f'{CANARY_DIR}/fresh.msixbundle'] = '2026-09-03T00:00:00Z'
-    r2_server.last_modified[f'{CANARY_DIR}/unknown.msixbundle'] = None
-    r2_server.page_size = 3
-    before = dict(r2_server.store)
-    if bad_feed is not None:
-        with pytest.raises(RuntimeError, match='refusing to prune'):
-            r2.prune(keep_days=14, now_epoch=1788547200)
-        assert r2_server.store == before
-        assert not any(method == 'DELETE' for method, _, _ in r2_server.requests)
-        return
-    r2.prune(keep_days=14, dry_run=True, now_epoch=1788547200)
-    assert {line.removeprefix('(dry-run) would delete r2:') for line in capsys.readouterr().out.splitlines()} == doomed
-    assert r2_server.store == before and not any(method == 'DELETE' for method, _, _ in r2_server.requests)
-    r2.prune(keep_days=14, now_epoch=1788547200)
-    assert set(r2_server.store) == set(before) - doomed
-
-
-def test_cli_usage_rejects_unknown_flags(capsys):
-    with pytest.raises(SystemExit):
-        r2.main(["bogus-command"])
-    with pytest.raises(SystemExit):
-        r2.main(["put", "--wat", "x"])
 
 
 @pytest.fixture
@@ -900,123 +783,6 @@ def test_canonical_header_whitespace_is_collapsed():
         "PUT", "/p", "", {"host": "h", "Content-Type": "application/msix   extra\tvalue"}, "x"
     )
     assert "content-type:application/msix extra value" in canon
-
-
-def test_copy_object_sends_signed_server_side_copy_and_verifies_destination(r2_server, monkeypatch):
-    creds, base, bucket = r2.credentials()
-    src_key = "releases/tag/rc.3-v0.22.0/HermesBundled-0.22.0-mac-arm64.dmg"
-    dest_key = r2.channel_dmg_key_for("stable")
-    payload = b"signed dmg bytes for server-side copy"
-    r2_server.store[src_key] = (payload, '"src-etag"')
-    r2_server.metadata[src_key] = {"Cache-Control": "public, max-age=31536000, immutable"}
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
-
-    source = r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=len(payload))
-    assert source == r2.CopySource(key=src_key, size=len(payload), etag='"src-etag"')
-    r2.copy_object(
-        creds,
-        base,
-        bucket,
-        source,
-        dest_key,
-        NOW,
-        content_type="application/x-apple-diskimage",
-        content_disposition='attachment; filename="HermesBundled-mac-arm64.dmg"',
-        metadata={"sha256": hashlib.sha256(payload).hexdigest(), "release": "v0.22.0"},
-    )
-
-    assert r2_server.store[dest_key][0] == payload
-    put_headers = next(headers for method, _, headers in r2_server.requests if method == "PUT")
-    assert put_headers["x-amz-copy-source"] == f"/{bucket}/{src_key}"
-    assert put_headers["x-amz-copy-source-if-match"] == '"src-etag"'
-    assert put_headers["x-amz-metadata-directive"] == "REPLACE"
-    assert put_headers["Cache-Control"] == "no-store"
-    assert put_headers["Content-Type"] == "application/x-apple-diskimage"
-    assert put_headers["Content-Disposition"] == 'attachment; filename="HermesBundled-mac-arm64.dmg"'
-    assert put_headers["Content-Length"] == "0"
-    assert put_headers["x-amz-content-sha256"] == EMPTY_SHA
-    assert all(headers["authorization"].startswith("AWS4-HMAC-SHA256 ") for _, _, headers in r2_server.requests)
-
-    r2_server.copy_failure = "transient"
-    r2_server.copy_attempts = 0
-    r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    assert r2_server.copy_attempts == 2
-
-    r2_server.copy_failure = "denied"
-    with pytest.raises(r2.R2RequestError):
-        r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    r2_server.copy_failure = None
-
-    with pytest.raises(ValueError, match="CopyObject size"):
-        r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=r2.MAX_SINGLE_COPY_SIZE + 1)
-    with pytest.raises(ValueError, match="Invalid release artifact path"):
-        r2.copy_source(creds, base, bucket, "../escape.dmg", NOW, expected_size=len(payload))
-    with pytest.raises(ValueError, match="Invalid release artifact path"):
-        r2.copy_object(creds, base, bucket, source, "../escape.dmg", NOW)
-    with pytest.raises(r2.R2RequestError):
-        r2.copy_source(creds, base, bucket, "releases/tag/v0.0.0/missing.dmg", NOW, expected_size=len(payload))
-    with pytest.raises(ValueError, match="Source artifact size mismatch"):
-        r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=len(payload) + 1)
-
-    # An unconditional copy could take a same-size replacement the destination check cannot see.
-    def no_etag(**_request):
-        return r2.Response(200, [("Content-Length", str(len(payload)))], b"")
-
-    with pytest.raises(r2.R2RequestError, match="ETag"):
-        r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=len(payload), fetcher=no_etag)
-
-    # The copy is bound to the checked object: a source that changed after copy_source fails.
-    r2_server.store[src_key] = (payload, '"replaced-etag"')
-    with pytest.raises(r2.R2RequestError) as changed:
-        r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    assert changed.value.status == 412
-    r2_server.store[src_key] = (payload, '"src-etag"')
-
-    r2_server.corrupt_put = dest_key
-    with pytest.raises(r2.R2RequestError, match="size mismatch"):
-        r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    r2_server.corrupt_put = None
-
-
-def test_copy_object_spends_one_retry_budget(r2_server, monkeypatch):
-    """R2 503s and dropped connections share copy_object's three attempts, not three per attempt."""
-    creds, base, bucket = r2.credentials()
-    src_key = "releases/tag/rc.3-v0.22.0/HermesBundled-0.22.0-mac-arm64.dmg"
-    dest_key = r2.channel_dmg_key_for("stable")
-    payload = b"signed dmg bytes for server-side copy"
-    r2_server.store[src_key] = (payload, '"src-etag"')
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
-    source = r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=len(payload))
-
-    r2_server.copy_failure = "unavailable"
-    with pytest.raises(r2.R2RequestError):
-        r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    assert r2_server.copy_attempts == 3
-    assert dest_key not in r2_server.store
-
-    r2_server.copy_failure = "dropped"
-    r2_server.copy_attempts = 0
-    r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-    assert r2_server.copy_attempts == 2
-    assert r2_server.store[dest_key][0] == payload
-
-def test_copy_object_stays_inside_disposable_scope(r2_server, monkeypatch):
-    monkeypatch.setenv("R2_DISPOSABLE_RUN", "98765")
-    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "12345")
-    scope = R2Scope.configured()
-    creds, base, bucket = r2.credentials()
-    src_key = "releases/tag/rc.1-v1.0.0/HermesBundled-1.0.0-mac-arm64.dmg"
-    dest_key = r2.channel_dmg_key_for("stable")
-    r2_server.store[dest_key] = (b"production dmg sentinel", '"prod"')
-    r2_server.store[scope.key(src_key)] = (b"disposable dmg payload", '"disp"')
-
-    source = r2.copy_source(creds, base, bucket, src_key, NOW, expected_size=len(b"disposable dmg payload"))
-    r2.copy_object(creds, base, bucket, source, dest_key, NOW)
-
-    assert r2_server.store[dest_key][0] == b"production dmg sentinel"
-    assert r2_server.store[scope.key(dest_key)][0] == b"disposable dmg payload"
-    put_headers = next(headers for method, _, headers in r2_server.requests if method == "PUT")
-    assert put_headers["x-amz-copy-source"] == f"/{bucket}/{scope.key(src_key)}"
 
 
 def _stalling_tcp_server(respond=None):

@@ -10,6 +10,8 @@ pub struct ModelChoice {
 #[derive(Serialize)]
 pub struct ReadModelCatalog {
     pub explicit_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 }
 
 impl Method for ReadModelCatalog {
@@ -20,6 +22,10 @@ impl Method for ReadModelCatalog {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelCatalog {
     pub providers: Vec<ModelProvider>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

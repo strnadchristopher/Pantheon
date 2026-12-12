@@ -476,3 +476,24 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
     assert!(next_check_delay(true) <= Duration::from_secs(120));
     assert!(next_check_delay(false) <= Duration::from_secs(15 * 60));
 }
+
+#[test]
+fn installed_build_id_prefers_sibling_fork_build_json_and_falls_back_to_env() {
+    let root = temp("build-id");
+    let build = "20261211.0715-aaaaaaaaaaaa";
+    let identity = format!(r#"{{"buildId":"{build}","commit":"{COMMIT}","builtAt":"x"}}"#);
+    fs::write(root.join("fork-build.json"), identity).unwrap();
+    assert_eq!(
+        read_installed_build_id(Some(&root), Some("20261210.0000-bbbbbbbbbbbb")).as_deref(),
+        Some(build)
+    );
+    fs::write(root.join("fork-build.json"), "{invalid json").unwrap();
+    assert_eq!(
+        read_installed_build_id(Some(&root), Some("20261210.0000-bbbbbbbbbbbb")).as_deref(),
+        Some("20261210.0000-bbbbbbbbbbbb")
+    );
+    fs::remove_file(root.join("fork-build.json")).unwrap();
+    assert_eq!(read_installed_build_id(Some(&root), None), None);
+    assert_eq!(read_installed_build_id(Some(&root), Some("   ")), None);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -18,12 +18,47 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
 pub const RELEASE_FEED: &str =
     "https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json";
 pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/Pantheon/releases/latest";
+/// The beta channel's feed: a rolling release that always names the newest build of the `beta`
+/// branch (scripts/desktop-fork/publish-release keeps it current).
+pub const BETA_FEED: &str =
+    "https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json";
+
+/// Which line of releases an install follows. Stable is cut from `main` after its tests pass;
+/// beta is every push to the `beta` branch, published as soon as it builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Beta,
+    /// Unknown future values fall back to stable.
+    #[default]
+    #[serde(other)]
+    Stable,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 2] = [Self::Stable, Self::Beta];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
+        }
+    }
+
+    pub fn feed(self) -> &'static str {
+        match self {
+            Self::Stable => RELEASE_FEED,
+            Self::Beta => BETA_FEED,
+        }
+    }
+}
 type Result<T> = std::result::Result<T, String>;
 #[cfg(test)]
 #[path = "native_update_tests.rs"]
@@ -211,13 +246,76 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
     Ok(newer(&release.identity.build_id, installed).then_some(release))
 }
 
-/// Check the published feed (`HERMES_FORK_UPDATE_FEED` overrides it) for this platform,
-/// relative to the build this binary was compiled as.
+/// Read the installed build identity from `fork-build.json` beside the executable,
+/// falling back to a runtime `HERMES_FORK_BUILD_ID` override.
+/// Reading identity at runtime instead of baking `option_env!("HERMES_FORK_BUILD_ID")`
+/// keeps the compiled binary reusable across commits that do not change Rust code.
+pub fn read_installed_build_id(
+    exe_dir: Option<&Path>,
+    env_override: Option<&str>,
+) -> Option<String> {
+    if let Some(dir) = exe_dir
+        && let Ok(body) = fs::read(dir.join("fork-build.json"))
+        && let Ok(identity) = serde_json::from_slice::<BuildIdentity>(&body)
+        && valid_build(&identity.build_id, &identity.commit)
+    {
+        return Some(identity.build_id);
+    }
+    env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The channel the installed build was published on, from `fork-build.json` beside the
+/// executable. Builds from before channels existed, and development builds, are stable.
+pub fn read_installed_channel(exe_dir: Option<&Path>) -> Channel {
+    #[derive(Deserialize)]
+    struct Stamp {
+        #[serde(default)]
+        channel: Channel,
+    }
+    exe_dir
+        .and_then(|dir| fs::read(dir.join("fork-build.json")).ok())
+        .and_then(|body| serde_json::from_slice::<Stamp>(&body).ok())
+        .map(|stamp| stamp.channel)
+        .unwrap_or_default()
+}
+
+/// Cached channel of the running Pantheon GPUI binary. An install follows this channel until
+/// Settings says otherwise, so a build installed from the beta installer keeps getting beta.
+pub fn installed_channel() -> Channel {
+    static CHANNEL: OnceLock<Channel> = OnceLock::new();
+    *CHANNEL.get_or_init(|| {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        read_installed_channel(exe_dir.as_deref())
+    })
+}
+
+/// Cached build identity of the running Pantheon GPUI binary.
+pub fn installed_build_id() -> Option<&'static str> {
+    static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
+    BUILD_ID
+        .get_or_init(|| {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let env_override = std::env::var("HERMES_FORK_BUILD_ID").ok();
+            read_installed_build_id(exe_dir.as_deref(), env_override.as_deref())
+        })
+        .as_deref()
+}
+
+/// Check the installed build's own channel feed (`HERMES_FORK_UPDATE_FEED` overrides it) for
+/// this platform, relative to the build installed alongside this binary.
 pub fn check_latest() -> Result<Option<Release>> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
-    let feed = std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| RELEASE_FEED.into());
-    check(&feed, platform, option_env!("HERMES_FORK_BUILD_ID"))
+    let feed = std::env::var("HERMES_FORK_UPDATE_FEED")
+        .unwrap_or_else(|_| installed_channel().feed().into());
+    check(&feed, platform, installed_build_id())
 }
 
 pub fn verify_download(mut input: impl Read, mut output: impl Write, asset: &Asset) -> Result<()> {

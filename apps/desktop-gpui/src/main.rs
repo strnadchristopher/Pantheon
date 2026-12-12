@@ -100,17 +100,17 @@ impl DesktopAssets {
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: &'static [u8] = match path {
-            "pantheon-ink.png" => include_bytes!("../../desktop/public/pantheon-ink.png"),
-            "pantheon-light.png" => include_bytes!("../../desktop/public/pantheon-light.png"),
+            "pantheon-ink.png" => include_bytes!("../assets/brand/pantheon-ink.png"),
+            "pantheon-light.png" => include_bytes!("../assets/brand/pantheon-light.png"),
             brand::MARK_ASSET => brand::MARK_BYTES,
             brand::WORDMARK_ON_LIGHT => brand::WORDMARK_ON_LIGHT_BYTES,
             brand::WORDMARK_ON_DARK => brand::WORDMARK_ON_DARK_BYTES,
-            "hermes.png" => include_bytes!("../../desktop/public/hermes-frames/hermes-frame-0.png"),
+            "hermes.png" => include_bytes!("../assets/brand/hermes-frame-0.png"),
             "sidebar-noise-dark.png" => {
-                include_bytes!("../../desktop/src/assets/portal-noise-dark.png")
+                include_bytes!("../assets/textures/portal-noise-dark.png")
             }
             "sidebar-noise-light.png" => {
-                include_bytes!("../../desktop/src/assets/portal-noise-light.png")
+                include_bytes!("../assets/textures/portal-noise-light.png")
             }
             _ => {
                 if let Some(bytes) = icons::asset(path) {
@@ -245,6 +245,7 @@ fn launch_arguments() -> std::result::Result<Option<Options>, &'static str> {
 }
 
 fn main() -> ExitCode {
+    hermes_desktop_gpui::kpi::mark("start", "");
     if std::env::args_os()
         .skip(1)
         .eq([OsStr::new("--paint-swatches")])
@@ -268,6 +269,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Pin the installed build id while this release directory is certainly present: an
+    // update that runs while the app is open may later prune it from disk.
+    let _ = hermes_desktop_gpui::native_update::installed_build_id();
     let fixture_label = match launch.mode {
         Mode::Fixture { .. } => "Pantheon · Synthetic fixture",
         Mode::Attach { .. } => brand::NAME,
@@ -307,8 +311,8 @@ fn main() -> ExitCode {
         None => (
             DesktopAssets::default(),
             vec![
-                Cow::Borrowed(include_bytes!("../../desktop/src/fonts/MonaSans.ttf").as_slice()),
-                Cow::Borrowed(include_bytes!("../../desktop/src/fonts/Oswald.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/MonaSans.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/Oswald.ttf").as_slice()),
             ],
         ),
     };

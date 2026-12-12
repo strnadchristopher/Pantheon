@@ -21,7 +21,7 @@ FALSE_POSITIVES = [
     "du -sh venv/lib/python3.11/site-packages/gunicorn",
     "ls node_modules/.bin/nodemon",
     "grep -rn nodemon package.json",
-    "grep -rn vite apps/desktop/vite.config.ts",
+    "grep -rn vite web/vite.config.ts",
     "echo vite nodemon uvicorn gunicorn",
     # Windows read forms from the package-path report
     r"type C:\app\.venv\Lib\site-packages\gunicorn\arbiter.py",
@@ -82,7 +82,7 @@ TRUE_POSITIVES = [
     "bunx vite",
     # behind a path prefix
     "./node_modules/.bin/vite",
-    "apps/desktop/node_modules/.bin/vite",
+    "web/node_modules/.bin/vite",
     # behind sudo, including options that take a value
     "sudo -u www vite",
     "sudo -g www-data -u node vite",
@@ -92,8 +92,8 @@ TRUE_POSITIVES = [
     "python3 -m uvicorn app:app",
     "python3 -m gunicorn app:app",
     # not the first command in the line
-    "cd apps/desktop && npx vite",
-    "cd apps/desktop && vite",
+    "cd web && npx vite",
+    "cd web && vite",
     "echo hi; vite",
     "cd app\nvite --port 3000",
     # the sibling patterns keep working

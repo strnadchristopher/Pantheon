@@ -6,7 +6,11 @@ description: "Extend the native Hermes Desktop app — panes, pages, sidebar nav
 
 # Desktop Plugin SDK
 
-The native [Hermes Desktop](../user-guide/desktop.md) app is contribution-driven: every
+:::note Electron desktop only
+This SDK belongs to upstream's Electron Hermes Desktop app, which Pantheon no longer builds or ships. Pantheon's gateway still serves disk and unified-package plugins (`desktop/plugin.js`) to Electron builds that are already installed, so this page documents that contract. Pantheon's native GPUI desktop has its own plugin model, described in `apps/desktop-gpui/PLUGINS.md` in this repository.
+:::
+
+The Electron [Hermes Desktop](../user-guide/desktop.md) app is contribution-driven: every
 surface in the window — panes, routes, sidebar nav, status-bar items, palette
 entries, keybinds, themes — registers into one central registry. Core registers
 its surfaces exactly the way a plugin does, so the plugin story is the real one,
@@ -71,7 +75,7 @@ plugin, and fail to resolve in a disk plugin). Capability comes in tiers:
 |------|-------|-----|------------|
 | **Disk** (recommended) | `$HERMES_HOME/desktop-plugins/<id>/plugin.js` | users, agents | none — plain ESM, loaded uncompiled |
 | **Unified package** | `$HERMES_HOME/plugins/<id>/desktop/plugin.js` | plugins that also ship agent-side code | none — same disk pipeline |
-| **Bundled** | `apps/desktop/src/plugins/<id>/plugin.tsx` | in-tree, shipped with the app | the app's own Vite build |
+| **Bundled** | `apps/desktop/src/plugins/<id>/plugin.tsx` in upstream's Electron client | in-tree, shipped with that app | the app's own Vite build |
 
 All three take the same `HermesPlugin` contract, appear in **Capabilities → Plugins**,
 and enable/disable live. A unified package is just the disk door scanning inside
@@ -2210,8 +2214,8 @@ host.i18n.languageOptions(): LanguageOption[]   // bundled ∪ registered ∪ ba
 Where English has a **function** entry (``results: n => `${n} results` ``), a pack
 gives a plain string with POSITIONAL placeholders — `{0}`, `{1}` in argument
 order — and the merge wraps it into the same call shape. The full key set is
-published in `locales/_keys.desktop.json` (regenerate with `pnpm run i18n:keys`
-in `apps/desktop` and commit it; CI pins the file to `en.ts`), which is what `hermes plugins
+published in `locales/_keys.desktop.json` (exported from upstream's Electron client, `apps/desktop` upstream;
+Pantheon keeps the committed file as is), which is what `hermes plugins
 validate` checks a pack's `<lang>.desktop.yaml` against.
 
 `host.i18n.registerAppLocale` is the same call for code with no `ctx` in reach;
@@ -2561,7 +2565,7 @@ your own data folder plus folders the user grants you.
 
 ## Bundled plugins
 
-A plugin can ship in-tree at `apps/desktop/src/plugins/<id>/plugin.tsx` (default
+In upstream's Electron client a plugin can ship in-tree at `apps/desktop/src/plugins/<id>/plugin.tsx` upstream (default
 export a `HermesPlugin`). It's discovered by `discoverBundledPlugins()` at boot —
 no import, no registry edit — and shares the exact inventory + live
 enable/disable contract as a disk plugin. The two differences:
@@ -2653,7 +2657,7 @@ pipeline as a trust boundary.
 | UI kit | `Button`, `Input`, `Textarea`, `Select*`, `Switch`, `Checkbox`, `SegmentedControl`, `Tabs*`, `Dialog*`, `ConfirmDialog`, `DropdownMenu*`, `ContextMenu*`, `Popover*`, `Tip`/`Tooltip*`, `Badge`, `Kbd`/`KbdGroup`, `SearchField`, `ScrollArea`, `Separator`, `Skeleton`, `GlyphSpinner`, `Loader`, `EmptyState`, `ErrorState`, `CopyButton`, `StatusDot`, `LogView`, `Codicon`, `DecodeText`, `SandboxedFrame` |
 | Helpers | `cn`, `icons`, `haptic`, `useI18n`, `profileColor`, `profileColorSoft`, `relativeTime`, `fmtDateTime`, `fmtDayTime`, `coarseElapsed`, `evaluateRuntimeReadiness`, `catalogProviderMatches`, `PROFILE_ID_ARG_RE` (the profile-id grammar) |
 
-The canonical, always-current export list is `apps/desktop/src/sdk/index.ts`.
+The canonical, always-current export list is `apps/desktop/src/sdk/index.ts` in upstream's Electron client (NousResearch/hermes-agent).
 
 ### Agents: the `hermes-desktop-plugins` skill
 

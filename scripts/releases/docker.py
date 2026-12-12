@@ -31,7 +31,7 @@ def require_stable_tag(tag: str) -> str:
 
 def is_canary_image_tag(tag: object) -> bool:
     """A canary's versioned image tag: its git tag, ``canary.<stamp>-vX.Y.Z``, unchanged (the
-    claim tag stable-release.yml passes as every image tag)."""
+    claim tag a release passes as every image tag)."""
     from hermes_cli.update_channel import is_canary_tag
 
     return is_canary_tag(tag)

@@ -1,11 +1,17 @@
-use crate::wire::{Event, Identity, Method};
+use crate::{
+    markdown::{self, MdBlock},
+    right_sidebar::{Artifact, collect_artifacts},
+    wire::{Event, Identity, Message, Method, Snapshot},
+};
 use async_channel::{Receiver, Sender};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Stdio},
+    sync::{Arc, Mutex},
     thread,
     time::Instant,
 };
@@ -51,9 +57,61 @@ pub enum Incoming {
     SignInRequired,
 }
 
+const PREPARSE_TAIL_COUNT: usize = 24;
+
+/// A reply decoded straight into its typed form on the reader thread (``Gateway::request_hydrated``).
+#[derive(Clone, Copy, Debug)]
+enum ReplyHint {
+    /// A `Snapshot` reply of the named method (`session.resume`, `session.create`).
+    Snapshot(&'static str),
+}
+
+#[derive(Debug)]
+pub struct HydratedSnapshot {
+    pub snapshot: Snapshot,
+    pub messages: Vec<Message>,
+    pub parsed_tail: Vec<(usize, Arc<Vec<MdBlock>>)>,
+    pub artifacts: Vec<Artifact>,
+}
+
+impl HydratedSnapshot {
+    pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
+        // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
+        // the display rows when the reply has them; nothing reads the stored rows after this.
+        let artifacts = collect_artifacts(&snapshot.messages);
+        let messages = snapshot
+            .display_messages
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
+        snapshot.messages = Vec::new();
+        let parsed_tail = preparse_tail(&messages);
+        Self {
+            snapshot,
+            messages,
+            parsed_tail,
+            artifacts,
+        }
+    }
+}
+
+fn preparse_tail(messages: &[Message]) -> Vec<(usize, Arc<Vec<MdBlock>>)> {
+    let start = messages.len().saturating_sub(PREPARSE_TAIL_COUNT);
+    let mut out = Vec::with_capacity(messages.len() - start);
+    for (idx, msg) in messages.iter().enumerate().skip(start) {
+        if matches!(msg.role.as_str(), "assistant" | "user") {
+            let text = msg.text_str();
+            if !text.is_empty() {
+                out.push((idx, Arc::new(markdown::parse(&text))));
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 pub enum Reply {
     Result(Value),
+    HydratedSnapshot(Box<HydratedSnapshot>),
     Refused(String),
 }
 
@@ -62,6 +120,19 @@ impl Reply {
         match self {
             Self::Result(result) => serde_json::from_value(result)
                 .map_err(|_| format!("Unexpected {} response", M::NAME)),
+            Self::HydratedSnapshot(_) => Err(format!("Unexpected {} response", M::NAME)),
+            Self::Refused(reason) => Err(reason),
+        }
+    }
+
+    pub fn into_hydrated_snapshot(self, name: &str) -> Result<HydratedSnapshot, String> {
+        match self {
+            Self::HydratedSnapshot(hydrated) => Ok(*hydrated),
+            Self::Result(result) => {
+                let snapshot: Snapshot = serde_json::from_value(result)
+                    .map_err(|_| format!("Unexpected {name} response"))?;
+                Ok(HydratedSnapshot::from_snapshot(snapshot))
+            }
             Self::Refused(reason) => Err(reason),
         }
     }
@@ -77,11 +148,13 @@ pub struct Gateway {
     child: Option<Child>,
     cancel: Option<Sender<()>>,
     outgoing: Sender<String>,
+    hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
     next_id: u64,
 }
 
 impl Gateway {
     pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
+        let hints = Arc::new(Mutex::new(HashMap::new()));
         if let Some(remote) = &launch.remote {
             let (outgoing, incoming, cancel) = crate::remote::launch(remote.clone());
             return Ok((
@@ -89,6 +162,7 @@ impl Gateway {
                     child: None,
                     cancel: Some(cancel),
                     outgoing,
+                    hints,
                     next_id: 0,
                 },
                 incoming,
@@ -128,9 +202,10 @@ impl Gateway {
         });
         let (incoming, receive) = async_channel::bounded(256);
         let fixture = matches!(launch.mode, Mode::Fixture { .. });
+        let reader_hints = hints.clone();
         thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            let mut line = Vec::new();
+            let mut output = BufReader::with_capacity(64 * 1024, output);
+            let mut line = Vec::with_capacity(16 * 1024);
             let reason = loop {
                 line.clear();
                 match output
@@ -144,7 +219,7 @@ impl Gateway {
                     }
                     _ => {}
                 }
-                match decode(&line, fixture) {
+                match decode_with_hints(&line, fixture, Some(&reader_hints)) {
                     Ok(Some(Incoming::Disconnected(reason))) => break reason,
                     Ok(Some(frame)) => {
                         if incoming.send_blocking(frame).is_err() {
@@ -162,6 +237,7 @@ impl Gateway {
                 child: Some(child),
                 cancel: None,
                 outgoing,
+                hints,
                 next_id: 0,
             },
             receive,
@@ -169,8 +245,29 @@ impl Gateway {
     }
 
     pub fn request<M: Method>(&mut self, params: M) -> Result<u64, String> {
+        self.request_inner(params, false)
+    }
+
+    pub fn request_hydrated<M: Method>(&mut self, params: M) -> Result<u64, String> {
+        self.request_inner(params, true)
+    }
+
+    fn request_inner<M: Method>(&mut self, params: M, hydrate: bool) -> Result<u64, String> {
         self.next_id += 1;
         let id = self.next_id;
+        let hint = if hydrate {
+            match M::NAME {
+                "session.resume" | "session.create" => Some(ReplyHint::Snapshot(M::NAME)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(hint) = hint
+            && let Ok(mut map) = self.hints.lock()
+        {
+            map.insert(id, hint);
+        }
         let frame = if M::NATIVE_PLUGIN {
             json!({"native_plugin": params, "id": id})
         } else if M::HTTP_GET {
@@ -180,7 +277,14 @@ impl Gateway {
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };
-        self.send(frame)?;
+        if let Err(err) = self.send(frame) {
+            if hint.is_some()
+                && let Ok(mut map) = self.hints.lock()
+            {
+                map.remove(&id);
+            }
+            return Err(err);
+        }
         Ok(id)
     }
 
@@ -223,6 +327,7 @@ struct Frame {
     method: Option<String>,
     id: Option<Value>,
     params: Option<Value>,
+    result: Option<Value>,
     error: Option<Value>,
     reason: Option<String>,
 }
@@ -237,12 +342,113 @@ fn reason_code(value: &Value) -> Option<&str> {
     })
 }
 
+#[derive(Deserialize)]
+struct TypedReplyFrame<T> {
+    jsonrpc: Option<String>,
+    id: Option<u64>,
+    result: Option<T>,
+    error: Option<Value>,
+}
+
+/// Fast, zero-allocation peek for a numeric JSON-RPC `"id"` near the head or tail of a frame
+/// so large `session.resume` / `session.transcript` replies can deserialize directly from `&[u8]`
+/// without ever allocating an intermediate `serde_json::Value` DOM!
+fn peek_jsonrpc_reply_id(line: &[u8]) -> Option<u64> {
+    let scan = |slice: &[u8]| -> Option<u64> {
+        let needle = b"\"id\"";
+        let mut pos = 0;
+        while pos + needle.len() < slice.len() {
+            if let Some(rel) = slice[pos..].windows(needle.len()).position(|w| w == needle) {
+                let mut i = pos + rel + needle.len();
+                while i < slice.len() && slice[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < slice.len() && slice[i] == b':' {
+                    i += 1;
+                    while i < slice.len() && slice[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    let start = i;
+                    while i < slice.len() && slice[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if i > start
+                        && (i == slice.len()
+                            || matches!(slice[i], b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n'))
+                    {
+                        if let Ok(s) = std::str::from_utf8(&slice[start..i])
+                            && let Ok(id) = s.parse::<u64>()
+                        {
+                            return Some(id);
+                        }
+                    }
+                }
+                pos += rel + needle.len();
+            } else {
+                break;
+            }
+        }
+        None
+    };
+    let head = &line[..line.len().min(96)];
+    if let Some(id) = scan(head) {
+        return Some(id);
+    }
+    if line.len() > 96 {
+        let tail = &line[line.len().saturating_sub(96)..];
+        return scan(tail);
+    }
+    None
+}
+
+fn refused_from_error(error: &Value) -> Reply {
+    Reply::Refused(
+        reason_code(&error["message"])
+            .or_else(|| reason_code(&error["data"]["reason"]))
+            .unwrap_or("request_failed")
+            .replace('_', " "),
+    )
+}
+
 pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
-    let value: Value = serde_json::from_slice(line)?;
-    let frame: Frame = serde_json::from_value(value.clone())?;
+    decode_with_hints(line, fixture, None)
+}
+
+fn decode_with_hints(
+    line: &[u8],
+    fixture: bool,
+    hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
+) -> serde_json::Result<Option<Incoming>> {
+    // A reply to a hydrated request decodes straight from the bytes into its typed form (no
+    // `Value` tree), and its artifacts and newest messages' markdown are prepared here, on the
+    // reader thread, instead of on the UI thread.
+    if let Some(hints_mutex) = hints
+        && let Some(peek_id) = peek_jsonrpc_reply_id(line)
+        && let Some(ReplyHint::Snapshot(name)) = hints_mutex
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&peek_id).copied())
+        && let Ok(typed) = serde_json::from_slice::<TypedReplyFrame<Snapshot>>(line)
+        && typed.jsonrpc.as_deref() == Some("2.0")
+        && typed.id == Some(peek_id)
+    {
+        if let Ok(mut map) = hints_mutex.lock() {
+            map.remove(&peek_id);
+        }
+        let reply = match (typed.error, typed.result) {
+            (Some(error), _) => refused_from_error(&error),
+            (None, Some(snapshot)) => {
+                Reply::HydratedSnapshot(Box::new(HydratedSnapshot::from_snapshot(snapshot)))
+            }
+            (None, None) => Reply::Refused(format!("Unexpected {name} response")),
+        };
+        return Ok(Some(Incoming::Reply { id: peek_id, reply }));
+    }
+    // One parse into `Frame`: the reply's `result` moves out of it, never cloned.
+    let frame: Frame = serde_json::from_slice(line)?;
     match frame.bridge.as_deref() {
         Some("connected") => {
-            return serde_json::from_value(value)
+            return serde_json::from_slice(line)
                 .map(Incoming::Connected)
                 .map(Some);
         }
@@ -281,6 +487,10 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
             Ok(Some(Incoming::ServerRequest { id, method }))
         }
         (None, Some(Value::Number(id))) => {
+            let Some(req_id) = id.as_u64() else {
+                return Ok(None);
+            };
+            let hint = hints.and_then(|m| m.lock().ok().and_then(|mut map| map.remove(&req_id)));
             let reply = if let Some(error) = frame.error {
                 Reply::Refused(
                     reason_code(&error["message"])
@@ -289,9 +499,20 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
                         .replace('_', " "),
                 )
             } else {
-                Reply::Result(value.get("result").cloned().unwrap_or_default())
+                let result = frame.result.unwrap_or_default();
+                match hint {
+                    Some(ReplyHint::Snapshot(name)) => {
+                        match serde_json::from_value::<Snapshot>(result) {
+                            Ok(snapshot) => Reply::HydratedSnapshot(Box::new(
+                                HydratedSnapshot::from_snapshot(snapshot),
+                            )),
+                            Err(_) => Reply::Refused(format!("Unexpected {name} response")),
+                        }
+                    }
+                    None => Reply::Result(result),
+                }
             };
-            Ok(id.as_u64().map(|id| Incoming::Reply { id, reply }))
+            Ok(Some(Incoming::Reply { id: req_id, reply }))
         }
         _ => Ok(None),
     }
@@ -371,6 +592,8 @@ mod tests {
                 limit: 80,
                 cursor: None,
                 query: None,
+                compact: false,
+                if_none_match: None,
             },
         )
         .0
@@ -388,6 +611,8 @@ mod tests {
                     limit: 80,
                     cursor: None,
                     query: Some("missing term".into()),
+                    compact: false,
+                    if_none_match: None,
                 }
             )
             .0
@@ -406,6 +631,8 @@ mod tests {
                     limit: 80,
                     cursor: None,
                     query: Some("checklist".into()),
+                    compact: false,
+                    if_none_match: None,
                 }
             )
             .0
@@ -420,6 +647,9 @@ mod tests {
             Resume {
                 session_id: session.session_id.clone(),
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
             },
         )
         .0
@@ -480,6 +710,9 @@ mod tests {
             Resume {
                 session_id: session.session_id.clone(),
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
             },
         )
         .0
@@ -698,6 +931,9 @@ mod tests {
             Resume {
                 session_id: sid,
                 display_projection: true,
+                omit_messages: false,
+                display_only: false,
+                include_inventory: None,
             },
         )
         .0
@@ -743,6 +979,8 @@ mod tests {
                 limit: 80,
                 cursor: None,
                 query: None,
+                compact: false,
+                if_none_match: None,
             },
         )
         .0
@@ -897,5 +1135,77 @@ mod tests {
         );
         assert_eq!(receipt.unwrap().execution_state, "idle");
         assert_eq!(events.last().unwrap().text("status"), Some("interrupted"));
+    }
+
+    #[test]
+    fn direct_hydration_bypasses_dom_and_preparses_tail() {
+        let mut map = HashMap::new();
+        map.insert(42u64, ReplyHint::Snapshot("session.resume"));
+        let hints = Mutex::new(map);
+        let snap_line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "result": {
+                "session_id": "sess-fast",
+                "stored_session_id": "sess-fast",
+                "subscription_id": "sub-1",
+                "authority_epoch": 1,
+                "replay_epoch": "ep-1",
+                "last_sequence": 2,
+                "execution_generation": 1,
+                "running": false,
+                "pending": [],
+                "prompts": [],
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "```rust\nfn hi() {}\n```"}
+                ],
+                "display_messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "```rust\nfn hi() {}\n```"}
+                ],
+                "info": {"title": "Fast Chat"}
+            }
+        })
+        .to_string();
+        assert_eq!(peek_jsonrpc_reply_id(snap_line.as_bytes()), Some(42));
+        let incoming = decode_with_hints(snap_line.as_bytes(), false, Some(&hints))
+            .expect("hydrated snapshot");
+        match incoming {
+            Some(Incoming::Reply {
+                id: 42,
+                reply: Reply::HydratedSnapshot(hydrated),
+            }) => {
+                assert_eq!(hydrated.snapshot.session_id, "sess-fast");
+                assert_eq!(hydrated.messages.len(), 2);
+                assert_eq!(hydrated.parsed_tail.len(), 2);
+                assert_eq!(hydrated.artifacts.len(), 1);
+            }
+            other => panic!("expected HydratedSnapshot, got {other:?}"),
+        }
+        assert!(!hints.lock().unwrap().contains_key(&42));
+
+        // The same reply without hints decodes to the generic result, which hydrates to the same tile.
+        let plain = decode(snap_line.as_bytes(), false).expect("plain decode");
+        let Some(Incoming::Reply { reply, .. }) = plain else {
+            panic!("expected a reply")
+        };
+        let hydrated = reply
+            .into_hydrated_snapshot("session.resume")
+            .expect("hydrates");
+        assert_eq!(hydrated.messages.len(), 2);
+        assert_eq!(hydrated.artifacts.len(), 1);
+        // A malformed snapshot is refused with the method's own message, as `decode` said it.
+        let mut map = HashMap::new();
+        map.insert(7u64, ReplyHint::Snapshot("session.resume"));
+        let hints = Mutex::new(map);
+        let bad = br#"{"jsonrpc":"2.0","id":7,"result":{"session_id":3}}"#;
+        match decode_with_hints(bad, false, Some(&hints)).expect("frame") {
+            Some(Incoming::Reply {
+                id: 7,
+                reply: Reply::Refused(reason),
+            }) => assert_eq!(reason, "Unexpected session.resume response"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 }

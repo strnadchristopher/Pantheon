@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Draws a small GPU chip badge on the Pantheon icon, so the GPUI build is
-# distinguishable from Electron in the taskbar.
+# distinguishable from the stock Hermes icon in the taskbar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-src=../desktop/assets/icon.png
+src=assets/brand/icon.png
 out=assets/brand; mkdir -p "$out"
 magick "$src" -resize 512x512 \
   \( -size 512x512 xc:none -fill '#0c0f10' -draw 'roundrectangle 292,292 500,500 28,28' \

@@ -787,7 +787,9 @@ def _stage_turn_user_message(
     return user_msg, pending_cli_message
 
 
-def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]]) -> None:
+def _hydrate_from_history(
+    agent: Any, conversation_history: Optional[list[Any]], *, effective_task_id: Optional[str] = None,
+) -> None:
     """Hydrate process-local state from persisted history on the first resumed turn."""
     if not conversation_history:
         return
@@ -799,6 +801,12 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
     # exact route/issuer/replay filtering and tolerate plugin compressors without the
     # optional hook.
     if agent._user_turn_count == 0:
+        if effective_task_id:
+            try:
+                from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+                seed_skill_view_dedup_from_messages(effective_task_id, conversation_history)
+            except Exception:
+                logger.debug("skill_view dedup resume hydration skipped", exc_info=True)
         # A fresh process has no in-memory anchor; the persisted one is honored only while the
         # restored transcript still carries the priced prefix (see agent/usage_anchor.py).
         restore_usage_anchor(agent, conversation_history)
@@ -1318,7 +1326,7 @@ def build_turn_context(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
     )
-    _hydrate_from_history(agent, conversation_history)
+    _hydrate_from_history(agent, conversation_history, effective_task_id=effective_task_id)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
     bind_image_token_cost(agent)
     # Append the user message now that close persistence is safe.

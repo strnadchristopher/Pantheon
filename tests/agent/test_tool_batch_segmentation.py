@@ -727,3 +727,52 @@ class TestPathCanonicalization:
         assert _paths_overlap(upper, lower), (
             "Case-insensitive aliases must overlap on Windows"
         )
+
+
+class TestConcurrentBatchSingleFlush:
+    """A concurrent batch's results (all workers already finished) commit in one session-DB flush
+    before any ``tool.completed`` projection, in call order."""
+
+    def test_concurrent_batch_flushes_session_db_once_before_projections(self, agent):
+        calls = [
+            _tc("web_search", '{"query":"a"}', call_id="c1"),
+            _tc("web_search", '{"query":"b"}', call_id="c2"),
+            _tc("web_search", '{"query":"c"}', call_id="c3"),
+            _tc("web_search", '{"query":"d"}', call_id="c4"),
+        ]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        timeline = []
+
+        def fake_flush(msgs):
+            timeline.append(("flush", len(msgs)))
+            return True
+
+        agent._flush_messages_to_session_db = fake_flush
+        agent.tool_complete_callback = lambda cid, name, args, res: timeline.append(("complete", cid))
+
+        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
+            agent._execute_tool_calls(msg, messages, "task-flush")
+
+        assert [m["tool_call_id"] for m in messages] == ["c1", "c2", "c3", "c4"]
+        flush_events = [e for e in timeline if e[0] == "flush"]
+        assert flush_events == [("flush", 4)]
+        assert timeline[0] == ("flush", 4)
+        assert [e[1] for e in timeline[1:]] == ["c1", "c2", "c3", "c4"]
+
+    def test_concurrent_batch_flush_failure_suppresses_all_projections(self, agent):
+        calls = [
+            _tc("web_search", '{"query":"a"}', call_id="c1"),
+            _tc("web_search", '{"query":"b"}', call_id="c2"),
+        ]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        completed = []
+        agent._flush_messages_to_session_db = lambda msgs: False
+        agent.tool_complete_callback = lambda cid, name, args, res: completed.append(cid)
+
+        with patch("tools.calls.handle_function_call", return_value='{"ok": true}'):
+            agent._execute_tool_calls(msg, messages, "task-flush-fail")
+
+        assert getattr(agent, "_incremental_persistence_failed", False) is True
+        assert completed == []

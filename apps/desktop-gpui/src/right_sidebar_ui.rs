@@ -34,6 +34,7 @@ pub struct State {
     pub drag: Option<(Pixels, f32)>,
     animation: Option<(Instant, f32, f32)>,
     animation_task: Option<Task<()>>,
+    pub(crate) praxis: super::praxis_ui::View,
 }
 #[derive(Default)]
 struct Panel {
@@ -641,6 +642,7 @@ impl Workspace {
                     [
                         (RightTab::Artifacts, "Artifacts", "rightbar-artifacts"),
                         (RightTab::Changes, "Changes", "rightbar-changes"),
+                        (RightTab::Praxis, "Praxis", "rightbar-praxis"),
                     ]
                     .into_iter()
                     .map(|(target, label, id)| {
@@ -697,6 +699,7 @@ impl Workspace {
         panel = match tab {
             RightTab::Artifacts => panel.child(self.right_artifacts(palette, data, cx)),
             RightTab::Changes => panel.child(self.right_changes(palette, data, cx)),
+            RightTab::Praxis => panel.child(self.right_praxis(palette, cx)),
         };
         if let Some(data) = data {
             if data.preview_loading {

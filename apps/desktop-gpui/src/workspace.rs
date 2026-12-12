@@ -31,6 +31,8 @@ mod plugin_install;
 pub(crate) mod plugin_render;
 #[path = "plugin_ui.rs"]
 mod plugin_ui;
+#[path = "praxis_ui.rs"]
+pub(crate) mod praxis_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "shell_state.rs"]
@@ -55,7 +57,7 @@ use hermes_desktop_gpui::workspace_lifecycle::{
     OverlayAction, OverlaySurface, Recovery, Sent, Submission,
 };
 use hermes_desktop_gpui::{
-    gateway::{Gateway, Incoming, Launch, Mode, Reply},
+    gateway::{Gateway, HydratedSnapshot, Incoming, Launch, Mode, Reply},
     markdown::{self, MdBlock},
     reveal::Reveal,
     transcript::{TurnClock, retain_elapsed},
@@ -156,6 +158,18 @@ impl ThreadTail {
     }
 }
 
+/// The transcript a closed chat last showed. Reopening it shows this at once, as a preview, while
+/// its `session.resume` runs; the reply replaces it like any re-install, and a refused resume clears
+/// it (`Tile::drop_preview`), so the tile ends exactly where it would have without the preview.
+struct ClosedTranscript {
+    stored: String,
+    messages: Vec<Message>,
+    parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
+    artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+}
+
+const CLOSED_TRANSCRIPTS: usize = 8;
+
 pub(crate) enum ThreadItem {
     Updates,
     Message(usize),
@@ -168,6 +182,8 @@ pub(crate) enum ThreadItem {
 pub struct Tile {
     pub artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
     pub key: u64,
+    /// `messages` are a closed chat's last transcript shown while its resume runs.
+    pub(crate) preview: bool,
     pub images: Vec<PastedImage>,
     pub next_image: u64,
     /// Images are uploading ahead of a submit; further sends wait.
@@ -230,6 +246,8 @@ pub struct Tile {
     pub(super) effort_open: bool,
     pub(super) effort_pill_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) model_rollback: Option<Option<hermes_desktop_gpui::model_catalog::ModelChoice>>,
+    /// A guarded model pick the composer is asking about.
+    pub(super) model_confirm: Option<model_picker::ModelConfirm>,
     create_id: String,
     creating: Option<(String, bool)>,
 }
@@ -294,6 +312,7 @@ impl Tile {
         );
         Self {
             artifacts: Vec::new(),
+            preview: false,
             key,
             images: Vec::new(),
             next_image: 0,
@@ -354,13 +373,20 @@ impl Tile {
             effort_open: false,
             effort_pill_bounds: Rc::new(Cell::new(Bounds::default())),
             model_rollback: None,
+            model_confirm: None,
             create_id: Uuid::new_v4().to_string(),
             creating: None,
         }
     }
 
-    fn install(&mut self, mut snapshot: Snapshot) {
-        self.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts(&snapshot.messages);
+    fn install(&mut self, hydrated: HydratedSnapshot) {
+        let HydratedSnapshot {
+            mut snapshot,
+            mut messages,
+            parsed_tail,
+            artifacts,
+        } = hydrated;
+        self.artifacts = artifacts;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
@@ -375,10 +401,6 @@ impl Tile {
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| self.title.clone());
-        let mut messages = snapshot
-            .display_messages
-            .take()
-            .unwrap_or_else(|| std::mem::take(&mut snapshot.messages));
         if same_session {
             retain_elapsed(&self.messages, &mut messages);
             busy_input::retain_busy_inputs(&self.messages, &mut messages);
@@ -396,8 +418,35 @@ impl Tile {
                 self.images.clear();
             }
         }
+        // Markdown is a pure function of a message's text: a re-install of the same chat (a settled
+        // turn, a reconnect) keeps the blocks already parsed for every unchanged message, and the
+        // newest messages arrive parsed from the reader thread.
+        self.preview = false;
+        let old_messages = std::mem::take(&mut self.messages);
+        let old_parsed = std::mem::take(&mut self.parsed_messages);
+        let parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
+            (0..messages.len()).map(|_| OnceCell::new()).collect();
+        if same_session {
+            for ((old, cell), (new, slot)) in old_messages
+                .iter()
+                .zip(old_parsed)
+                .zip(messages.iter().zip(&parsed))
+            {
+                if let Some(blocks) = cell.into_inner()
+                    && old.role == new.role
+                    && old.text_str() == new.text_str()
+                {
+                    let _ = slot.set(blocks);
+                }
+            }
+        }
+        for (index, blocks) in parsed_tail {
+            if let Some(slot) = parsed.get(index) {
+                let _ = slot.set(blocks);
+            }
+        }
         self.messages = messages;
-        self.parsed_messages = (0..self.messages.len()).map(|_| OnceCell::new()).collect();
+        self.parsed_messages = parsed;
         self.animated_from = self.messages.len();
         self.turn_clock = TurnClock::default();
         self.completing = None;
@@ -435,6 +484,44 @@ impl Tile {
         if let Some(position) = scroll_position {
             self.list.scroll_to(position);
         }
+    }
+
+    /// Show a closed chat's last transcript while its resume runs (`ClosedTranscript`).
+    fn install_preview(&mut self, closed: ClosedTranscript) {
+        self.artifacts = closed.artifacts;
+        self.messages = closed.messages;
+        self.parsed_messages = closed.parsed;
+        self.animated_from = self.messages.len();
+        self.preview = true;
+        self.reset_list();
+    }
+
+    /// The resume a preview stood in for was refused: back to the empty tile it would have been.
+    fn drop_preview(&mut self) {
+        if std::mem::take(&mut self.preview) {
+            self.artifacts.clear();
+            self.messages.clear();
+            self.parsed_messages.clear();
+            self.animated_from = 0;
+            self.reset_list();
+        }
+    }
+
+    /// What reopening this chat may show at once: an attached, settled transcript.
+    fn closed_transcript(self) -> Option<ClosedTranscript> {
+        let stored = self.stored.clone()?;
+        (self.session.is_some()
+            && !self.preview
+            && !self.running
+            && self.stream.is_empty()
+            && !self.messages.is_empty()
+            && !self.is_updates())
+        .then(|| ClosedTranscript {
+            stored,
+            messages: self.messages,
+            parsed: self.parsed_messages,
+            artifacts: self.artifacts,
+        })
     }
 
     pub fn submission_completed(&self) -> bool {
@@ -518,7 +605,7 @@ impl Tile {
     }
 
     pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
-        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text()));
+        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text_str()));
         match self.parsed_messages.get(msg_ix) {
             Some(cell) => cell.get_or_init(parse).clone(),
             None => parse(),
@@ -790,8 +877,11 @@ pub struct Workspace {
     pub close_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
+    /// The last full page-1 `session.list` reply and its etag.
+    rows_etag: Option<ListedPage>,
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
+    active_list_etag: Option<String>,
     pub activity_open: Option<u64>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
@@ -838,6 +928,8 @@ pub struct Workspace {
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
+    /// Generation of the release watch loop; see `rewatch_release_status`.
+    pub(crate) release_watch: u64,
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
     pub tight_composer: bool,
@@ -853,6 +945,8 @@ pub struct Workspace {
     pub inbox_loading: bool,
     pub listing: bool,
     pub configured: bool,
+    /// `setup.status` answered before `runtime.describe` was accepted (the pipelined handshake).
+    pending_setup: Option<Readiness>,
     pub identity: Option<Identity>,
     gateway: Option<Gateway>,
     runtime: Option<Runtime>,
@@ -863,6 +957,7 @@ pub struct Workspace {
     refresh_after_snapshot: BTreeSet<u64>,
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
+    closed_transcripts: VecDeque<ClosedTranscript>,
 }
 
 impl Workspace {
@@ -926,8 +1021,10 @@ impl Workspace {
             close_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
+            rows_etag: None,
             activity: BTreeMap::new(),
             activity_rows: BTreeMap::new(),
+            active_list_etag: None,
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
@@ -975,6 +1072,7 @@ impl Workspace {
             ui_settings_save: None,
             sidebar_width_dirty: false,
             release_available: None,
+            release_watch: 0,
             native_update: crate::release_status::NativeUpdate::default(),
             landing_focus: false,
             tight_composer: false,
@@ -990,6 +1088,7 @@ impl Workspace {
             inbox_loading: false,
             listing: false,
             configured: false,
+            pending_setup: None,
             identity: None,
             native: plugin_ui::Native::default(),
             gateway: None,
@@ -1001,6 +1100,7 @@ impl Workspace {
             refresh_after_snapshot: BTreeSet::new(),
             route_back: Vec::new(),
             route_forward: Vec::new(),
+            closed_transcripts: VecDeque::new(),
         };
         app.adopt_cached_look();
         let draft = app.tabs[0].draft.clone();
@@ -1063,9 +1163,12 @@ impl Workspace {
         self.updates.opening = false;
         self.held.clear();
         self.refresh_after_snapshot.clear();
+        self.closed_transcripts.clear();
         self.configured = false;
+        self.pending_setup = None;
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
         self.activity_open = None;
         for tile in &mut self.tabs {
             tile.live_activity.unsupported.clear();
@@ -1137,12 +1240,14 @@ impl Workspace {
         self.connection += 1;
         self.gateway = None;
         self.runtime = None;
+        self.pending_setup = None;
         self.requests.clear();
         self.right_sidebar.disconnect();
         self.native.host.disconnect();
         self.cleanup.reset();
         self.held.clear();
         self.refresh_after_snapshot.clear();
+        self.closed_transcripts.clear();
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
@@ -1150,6 +1255,7 @@ impl Workspace {
         self.banner = Some(reason);
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
         self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
@@ -1235,11 +1341,37 @@ impl Workspace {
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
+        self.call_with(operation, params, false, cx)
+    }
+
+    /// `call` for a reply the reader thread decodes and prepares itself (a session snapshot).
+    fn call_hydrated<M: Method>(
+        &mut self,
+        operation: Operation,
+        params: M,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.call_with(operation, params, true, cx)
+    }
+
+    fn call_with<M: Method>(
+        &mut self,
+        operation: Operation,
+        params: M,
+        hydrated: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let result = self
             .gateway
             .as_mut()
             .ok_or_else(|| "Gateway disconnected".to_string())
-            .and_then(|gateway| gateway.request(params));
+            .and_then(|gateway| {
+                if hydrated {
+                    gateway.request_hydrated(params)
+                } else {
+                    gateway.request(params)
+                }
+            });
         match result {
             Ok(id) => {
                 let timeout_secs = match &operation {
@@ -1356,6 +1488,9 @@ impl Workspace {
                 }
                 self.identity = Some(identity);
                 self.bind_native(cx);
+                // The handshake goes out at once rather than one round trip at a time: the gateway
+                // answers these three on its serial lane, in this order, and a refused step
+                // disconnects before a later answer is used (`pending_setup`).
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
@@ -1363,6 +1498,8 @@ impl Workspace {
                     },
                     cx,
                 );
+                self.call(Operation::Describe, Describe {}, cx);
+                self.call(Operation::Setup, SetupStatus {}, cx);
                 self.call(Operation::ReadUiSettings, ReadUiSettings {}, cx);
             }
             Incoming::Reply { id, reply } => {
@@ -1413,13 +1550,15 @@ impl Workspace {
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason);
-                    return;
                 }
-                self.call(Operation::Describe, Describe {}, cx);
             }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
+                    let channel = self.update_channel();
                     self.ui_settings = UiSettings::from_value(doc.settings);
+                    if self.update_channel() != channel {
+                        self.rewatch_release_status(cx);
+                    }
                     self.ui_settings_revision = Some(doc.revision);
                     self.status_open = self.ui_settings.status_open;
                     self.adopt_saved_look();
@@ -1449,25 +1588,9 @@ impl Workspace {
                 self.finish_plugin_install_submit(name, reply, cx)
             }
             Operation::Setup => match reply.decode::<SetupStatus>() {
-                Ok(status) => {
-                    self.configured = status.provider_configured;
-                    if !self.configured {
-                        self.transition_boot(Boot::Setup);
-                    }
-                    self.call(
-                        Operation::LandingProfile,
-                        Profiles {
-                            include_sessions: false,
-                        },
-                        cx,
-                    );
-                    self.refresh_list(false, cx);
-                    self.refresh_inbox(cx);
-                    self.check_backend_update(false, cx);
-                    if self.configured {
-                        self.load_chrome_controls(cx);
-                    }
-                }
+                // Answered before `runtime.describe` was accepted: applied once it is.
+                Ok(status) if self.runtime.is_none() => self.pending_setup = Some(status),
+                Ok(status) => self.setup_ready(status, cx),
                 Err(reason) => self.disconnected(reason),
             },
             Operation::LandingProfile => {
@@ -1543,6 +1666,12 @@ impl Workspace {
             }
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
+                    if page.etag.is_some() {
+                        self.active_list_etag = page.etag;
+                    }
+                    if page.not_modified == Some(true) {
+                        return;
+                    }
                     let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
                         .into_iter()
@@ -1557,7 +1686,16 @@ impl Workspace {
             }
             Operation::List(append) => {
                 self.listing = false;
-                let result = reply.decode::<List>();
+                let mut result = reply.decode::<List>();
+                // `not_modified` stands for the cached first page it matched, so everything below runs
+                // exactly as for a full reply carrying those rows.
+                if !append
+                    && let Ok(page) = result.as_mut()
+                    && !expand_listed_page(&mut self.rows_etag, page)
+                {
+                    self.refresh_list(false, cx);
+                    return;
+                }
                 if matches!(self.boot, Boot::Connecting | Boot::Reconnecting)
                     && self.configured
                     && !append
@@ -1609,8 +1747,13 @@ impl Workspace {
                     Err(reason) => self.history_error = Some(reason),
                 }
             }
-            Operation::Create(key) => self.snapshot(key, reply.decode::<Create>(), true, cx),
-            Operation::Resume(key) => self.snapshot(key, reply.decode::<Resume>(), false, cx),
+            Operation::Create(key) => {
+                self.snapshot(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
+            }
+            Operation::Resume(key) => {
+                hermes_desktop_gpui::kpi::mark("resume_reply", key);
+                self.snapshot(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
+            }
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::BusyInput {
                 tile,
@@ -1726,25 +1869,54 @@ impl Workspace {
                 self.runtime = Some(runtime);
                 self.pantheon_connected(cx);
                 self.refresh_upstream(cx);
-                self.call(Operation::Setup, SetupStatus {}, cx);
+                if let Some(status) = self.pending_setup.take() {
+                    self.setup_ready(status, cx);
+                } else if !self
+                    .requests
+                    .values()
+                    .any(|operation| matches!(operation, Operation::Setup))
+                {
+                    self.call(Operation::Setup, SetupStatus {}, cx);
+                }
             }
             Ok(_) => self.disconnected("Gateway identity changed during attachment".into()),
             Err(reason) => self.disconnected(reason),
         }
     }
 
+    fn setup_ready(&mut self, status: Readiness, cx: &mut Context<Self>) {
+        self.configured = status.provider_configured;
+        if !self.configured {
+            self.transition_boot(Boot::Setup);
+        }
+        self.call(
+            Operation::LandingProfile,
+            Profiles {
+                include_sessions: false,
+            },
+            cx,
+        );
+        self.refresh_list(false, cx);
+        self.refresh_inbox(cx);
+        self.check_backend_update(false, cx);
+        if self.configured {
+            self.load_chrome_controls(cx);
+        }
+    }
+
     fn snapshot(
         &mut self,
         key: u64,
-        result: Result<Snapshot, String>,
+        result: Result<HydratedSnapshot, String>,
         created: bool,
         cx: &mut Context<Self>,
     ) {
         let replay_overflowed = self.refresh_after_snapshot.remove(&key);
-        let snapshot = match result {
-            Ok(snapshot) => snapshot,
+        let hydrated = match result {
+            Ok(hydrated) => hydrated,
             Err(reason) => {
                 if let Some(tile) = self.tile_mut(key) {
+                    tile.drop_preview();
                     tile.refreshing = false;
                     tile.creating = None;
                     if let Some(send) = &mut tile.optimistic {
@@ -1758,6 +1930,7 @@ impl Workspace {
                 return;
             }
         };
+        let snapshot = &hydrated.snapshot;
         if let Some(profile) = &snapshot.info.profile_id
             && self
                 .identity
@@ -1768,17 +1941,20 @@ impl Workspace {
             return;
         }
         let sid = snapshot.session_id.clone();
+        let subscription_id = snapshot.subscription_id.clone();
+        let stored_session_id = snapshot.stored_session_id.clone();
         if let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
             && let Some(choice) = &tile.draft_model
         {
             self.models
                 .selections
-                .insert(snapshot.stored_session_id.clone(), choice.clone());
+                .insert(stored_session_id.clone(), choice.clone());
         }
         if let Some(tile) = self.tile_mut(key) {
-            let first =
-                tile.messages.is_empty() && tile.stream.is_empty() && tile.session.is_none();
-            if tile.stored.as_deref() != Some(&snapshot.stored_session_id) {
+            let first = (tile.messages.is_empty() || tile.preview)
+                && tile.stream.is_empty()
+                && tile.session.is_none();
+            if tile.stored.as_deref() != Some(&stored_session_id) {
                 tile.editing_message = None;
                 tile.selection.update(cx, |s, _| {
                     s.anchor = None;
@@ -1787,7 +1963,7 @@ impl Workspace {
                     s.texts.clear();
                 });
             }
-            tile.install(snapshot);
+            tile.install(hydrated);
             if let Some(text) = tile
                 .messages
                 .iter()
@@ -1818,7 +1994,7 @@ impl Workspace {
                 Operation::Detach,
                 Detach {
                     session_id: sid,
-                    subscription_id: snapshot.subscription_id,
+                    subscription_id,
                 },
                 cx,
             );
@@ -2342,6 +2518,15 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn compact_wire_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == COMPACT_WIRE_CAPABILITY)
+        })
+    }
+
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
         let session_ids: Vec<_> = self
             .tabs
@@ -2380,7 +2565,11 @@ impl Workspace {
             .values()
             .any(|operation| matches!(operation, Operation::ActiveList))
         {
-            self.call(Operation::ActiveList, ReadActiveList {}, cx);
+            // Every tick, as before: an unchanged list answers `not_modified` in a few bytes.
+            let if_none_match = self
+                .compact_wire_supported()
+                .then(|| self.active_list_etag.clone().unwrap_or_default());
+            self.call(Operation::ActiveList, ReadActiveList { if_none_match }, cx);
         }
     }
 
@@ -2389,6 +2578,10 @@ impl Workspace {
             return;
         }
         let cursor = if append { self.cursor.clone() } else { None };
+        let compact = self.compact_wire_supported();
+        let if_none_match = (!append && compact)
+            .then(|| self.rows_etag.as_ref().map(|(etag, ..)| etag.clone()))
+            .flatten();
         self.listing = self.call(
             Operation::List(append),
             List {
@@ -2398,6 +2591,8 @@ impl Workspace {
                 limit: 80,
                 cursor,
                 query: None,
+                compact,
+                if_none_match,
             },
             cx,
         );
@@ -2438,6 +2633,8 @@ impl Workspace {
                 limit: 80,
                 cursor: self.history_cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
+                compact: self.compact_wire_supported(),
+                if_none_match: None,
             },
             cx,
         );
@@ -2562,6 +2759,10 @@ impl Workspace {
                 let mut tile = Tile::new(self.next_tile, cx);
                 tile.title = title;
                 tile.draft_model = self.models.selections.get(&id).cloned();
+                if let Some(index) = self.closed_transcripts.iter().position(|c| c.stored == id) {
+                    let closed = self.closed_transcripts.remove(index).expect("located");
+                    tile.install_preview(closed);
+                }
                 tile.stored = Some(id);
                 Self::watch_draft(&tile.draft, cx);
                 self.tabs.push(tile);
@@ -2613,12 +2814,24 @@ impl Workspace {
             }
             self.parked_drafts.push(saved);
         }
-        if let Some(snapshot) = tile.session {
+        let detach = tile.session.as_ref().map(|snapshot| {
+            (
+                snapshot.session_id.clone(),
+                snapshot.subscription_id.clone(),
+            )
+        });
+        if let Some(closed) = tile.closed_transcript() {
+            self.closed_transcripts
+                .retain(|other| other.stored != closed.stored);
+            self.closed_transcripts.push_front(closed);
+            self.closed_transcripts.truncate(CLOSED_TRANSCRIPTS);
+        }
+        if let Some((session_id, subscription_id)) = detach {
             self.call(
                 Operation::Detach,
                 Detach {
-                    session_id: snapshot.session_id,
-                    subscription_id: snapshot.subscription_id,
+                    session_id,
+                    subscription_id,
                 },
                 cx,
             );
@@ -2660,11 +2873,16 @@ impl Workspace {
             return;
         };
         tile.turn_clock = TurnClock::default();
-        let accepted = self.call(
+        hermes_desktop_gpui::kpi::mark("resume_sent", &session_id);
+        let compact = self.compact_wire_supported();
+        let accepted = self.call_hydrated(
             Operation::Resume(key),
             Resume {
                 session_id,
                 display_projection: true,
+                omit_messages: false,
+                display_only: compact,
+                include_inventory: compact.then_some(false),
             },
             cx,
         );
@@ -3081,7 +3299,7 @@ impl Workspace {
             .draft_model
             .clone()
             .filter(|_| self.model_choice_supported());
-        let accepted = self.call(
+        let accepted = self.call_hydrated(
             Operation::Create(key),
             Create {
                 source: "gui",

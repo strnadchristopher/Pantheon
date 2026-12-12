@@ -1,6 +1,6 @@
 // Feed bytes (stdin) through the Desktop's REAL READY-sentinel parser.
 //
-// Imports apps/desktop/electron/backend-ready.ts itself (Node >= 22.18 strips the
+// Imports the shipped parser (a frozen copy of upstream's backend-ready.ts) itself (Node >= 22.18 strips the
 // types natively) and drives `waitForDashboardPort` with a child-shaped emitter
 // whose stdout emits exactly the bytes the Python test captured from the backend's
 // stdout. Prints {"port": N} or {"error": "..."}. The Python side therefore never

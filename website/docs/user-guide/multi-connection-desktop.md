@@ -4,6 +4,10 @@ sidebar_position: 5
 
 # Connecting Desktop to Many Hermes Instances
 
+:::note Electron desktop and Webapp
+This page describes the multi-connection registry of upstream's Electron Hermes Desktop, which Pantheon no longer builds, and of the gateway's Webapp. The registry files in the Hermes home (`gateway-connections.json`) and the backend routes that serve them are unchanged, so Electron builds installed earlier keep working as described here. Pantheon's native desktop keeps its own machine list; see [Connecting to a remote backend](./desktop.md#connecting-to-a-remote-backend).
+:::
+
 Register every Hermes backend you own — the local runtime, remote machines on
 your LAN or VPS, SSH hosts, and Hermes Cloud instances — in one desktop app,
 and use the agents on all of them side by side. Every registered machine is

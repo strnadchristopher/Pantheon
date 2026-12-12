@@ -13,9 +13,10 @@ test('the real wrapper builds and checks native icon artifacts in an independent
   try {
     const args = ['--source', fileURLToPath(new URL('..', import.meta.url)), '--out', out]
     expect(generateIcons(args, { env })).toBe(0)
-    const png = fs.readFileSync(path.join(out, 'apps/desktop/assets/icon.png'))
+    const png = fs.readFileSync(path.join(out, 'website/static/img/apple-touch-icon.png'))
     expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1024, 1024])
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([180, 180])
+    expect(fs.existsSync(path.join(out, 'web/public/favicon.ico'))).toBe(true)
     expect(generateIcons([...args, '--check'], { env })).toBe(0)
     expect(env.PYTHONPATH).toBe(path.join(out, 'foreign-site'))
   } finally {

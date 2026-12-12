@@ -3,7 +3,7 @@
 Native Desktop reads ``<root>/desktop-plugins`` from its own disk. A browser tab's only disk is the
 server, so ``/api/desktop-plugins/*`` answers the same three reads the loader makes (the root, its
 folders, a folder's ``plugin.js`` and package marker), whole, and nothing else. The renderer half is
-pinned in ``apps/desktop/src/lib/browser-desktop-plugins.test.ts``.
+pinned in upstream ``apps/desktop/src/lib/browser-desktop-plugins.test.ts``.
 """
 import concurrent.futures
 import json

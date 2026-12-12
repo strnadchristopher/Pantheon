@@ -1,6 +1,6 @@
 """Gateway SSH connections: a ControlMaster tunnel to a remote ``hermes serve``.
 
-Server-side port of Desktop's SSH attach path (``apps/desktop/electron/ssh-connection.ts`` +
+Server-side port of Desktop's SSH attach path (upstream ``apps/desktop/electron/ssh-connection.ts`` +
 ``remote-lifecycle.ts``). ``ensure_tunnel`` opens (or reuses) a ControlMaster to the registry
 entry's host, starts or attaches a provably-owned ``serve --isolated`` there and forwards a
 127.0.0.1-only local port to it. Linux/macOS on both ends.

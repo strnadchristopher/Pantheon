@@ -4,7 +4,7 @@
 
 - `mascot.png`: supplied Pantheon mascot, resized to 640 × 640 and optimized as PNG. The source is the user's `Pantheon_Mascot_Pure_Black_and_White` input. No mascot identity was redrawn for this file.
 - `hero.webp`, `liveness.webp`, `janitor.webp`, `talk-like-me.webp`, `measured.webp`, `conclave.webp`: Pantheon 1.0 paintings generated with the configured `image_generate` tool (GPT Image 2). They're old-master oil paintings in a gothic, cosmic-horror style. The hero's title is typeset afterward in Cinzel and Cormorant Garamond (SIL OFL), not generated. These are conceptual illustrations, not screenshots or evidence of runtime behavior. Each was checked with `vision_analyze` for garbled glyphs and generation defects.
-- `desktop-electron.webp`, `desktop-native.webp`: optimized copies of the supplied `rail-electron-complete.png` and `rail-native-complete.png` application captures. They show a scripted parity fixture with a mock model, not private user conversations or live inference. Native GPUI remains in progress on Linux.
+- `desktop-native.webp`: optimized copy of the supplied `rail-native-complete.png` application capture of the native GPUI desktop. It shows a scripted parity fixture with a mock model, not private user conversations or live inference. (Its Electron counterpart was removed with the Electron client.)
 
 
 The existing repository MIT license and Nous Research attribution are unchanged. The illustrations are AI-generated; this note makes no claim that model output confers exclusive rights.

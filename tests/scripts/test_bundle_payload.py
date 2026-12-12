@@ -14,11 +14,10 @@ from scripts.bundles.payload import INERT_SNAPSHOT_DIRS, relativize_links, snaps
 from scripts.build.inputs import project_entries
 from scripts.build.agent import plant_surfaces
 from scripts.build.launchers import posix_launcher
-from scripts.bundles.desktop import release_version
 
 
 def test_sealed_snapshot_keeps_the_whatsapp_bridge(tmp_path):
-    """Desktop and Store payloads exclude scripts/ but still run the WhatsApp bridge."""
+    """Sealed payloads exclude scripts/ but still run the WhatsApp bridge."""
     root = Path(__file__).resolve().parents[2]
     destination = tmp_path / "agent"
     snapshot(root, "HEAD", destination, exclude=INERT_SNAPSHOT_DIRS)
@@ -49,12 +48,6 @@ def test_sealed_snapshot_excludes_contributors_tree(tmp_path):
     assert (destination / "scripts/whatsapp-bridge/bridge.js").is_file()
     # Source checkout is never mutated by snapshotting.
     assert (repo / "contributors/emails/someone@example.test").is_file()
-
-
-def test_release_version_comes_from_the_release_identity_not_the_checkout(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.0.0"\n', encoding="utf-8")
-    assert release_version(tmp_path, "v1.2.3") == "1.2.3"
-    assert release_version(tmp_path, "v1.2.4") == "1.2.4"
 
 
 def test_snapshot_carries_revision_bytes_regardless_of_builder_eol_config(tmp_path):

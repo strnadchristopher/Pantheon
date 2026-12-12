@@ -33,18 +33,6 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
-      desktop_updater:
-        description: >-
-          Run the Windows desktop-update hand-off integration tests
-          (tests/scripts/desktop_update/test_desktop_update_windows_*.py). These spawn the real
-          scripts/desktop-update/windows.ps1 and poll its loopback server, so
-          they carry process-timing noise a shared runner amplifies; the
-          caller gates them on the classifier's desktop_updater lane so a PR
-          that never touched that surface cannot be failed by it. Push /
-          dispatch runs fail open (classifier sets every lane true).
-        type: boolean
-        required: false
-        default: true
       windows_arm64:
         description: >-
           Run the Windows ARM64 OS-specific test job. Gated on the
@@ -279,9 +267,9 @@ jobs:
           # runs tests/pm/test_long_paths_windows_live.py); listing it only paid a
           # 2-7 s pytest import per file on Windows. tests/ci collects the dropped
           # files on Linux so a PR still sees their collection errors. Passed only
-          # where the selector has it: Stable Release and Canary E2E run this
-          # workflow from main against an admitted commit that can predate the
-          # flag, and that commit's selector exits 2 on it.
+          # where the selector has it: a caller can run this workflow from main
+          # against a `commit` that predates the flag, and that commit's
+          # selector exits 2 on it.
           SKIP_ARGS=()
           if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
             SKIP_ARGS+=(--skip-integration-modules)
@@ -299,18 +287,9 @@ jobs:
           echo "selected file(s) for ${{ matrix.marker }}:"
           cat "$LIST"
 
-          # Desktop-update hand-off integration tests spawn the real
-          # windows.ps1; deselect them unless the PR touched that surface
-          # (see the workflow_call input). ``--ignore-glob`` keeps the file
-          # list above intact, so a renamed test file still trips the
-          # zero-tests guard rather than silently vanishing.
           # (bash 3.2 on the macOS runner: an empty array under ``set -u`` is
           # an unbound-variable error, hence the ``${arr[@]+...}`` idiom.)
           EXTRA_ARGS=()
-          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
-            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
-            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
-          fi
 
           # ``tr -d '\r'``: on Windows the helper's redirected stdout gains
           # CRLF line endings; a stray \r would corrupt the path. The list
@@ -418,10 +397,6 @@ jobs:
           echo "selected file(s) for windows:"
           cat "$LIST"
           EXTRA_ARGS=()
-          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
-            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
-            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
-          fi
           SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
           FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
           scripts/run_tests.sh --files "$FILES" -- \

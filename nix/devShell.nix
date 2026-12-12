@@ -30,7 +30,7 @@
         ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
           # Headless Wayland compositor for E2E tests (test:e2e:visual).
           # cage renders a single client with no window management, so
-          # the Electron window opens at a fixed size without tiling.
+          # the window opens at a fixed size without tiling.
           # libglvnd provides libEGL.so.1 that cage needs on NixOS.
           cage
           libglvnd

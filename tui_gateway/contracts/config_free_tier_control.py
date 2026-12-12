@@ -519,6 +519,7 @@ class ModelOptionsParams(ProfileParams):
     explicit_only: bool = False
     include_unconfigured: bool = False
     refresh: bool = False
+    if_none_match: str | None = None
 
 
 # TODO(common): ModelPricing / ModelCapabilities / ModelOptionProvider are also the row shape of
@@ -657,6 +658,8 @@ class ModelOptionsResult(Result):
     fork_subscriptions: bool | None = None
     model: str = ""
     provider: str = ""
+    etag: str | None = None
+    not_modified: bool | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,

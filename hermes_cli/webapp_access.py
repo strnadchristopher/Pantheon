@@ -428,8 +428,8 @@ def _port_free(host: str, port: int) -> bool:
 
 
 def build_bundle() -> None:
-    """Build the Webapp bundle the gateway serves, with the function ``hermes webapp`` uses (it
-    reuses a current bundle), so Start never turns on a Webapp with nothing to serve."""
+    """Check the prebuilt Webapp bundle the gateway serves, with the function ``hermes webapp`` uses,
+    so Start never turns on a Webapp with nothing to serve."""
     from hermes_cli.config import get_project_root
     from hermes_cli.webapp import WebappBuildError, prepare_webapp_renderer
 
@@ -437,7 +437,7 @@ def build_bundle() -> None:
         prepare_webapp_renderer(get_project_root())
     except WebappBuildError as exc:
         raise WebappAccessError(
-            f"{str(exc).rstrip('.')}. Run hermes webapp --build-only to see the full output, then start again.") from exc
+            f"{str(exc).rstrip('.')}. Supply a prebuilt bundle, then start again.") from exc
 
 
 def register(callback_url: str) -> None:
