@@ -1,0 +1,488 @@
+# GitHub Actions workflows
+
+> Historical reference for the inherited Hermes workflows before Pantheon retired them.
+> The YAML files here are test fixtures. See [Pantheon's current workflow documentation](../../../.github/workflows/PANTHEON.md).
+
+This directory has 39 workflow files. Most of them are **reusable workflows**
+(`on: workflow_call`). They never start on their own; an entry-point workflow
+calls them. This README covers what starts each workflow, which jobs it skips
+and why, how to run it by hand, and how a regular CI run differs from a
+release-mode run.
+
+Pantheon removed upstream's release controller (stable, canary and commit
+builds) and the Electron desktop client's build, E2E and packaging workflows.
+Pantheon's only release workflow is `fork-release.yml`, which builds and
+publishes the native GPUI client (see `scripts/desktop-fork/README.md`).
+
+The YAML is the source of truth. If this file and a workflow disagree, the
+workflow wins. Fix this file in the same PR.
+
+- [Map](#map)
+- [Things to know first](#things-to-know-first)
+- [Regular CI: `ci.yaml`](#regular-ci-ciyaml)
+- [Standalone PR / main checks](#standalone-pr--main-checks)
+- [PR helpers](#pr-helpers)
+- [Post-merge automation on `main`](#post-merge-automation-on-main)
+- [Scheduled monitors](#scheduled-monitors)
+- [Releases](#releases)
+- [Manual-only and iteration-branch workflows](#manual-only-and-iteration-branch-workflows)
+- [Full index](#full-index)
+- [Known dormant or inert paths](#known-dormant-or-inert-paths)
+
+---
+
+## Map
+
+```
+pull_request / push main
+ ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release-mode/dispatch only)
+ │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
+ │                             ├─ lint.yml, js-tests.yml, catalog-tests.yml
+ │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
+ │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
+ │                             └─ all-checks-pass  ← the ONLY required branch-protection check
+ │                                                   (+ the CI timing report steps)
+ ├─ docker.yml   (own run; build/test, push :main on main)
+ ├─ nix.yml      (own run; nix flake check)
+ └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, codeql-canaries
+
+workflow_run CI started  → ci-review-comment.yml (live PR comment)
+PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
+
+schedule / dispatch      → fork-release.yml (Pantheon stable GPUI build and release)
+dispatch                 → install-e2e.yml (install + update E2E against released tags)
+```
+
+---
+
+## Things to know first
+
+### Entry points vs reusable workflows
+
+| Kind | What starts it | Files |
+|---|---|---|
+| Entry point | `pull_request`, `push`, `schedule`, `workflow_run`, `workflow_dispatch`, `release` | `ci.yaml`, `docker.yml`, `nix.yml`, `fork-release.yml`, and the others under the headings below |
+| Reusable only | Another workflow's `uses: ./.github/workflows/<file>` | Most `ci.yaml` children (`tests.yml`, `lint.yml`, …), the `install-e2e-*-run.yml` legs |
+| Both | Its own triggers **and** `workflow_call` | `nix.yml`, `docker.yml`, `pm-bundle.yml`, `termux-verify.yml`, `windows-venv-e2e.yml`, `windows-install-update-e2e.yml`, `install-e2e.yml`, `ci.yaml`, `archive-inputs.yml` |
+
+A reusable workflow does not show up as its own run in the Actions tab. Its
+jobs appear inside the caller's run, under the caller's job name (for example
+`Python tests / Run tests (1/6)`).
+
+### The `commit` input
+
+Almost every reusable workflow takes `commit` ("Commit to test and build.
+Empty keeps the triggering commit."). Regular CI leaves it empty, so it tests
+`github.sha`. A caller that tests a commit other than the one it runs on
+passes it down through `commit` (or `ref` for `pm-bundle.yml`).
+
+### Concurrency (what cancels what)
+
+The pattern repeats across files:
+
+- **Pull requests:** one run per PR per workflow. A new push cancels the older
+  run (`cancel-in-progress: true` for `pull_request`).
+- **Dispatches on a side branch** (`refs/heads/*` other than `main`): keyed on
+  `github.ref`; in `ci.yaml` a newer dispatch on the same branch cancels the
+  older run, so a re-dispatch never queues behind a stale one.
+- **Pushes to `main`, dispatches on `main` or a tag:** keyed on `github.ref`.
+  `ci.yaml` does not set `cancel-in-progress` for them (GitHub may still
+  replace a *pending* run in the group). Some children (`tests.yml`,
+  `lint.yml`, …) still use `cancel-in-progress` for non-tag refs.
+- **Release / `commit`-pinned calls:** keyed on `github.run_id`, never
+  cancelled. A parent rerun cannot kill a child that is still running.
+- **Queued controllers:** `pages` (deploy) and `docs-search-monitor` queue
+  (`cancel-in-progress: false`). GitHub keeps only one *pending* run per
+  group, so a newer queued run replaces an older queued one. `fork-release`
+  serializes the publication job.
+
+### "Skipped" is not "failed"
+
+A job whose `if:` is false reports **skipped**, and no runner starts. In
+regular CI, `all-checks-pass` treats a skipped job as fine when `detect`
+did not select it. In release mode a skipped required job **fails** the gate
+(see [Release mode](#release-mode-inputsrelease--true)).
+
+### Forks and secrets
+
+- `ci.yaml` runs PR-controlled code. It never gets `secrets: inherit` or
+  GitHub App credentials. Do not add them.
+- Jobs that need secrets either run only on `main` pushes or dispatches
+  (`docker.yml` publish, `archive-inputs.yml`, `deploy-site.yml`) or check the
+  repo (`github.repository == 'NousResearch/hermes-agent'`). On a fork they
+  skip.
+- Jobs that need R2 read the secret into job `env` and skip their steps when
+  it is empty (a job-level `if:` cannot read `secrets`). This applies to
+  `archive-inputs` and `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
+  stays green and does not go red.
+- `ci-review-comment.yml` skips PRs from forks (it needs a write token).
+
+### Events created by `GITHUB_TOKEN` do not start workflows
+
+GitHub does not start workflows for `push` (including tags) or `release`
+events made with the default `GITHUB_TOKEN`. `workflow_dispatch` and
+`repository_dispatch` are the exceptions; a run dispatched that way still
+starts no `workflow_run` workflow when it completes. This is why:
+
+- Automation starts its follow-up builds with explicit `gh workflow run`
+  dispatches (`skills-index.yml` → `deploy-site.yml`).
+- Tags and releases that automation creates with `GITHUB_TOKEN` do **not**
+  start the `push: tags` / `release: published` triggers below.
+  Those triggers fire only when a human or an App token creates the tag or
+  release.
+- `js-autofix.yml` pushes with an App token, so its pushes **do** start CI.
+  Its concurrency group prevents a loop.
+
+### Runners
+
+`blacksmith-*` labels are Blacksmith runners (`2vcpu`/`4vcpu` for small jobs,
+`8vcpu`/`16vcpu`/`32vcpu` for test suites and builds, `-arm` for native arm64). For the
+CI jobs measured when right-sizing, a halving of the cores was kept only where the job got
+less than 15% slower (a second halving, 16 → 8, was tried only for jobs under 10% at the
+first); `catalog-tests` and `docs-site-checks` moved anyway (each added under a minute).
+The only GitHub-hosted
+labels are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
+`windows-latest-16-core-arm`, `windows-latest-32-arm-core`): Blacksmith has no Windows arm64
+runners. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
+is setup or a native build that does not scale with cores.
+No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
+(manifest lists, alias promotion) set up buildx with `docker/setup-buildx-action`
+and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
+fallback builder marks docker.io plain-HTTP, so the manifest PUT is redirected into a
+GET and the commit 404s.
+
+---
+
+## Regular CI: `ci.yaml`
+
+**Name:** `CI`. **Required check:** `All required checks pass (v2)`.
+
+### Triggers
+
+| Event | Behaviour |
+|---|---|
+| `pull_request` (any branch, any path) | The classifier selects lanes from the PR diff. E2E lanes are forced **off**. |
+| `push` to `main` | Every lane is on (a push has no PR diff, so the classifier fails open). E2E lanes are forced **off**. PR-only jobs skip. |
+| `workflow_dispatch` | Every lane is on, **E2E included**. Inputs: `release` (strict gate), `strict_acceptance`. |
+| `workflow_call` | With `release: true` every lane is forced on, E2E included, with the strict gate. No workflow in this repository calls it today. |
+
+There are no `paths:` filters: CI starts on every PR. The `detect` job
+decides what runs.
+
+### The `detect` job and lanes
+
+`detect` runs `.github/actions/detect-changes`, which feeds the changed files
+to `scripts/ci/classify_changes.py`. Each lane comes out as `true` or `false`.
+The classifier fails **open**:
+
+- An empty diff (push, dispatch, or a compare-API failure) turns every lane on.
+- Any change under `.github/` turns every lane on.
+- `python` is a denylist. It is off only when every changed file is provably
+  prose, frontend-only, Docker meta, Nix-only, or catalog entry data.
+
+Then a gate step in `ci.yaml` rewrites the result:
+
+- The `e2e*` lanes are forced **false** unless the run is in release mode or a
+  `workflow_dispatch`. A diff or a label cannot turn them on for a PR or a push.
+- With `release: true`, every lane is forced **true**.
+
+| Lane | Selected on a PR when the diff touches… (summary; see `classify_changes.py`) |
+|---|---|
+| `python` | anything not provably irrelevant to Python (includes `skills/`, `website/docs/`, `website/scripts/`, `website/static/oauth/`) |
+| `python_prod` | as `python`, excluding `tests/` |
+| `frontend` | `ui-tui/`, `web/`, `apps/`, `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
+| `catalog` | `plugin-catalog/*.yaml`, `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
+| `site` | the Docusaurus site |
+| `bootstrap` | `install.sh` and its pin fragments and stamp |
+| `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `scripts/install.ps1` and its suites, `hermes_cli/windows_ssh_runtime.py`, Windows build-dep scripts |
+| `remote_backends` | the SSH/Docker terminal backends, the terminal tool, their real-backend tests |
+| `uv_lock` | `pyproject.toml` or `uv.lock` |
+| `deps` | `pyproject.toml` |
+| `scan` | Python files, `.pth`, setup hooks |
+| `npm_lock` | `pnpm-lock.yaml` or any `package-lock.json` |
+| `docker_meta` | Dockerfiles and Docker scripts |
+| `docker`, `nix` | slow lanes, read by `docker.yml` and `nix.yml` (not by `ci.yaml`) |
+| `e2e`, `e2e_upgrade` | computed, then forced off except in release mode or on dispatch |
+
+A cross-language fixture (`_SHARED_FIXTURE_CONSUMERS`) also turns on the lanes
+of every suite that reads it.
+
+### Jobs and when each runs
+
+| Job (check name) | Workflow | Runs when | Skipped when |
+|---|---|---|---|
+| Detect affected areas | inline | always | never |
+| Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
+| ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
+| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
+| OS-specific tests | `tests-os.yml` | `python` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
+| ↳ macOS, Windows x64 | | always inside `tests-os.yml` | |
+| ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
+| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
+| ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
+| Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
+| ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |
+| ↳ code health ratchet (step) | | PR (Python and TS) | push / dispatch / release |
+| ↳ ruff + ty diff gate (blocking on new production `ty` errors) | | PR and `python` | push, or frontend-only |
+| JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |
+| Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
+| Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
+| Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
+| Docs Site | `docs-site-checks.yml` | `site` | no site change |
+| Repository guards | `repo-guards.yml` (one job) | **always** | never |
+| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
+| ↳ Deny unrelated histories (step) | | `pull_request` only | push, dispatch, release |
+| ↳ Check contributors (step) | | `python` or `catalog` | neither |
+| ↳ Check uv.lock (step) | | `uv_lock` | neither lockfile nor pyproject changed |
+| ↳ JS lockfile diff, `pnpm-lock.yaml` and `package-lock.json` (advisory steps) | | PR and `npm_lock` | push, or no lockfile change |
+| ↳ Prompt surface diff (advisory steps) | | PR and `python` | push, or no Python change |
+| ↳ Lint Docker scripts (steps) | | `docker_meta` | no Docker meta change |
+| ↳ Supply-chain scan / PyPI upper bounds (steps) | | PR and `scan` / `deps` | push, or neither lane |
+| All required checks pass (v2) | inline | `always()` | never |
+| ↳ CI timing report and execution budget check (advisory steps of the gate job) | | `always()`. Saves a baseline on `main`; makes a diff report on PRs and checks per-lane execution budgets (`scripts/ci/ci_budgets.json`) | never |
+
+Steps inside one job keep what told the old jobs apart: the lane gate is the step's
+`if:`, each guard runs whether or not an earlier one failed (`!cancelled()`), any red
+step fails the job, and the `review-status-*` artifacts the live PR comment reads keep
+their names. The jobs were split only by history: each paid its own checkout and a
+full billed minute for a few seconds of work.
+
+Not part of `ci.yaml`: the Docker image build, `nix flake check`, and the OSV
+scan. Docker and Nix run in their own workflows. A reusable-workflow call
+keeps the caller run "in progress", and GitHub refuses `gh run rerun` on a run
+that is in progress, so one slow job would block reruns of the fast required
+ones. OSV runs on a weekly schedule.
+
+### The gate: `all-checks-pass`
+
+`scripts/ci/required_results.py` reads `toJSON(needs)`:
+
+- **Regular mode (PR / push / dispatch without `release`):** any non-success
+  that is not an allowed skip fails the gate. Skips are allowed, except for
+  the lane-bound consumers `tests`, `tests-os`, `remote-backends` and
+  `catalog-tests`: when `detect` selected their lane,
+  they must succeed.
+- **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
+  one push as two `pull_request` runs (seen when the push also dismisses a
+  stale review). The per-PR concurrency group cancels the older copy, and
+  branch protection requires the gate of every check suite on the SHA. A gate
+  whose only non-successes are `cancelled` jobs passes when the Actions API
+  shows a later-started (`run_started_at`, then higher run id) live or
+  successful run of the same workflow, event, head SHA, head branch and head
+  repository; that run's gate is the real verdict. (Fork runs carry no
+  `pull_requests`, so the PR itself can't be matched; the same branch opened
+  against two bases is not told apart.) Delegation only points forward, so the
+  last run to start never passes by delegation, and a rerun never delegates
+  (attempt 2 of a fork run approved after `action_required` counts as its
+  first). A run cancelled while still waiting in the concurrency group never
+  runs its gate at all, so it leaves no gate behind. Otherwise it fails as
+  before.
+- **Release mode:** every required job must be `success`. The PR-only checks are steps of `repo-guards`, which
+  runs on every event, so they never reach the gate as a skip.
+
+Branch protection requires only this check. The `(v2)` suffix is deliberate.
+When a new job joins the required set, bump the version here and in the
+`protect-main` ruleset together, so old greens on open PRs stop counting.
+
+### Release mode (`inputs.release == true`)
+
+| | Regular PR | Push to `main` | Manual dispatch | Release mode (`workflow_call`, `release: true`) |
+|---|---|---|---|---|
+| Lanes | diff-selected | all except E2E | all incl. E2E | all incl. E2E (forced) |
+| E2E suites | off | off | on | on |
+| PR-only jobs | on | skip | skip | skip |
+| Gate | lenient | lenient | lenient (strict with `-f release=true`) | strict |
+| Cancelled by a newer push | yes | orchestrator no; `ref`-keyed children (`tests.yml`, `lint.yml`, …) can be | orchestrator no; unpinned children can be on the same branch, even with `release=true` | no (`run_id` group) |
+| Commit tested | PR merge ref | `main` head | dispatched ref | the caller's `commit` |
+
+### Triggering CI by hand
+
+```sh
+# Full CI on a branch, E2E included, lenient gate
+gh workflow run ci.yaml --ref my-branch
+
+# Same, with the strict release gate
+gh workflow run ci.yaml --ref my-branch -f release=true
+
+# Acceptance: let tracked known_failure gaps FAIL instead of xfail
+gh workflow run ci.yaml --ref my-branch -f strict_acceptance=upd-txn
+```
+
+To get the Docker and Nix slow lanes on a PR without a dispatch, add the
+`run-e2e` label (see [`label-rerun.yml`](#pr-helpers)). The label does **not**
+turn on the E2E suites. Only a release-mode run or a dispatch runs them.
+
+---
+
+## Standalone PR / main checks
+
+Each of these has its own run and its own check. They are not required by
+branch protection.
+
+| Workflow | Triggers | Runs / skips | Manual trigger |
+|---|---|---|---|
+| `docker.yml`, **Docker Build, Test, and Publish** | `pull_request`, `push: main`, `workflow_call` (`release-phase`; upstream's stable release called it, nothing here does) | **PR:** `mode` (phase + classification, one job) → `build` only when the `docker` slow lane is on (Docker meta, dependency manifests, `pm/`, `tests/docker/`, `scripts/build/`, or the `run-e2e` label). Builds slim+desktop × amd64+arm64 and runs the docker integration tests. Never pushes. **Push to `main` on the upstream repo:** always builds, then `publish` (env `container-publish`) and `merge` push `:main` / `:main-desktop` only (never `:latest`). **`release-phase: test`:** builds the claim commit, tests it (unless the claim has no `docker-tests` lane), and archives the exact image. **`release-phase: publish`:** pushes the archived bytes under the attempt ref and returns the manifest digest. No `release: published` trigger, on purpose. | none (`gh run rerun`) |
+| `nix.yml`, **Nix flake check** | `pull_request`, `push: main`, `workflow_call` | `flake-check` runs when the `nix` lane is on (`nix/`, `flake.*`, dependency/npm manifests, `.github/`, `run-e2e` label). Every push to `main` turns it on. `release: true` forces it. | none |
+| `pm-bundle.yml`, **PM Bundle** | `pull_request` on `pm/**` (not `*.md`), `scripts/bundles/**`, the payload cache (`scripts/ci/desktop_build_cache.py`, `.github/actions/desktop-build-cache`), the Windows build deps, `uv.lock`, `pyproject.toml`, itself; `workflow_dispatch`; `workflow_call` | Stages and smoke-tests `hermes pm bundle` on linux-x64, linux-arm64, darwin-arm64, win32-x64, win32-arm64. There is no Intel macOS leg. | `gh workflow run pm-bundle.yml [-f ref=<sha>]` |
+| `termux-verify.yml`, **Termux verification** | `push: main` / `pull_request` on `scripts/termux/**`, `pm/**` (not `*.md`), `tests/scripts/test_termux*`, itself; `workflow_dispatch`; `workflow_call` | `contracts` and `tui` always run. `r2-provisioned` is skipped on PRs. `native-runtime` (arm64) runs only when R2 secrets exist or `release: true`. A release run fails loudly without R2. | `gh workflow run termux-verify.yml` |
+| `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
+| `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`) on the schedule, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
+| `codeql-canaries.yml`, **CodeQL canaries** | `pull_request` on `.github/codeql/**`, `codeql.yml`, itself, `scripts/ci/check_codeql_canaries.py` and `scripts/ci/codeql_alert_drift.py`; weekly `schedule`; `workflow_dispatch` | Calls `codeql.yml` with `canaries: true`: one full scan with the detection canaries in `.github/codeql/canaries` included, fails if any case gives the wrong result, uploads nothing. Also compares the alert counts with main's last scan (advisory). | `gh workflow run codeql-canaries.yml` |
+
+---
+
+## PR helpers
+
+| Workflow | Trigger | What it does / skip conditions |
+|---|---|---|
+| `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
+| `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
+| `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
+
+---
+
+## Post-merge automation on `main`
+
+| Workflow | Trigger | What it does / skip conditions |
+|---|---|---|
+| `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
+| `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
+
+---
+
+## Scheduled monitors
+
+| Workflow | Schedule (UTC) | Other triggers | What it does |
+|---|---|---|---|
+| `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
+| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
+| `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
+| `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
+| `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
+| `osv-scanner.yml` | Mondays 09:00 | dispatch | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab. Advisory (does not fail on vulnerabilities). Intentionally not per-PR. |
+| `sandbox-image.yml` | Mondays 04:23 | PR (paths), dispatch | Upstream only. Rebuilds `nousresearch/hermes-sandbox:desktop` without layer cache so base-image and apt security fixes land between rebuilds. See [standalone](#standalone-pr--main-checks). |
+
+---
+
+## Releases
+
+### Pantheon: `fork-release.yml`
+
+`fork-release.yml`, **Pantheon stable release**, runs on `main` by schedule or
+manual dispatch. The Linux and Windows GPUI package jobs run alongside the
+required stable tests. Every test and package leg must succeed before the
+publish job can create a release. Beta follows the fork's branch tip and builds
+locally when a user applies an update. See [Pantheon release
+channels](../../scripts/desktop-fork/README.md).
+
+Upstream's release controller (its stable, canary and commit-build workflows and
+the desktop bundle pipeline) is not part of Pantheon. The reusable workflows it
+called keep their `workflow_call` surface (`release`, `release-phase`, `commit`),
+but no workflow here calls them that way.
+
+### Install & update E2E family
+
+| Workflow | Triggers | Notes |
+|---|---|---|
+| `install-e2e.yml`, **Install & Update E2E** | `workflow_dispatch`; `workflow_call` | "Can a user on a released version get to this commit?" `pick-releases` samples release tags (newest, oldest, spread; `tag-count` or `install-ref`). `generate-matrix` expands `scripts/sandbox/generate-e2e-matrix.mjs` into linux/windows/macos legs. **Never runs on PRs or pushes.** |
+| `install-e2e-run.yml` | `workflow_call` | Linux/OS-agnostic leg: real `curl \| bash` install, then update. Unsupported method pairs skip (grey). |
+| `install-e2e-windows-run.yml` | `workflow_call` | Windows leg (`install.ps1` one-liner, then update). |
+| `install-e2e-macos-run.yml` | `workflow_call` | macOS leg (script installs on the shared OS-agnostic driver, then update). |
+
+```sh
+gh workflow run install-e2e.yml --ref main -f route=all
+```
+
+### Other release-adjacent workflows
+
+| Workflow | Triggers | Notes |
+|---|---|---|
+| `live-providers.yml`, **Live provider canaries** | `push: tags v*`; `workflow_dispatch` (`filter`) | Live calls to real provider APIs, upstream only. Each case skips when its `LIVE_*_API_KEY` secret is missing. Tags pushed by `GITHUB_TOKEN` do not start it, and stable attempt refs (`rc.*`) do not match `v*`. In practice it runs on dispatch or on a `v*` tag a person pushes. `gh workflow run live-providers.yml -f filter='openrouter-anthropic'` |
+| `sandbox-image.yml` | see [standalone](#standalone-pr--main-checks) | Publishes `:desktop` weekly or on dispatch. |
+| `deploy-site.yml` | see [post-merge](#post-merge-automation-on-main) | The Vercel deploy runs on `release: published` or dispatch. |
+
+---
+
+## Manual-only and iteration-branch workflows
+
+These let you iterate on Windows behaviour without the rest of CI. Push to a
+matching branch, or dispatch:
+
+| Workflow | Branch pattern | Dispatch | Other callers |
+|---|---|---|---|
+| `windows-venv-e2e.yml`, venv-holder live E2E | `wine2e/**` | no | none (`workflow_call` only) |
+| `windows-install-update-e2e.yml`, install.ps1 + `hermes update` | `wine2e-install/**` | yes (`strict_acceptance`) | `tests-os.yml` (`e2e_upgrade` lane) |
+
+```sh
+gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptance=upd-txn
+```
+
+---
+
+## Full index
+
+`R` = reusable only. `PR`/`main` = `pull_request` / `push: main`. `paths` = path-filtered.
+
+| File | Name | Triggers | Called by |
+|---|---|---|---|
+| `archive-inputs.yml` | Archive pinned PM inputs | main (paths), dispatch, call | none |
+| `bootstrap-installer.yml` | Bootstrap installer | R | ci |
+| `catalog-tests.yml` | Catalog tests | R | ci |
+| `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
+| `ci.yaml` | CI | PR, main, dispatch, call | none |
+| `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
+| `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
+| `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
+| `docker.yml` | Docker Build, Test, and Publish | PR, main, call | none |
+| `fork-release.yml` | Pantheon stable release | schedule, main dispatch | none |
+| `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
+| `docs-site-checks.yml` | Docs Site Checks | R | ci |
+| `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e |
+| `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |
+| `install-e2e-windows-run.yml` | install-e2e windows leg | R | install-e2e |
+| `install-e2e.yml` | Install & Update E2E | dispatch, call | none |
+| `js-autofix.yml` | auto-fix lint issues & formatting | main (paths), dispatch | none |
+| `js-tests.yml` | JS Tests | R | ci |
+| `label-rerun.yml` | Label rerun | PR labeled | none |
+| `lint.yml` | Lint (ruff + ty) | R | ci |
+| `live-providers.yml` | Live provider canaries | tags `v*`, dispatch | none |
+| `nix.yml` | Nix flake check | PR, main, call | none |
+| `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
+| `plugin-catalog-ci.yml` | Plugin Catalog CI | PR (paths) | none |
+| `plugin-catalog-review-relay.yml` | Plugin catalog review relay | PR, PR review | none |
+| `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | workflow_run(review relay) | none |
+| `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | none |
+| `remote-backends.yml` | Remote terminal backends | R | ci |
+| `repo-guards.yml` | Repository guards | R | ci |
+| `sandbox-image.yml` | Sandbox desktop image | PR (paths), cron weekly, dispatch | none |
+| `skills-index-freshness.yml` | Skills Index Freshness Check | cron 4 h, dispatch | none |
+| `skills-index.yml` | Build Skills Index | cron 06:00/18:00, main (paths), dispatch | none |
+| `termux-verify.yml` | Termux verification | PR/main (paths), dispatch, call | none |
+| `tests-os.yml` | OS-specific tests | R | ci |
+| `tests.yml` | Tests | R | ci |
+| `windows-install-update-e2e.yml` | Windows install + update E2E | push `wine2e-install/**`, dispatch, call | tests-os |
+| `windows-venv-e2e.yml` | Windows venv-holder live E2E | push `wine2e/**`, call | none |
+
+---
+
+## Known dormant or inert paths
+
+These match the YAML today and are listed so nobody mistakes them for live
+coverage:
+
+- **`archive-inputs.yml`**, `ci.yaml`, `docker.yml`, `nix.yml`, `pm-bundle.yml`,
+  `termux-verify.yml`, `install-e2e.yml` and `windows-venv-e2e.yml` declare
+  `workflow_call` (with `release` / `release-phase` inputs where upstream's
+  release controller passed them), but nothing in this directory calls them
+  that way.
+- Some file header comments are older than the "E2E only on release or
+  dispatch" rule. For example, `windows-install-update-e2e.yml` says it runs
+  on every push to `main`. The `detect` gate in `ci.yaml` is authoritative:
+  the E2E lanes are off for every PR and every push.
+- The `push: tags` / `release: published` triggers (`live-providers`,
+  `deploy-site` Vercel job) do not fire for tags and
+  releases that automation creates with `GITHUB_TOKEN`.

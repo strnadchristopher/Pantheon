@@ -15,9 +15,9 @@ fn manifest() -> serde_json::Value {
 fn selects_only_native_platform_keys_and_ignores_other_clients() {
     let value = manifest();
     let windows = Release::parse(&serde_json::to_vec(&value).unwrap(), Platform::Windows).unwrap();
-    assert!(windows.asset.name.ends_with("win32-x64.zip"));
+    assert!(windows.asset.unwrap().name.ends_with("win32-x64.zip"));
     let linux = Release::parse(&serde_json::to_vec(&value).unwrap(), Platform::Linux).unwrap();
-    assert!(linux.asset.name.ends_with("linux-x64.tar.gz"));
+    assert!(linux.asset.unwrap().name.ends_with("linux-x64.tar.gz"));
     let mut missing = value;
     missing["assets"]
         .as_object_mut()
@@ -384,12 +384,12 @@ fn linux_release(
             build_id: build.into(),
             commit: commit.into(),
         },
-        asset: Asset {
+        asset: Some(Asset {
             name: format!("Hermes-gpui-{build}-linux-x64.tar.gz"),
             url: serve(archive),
             sha256,
             size,
-        },
+        }),
     }
 }
 
@@ -475,4 +475,104 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
     assert!(!newer(old, Some(new)));
     assert!(next_check_delay(true) <= Duration::from_secs(120));
     assert!(next_check_delay(false) <= Duration::from_secs(15 * 60));
+}
+
+#[test]
+fn installed_build_id_prefers_sibling_fork_build_json_and_falls_back_to_env() {
+    let root = temp("build-id");
+    let build = "20261211.0715-aaaaaaaaaaaa";
+    let identity = format!(r#"{{"buildId":"{build}","commit":"{COMMIT}","builtAt":"x"}}"#);
+    fs::write(root.join("fork-build.json"), identity).unwrap();
+    assert_eq!(
+        read_installed_build_id(Some(&root), Some("20261210.0000-bbbbbbbbbbbb")).as_deref(),
+        Some(build)
+    );
+    fs::write(root.join("fork-build.json"), "{invalid json").unwrap();
+    assert_eq!(
+        read_installed_build_id(Some(&root), Some("20261210.0000-bbbbbbbbbbbb")).as_deref(),
+        Some("20261210.0000-bbbbbbbbbbbb")
+    );
+    fs::remove_file(root.join("fork-build.json")).unwrap();
+    assert_eq!(read_installed_build_id(Some(&root), None), None);
+    assert_eq!(read_installed_build_id(Some(&root), Some("   ")), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn beta_tip(sha: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "ref": "refs/heads/beta",
+        "object": {"type": "commit", "sha": sha}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn beta_compares_the_full_checked_commit() {
+    let sha = format!("{}{}", "a".repeat(12), "b".repeat(28));
+    let other = "a".repeat(40);
+    let available = beta::offer(&beta_tip(&sha), Some(&other)).unwrap().unwrap();
+    assert_eq!(available.identity.commit, sha);
+    assert!(available.asset.is_none());
+    assert!(beta::offer(&beta_tip(&sha), Some(&sha)).unwrap().is_none());
+    assert!(beta::offer(&beta_tip(&sha[..12]), None).is_err());
+    assert!(beta::offer(&beta_tip(&sha), None).is_ok());
+    assert!(beta::verify_checkout(true, other.as_bytes(), &sha).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
+    let root = temp("beta-transaction");
+    let old_sha = "a".repeat(40);
+    let old = root.join("releases/20261211.1210-aaaaaaaaaaaa");
+    fs::create_dir_all(&old).unwrap();
+    let old_id = old.file_name().unwrap().to_str().unwrap();
+    for (name, bytes, _) in payload(old_id, &old_sha, b"old") {
+        fs::write(old.join(name), bytes).unwrap();
+    }
+    let relative = old.strip_prefix(&root).unwrap();
+    std::os::unix::fs::symlink(relative, root.join("current")).unwrap();
+    let sha = "b".repeat(40);
+    let release = beta::offer(&beta_tip(&sha), Some(&old_sha))
+        .unwrap()
+        .unwrap();
+
+    let failed = prepare_with(&root, Platform::Linux, &release, |_, _, _, _, _| {
+        Err("synthetic compiler failure".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
+    assert!(!root.join("previous").exists());
+    assert!(!root.join(".update-lock").exists());
+
+    let mut prepared = prepare_with(
+        &root,
+        Platform::Linux,
+        &release,
+        |_, _, _, dest, identity| {
+            for (name, bytes, _) in payload(&identity.build_id, &identity.commit, b"new") {
+                fs::write(dest.join(name), bytes).unwrap();
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let older = root.join("releases/older");
+    fs::create_dir(&older).unwrap();
+    std::os::unix::fs::symlink(&older, root.join("previous")).unwrap();
+    switch(&root, Platform::Linux, &mut prepared).unwrap();
+    restore(&root, Platform::Linux, &prepared).unwrap();
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
+    assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
+    switch(&root, Platform::Linux, &mut prepared).unwrap();
+    prune_releases(&root);
+    assert_eq!(read_identity(&root.join("current")).unwrap().commit, sha);
+    drop(prepared);
+    rollback_in(&root, Platform::Linux).unwrap();
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
+    assert_eq!(
+        fs::read(root.join("current/hermes-desktop-gpui")).unwrap(),
+        b"old"
+    );
+    fs::remove_dir_all(root).unwrap();
 }

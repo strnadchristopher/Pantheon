@@ -12,7 +12,7 @@ from ruamel.yaml import YAML
 from hermes_platform.resolver import locate_command
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github/workflows/docs-site-checks.yml"
+WORKFLOW = ROOT / "tests/ci/fixtures/docs-site-checks.yml"
 
 
 def _typecheck_step_script() -> str:

@@ -10,13 +10,13 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
     const NOTIFICATIONS: &str = "hermes-native.notifications";
     const QUIT: &str = "hermes-native.quit";
     #[cfg(target_os = "macos")]
-    let source = include_bytes!("../../desktop/assets/tray-ink.png").as_slice();
+    let source = include_bytes!("../assets/brand/tray-ink.png").as_slice();
     #[cfg(target_os = "windows")]
-    let source = include_bytes!("../../desktop/assets/icon.png").as_slice();
+    let source = include_bytes!("../assets/brand/icon.png").as_slice();
 
     #[cfg(target_os = "windows")]
     let hwnd = platform::window();
-    let image = image::load_from_memory(source)?
+    let image = crate::brand::decode_png(source)?
         .resize(32, 32, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
     let (width, height) = image.dimensions();

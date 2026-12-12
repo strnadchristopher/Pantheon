@@ -139,6 +139,10 @@ impl Workspace {
                 }
             })
         };
+        if result.is_ok() && !queued {
+            tile.send_count += 1;
+            tile.send_accepted = Some(std::time::Instant::now());
+        }
         if let Some(index) = tile.messages.iter().position(|message| {
             message.display_kind.as_deref() == Some("composer_sending") && message.text() == text
         }) {

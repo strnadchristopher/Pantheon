@@ -7,6 +7,9 @@ from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
 
+_FORK_CATALOG_WAIT_SECONDS = 15
+_FORK_CATALOG_POLL_SECONDS = 0.25
+
 
 def handlers(connection):
     from gateway.session_subscriptions import quota, runtime_update
@@ -231,8 +234,11 @@ def _project(params, policy, cfg):
 
 async def model_options(connection, ref, params):
     flags = {'explicit_only', 'include_unconfigured', 'refresh'}
-    if (set(params) - flags - {'profile', 'session_id'}
-            or any(type(params[k]) is not bool for k in flags & params.keys())):
+    has_inm = 'if_none_match' in params
+    if_none_match = params.get('if_none_match')
+    if (set(params) - flags - {'profile', 'session_id', 'if_none_match'}
+            or any(type(params[k]) is not bool for k in flags & params.keys())
+            or (if_none_match is not None and not isinstance(if_none_match, str))):
         raise AuthorityRefusal('invalid_params')
     policy = _authorize(connection, ref, params)
     agent = connection.authority.agent(ref) if ref.session_id else None
@@ -240,7 +246,7 @@ async def model_options(connection, ref, params):
     model = getattr(agent, 'model', None) or (policy.model if policy else None)
     base_url = getattr(agent, 'base_url', None) or (policy.base_url if policy else None)
 
-    def discover():
+    def discover(*, refresh=False):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.inventory import load_picker_context, build_model_options_payload
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
@@ -250,7 +256,10 @@ async def model_options(connection, ref, params):
             if fork_subscriptions.bindings(cfg).enabled and params.get('explicit_only'):
                 route = policy.config(connection.authority, secrets=False).get('model') if policy else {}
                 pinned = (route or {}).get('provider')
-                return fork_subscriptions.catalog(cfg, pinned or '', model or '')
+                from agent.models_dev import warm_models_dev
+                warm_models_dev()
+                return fork_subscriptions.catalog(cfg, pinned or '', model or '',
+                                                  refresh=refresh, non_blocking=True)
             ctx = load_picker_context()
             selected = provider
             if selected == 'custom':
@@ -259,4 +268,22 @@ async def model_options(connection, ref, params):
                                                      requested=getattr(agent, 'requested_provider', None)) or selected
             return build_model_options_payload(ctx.with_overrides(current_provider=selected,
                 current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
-    return await asyncio.to_thread(discover)
+    result = await asyncio.to_thread(discover, refresh=params.get('refresh', False))
+    if result is None:
+        # The picker treats a successful reply as loaded. Wait for the in-flight discovery
+        # and keep the reply retryable if it has yet to publish a snapshot.
+        try:
+            async with asyncio.timeout(_FORK_CATALOG_WAIT_SECONDS):
+                while result is None:
+                    await asyncio.sleep(_FORK_CATALOG_POLL_SECONDS)
+                    result = await asyncio.to_thread(discover)
+        except TimeoutError:
+            raise AuthorityRefusal('model_catalog_pending',
+                                   detail='Subscription models are still loading. Retry shortly.') from None
+    if has_inm and isinstance(result, dict):
+        from gateway.session_controls import _wire_etag
+        etag = _wire_etag(result)
+        if if_none_match and if_none_match == etag:
+            return {'providers': [], 'etag': etag, 'not_modified': True}
+        result = {**result, 'etag': etag}
+    return result

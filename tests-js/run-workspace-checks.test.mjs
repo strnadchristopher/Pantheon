@@ -23,7 +23,7 @@ function listed(cwd, ...args) {
   return run.stdout.trim().split('\n')
 }
 
-// A workspace whose desktop UI unit prints the args it got, next to units the cost table does not know.
+// A workspace of units the cost table does not know.
 function workspace(name, scripts) {
   const root = join(scratch, name)
   const write = (path, data) => {
@@ -32,32 +32,26 @@ function workspace(name, scripts) {
   }
   write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - extra/*\n')
   write('package.json', { name: 'root', private: true })
-  write('print-args.mjs', "console.log(`ui args: ${process.argv.slice(2).join(' ')}`)\n")
-  write('apps/desktop/package.json', { name: 'desktop', scripts: { 'check:test:ui': 'node ../../print-args.mjs' } })
   for (const [pkg, check] of Object.entries(scripts)) write(`extra/${pkg}/package.json`, { name: pkg, scripts: { check } })
   return root
 }
 
-test.each([1, 2, 3])('the %i shards of the real workspace run every check, the desktop UI suite split across all', (total) => {
+test.each([1, 2, 3])('the %i shards of the real workspace run every check exactly once', (total) => {
   const all = listed(repo)
-  expect(all).toContain('apps/desktop :: check:test:ui')
+  expect(all).toContain('tests-js :: check')
   const shards = Array.from({ length: total }, (_, i) => listed(repo, '--shard', `${i + 1}/${total}`))
-  for (const [i, shard] of shards.entries()) expect(shard).toContain(`apps/desktop :: check:test:ui --shard=${i + 1}/${total}`)
-  const whole = shards.flat().filter(unit => !unit.includes(' --shard='))
-  expect(whole.toSorted()).toEqual(all.filter(unit => unit !== 'apps/desktop :: check:test:ui').toSorted())
+  expect(shards.flat().toSorted()).toEqual(all.toSorted())
 }, 60_000)
 
-test('a split unit gets its shard, and a failing unit fails its shard after the rest ran', () => {
+test('a failing unit fails its shard after the rest ran', () => {
   const root = workspace('split', { fails: 'node -e "process.exit(3)"', passes: 'node -e 0', also: 'node -e 0' })
   const runs = [1, 2].map(i => checks(root, '--shard', `${i}/2`))
-  for (const [i, run] of runs.entries()) expect(run.stdout).toContain(`ui args: --shard=${i + 1}/2`)
   const failing = runs.find(run => run.stdout.includes('FAIL extra/fails :: check'))
   expect(failing.status).toBe(1)
   expect(failing.stderr).toContain('extra/fails :: check failed')
   expect(runs.filter(run => run !== failing).map(run => run.status)).toEqual([0])
   const ran = runs.flatMap(run => run.stdout.match(/^ {2}(?:pass|FAIL) .*$/gm))
   expect(ran.map(line => line.replace(/^.*s {2}/, '')).toSorted()).toEqual([
-    'apps/desktop :: check:test:ui --shard=1/2', 'apps/desktop :: check:test:ui --shard=2/2',
     'extra/also :: check', 'extra/fails :: check', 'extra/passes :: check',
   ])
 }, 60_000)
@@ -80,7 +74,6 @@ test('--shard=i/n selects the same shard as --shard i/n', () => {
   for (const i of [1, 2]) {
     const shard = listed(root, `--shard=${i}/2`)
     expect(shard).toEqual(listed(root, '--shard', `${i}/2`))
-    expect(shard).toContain(`apps/desktop :: check:test:ui --shard=${i}/2`)
     expect(shard.length).toBeLessThan(all.length)
   }
 }, 60_000)

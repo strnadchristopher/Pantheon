@@ -11,7 +11,7 @@ _SYSTEMD_DISABLED_STATES = frozenset({
     "disabled", "masked", "masked-runtime", "static", "indirect", "not-found",
 })
 
-# Same words as the Desktop and Hermes-Setup switch (apps/desktop/src/i18n/en_gateway_autostart.ts).
+# Same words as the Desktop and Hermes-Setup switch (upstream apps/desktop/src/i18n/en_gateway_autostart.ts).
 SERVICE_INSTALL_QUESTION = (
     "Run Hermes in the background at login? Routines and phone connections work without opening Hermes."
 )

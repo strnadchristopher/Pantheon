@@ -1,14 +1,11 @@
 """Exercise the fork's bundled tools, bridge and HTTP reader in a fresh backend process."""
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
-import zipfile
 
 
 def verify_board_copies(home):
@@ -130,58 +127,9 @@ def verify_home(tmp_path, case):
     subprocess.run([sys.executable, "-c", import_probe, __file__, case], check=True, cwd=tmp_path, env=env, timeout=120)
 
 
-# SHA-256 of the adapted artifact recorded in plugins/hermes-genui/FORK.md.
-RENDERER_SHA256 = "7a9ae99006a9218fd93e124ea87761d6fe85008b2c6c030e624fd8601bd63aac"
-
-
-def verify_archive(archive):
-    root = Path(__file__).resolve().parents[2]
-    plugin = root / "plugins" / "hermes-genui"
-    expected = {
-        f"resources/plugins/hermes-genui/{file.relative_to(plugin).as_posix()}": file
-        for file in plugin.rglob("*")
-        if file.is_file() and "__pycache__" not in file.parts and file.suffix != ".pyc"
-    }
-    for name in ("install.sh", "install.ps1"):
-        expected[f"resources/fork-bootstrap/scripts/{name}"] = root / "scripts" / name
-
-    renderer = plugin / "desktop" / "plugin.js"
-    checked = set()
-
-    def check(name, read):
-        if name in checked:
-            raise ValueError(f"{archive}: duplicate resource {name}")
-        source = expected.pop(name, None)
-        if source is None:
-            return
-        checked.add(name)
-        data = read()
-        if data != source.read_bytes():
-            raise ValueError(f"{archive}: content mismatch for {name}")
-        if source == renderer and hashlib.sha256(data).hexdigest() != RENDERER_SHA256:
-            raise ValueError(f"{archive}: renderer differs from the reviewed isolation adaptation")
-
-    if zipfile.is_zipfile(archive):
-        with zipfile.ZipFile(archive) as package:
-            for member in package.infolist():
-                check(member.filename.removeprefix("./"), lambda: package.read(member))
-    else:
-        with tarfile.open(archive, "r|*") as package:
-            for member in package:
-                if member.isfile():
-                    check(member.name.removeprefix("./"), lambda: package.extractfile(member).read())
-    if expected:
-        raise ValueError(f"{archive}: missing {', '.join(sorted(expected))}")
-    print(f"{archive}: reviewed resources passed")
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, action="append", help="also verify resources in a fork release tar or zip")
-    args = parser.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     for case in ("clean", "disabled", "collision", "board-copies"):
         with tempfile.TemporaryDirectory() as tmp:
             verify_home(Path(tmp), case)
         print(f"{case}: passed", flush=True)
-    for archive in args.archive or []:
-        verify_archive(archive)

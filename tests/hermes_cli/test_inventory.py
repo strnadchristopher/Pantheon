@@ -690,16 +690,20 @@ def test_build_models_payload_no_max_models_returns_full_list():
 
 
 
-def test_list_authenticated_providers_refresh_busts_cache():
-    """refresh=True clears the provider-model disk cache exactly once;
-    refresh=False leaves it untouched (so normal picker opens stay snappy)."""
+def test_list_authenticated_providers_refresh_forces_fetch_without_erasing_last_good():
     from hermes_cli import model_switch
 
-    with patch("hermes_cli.models.clear_provider_models_cache") as clear:
+    with (
+        patch("hermes_cli.models.clear_provider_models_cache") as clear,
+        patch("hermes_cli.model_switch_providers._prefetch_provider_models_parallel") as fetch,
+    ):
         model_switch.list_authenticated_providers(refresh=False)
-        assert clear.call_count == 0
+        assert not any(call.kwargs.get("force") for call in fetch.call_args_list)
+        fetch.reset_mock()
         model_switch.list_authenticated_providers(refresh=True)
-        assert clear.call_count == 1
+        fetch.assert_called_once()
+        assert fetch.call_args.kwargs["force"] is True
+        clear.assert_not_called()
 
 
 def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_path, monkeypatch):
@@ -745,8 +749,7 @@ def test_picker_metadata_uses_one_config_read_for_real_models_dev_lookups(tmp_pa
             },
         },
     }
-    monkeypatch.setattr(models_dev, "_models_dev_cache", registry)
-    monkeypatch.setattr(models_dev, "_models_dev_cache_time", float("inf"))
+    monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: registry)
 
     snapshot = config_module.load_config_readonly()
     baseline = [

@@ -15,6 +15,8 @@ static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub struct TileDraft {
     pub key: u64,
     pub create_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_pending: bool,
     pub stored: Option<String>,
     pub title: String,
     pub text: String,
@@ -23,6 +25,9 @@ pub struct TileDraft {
     pub reasoning: Option<crate::wire::Effort>,
     #[serde(default)]
     pub model: Option<crate::model_catalog::ModelChoice>,
+    /// The user picked the subscription by hand; Auto (false) re-ranks seats at send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription_pinned: bool,
     pub unsettled: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimistic: Option<crate::optimistic_send::OptimisticSend>,
@@ -100,13 +105,59 @@ impl Default for TilingPreferences {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HomeThread {
+    pub key: u64,
+    pub session: Option<String>,
+}
+
+impl HomeThread {
+    pub fn matches(&self, key: u64, session: Option<&str>) -> bool {
+        match self.session.as_deref() {
+            Some(id) => session == Some(id),
+            None => self.key == key && session.is_none(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Home {
+    pub enabled: bool,
+    pub key: Option<u64>,
+    pub session: Option<String>,
+    pub previous: Option<String>,
+    pub threads: Vec<HomeThread>,
+    pub seen: Vec<String>,
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            key: None,
+            session: None,
+            previous: None,
+            threads: Vec::new(),
+            seen: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub active: u64,
+    #[serde(default)]
+    pub home: Home,
     pub tiles: Vec<TileDraft>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub model_choices: std::collections::BTreeMap<String, crate::model_catalog::ModelChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_catalog: Option<crate::model_catalog::ModelCatalog>,
+    /// Starred models for this profile, by `model_routing::favorite_key`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub pinned_subscriptions: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub parked: Vec<TileDraft>,
     pub layout: Layout,
@@ -245,6 +296,8 @@ mod tests {
             "active": 1, "tiles": [], "layout": "grid", "flipped": false, "sidebar_width": 300.0,
         });
         let restored: State = serde_json::from_value(old).unwrap();
+        assert!(restored.home.enabled);
+        assert_eq!(restored.home.session, None);
         assert!(
             restored.sidebar_open,
             "a file from before the toggle persisted opens it"
@@ -298,13 +351,26 @@ mod tests {
         let mut store = Store::new(&dir, "profile-test-a");
         let state = State {
             active: 2,
+            home: Home {
+                enabled: false,
+                session: Some("home-only-a".into()),
+                threads: vec![HomeThread { key: 3, session: None }],
+                ..Home::default()
+            },
             model_catalog: Some(serde_json::from_value(serde_json::json!({
                 "providers": [{"slug": "fixture", "name": "Fixture", "models": ["cached-model"]}]
             })).unwrap()),
+            pinned_subscriptions:std::collections::BTreeSet::from(["chat".into()]),
+            favorite_models: vec!["claude-opus-5-5".into(), "fork-openai:gpt-6.2-sol".into()],
             parked: vec![TileDraft {
                 key: 3,
                 text: "closed draft".into(),
                 reasoning: Some(crate::wire::Effort::High),
+                model: Some(crate::model_catalog::ModelChoice {
+                    model: "claude-opus-5-5".into(),
+                    provider: "claude-1".into(),
+                }),
+                subscription_pinned: true,
                 ..TileDraft::default()
             }],
             model_choices: std::collections::BTreeMap::from([(
@@ -335,7 +401,14 @@ mod tests {
             Store::new(&dir, "profile-test-a").load().unwrap(),
             Some(state)
         );
+        // Favorites and the subscription pin belong to profile A only.
         assert_eq!(Store::new(&dir, "profile-test-b").load().unwrap(), None);
+        assert_eq!(
+            Store::new(&dir, "https://other.invalid\nprofile-test-a")
+                .load()
+                .unwrap(),
+            None
+        );
         let mut wrong_identity = Store::new(&dir, "profile-test-b");
         wrong_identity.path = store.path.clone();
         assert!(wrong_identity.load().is_err());

@@ -1,0 +1,79 @@
+"""Run the real stable publisher with a local GitHub command double."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PUBLISHER = Path(__file__).resolve().parents[2] / "scripts/desktop-fork/publish-release"
+SHA = "abcdef012345" + "0" * 28
+BUILD = "20261211.1210-abcdef012345"
+GATES = ("RELEASE_PLAN", "RELEASE_PYTHON", "RELEASE_GPUI_TESTS", "RELEASE_PACKAGES")
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux stable publication runner")
+class StablePublicationTest(unittest.TestCase):
+    def test_only_green_main_can_reach_release_creation(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch)
+            fake_gh = home / "gh"
+            fake_gh.write_text(
+                '#!/usr/bin/env bash\n'
+                'case "$*" in\n'
+                '  "api repos/"*"git/ref/heads/main"*) echo "$GITHUB_SHA" ;;\n'
+                '  "api --paginate "*) echo "[]" ;;\n'
+                '  "release create "*) cp latest.json "$FIXTURE_PUBLISHED" ;;\n'
+                '  *) exit 91 ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o700)
+            artifacts = home / "artifacts"
+            artifacts.mkdir()
+            for name in (f"Hermes-gpui-{BUILD}-linux-x64.tar.gz",
+                         f"Hermes-gpui-{BUILD}-win32-x64.zip"):
+                (artifacts / name).write_bytes(b"synthetic release input")
+            (artifacts / "install-gpui.sh").write_text(
+                'channel=${PANTHEON_CHANNEL:-stable}\n', encoding="utf-8",
+            )
+            (artifacts / "install-gpui.ps1").write_text(
+                "$Channel = else { 'stable' } # default-channel\n", encoding="utf-8",
+            )
+            published = home / "published.json"
+            env = {
+                "PATH": os.pathsep.join((str(home), os.defpath)),
+                "HOME": str(home), "GH_TOKEN": "unused-by-command-double",
+                "GITHUB_REPOSITORY": "strnadchristopher/Pantheon",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": SHA,
+                "FIXTURE_PUBLISHED": str(published),
+                **dict.fromkeys(GATES, "success"),
+            }
+
+            def run(extra_env=None, *args):
+                return subprocess.run(
+                    [str(PUBLISHER), SHA, "--artifacts", str(artifacts), *args],
+                    env={**env, **(extra_env or {})}, capture_output=True, text=True,
+                    encoding="utf-8", timeout=15, check=False,
+                )
+
+            for gate in GATES:
+                for status in ("failure", "cancelled", "skipped", ""):
+                    with self.subTest(gate=gate, status=status):
+                        result = run({gate: status})
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertFalse(published.exists())
+            self.assertNotEqual(run({"GITHUB_REF": "refs/heads/beta"}).returncode, 0)
+            self.assertNotEqual(run(None, "--channel", "beta").returncode, 0)
+            self.assertFalse(published.exists())
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads(published.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["commit"], SHA)
+            self.assertEqual(manifest["channel"], "stable")
+            self.assertCountEqual(manifest["assets"], ("linux-x64-gpui", "win32-x64-gpui"))
+
+
+if __name__ == "__main__":
+    unittest.main()

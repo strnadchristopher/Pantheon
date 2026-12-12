@@ -41,10 +41,10 @@ def build_webapp_parser(
                         help="Port the gateway serves the Webapp on, saved as webapp.port (default 9120)")
     parser.add_argument("--no-open", action="store_true", help="Print the one-use link instead of opening a browser")
     parser.add_argument("--force-build", action="store_true",
-                        help="Rebuild the Webapp bundle even when its build receipt is current")
-    parser.add_argument("--skip-build", action="store_true", help="Use the existing Webapp bundle as is")
+                        help="Refused: Pantheon builds no Webapp bundle (kept for compatibility)")
+    parser.add_argument("--skip-build", action="store_true", help="Use the existing Webapp bundle as is (the default; Pantheon builds none)")
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--build-only", action="store_true", help="Build the Webapp bundle and stop")
+    action.add_argument("--build-only", action="store_true", help="Check the prebuilt Webapp bundle (HERMES_WEBAPP_DIST) and stop")
     action.add_argument("--status", action="store_true", help="Show whether the gateway is serving the Webapp")
     action.add_argument("--sign-out", action="store_true",
                         help="Sign out every Webapp tab (each needs a new link from hermes webapp)")

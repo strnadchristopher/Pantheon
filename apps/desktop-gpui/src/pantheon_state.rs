@@ -54,6 +54,10 @@ impl Project {
 pub(crate) struct ProjectPage {
     #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,7 +121,10 @@ macro_rules! r5_method {
     };
 }
 
-r5_method!(ListProjects, "projects.list", ProjectPage, {});
+r5_method!(ListProjects, "projects.list", ProjectPage, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+});
 r5_method!(ProjectPalette, "projects.palette", PaletteReply, {});
 r5_method!(CreateProject, "projects.create", ProjectReply, {
     pub name: String,
@@ -293,6 +300,8 @@ pub(crate) struct ProjectEdit {
 pub(crate) struct Pantheon {
     pub supported: bool,
     pub projects: Vec<Project>,
+    /// The last full `projects.list` page and its etag.
+    pub projects_etag: Option<(String, Vec<Project>)>,
     pub projects_loaded: bool,
     pub projects_error: Option<String>,
     projects_stale: bool,
@@ -308,6 +317,8 @@ pub(crate) struct Pantheon {
     pub menu_focus: Option<FocusHandle>,
     /// Where each chat row was last painted, so the keyboard can open its menu.
     pub row_bounds: std::rc::Rc<std::cell::RefCell<BTreeMap<String, gpui::Bounds<Pixels>>>>,
+    /// The chat row under the pointer: its title fades under the hover actions.
+    pub hovered: Option<String>,
     pub renaming: Option<Renaming>,
     pub deleting: Option<PendingDelete>,
     /// Deletes the gateway is deciding on, to restore if it refuses.
@@ -412,11 +423,13 @@ impl Workspace {
         });
         if self.pantheon.supported {
             self.load_projects(cx);
-            self.call(
-                Operation::Pantheon(PantheonOp::Palette),
-                ProjectPalette {},
-                cx,
-            );
+            if self.pantheon.palette.is_empty() {
+                self.call(
+                    Operation::Pantheon(PantheonOp::Palette),
+                    ProjectPalette {},
+                    cx,
+                );
+            }
             self.load_helper(cx);
         }
         cx.notify();
@@ -433,9 +446,15 @@ impl Workspace {
             self.pantheon.projects_stale = self.pantheon.supported;
             return;
         }
+        let if_none_match = self.compact_wire_supported().then(|| {
+            self.pantheon
+                .projects_etag
+                .as_ref()
+                .map_or_else(String::new, |(etag, _)| etag.clone())
+        });
         self.call(
             Operation::Pantheon(PantheonOp::Projects),
-            ListProjects {},
+            ListProjects { if_none_match },
             cx,
         );
     }
@@ -502,6 +521,9 @@ impl Workspace {
 
     /// The chat's name as rows show it (edits included), for headers.
     pub(crate) fn tile_title(&self, tile: &super::Tile) -> String {
+        if self.is_home(tile) {
+            return self.home_name().to_owned();
+        }
         tile.stored
             .as_deref()
             .and_then(|sid| self.pantheon.edits.get(sid))
@@ -1434,7 +1456,25 @@ impl Workspace {
     pub(super) fn finish_pantheon(&mut self, op: PantheonOp, reply: Reply, cx: &mut Context<Self>) {
         match op {
             PantheonOp::Projects => match reply.decode::<ListProjects>() {
-                Ok(page) => {
+                Ok(mut page) => {
+                    // `not_modified` stands for the cached page it matched: install that page as a
+                    // full reply would be (optimistic local edits are replaced either way).
+                    if page.not_modified == Some(true) {
+                        let Some((_, projects)) = self
+                            .pantheon
+                            .projects_etag
+                            .as_ref()
+                            .filter(|(etag, _)| page.etag.as_ref() == Some(etag))
+                        else {
+                            self.pantheon.projects_etag = None;
+                            self.load_projects(cx);
+                            return;
+                        };
+                        page.projects = projects.clone();
+                    } else {
+                        self.pantheon.projects_etag =
+                            page.etag.clone().map(|etag| (etag, page.projects.clone()));
+                    }
                     // Keep projects still being created, so their editor stays.
                     let pending: Vec<Project> = self
                         .pantheon
@@ -1667,6 +1707,9 @@ impl Workspace {
                         hermes_desktop_gpui::wire::Resume {
                             session_id: sid.clone(),
                             display_projection: false,
+                            omit_messages: true,
+                            display_only: false,
+                            include_inventory: self.compact_wire_supported().then_some(false),
                         },
                         cx,
                     ) {

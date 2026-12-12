@@ -792,6 +792,8 @@ def overlay(runner, page):
             trigger = {"connections": "add-mcp", "agents": "new-agent", "routines": "new-routine"}[page]
             w.click(trigger)
             w.wait(lambda f: f["state"]["management"]["managementEditor"], f"{page} editor did not open")
+            if page == "routines" and "management-instructions" not in w.read()["anchors"]:
+                w.click("management-script-only")
             fields = [
                 ("management-name", {"connections": "parity", "agents": "parity-agent",
                                      "routines": "Parity routine"}[page]),
@@ -814,7 +816,7 @@ def overlay(runner, page):
                     return "parity" in state["connectedNames"]
                 if page == "agents":
                     return "parity-agent" in state["agentNames"]
-                return frame["anchors"].get("page-row-0-title", {}).get("text", {}).get("value") == "Parity routine"
+                return observed_button(frame, "routine-row-0", "Parity routine")
             try:
                 w.wait(saved, f"{page} did not reload the saved management entry")
             except Unavailable as error:

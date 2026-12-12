@@ -1,10 +1,11 @@
 use crate::{
     pages::Page,
     theme::Palette,
-    ui::{button, column, muted},
+    ui::{list_row, muted},
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
 
 #[derive(Clone, Copy)]
@@ -61,6 +62,7 @@ const GROUPS: &[(&str, &[Row])] = &[
     (
         "Commands",
         &[
+            ("Toggle sidebar", Some(ToggleSidebar)),
             ("Toggle layout edit mode", None),
             ("Reload desktop plugins", None),
             ("Reset layout", Some(ResetLayout)),
@@ -170,6 +172,8 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
+            ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
+            ("Inbox", Some(Open(Overlay::Tray))),
             ("Check for updates", Some(Open(Overlay::Updates))),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
@@ -210,6 +214,46 @@ fn matches(label: &str, query: &str) -> bool {
     query.split_whitespace().all(|part| label.contains(part))
 }
 
+/// The shortcut beside a palette command, in the platform's own spelling.
+fn shortcut_hint(label: &str) -> Option<String> {
+    let primary = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    let keys = match label {
+        "New chat" => format!("{primary} N"),
+        "Settings" => format!("{primary} ,"),
+        "Toggle sidebar" => format!("{primary} D"),
+        "Toggle right sidebar" => format!("{primary} Shift D"),
+        "Close focused tile" | "Tiles: Close focused tile" => format!("{primary} W"),
+        "New chat in a new tile" | "Tiles: New chat in a new tile" => "Ctrl Alt Enter".into(),
+        "Flip layout" | "Tiles: Flip orientation" => "Ctrl Alt /".into(),
+        "Toggle fullscreen tile" | "Tiles: Toggle fullscreen tile" => "Ctrl Alt F".into(),
+        "Save workspace" | "Tiles: Save open tiles as a workspace" => "Ctrl Alt S".into(),
+        "Workspaces and tiling settings…" | "Tiles: Restore workspace" => "Ctrl Alt O".into(),
+        "Tiles: Next layout" => "Ctrl Alt Space".into(),
+        _ => return None,
+    };
+    Some(keys)
+}
+
+/// What Enter (or a click) on a highlighted palette row does.
+#[derive(Clone)]
+enum Target {
+    Run(Command),
+    Plugin(&'static str, &'static Contribution),
+    Session { sid: String, title: String },
+}
+
+/// Moves a list highlight by `delta`, wrapping at both ends.
+pub(crate) fn step_cursor(current: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    (current as isize + delta).rem_euclid(count as isize) as usize
+}
+
 impl Workspace {
     pub(super) fn palette_inventory(&self) -> Vec<(&'static str, Vec<&'static str>)> {
         groups()
@@ -218,69 +262,22 @@ impl Workspace {
             .collect()
     }
 
-    pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
-        let mut native = self.native_nav(
-            hermes_desktop_gpui::native_plugins::Area::Command,
-            palette,
-            cx,
-        );
-        let mut rows: Vec<AnyElement> = groups()
-            .iter()
-            .filter_map(|(group, rows)| {
-                let rows = rows
-                    .iter()
-                    .filter(|(label, _)| matches(label, &query))
-                    .collect::<Vec<_>>();
-                if rows.is_empty() {
-                    return None;
-                }
-                Some(
-                    column()
-                        .child(
-                            muted(group.to_uppercase(), palette)
-                                .px(px(10.))
-                                .py(px(4.))
-                                .text_size(px(12.)),
-                        )
-                        .children(rows.into_iter().map(|&(label, command)| {
-                            button(
-                                SharedString::from(format!("{group}/{label}")),
-                                label,
-                                palette,
-                            )
-                            .h(px(32.))
-                            .pl(row_pad)
-                            .when(label == "New chat" && query.is_empty(), |button| {
-                                button.bg(palette.selected)
-                            })
-                            .when_some(command, |button, command| {
-                                button.on_click(cx.listener(move |app, _, window, cx| {
-                                    app.run_palette(command, window, cx);
-                                }))
-                            })
-                            .when(command.is_none(), |button| {
-                                button
-                                    .tab_stop(false)
-                                    .cursor(CursorStyle::Arrow)
-                                    .text_color(palette.muted)
-                            })
-                        }))
-                        .into_any_element(),
-                )
-            })
-            .collect();
-        let matching_sessions: Vec<(String, crate::workspace::pantheon_state::RowView)> = self
-            .rows
+    fn palette_query(&self, cx: &App) -> String {
+        self.palette_input.read(cx).text.trim().to_lowercase()
+    }
+
+    fn palette_sessions(
+        &self,
+        query: &str,
+    ) -> Vec<(String, crate::workspace::pantheon_state::RowView)> {
+        self.rows
             .iter()
             .filter(|session| !crate::workspace::shell_state::is_blank(session))
             .filter_map(|session| {
                 let view = self.row_view(session);
                 // "Gimme" finds every chat in the Gimme project.
                 let project = view.project.as_ref().map(|p| p.name.as_str()).unwrap_or("");
-                if !matches(&view.title, &query)
-                    && !(!project.is_empty() && matches(project, &query))
+                if !matches(&view.title, query) && !(!project.is_empty() && matches(project, query))
                 {
                     return None;
                 }
@@ -290,85 +287,234 @@ impl Workspace {
                     .unwrap_or_else(|| session.session_id.clone());
                 Some((sid, view))
             })
-            .collect();
-        if !matching_sessions.is_empty() {
-            rows.push(
-                column()
-                    .child(
-                        muted("SESSIONS", palette)
-                            .px(px(10.))
-                            .py(px(4.))
-                            .text_size(px(12.)),
+            .collect()
+    }
+
+    /// Every row Up/Down can land on, in display order: enabled commands, then chats.
+    fn palette_targets(&self, query: &str) -> Vec<Target> {
+        let commands = groups()
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .filter(|(label, _)| matches(label, query))
+            .filter_map(|(_, command)| command.map(Target::Run));
+        let sessions =
+            self.palette_sessions(query)
+                .into_iter()
+                .map(|(sid, view)| Target::Session {
+                    sid,
+                    title: view.title,
+                });
+        let plugins = self
+            .native
+            .host
+            .contributions(Area::Command)
+            .into_iter()
+            .filter(|(_, c)| matches(c.title, query))
+            .map(|(id, c)| Target::Plugin(id, c));
+        commands.chain(sessions).chain(plugins).collect()
+    }
+
+    fn palette_index(&self, query: &str, count: usize) -> usize {
+        if self.palette_cursor.0 == query {
+            self.palette_cursor.1.min(count.saturating_sub(1))
+        } else {
+            0
+        }
+    }
+
+    /// Up/Down while typing in the palette: move the highlight and keep it in view.
+    pub(crate) fn move_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let query = self.palette_query(cx);
+        let count = self.palette_targets(&query).len();
+        if count == 0 {
+            return;
+        }
+        let next = step_cursor(self.palette_index(&query, count), delta, count);
+        self.palette_cursor = (query, next);
+        self.palette_reveal.set(true);
+        cx.notify();
+    }
+
+    /// A fresh palette: empty query, first row highlighted, list at the top.
+    pub(crate) fn reset_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_input
+            .update(cx, |editor, cx| editor.set_text(String::new(), cx));
+        self.palette_cursor = (String::new(), 0);
+        self.palette_reveal.set(true);
+    }
+
+    pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let query = self.palette_query(cx);
+        let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
+        let targets = self.palette_targets(&query);
+        let selected = self.palette_index(&query, targets.len());
+        // Flat children, so `scroll_to_item` indices match: headers count as items.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut target = 0usize;
+        let mut reveal: Option<usize> = None;
+        let header = |label: &'static str| {
+            div()
+                .px(px(10.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.muted)
+                .child(label)
+                .into_any_element()
+        };
+        for &(group, entries) in groups() {
+            let entries: Vec<_> = entries
+                .iter()
+                .filter(|(label, _)| matches(label, &query))
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            rows.push(header(group));
+            for &(label, command) in entries {
+                let highlighted = command.is_some() && target == selected;
+                if highlighted {
+                    reveal = Some(rows.len());
+                }
+                if command.is_some() {
+                    target += 1;
+                }
+                rows.push(
+                    list_row(
+                        SharedString::from(format!("{group}/{label}")),
+                        highlighted,
+                        palette,
                     )
-                    .children(matching_sessions.into_iter().map(|(sid, view)| {
-                        let click_sid = sid.clone();
-                        let click_title = view.title.clone();
-                        button(SharedString::from(format!("Sessions/{sid}")), "", palette)
-                            .h(px(32.))
-                            .w_full()
-                            .pl(row_pad)
-                            .child(super::pantheon_ui::chat_name(
-                                view.project.as_ref(),
-                                view.title.clone(),
-                                palette.ink,
-                                palette,
-                            ))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.dismiss(window, cx);
-                                app.open_stored(click_sid.clone(), click_title.clone(), window, cx);
-                            }))
+                    .pl(row_pad)
+                    .pr(px(10.))
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(div().min_w_0().truncate().child(label))
+                    .children(shortcut_hint(label).map(|keys| {
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .font_family("Geist Mono")
+                            .child(keys)
                     }))
+                    .when(highlighted, |row| {
+                        row.children(crate::probe::region(&self.probe, "palette-selected", None))
+                    })
+                    .when_some(command, |button, command| {
+                        button.on_click(cx.listener(move |app, _, window, cx| {
+                            app.run_palette(command, window, cx);
+                        }))
+                    })
+                    .when(command.is_none(), |button| {
+                        button
+                            .tab_stop(false)
+                            .cursor(CursorStyle::Arrow)
+                            .text_color(palette.muted)
+                    })
+                    .into_any_element(),
+                );
+            }
+        }
+        let matching_sessions = self.palette_sessions(&query);
+        if !matching_sessions.is_empty() {
+            rows.push(header("Chats"));
+            for (sid, view) in matching_sessions {
+                let highlighted = target == selected;
+                if highlighted {
+                    reveal = Some(rows.len());
+                }
+                target += 1;
+                let click_sid = sid.clone();
+                let click_title = view.title.clone();
+                rows.push(
+                    list_row(
+                        SharedString::from(format!("Sessions/{sid}")),
+                        highlighted,
+                        palette,
+                    )
+                    .w_full()
+                    .pl(row_pad)
+                    .pr(px(10.))
+                    .child(super::pantheon_ui::chat_name(
+                        view.project.as_ref(),
+                        view.title.clone(),
+                        palette.ink,
+                        palette,
+                    ))
+                    .when(highlighted, |row| {
+                        row.children(crate::probe::region(&self.probe, "palette-selected", None))
+                    })
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.dismiss(window, cx);
+                        app.open_stored(click_sid.clone(), click_title.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        for (index, entry) in targets.into_iter().enumerate().skip(target) {
+            let Target::Plugin(id, c) = entry else {
+                continue;
+            };
+            let anchor = format!("native-nav/{id}/{}", c.id);
+            if index == selected {
+                reveal = Some(rows.len());
+            }
+            rows.push(
+                list_row(
+                    SharedString::from(anchor.clone()),
+                    index == selected,
+                    palette,
+                )
+                .children(crate::probe::region(&self.probe, anchor, None))
+                .when(index == selected, |r| {
+                    r.children(crate::probe::region(&self.probe, "palette-selected", None))
+                })
+                .child(c.title)
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let t = c.target();
+                    app.open_native(id, t.surface, t.pane, t.recent_resource, w, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        if let Some(index) = reveal.filter(|_| self.palette_reveal.replace(false)) {
+            // Keep the group header visible above the first row of a group.
+            self.palette_scroll
+                .scroll_to_item(index.saturating_sub(usize::from(index == 1)));
+        }
+        if rows.is_empty() {
+            rows.push(
+                muted("No matches", palette)
+                    .px(px(10.))
+                    .py(px(10.))
                     .into_any_element(),
             );
         }
-        rows.append(&mut native);
+
         rows
     }
 
     pub(super) fn select_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.palette_input.read(cx).text.trim().to_lowercase();
-        if let Some(command) = groups()
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .find_map(|(label, command)| command.filter(|_| matches(label, &query)))
+        let query = self.palette_query(cx);
+        let targets = self.palette_targets(&query);
+        if let Some(target) = targets
+            .get(self.palette_index(&query, targets.len()))
+            .cloned()
         {
-            self.run_palette(command, window, cx);
-            return;
-        }
-        if let Some((id, contribution)) = self
-            .native
-            .host
-            .contributions(hermes_desktop_gpui::native_plugins::Area::Command)
-            .into_iter()
-            .find(|(_, c)| !query.is_empty() && matches(c.title, &query))
-        {
-            let target = contribution.target();
-            self.open_native(
-                id,
-                target.surface,
-                target.pane,
-                target.recent_resource,
-                window,
-                cx,
-            );
-            return;
-        }
-        if let Some((sid, title)) = self.rows.iter().find_map(|session| {
-            let view = self.row_view(session);
-            let title = view.title;
-            let project = view.project.map(|p| p.name).unwrap_or_default();
-            (matches(&title, &query) || (!project.is_empty() && matches(&project, &query))).then(
-                || {
-                    let sid = session
-                        .resolved_id
-                        .clone()
-                        .unwrap_or_else(|| session.session_id.clone());
-                    (sid, title)
-                },
-            )
-        }) {
-            self.dismiss(window, cx);
-            self.open_stored(sid, title, window, cx);
+            match target {
+                Target::Plugin(id, c) => {
+                    let t = c.target();
+                    self.open_native(id, t.surface, t.pane, t.recent_resource, window, cx);
+                }
+                Target::Run(command) => self.run_palette(command, window, cx),
+                Target::Session { sid, title } => {
+                    self.dismiss(window, cx);
+                    self.open_stored(sid, title, window, cx);
+                }
+            }
         }
     }
 
@@ -423,15 +569,46 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, groups};
+    use super::{Command, groups, shortcut_hint, step_cursor};
     use crate::workspace::Overlay;
 
     #[test]
-    fn mvp_palette_contains_no_page_commands() {
-        let has_page = groups()
+    fn palette_highlight_wraps_and_survives_an_empty_list() {
+        assert_eq!(step_cursor(0, 1, 3), 1);
+        assert_eq!(step_cursor(2, 1, 3), 0);
+        assert_eq!(step_cursor(0, -1, 3), 2);
+        assert_eq!(step_cursor(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn sidebar_hints_match_the_new_bindings() {
+        let hint = shortcut_hint("Toggle sidebar").unwrap();
+        assert!(hint.ends_with(" D") && !hint.contains("Shift"));
+        assert!(
+            shortcut_hint("Toggle right sidebar")
+                .unwrap()
+                .ends_with("Shift D")
+        );
+        assert!(groups().iter().all(|(_, rows)| {
+            rows.iter()
+                .all(|(label, _)| shortcut_hint(label).is_none_or(|keys| !keys.contains(" B")))
+        }));
+    }
+
+    #[test]
+    fn mvp_palette_exposes_only_the_routines_page() {
+        let pages: Vec<_> = groups()
             .iter()
             .flat_map(|(_, rows)| rows.iter())
-            .any(|(_, cmd)| matches!(cmd, Some(Command::Open(Overlay::Page(_)))));
-        assert_eq!(has_page, !crate::mvp::MVP);
+            .filter_map(|(_, cmd)| match cmd {
+                Some(Command::Open(Overlay::Page(page))) => Some(*page),
+                _ => None,
+            })
+            .collect();
+        if crate::mvp::MVP {
+            assert_eq!(pages, vec![crate::pages::Page::Routines]);
+        } else {
+            assert!(pages.contains(&crate::pages::Page::Routines));
+        }
     }
 }

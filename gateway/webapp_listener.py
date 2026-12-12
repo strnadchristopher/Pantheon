@@ -349,9 +349,9 @@ def _one_use_links_work(platform: str = sys.platform) -> bool:
 
 #: How every missing-bundle reason starts; ``hermes webapp --status`` asks for no restart after it.
 NOT_BUILT = "The Webapp is not built"
-#: Why a bundle ``hermes update`` could not rebuild is not served (``hermes_cli.webapp.mark_webapp_stale``).
-NOT_REBUILT = (f"{NOT_BUILT} for this version of Hermes: hermes update could not rebuild it. "
-               "Run hermes webapp to rebuild it.")
+#: Why a bundle marked out of date (``hermes_cli.webapp.STALE_MARKER``) is not served.
+NOT_REBUILT = (f"{NOT_BUILT} for this version of Hermes: the bundle is marked out of date. "
+               "Point HERMES_WEBAPP_DIST at a current prebuilt bundle.")
 
 
 def bundle_stale_reason(dist) -> str | None:
@@ -366,7 +366,8 @@ def bundle_missing_reason(dist) -> str | None:
     rebuilt, so building it needs no gateway restart."""
     if (Path(dist) / "index.html").is_file():
         return bundle_stale_reason(dist)
-    return f"{NOT_BUILT} ({Path(dist) / 'index.html'} is missing). Run hermes webapp to build it."
+    return (f"{NOT_BUILT} ({Path(dist) / 'index.html'} is missing). Pantheon builds no Webapp renderer; "
+            "set HERMES_WEBAPP_DIST to a prebuilt bundle.")
 
 
 def _bundle_missing(web) -> str | None:

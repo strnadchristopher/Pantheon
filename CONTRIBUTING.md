@@ -175,13 +175,13 @@ script or tool in this repository, so the commands below also work without
 | `just test <paths>` | `scripts/run_tests.sh <paths>`; refuses to start without a path, even with flags |
 | `just test-all` | the full Python suite |
 | `just js-install`, `just check-js`, `just test-js` | `pnpm install --frozen-lockfile`, `pnpm -r check`, `pnpm -r test` (after building `@hermes/ink`) |
-| `just desktop`, `just tui` | the desktop and TUI dev servers |
+| `just tui` | the TUI dev server |
 | `just docs-install`, `just docs-build` | the website's `npm ci` and `build:fast` |
 | `just docs-generate`, `just docs-check` | regenerate the skill docs pages; then every docs check CI runs (committed pages match, links, diagrams) |
 | `just lock` | `scripts/relock.sh`: refreshes `uv.lock` after a `pyproject.toml` change, then re-syncs |
 | `just check-repo-guards`, `just check-uv-lock` | the repo-guards history, contributor and supply-chain steps, and the `uv.lock` check, through `scripts/ci/local_step.sh` against the merge base with `origin/main` |
 | `just check-icons`, `just lint-docker`, `just check-plugin-catalog`, `just check-nix` | the committed-icons check, hadolint and shellcheck on the container inputs, the catalog validator, `nix flake check` |
-| `just test-catalog`, `just test-whatsapp-bridge`, `just test-rust` | the plugin-catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`), the bootstrap installer's `cargo test --lib` |
+| `just test-catalog`, `just test-whatsapp-bridge` | the plugin-catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`) |
 
 Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under
@@ -240,7 +240,7 @@ than copying production credentials into the checkout.
 
 ### JavaScript workspaces and website
 
-From the repository root, run `pnpm install --frozen-lockfile` (`just js-install`) for the desktop,
+From the repository root, run `pnpm install --frozen-lockfile` (`just js-install`) for the
 TUI, dashboard, and shared JS workspaces. `pm/lock.json` pins pnpm
 (`source ./activate`, or `. .\activate.ps1` in PowerShell, provides that exact
 version). An install that runs lifecycle scripts refuses any other pnpm, a direct or
@@ -273,7 +273,8 @@ when it or any non-optional dependency it pulls in declares `engines` the curren
 or npm does not satisfy, where it would only warn outside the checkout.
 
 Use a Node version accepted by the corresponding `package.json` engines.
-Native desktop dependencies can also require the platform build toolchain.
+The native desktop (`apps/desktop-gpui`) is a Rust/Cargo project outside the JS
+workspaces; its [README](apps/desktop-gpui/README.md) covers building and testing it.
 
 Logos and icons are generated from `assets/nous-girl-*.svg` and
 `assets/backgrounds/`. `node scripts/generate-icons.mjs` (`just icons`) renders them with the
@@ -300,6 +301,32 @@ subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
+
+### Pruning low-value tests
+
+Pantheon deletes test files that give no signal the rest of the suite does not
+already give. A static score alone is not enough evidence: in review most
+statically flagged files were the only check of some behaviour. Pruning
+therefore takes two steps:
+
+```bash
+# Per-file coverage of the whole suite (branch + per-test contexts). Slow:
+# about 3 h with 8 workers on 24 cores. coverage and pytest-cov are not project
+# dependencies: pip install --target /var/tmp/tv-tools coverage pytest-cov
+python scripts/test_value_coverage.py collect /var/tmp/tv-cov --tools-dir /var/tmp/tv-tools --workers 8
+# Static candidates, gated so the survivors still execute every production arc.
+python scripts/test_value_audit.py --coverage-dir /var/tmp/tv-cov --no-module-floor --prune --summary
+# Add --apply to delete them; it also appends them to pm/pantheon-pruned-tests.txt.
+```
+
+Files coverage cannot judge are never pruned: tests that start a child process
+(directly or through a fixture or helper), tests of helper modules under
+`tests/`, tests that read repo artifacts, Windows/macOS-only tests, and tests
+any other repo file names. `scripts/test_value_keep.txt` lists files that must stay despite both signals
+(for example, the only test to catch a seeded bug). Upstream intake resolves
+upstream edits to paths in `pm/pantheon-pruned-tests.txt` in favor of the
+deletion. When a take adds new upstream test files, its decision note gives the
+`--paths` command to score them.
 See [Package management](website/docs/reference/package-management.md) for PM commands and runtime ownership.
 
 ---

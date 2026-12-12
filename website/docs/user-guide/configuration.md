@@ -3369,6 +3369,11 @@ checkpoints:
 
 ## Delegation
 
+`delegation.prewarm` prepares workers in the background to reduce startup time.
+`delegation.prewarm_count` sets the target per profile and configuration (default 2,
+range 0–8). Set `delegation.phase_timing` to `true` to record startup phase timings
+when diagnosing slow delegation. Timing is off by default.
+
 Configure subagent behavior for the delegate tool:
 
 ```yaml
@@ -3469,6 +3474,20 @@ Hermes uses two different context scopes:
 See also:
 - [Personality & SOUL.md](./features/personality.md)
 - [Context Files](./features/context-files.md)
+
+## Pantheon project discovery and older desktop settings
+
+`desktop.repo_scan_enabled` controls repository discovery under `desktop.repo_scan_roots`.
+With no roots configured, the gateway does not scan the filesystem. Use
+`desktop.repo_scan_exclude_paths` to skip directories. Projects discovered through
+sessions remain available when scanning is off.
+
+Profiles from the former Electron client may still contain `display.resume_last_session`
+(reopen the last view), `desktop.electron_flags` (launch arguments),
+`desktop.renderer_max_old_space_mb` (renderer memory limit), `desktop.ozone_platform_hint`
+(Linux display backend), `desktop.manage_launcher_entry` (Linux launcher management),
+`desktop.macos_signing_identity` (local signing), and `desktop.ssh_path` (Windows SSH
+executable). These are compatibility settings, not GPUI launch controls.
 
 ## Pantheon upstream intake
 
@@ -3582,6 +3601,7 @@ dashboard:
   ws_ping_interval: 20.0      # Non-loopback WebSocket keepalive ping interval (seconds); null or 0 = off
   ws_ping_timeout: 20.0       # Non-loopback WebSocket keepalive pong timeout (seconds); null or 0 = off
   ws_orphan_reap_grace_s: 20.0 # Grace before a WS-detached session is reaped (seconds)
+  ws_wire_compression: true   # Compress WebSocket frames for clients that ask (the Pantheon GPUI); false = plain text frames
   ssh_isolated_idle_grace_s: 900.0 # Desktop-over-SSH backend exits after this long with no client and no running turn
   ws_orphan_activity_stale_s: 600.0 # Activity idle bound before a detached RUNNING turn is interrupted (seconds)
   startup_orphan_sweep: true  # Close session rows orphaned by a dead gateway process at boot
@@ -3597,5 +3617,6 @@ dashboard:
 - `ws_ping_interval` / `ws_ping_timeout` — WebSocket keepalive for non-loopback binds, used by both the standalone `hermes serve` / `hermes dashboard` listener and the gateway's [Webapp](#webapp) listener (loopback connections never ping). A client whose OS suspends it (a backgrounded desktop app, a sleeping laptop) answers no pongs, and a single missed pong used to drop its socket at `interval + timeout` (40 s at the defaults). A missed pong is now treated as inconclusive: the server fails the connection only after **two consecutive** missed pongs (`interval + 2 × timeout`, 60 s at the defaults), so a client that wakes inside that window keeps its socket. Two strikes apply only while `interval + 2 × timeout` stays at or under 100 s, so half-open detection still beats the ~100 s idle cap of a Cloudflare Tunnel; a slower cadence keeps a single cycle. For genuinely remote clients (Tailscale, distant tunnels) the recommended values are `ws_ping_interval: 60` and `ws_ping_timeout: 40`: one 100 s cycle that still beats the proxy. If you bind to `0.0.0.0` but only local clients connect, set either key to `null` or `0` to turn the server ping off entirely (a dead local client still closes its TCP connection). The two-strike tolerance needs a uvicorn whose default WebSocket transport has its own keepalive; on an older uvicorn the server logs one warning and keeps the single-strike behavior.
 - `ssh_isolated_idle_grace_s` (default `900`) — a Desktop-owned `hermes serve --isolated` backend reached over SSH is detached from the SSH session on purpose, so a laptop that sleeps mid-connection cannot tear it down; each dark-wake reconnect used to leave another backend holding `state.db`. The backend now retires itself once no client WebSocket has been connected for this long and no agent turn is running (a turn keeps it alive; an unreadable turn state keeps it alive too). Set high if you rely on a detached backend finishing long work after the laptop sleeps. Such backends also send a slow WebSocket ping (60 s, 10 min timeout) so a half-open tunnel is noticed. Independently of this grace, a backend retires (between turns) once the Desktop's ownership lock on the remote host names a newer spawn of the same connection, so a reconnect storm cannot stack detached backends; this covers POSIX and native Windows SSH hosts.
 - `ws_orphan_reap_grace_s` — how long a WS-detached session waits before the orphan reaper collects it. Raise alongside the keepalive values if clients reconnect slowly. Periodic session maintenance also completes cleanup for closed sockets and re-arms a missing orphan timer, so a detached chat cannot keep its ownership lease solely because its initial cleanup or timer was lost. Reconnecting cancels that timer; active delegated work and healthy running turns remain protected by the normal orphan-reaper checks. (`HERMES_TUI_WS_ORPHAN_REAP_GRACE_S` remains as an internal override.)
+- `ws_wire_compression` (default `true`) — a client that sends `X-Hermes-Wire-Compression: deflate-stream` on the WebSocket upgrade (the Pantheon GPUI does) gets binary frames carrying one persistent raw-deflate stream per direction, typically 85–95% fewer bytes for transcripts and streamed events. Clients that do not ask (Desktop, the TUI, browsers) are unaffected. Set `false` to refuse it; the GPUI then stays on plain text frames. The gateway log's `ws accepted` line records the negotiated mode.
 - `ws_orphan_activity_stale_s` (default `600`) — how long a detached **running** turn's activity clock (the same clock the `agent.turn_liveness` watchdog samples: API waits, stream tokens, tool heartbeats) must be idle before the orphan reaper interrupts it. A client-absent turn that is still actively producing keeps running to completion detached — closing the laptop, backgrounding the mobile app, or a desktop update no longer cancels healthy long turns; only a genuinely wedged turn is interrupted. Set `0` to interrupt at the grace window regardless of activity (old behavior).
 - `startup_orphan_sweep` (default `true`) — the WS-orphan reap timer above is in-process, so a gateway restart (update, crash, systemd) before it fires leaves the session row open forever — phantom "active" work in `/resume` and dashboards. On every gateway boot — both the stdio TUI (`entry.main`) and the desktop/dashboard WebSocket sidecar (`handle_ws`) — rows with source `tui` / `desktop` / `subagent` / `unknown` (a row the token-accounting guard had to materialize itself) whose start time **and** newest message are both older than the session TTL (`HERMES_TUI_SESSION_TTL_S`, default 6 hours) are closed with `end_reason: startup_orphan_reap`. Messaging-platform sessions (Telegram, Discord, …) are never touched, live in-memory sessions (a client that already resumed) are excluded, and swept sessions remain resumable.

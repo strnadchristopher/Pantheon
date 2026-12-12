@@ -13,16 +13,17 @@ apps/desktop-gpui/target/debug/hermes-desktop-gpui --fixture
 apps/desktop-gpui/target/debug/hermes-desktop-gpui --fixture-first-run
 ```
 
-Prepare the reference Portal assets from an existing Desktop build and the checked-in fonts and artwork. Use a new directory for each preparation.
+Prepare the reference Portal assets from a built checkout of upstream's Electron client (`apps/desktop` in NousResearch/hermes-agent, an upstream checkout outside this repository) and its fonts and artwork. Use a new directory for each preparation.
 
 ```sh
 native_dir="$PWD/apps/desktop-gpui"
-electron_dir=/absolute/path/to/built/reference/apps/desktop
+electron_dir=/absolute/path/to/reference/apps/desktop  # built upstream checkout
+reference_src=/absolute/path/to/reference/apps/desktop/src  # upstream Electron source
 portal_assets=/absolute/path/to/new/private/portal-assets
 node "$native_dir/scripts/portal_icons.mjs" "$electron_dir" "$portal_assets"
 python3 -B "$native_dir/scripts/portal_font.py" \
-  apps/desktop/src/fonts/JetBrainsMono-Regular.woff2 "$portal_assets/JetBrainsMono-Regular.ttf"
-python3 -B "$native_dir/scripts/portal_art.py" apps/desktop/src "$portal_assets"
+  "$reference_src/fonts/JetBrainsMono-Regular.woff2" "$portal_assets/JetBrainsMono-Regular.ttf"
+python3 -B "$native_dir/scripts/portal_art.py" "$reference_src" "$portal_assets"
 node "$native_dir/scripts/portal_highlight.mjs" "$electron_dir" "$portal_assets"
 "$native_dir/target/debug/hermes-desktop-gpui" --fixture-first-run --portal-assets "$portal_assets"
 ```
@@ -42,19 +43,25 @@ cargo run --locked --manifest-path apps/desktop-gpui/Cargo.toml -- --python /abs
 Use the interpreter from the selected profile's managed environment with that profile active in the launch environment. On Windows use its `Scripts/python.exe`. `--start` delegates owner startup to Hermes's existing native attach path. Closing the viewer leaves the canonical owner under Hermes lifecycle control.
 
 Linux packages can include [the Pantheon desktop entry](packaging/ai.nous.hermes.gpui.desktop).
-Pair it with `../desktop/assets/icon.png` as `ai.nous.hermes.gpui.png` in the hicolor application icons.
+Pair it with [`assets/brand/pantheon-gpui.png`](assets/brand/pantheon-gpui.png) as `ai.nous.hermes.gpui.png` in the hicolor application icons.
 The existing app ID binds the launcher and Wayland window. X11 windows also carry the icon directly.
 
 ## Parity producer
 
-Use the producer runner from the separate parity worktree on Archie. Pass absolute paths for your native worktree, app binary, and optional tray helper:
+Run `scripts/parity_driver.py` directly on a private, unscaled X11 display. The scene contract and synthetic content are checked in under [`tests/fixtures/parity/`](tests/fixtures/parity/); the driver reads `release.json` beside the contract for the update-notice scene. Use a fresh output directory and pass absolute paths for the app binary and the optional tray helper:
 
 ```sh
-python3 -B tools/gpui-parity/run.py native tools/gpui-parity/artifacts/native -- \
-  /absolute/native/apps/desktop-gpui/scripts/parity_driver.py \
+native_dir="$PWD/apps/desktop-gpui"
+parity_fixtures="$native_dir/tests/fixtures/parity"
+parity_dir="$(mktemp -d /absolute/owned/scratch/gpui-capture.XXXXXX)"
+mkdir -m 700 "$parity_dir/private" "$parity_dir/frames"
+DISPLAY=:PRIVATE_X11 \
+  PARITY_PRIVATE="$parity_dir/private" PARITY_OUTPUT="$parity_dir/frames" \
+  PARITY_CONTRACT="$parity_fixtures/scenes.json" PARITY_CONTENT="$parity_fixtures/content.json" \
+  python3 -B "$native_dir/scripts/parity_driver.py" \
   --portal-assets /absolute/path/to/private/portal-assets \
-  /absolute/native/apps/desktop-gpui/target/debug/hermes-desktop-gpui \
-  --tray-helper /absolute/native/apps/desktop-gpui/scripts/linux_tray.py
+  "$native_dir/target/debug/hermes-desktop-gpui" \
+  --tray-helper "$native_dir/scripts/linux_tray.py"
 ```
 
 The driver starts the synthetic native app on the runner display, moves the real X11 window to each requested client size, and feeds XTest mouse and keyboard events. It waits for two identical images with stable observations. The fixture probe reports rectangles from GPUI paint, text geometry from shaped lines, and control roles, labels, disabled state, and focus. OS accessibility-tree export remains open. The fixture suppresses caret painting during capture. A fixture gate holds the second reply chunk until capture and teardown both release the gate. Missing anchors, state, or scenes produce an incomplete bundle and a failing exit code.
@@ -62,7 +69,7 @@ The driver starts the synthetic native app on the runner display, moves the real
 For a private compositor with an XWayland client, supply a command that captures its entire output to PNG on stdout and omits the pointer. For example, an isolated Gamescope session that fills a dedicated, unscaled Wayland output can use an outer compositor with the screencopy protocol. Pass that output's actual name and its private Wayland socket in the command argv.
 
 ```sh
-parity_fixtures=/absolute/parity/tools/gpui-parity/fixtures
+parity_fixtures="$native_dir/tests/fixtures/parity"
 intro_dir="$(mktemp -d /absolute/owned/scratch/gpui-intro.XXXXXX)"
 mkdir -m 700 "$intro_dir/home" "$intro_dir/config" "$intro_dir/cache" "$intro_dir/data" \
   "$intro_dir/state" "$intro_dir/private" "$intro_dir/frames"
@@ -243,11 +250,11 @@ An independent byte check of `intro-tray-verified/native` against `intro-ab/elec
 
 ### Run on Archie
 
-Use the same Electron executable and source checkout as the reference capture. Run from the native repository root with a private unscaled X11/XWayland display of at least 1088×320. For the compositor comparison, set the display to the private Gamescope XWayland display and set the screencopy socket and output to the private 1:1 output that contains it.
+Use the same Electron executable and upstream source checkout as the reference capture. Run from the native repository root with a private unscaled X11/XWayland display of at least 1088×320. For the compositor comparison, set the display to the private Gamescope XWayland display and set the screencopy socket and output to the private 1:1 output that contains it.
 
 ```sh
 native_dir="$PWD/apps/desktop-gpui"
-reference_src=/absolute/path/to/reference/apps/desktop/src
+reference_src=/absolute/path/to/reference/apps/desktop/src  # upstream checkout
 electron_bin=/absolute/path/to/reference/electron
 private_display=:PRIVATE_X11
 screencopy_socket=/absolute/private/runtime/wayland-parity
@@ -275,7 +282,6 @@ printf '%s\n' "$swatches"
 Omit `--compositor` and its arguments for a direct X11-only run. The native fixture uses the application's canvas, veil and grain paint and starts without a gateway or profile. Electron loads the real CSS and assets into two empty documents. Each row shows canvas, canvas plus veil, canvas plus veil and grain, then a blend control next to opaque `#808080`. The blend control is 50% white over black, about 128 for encoded source-over or 188 for linear-light source-over encoded to sRGB. The report records exact differences, signed channel means and mismatches at the 128 px repeat. If a delta appears first at the bare canvas, inspect canvas encoding or quantization. If it appears first at the veil or grain, inspect the corresponding blend or sprite stage. The second report measures any change between the direct X11 window capture and the Gamescope output from the same launch. Some XWayland/Vulkan configurations do not expose the client image to X11 readback. In that case the compositor comparison still runs and the direct capture is reported as unavailable.
 
 Markdown editing uses Ctrl/Cmd+B, I, K and E (or backtick) for bold, italic,
-links and code on the selection or current word. In an empty editor, Ctrl/Cmd+B
-still toggles the sidebar and Ctrl/Cmd+K opens the command palette. Ctrl/Cmd+P
-opens the palette from any editor state; Ctrl/Cmd+Shift+B toggles the sidebar
-while editing a populated draft. Native plugin commands use the same palette.
+links and code on the selection or current word. Ctrl/Cmd+D toggles the left sidebar and
+Ctrl/Cmd+Shift+D toggles the right sidebar. Ctrl/Cmd+K opens the command palette
+from an empty editor. Ctrl/Cmd+P opens it from any editor state. Native plugin commands use the same palette.

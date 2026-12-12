@@ -7,9 +7,10 @@ use std::{collections::BTreeSet, time::Duration};
 
 impl Workspace {
     pub(super) fn watch_draft(draft: &Entity<Editor>, cx: &mut Context<Self>) {
-        let mut has_content = draft.read(cx).has_content;
+        let ready = |editor: &Editor| editor.has_content && !editor.is_composing();
+        let mut has_content = ready(draft.read(cx));
         cx.observe(draft, move |app, draft, cx| {
-            let current = draft.read(cx).has_content;
+            let current = ready(draft.read(cx));
             if current != has_content {
                 has_content = current;
                 cx.notify();
@@ -40,6 +41,8 @@ impl Workspace {
         // Reconnects keep the existing store and return above.
         self.models.catalog = None;
         self.models.selections.clear();
+        self.models.favorites.clear();
+        self.models.pins.clear();
         let mut store = Store::new(&directory, &scope);
         let state = match store.load() {
             Ok(state) => state,
@@ -52,14 +55,18 @@ impl Workspace {
         let Some(state) = state else {
             return;
         };
+        self.home.saved = state.home;
+        self.home.restored = true;
         self.models.selections = state.model_choices;
+        self.models.favorites = state.favorite_models;
+        self.models.pins = state.pinned_subscriptions;
         self.models.catalog = state.model_catalog.map(Ok);
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
         let mut ids = BTreeSet::new();
-        let tiles = state
-            .tiles
-            .into_iter()
+        let mut saved_tiles = state.tiles.into_iter();
+        let tiles = saved_tiles
+            .by_ref()
             .take(16)
             .filter(|tile| {
                 tile.key > 0
@@ -78,9 +85,10 @@ impl Workspace {
             self.next_tile = *ids.last().unwrap_or(&1);
             self.tabs = tiles;
         }
-        self.parked_drafts = state
-            .parked
-            .into_iter()
+        // Preserve unsent text from older workspaces that opened more than 16 sessions.
+        self.parked_drafts = saved_tiles
+            .filter(|tile| !tile.text.is_empty())
+            .chain(state.parked)
             .take(32)
             .filter(|tile| {
                 tile.key > 0
@@ -89,6 +97,17 @@ impl Workspace {
                     && ids.insert(tile.key)
             })
             .collect();
+        // An unsent linked chat can have a draft but no durable gateway ID.
+        // Keep its local link only while the associated draft still exists.
+        self.home
+            .saved
+            .threads
+            .retain(|thread| thread.session.is_some() || ids.contains(&thread.key));
+        if self.home.saved.session.is_none()
+            && self.home.saved.key.is_some_and(|key| !ids.contains(&key))
+        {
+            self.home.saved.key = None;
+        }
         self.next_tile = *ids.last().unwrap_or(&self.next_tile);
         self.sidebar_width = state
             .sidebar_width
@@ -115,6 +134,7 @@ impl Workspace {
         tile.stored = saved.stored;
         tile.draft_effort = saved.reasoning;
         tile.draft_model = saved.model;
+        tile.subscription_pinned = saved.subscription_pinned;
         tile.outbox = saved.outbox;
         tile.optimistic = saved.optimistic.map(|mut send| {
             send.fail(true);
@@ -122,6 +142,7 @@ impl Workspace {
         });
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
+            tile.create_pending = saved.create_pending && tile.stored.is_none();
         }
         if let Some(text) = saved.unsettled {
             tile.transition_submission(Submission::Recovery(Recovery {
@@ -161,6 +182,7 @@ impl Workspace {
         };
         let state = State {
             active: self.active,
+            home: self.home.saved.clone(),
             model_choices: self.models.selections.clone(),
             model_catalog: self
                 .models
@@ -168,6 +190,8 @@ impl Workspace {
                 .as_ref()
                 .and_then(|v| v.as_ref().ok())
                 .cloned(),
+            favorite_models: self.models.favorites.clone(),
+            pinned_subscriptions: self.models.pins.clone(),
             layout: self.layout,
             flipped: self.flipped,
             sidebar_width: self.sidebar_width,
@@ -212,12 +236,20 @@ impl Workspace {
         TileDraft {
             key: tile.key,
             create_id: tile.create_id.clone(),
+            create_pending: tile.create_pending,
             stored: tile.stored.clone(),
             title: tile.title.clone(),
             text: editor.text.clone(),
             expanded: editor.expanded,
             reasoning: tile.draft_effort,
-            model: tile.draft_model.clone(),
+            model: tile
+                .model_rollback
+                .as_ref()
+                .map_or_else(|| tile.draft_model.clone(), |(choice, _)| choice.clone()),
+            subscription_pinned: tile
+                .model_rollback
+                .as_ref()
+                .map_or(tile.subscription_pinned, |(_, pin)| *pin),
             unsettled,
             optimistic: tile
                 .optimistic
@@ -332,6 +364,8 @@ impl Workspace {
             } else if self.tabs.len() < 16 {
                 self.next_tile += 1;
                 let mut tile = Tile::new(self.next_tile, cx);
+                tile.draft_model = self.models.selections.get(&sid).cloned();
+                tile.subscription_pinned = self.models.pins.contains(&sid);
                 tile.stored = Some(sid);
                 Self::watch_draft(&tile.draft, cx);
                 front.push(tile.key);

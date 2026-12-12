@@ -10,8 +10,8 @@
 #   nixosModules.nix        the service user and group, stateDir,
 #                           addToSystemPackages, container mode, tmpfiles,
 #                           system.activationScripts, system systemd units
-#   homeManagerModules.nix  hermesHome, programs.hermes-agent (the CLI and
-#                           the desktop application), home.activation,
+#   homeManagerModules.nix  hermesHome, programs.hermes-agent (the CLI),
+#                           home.activation,
 #                           systemd.user.services, launchd.agents
 #
 # The split is by scope, not by feature. Code that needs root or a system
@@ -674,7 +674,6 @@ let
       Home Manager convention:
 
         programs.hermes-agent.enable = ${lib.boolToString (value != false)};  # the hermes CLI, and HERMES_HOME for your shells
-        programs.hermes-agent.desktop.enable = true;  # the desktop application
 
       `services.hermes-agent` keeps the state, the configuration and
       the daemons. Remove `installPackage` and add the line above.

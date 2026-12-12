@@ -62,33 +62,31 @@ installation launcher. PM owns its interpreter and dependency selection. Desktop
 does not replace that command with a guessed `venv` path. Developer overrides
 retain their selected interpreter.
 
-Native desktop bundles stage the supported tool set and all target-compatible
-Python extras before packaging. `--extra all` and `--all-extras` are not
-synonyms. Platform markers still exclude dependencies that cannot run on a target.
+Native agent payloads stage the supported tool set and all target-compatible
+Python extras. `--extra all` and `--all-extras` are not synonyms. Platform
+markers still exclude dependencies that cannot run on a target.
 
-The complete desktop builder composes PM with the Node/native packaging providers.
-From a clean checkout at a release tag, `python scripts/bundles/desktop.py --tag vX.Y.Z`
-prepares dependencies and builds the installer. Add `--prepare-only` to stop after
-preparation; consume its job-local result with
-`python scripts/bundles/desktop.py --prepared .build/desktop-job/prepared.json`.
-`--work` and `--cache` select separate build-owned roots. Preparation, not the
-caller, creates the work directory. A full commit SHA can replace the tag through
-`--commit`; the checkout must match.
+Pantheon builds no desktop installer from PM; its native desktop ships through
+the fork release workflow (`.github/workflows/fork-release.yml`). The native
+payload builder `scripts/bundles/native_build.py` composes PM preparation with
+assembly. Add `--prepare-only` to stop after preparation, then consume its
+output-sibling receipt with
+`python -S -B scripts/bundles/native_build.py --prepared build/agent-payload.prepared.json`.
+`--work`, `--cache` and `--out` select separate build-owned roots. Preparation,
+not the caller, creates the work directory. `--ref` defaults to `HEAD`; a full
+commit SHA can replace it through `--commit`.
 
-Preparation uses isolated PM state, pinned tools, fresh path-bound Python
-environments, the complete JS workspace union, native bindings and packaging
-utilities. Reusable dependency caches are not live installations or portable
+Preparation uses isolated PM state, pinned tools and fresh path-bound Python
+environments. Reusable dependency caches are not live installations or portable
 virtual environments. The prepared result binds the source, target and paths;
 missing or changed inputs fail consumption rather than trigger a download.
-Reprepare after a move or input change. Signing and notarization can still use
-the network. See the
-[desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)
-for native compiler requirements and release verification limits.
+Reprepare after a move or input change.
 
 A packaged application's base payload is immutable. Hermes runs its backend
 from that payload, rather than copying a source checkout on first launch.
-The bundle builder checks its files and writes the launch paths into the desktop
-build stamp. Electron uses those paths without probing or repairing the payload.
+Upstream's bundle builder checks its files and writes the launch paths into the
+desktop build stamp; upstream's Electron client uses those paths without probing
+or repairing the payload.
 Additional pinned tools can use the writable tool store. Python additions use
 a complete writable environment outside the signed package. Its first generation
 retains the shipped extras along with the new requirements. Later generations
@@ -428,7 +426,7 @@ itself this way, and the repo's Python scripts hand themselves to it from their
 shebang.
 
 ```bash
-scripts/run-in-hermes-env python scripts/release.py --help
+scripts/run-in-hermes-env python -m scripts.bundles.stage --help
 ```
 
 Verify the interpreter and source before doing work:
@@ -468,10 +466,10 @@ repository root, then run the relevant workspace command. For example:
 
 ```bash
 pnpm --dir ui-tui run build
-pnpm --dir apps/desktop run dev
+pnpm --dir ui-tui run dev
 ```
 
-`just` lists these developer commands as recipes (`just js-install`, `just desktop`,
+`just` lists these developer commands as recipes (`just js-install`,
 `just tui`, `just check`, `just test <paths>`); each recipe calls the command shown
 here. See [Developer commands](../developer-guide/contributing.md#developer-commands).
 
@@ -506,8 +504,8 @@ or npm does not satisfy, where it would only warn outside the checkout.
 
 The website is a separate npm project: `npm ci --prefix website`, then
 `npm run build:fast --prefix website` (`just docs-install`, `just docs-build`). PM activation supplies tools, not these
-`node_modules` directories or built assets. Native desktop builds have additional
-requirements in the [desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md).
+`node_modules` directories or built assets. The native desktop (`apps/desktop-gpui`) is a
+Cargo project with its own toolchain requirements; see its README in the repository.
 
 ### Refresh dependencies without changing branches
 
@@ -682,9 +680,6 @@ after any change to `pnpm-lock.yaml`, run `nix run .#update-pnpm-lockfile`
 ([Nix setup](../getting-started/nix-setup.md#updating-the-pnpm-lockfile)) or
 copy the hash the `nix` workflow's `pnpm-deps-hash` job reports.
 
-The complete desktop builder also builds the JavaScript surfaces, generates
-launchers, and invokes native packaging. Maintainers can read
-[Building the Desktop Installers](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md).
 
 ## Network retries
 

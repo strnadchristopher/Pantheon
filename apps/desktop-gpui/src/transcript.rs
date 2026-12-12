@@ -105,6 +105,14 @@ pub struct HighlightRequest {
 }
 
 impl HighlightRequest {
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+
     pub fn bounded(code: &str, language: &str, dark: bool) -> Option<Self> {
         // Electron counts UTF-16 units and includes the first line in the budget.
         if code.encode_utf16().take(150_001).count() > 150_000

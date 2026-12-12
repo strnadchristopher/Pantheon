@@ -278,84 +278,22 @@ def _nous_persist_selection(selected: str, creds: dict) -> dict:
 
 
 def _model_flow_nous(config, current_model="", args=None):
-    """Nous Portal provider: ensure logged in, then pick model."""
-    from hermes_cli.auth import get_provider_auth_state, _prompt_model_selection, _login_nous, PROVIDER_REGISTRY
-    from hermes_cli.config import load_config
-    from hermes_cli.nous_subscription import prompt_enable_tool_gateway
-    state = get_provider_auth_state("nous")
-    from hermes_cli import anon_auth
-    # A free tier with no inference here signs in like no account; its apps move to the account after.
-    if not state or not state.get("access_token") or anon_auth.guest_without_free_tier(state):
-        _say("Not logged into Nous Portal. Starting login...", "")
+    """Select a model on the optional, credit-billed Nous public API."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_nous import public_api_credentials
+    from hermes_cli.models import cached_provider_model_ids
 
-        def _login_then_offer_gateway(login_args, pconfig):
-            _login_nous(login_args, pconfig)
-            # Offer Tool Gateway enablement for paid subscribers
-            with contextlib.suppress(Exception):
-                prompt_enable_tool_gateway(load_config() or {})
-
-        # login_nous already handles model selection + config update
-        _run_login(_login_then_offer_gateway, _nous_login_args(args), PROVIDER_REGISTRY["nous"])
+    _say("Nous Research API uses credits and requires your own NOUS_API_KEY.", "")
+    _, key, aborted = _ensure_flow_api_key("nous", PROVIDER_REGISTRY["nous"])
+    if aborted:
         return
-
-    # Already logged in — the curated list (agentic models users know from OpenRouter)
-    # instead of the hundreds returned by the live /models endpoint.
-    from hermes_cli.models import check_nous_free_tier, get_curated_nous_model_ids
-    from hermes_cli.models_pricing import get_pricing_for_provider
-    model_ids = get_curated_nous_model_ids()
-    if not model_ids:
-        print("No curated models available for Nous Portal.")
-        return
-
-    # Verify credentials are still valid (catches expired sessions early)
-    creds = _nous_verified_credentials()
-    if creds is None:
-        return
-
-    pricing = get_pricing_for_provider("nous")
-    # Force fresh account data so recent credit purchases are reflected immediately.
-    free_tier = check_nous_free_tier(force_fresh=True)
-    if not free_tier:
-        from hermes_cli.auth import resolve_nous_runtime_credentials
-        try:
-            creds = resolve_nous_runtime_credentials(force_refresh=True) or creds
-        except Exception:
-            # Runtime inference has its own paid-entitlement recovery; don't block.
-            pass
-
-    # Portal URL is needed for upgrade links and the recommendations endpoints.
-    _nous_portal_url = ""
-    with contextlib.suppress(Exception):
-        _nous_portal_url = (get_provider_auth_state("nous") or {}).get("portal_base_url", "")
-
-    catalog = _nous_model_catalog(free_tier, _nous_portal_url, model_ids, pricing)
-    if catalog is None:
-        return
-    model_ids, pricing, unavailable_models, unavailable_message, _policy_narrowed = catalog
-
-    from hermes_cli.nous_account import nous_policy_notice
-    _policy_notice = nous_policy_notice(removed=_policy_narrowed)
-    if _policy_notice:
-        print(_policy_notice)
-    from hermes_cli.model_picker_usage import featured_first, nous_picker_usage
-    _usage = nous_picker_usage(warm=True)
-    # Window plans: every model is usable; the plan's featured picks lead the list.
-    if _usage is not None:
-        model_ids = featured_first(model_ids, _usage.featured_model_ids)
-    print(f'Showing {len(model_ids)} curated models — use "Enter custom model name" for others.')
-
-    selected = _prompt_model_selection(
-        model_ids, current_model=current_model, pricing=pricing, unavailable_models=unavailable_models,
-        portal_url=_nous_portal_url, unavailable_message=unavailable_message, confirm_provider="nous",
-        confirm_base_url=creds.get("base_url", ""), confirm_api_key=creds.get("api_key", ""),
-        usage=_usage)
-    if not selected:
-        print("No change.")
-        return
-    config = _nous_persist_selection(selected, creds)
-    print(f"Default model set to: {selected} (via Nous Portal)")
-    # Offer Tool Gateway enablement for paid subscribers
-    prompt_enable_tool_gateway(config)
+    creds = public_api_credentials(api_key=key)
+    models = cached_provider_model_ids("nous", force_refresh=True)
+    selected = _pick_model_or_prompt(models, "Model name: ", current_model=current_model,
+                                     confirm_provider="nous", confirm_base_url=creds["base_url"],
+                                     confirm_api_key=creds["api_key"])
+    _finish_model(selected, "nous", f"Default model set to: {selected} (via Nous Research API)",
+                  base_url=creds["base_url"], api_mode="chat_completions")
 
 
 def _model_flow_openai_codex(config, current_model=""):

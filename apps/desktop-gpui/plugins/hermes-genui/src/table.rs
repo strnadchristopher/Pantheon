@@ -45,6 +45,34 @@ fn words(v: &Value, col: &Value) -> String {
         _ => s,
     }
 }
+fn numeric(col: &Value, rows: &[Value], i: usize) -> bool {
+    matches!(
+        col["kind"].as_str(),
+        Some("currency" | "percent" | "number")
+    ) || col["align"] == "right"
+        || (col["kind"].is_null()
+            && !rows.is_empty()
+            && rows.iter().take(30).all(|r| {
+                let v = cell(r, col, i);
+                v.is_number() || v["value"].is_number()
+            }))
+}
+/// What a cell shows: grouped digits. `words` stays the wire text sent to the agent.
+fn display(v: &Value, col: &Value) -> String {
+    let raw = if v.is_object() {
+        v.get("text").or_else(|| v.get("value")).unwrap_or(&Value::Null)
+    } else {
+        v
+    };
+    match raw.as_f64() {
+        Some(n) => match col["kind"].as_str() {
+            Some("percent") => format!("{}%", pretty(n)),
+            Some("currency") => format!("{}{}", text(&col["unit"]), pretty(n)),
+            _ => pretty(n),
+        },
+        None => words(v, col),
+    }
+}
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let cols = columns(b);
     let rows = list(b, &["rows", "data"]);
@@ -88,15 +116,16 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut header = Node::new(format!("{path}/header"), Kind::TableRow, "");
+    let mut grid = Node::new(format!("{path}/grid"), Kind::Card, "");
+    let mut header = Node::new(format!("{path}/header"), Kind::TableHead, "");
     if b["interactive"] == true {
         header.children.push(Node::new(
             format!("{path}/selection-header"),
-            Kind::Cell,
-            "Select",
+            Kind::Muted,
+            "",
         ));
     }
-    root.children.push(
+    grid.children.push(
         header.children(
             cols.iter()
                 .take(8)
@@ -104,7 +133,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 .map(|(i, c)| {
                     let best=b["highlight"]["column"].as_u64()==Some(i as u64);
                     let label=format!("{}{}",named(c),if best{" · Best"}else{""});
-                    if structured {Node::new(format!("{path}/h{i}"),Kind::Cell,label)}else{
+                    if structured {Node::new(format!("{path}/h{i}"),if numeric(c, rows, i) {Kind::Num} else {Kind::Cell},label)}else{
                         let same=sort["column"].as_u64()==Some(i as u64);
                         let direction=sort["descending"]==true;
                         Node::button(format!("{path}/h{i}"),label,"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}})).icon(if same { if direction {"arrow-down"} else {"arrow-up"} } else {"sort"})
@@ -183,7 +212,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             let v = cell(row, c, j);
             let label = format!(
                 "{}{}",
-                words(v, c),
+                display(v, c),
                 if j == 0 && b["highlight"]["row"].as_u64() == Some(*i as u64) {
                     " · Best"
                 } else {
@@ -203,19 +232,28 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             } else if let Some(url) = v["url"].as_str() {
                 external(&key, label, url)
             } else {
-                Node::new(key, Kind::Cell, label)
+                Node::new(key, if numeric(c, rows, j) { Kind::Num } else { Kind::Cell }, label)
             });
         }
-        root.children.push(line);
+        grid.children.push(line);
         for (si, s) in list(row, &["sources"]).iter().enumerate() {
             let key = format!("{path}/{i}/source{si}");
-            root.children.push(if let Some(url) = s["url"].as_str() {
-                external(&key, named(s), url)
+            grid.children.push(if let Some(url) = s["url"].as_str() {
+                link(&key, named(s), url)
             } else {
                 Node::text(key, named(s))
             });
         }
     }
+    if visible.is_empty() {
+        grid.children.push(Node::new(
+            format!("{path}/empty"),
+            Kind::Muted,
+            "No rows match.",
+        ));
+    }
+    root.children.push(grid);
+    let mut totals = Node::new(format!("{path}/aggregates"), Kind::Row, "");
     for (i, a) in list(b, &["aggregates"]).iter().take(4).enumerate() {
         if let Some((ci, c)) = cols
             .iter()
@@ -235,9 +273,9 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 "sum" => Some(nums.iter().sum()),
                 _ => None,
             };
-            root.children.push(Node::new(
+            totals.children.push(Node::new(
                 format!("{path}/aggregate{i}"),
-                Kind::Metric,
+                Kind::Badge { tone: String::new() },
                 format!(
                     "{}: {}",
                     word(a, &["label", "op"]),
@@ -246,6 +284,9 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 ),
             ));
         }
+    }
+    if !totals.children.is_empty() {
+        root.children.push(totals);
     }
     if structured && pages > 1 {
         let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
@@ -270,13 +311,6 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             ));
         }
         root.children.push(navigation);
-    }
-    if visible.is_empty() {
-        root.children.push(Node::new(
-            format!("{path}/empty"),
-            Kind::Muted,
-            "No rows match.",
-        ));
     }
     if b["interactive"] == true && !ticks.is_empty() {
         root.children.push(Node::button(

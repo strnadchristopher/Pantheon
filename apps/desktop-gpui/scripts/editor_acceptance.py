@@ -44,7 +44,7 @@ def editor_baseline(window, out, widths=(False,)):
                 window.click('flip')
             window.state(layout='columns', flipped=False)
             window.click('draft')
-            window.ids.key('b', 'Control_L')
+            window.ids.key('d', 'Control_L')
             window.wait(lambda f: 'show-sidebar' in f['anchors'], 'base sidebar did not hide')
             window.resize('narrow')
         for count in (1, 12, 40, 400):
@@ -296,17 +296,17 @@ def editor_journey(window, out):
             window.click('flip')
         window.state(layout='columns', flipped=False)
         window.click('draft')
-        window.ids.key('b', 'Control_L')
+        window.ids.key('d', 'Control_L')
         window.wait(lambda f: 'show-sidebar' in f['anchors'], 'sidebar did not hide for three columns')
         window.resize('narrow')
         window.wait(lambda f: apply_rect(f['anchors']['draft'])[2] - apply_rect(f['anchors']['draft'])[0] < 340,
                     'three side-by-side columns did not become narrow')
         anchors = window.read()['anchors']
-        controls = [apply_rect(anchors[name]) for name in ('composer-attach', 'model-pill', 'composer-effort-pill', 'send')]
-        require(max(box[1] for box in controls) - min(box[1] for box in controls) <= 1,
-                'the narrow composer toolbar wrapped')
-        require(all(a[2] <= b[0] for a, b in pairwise(controls)),
-                'the narrow composer toolbar controls overlap')
+        attach, model, rail, send = [apply_rect(anchors[name]) for name in
+                                     ('composer-attach', 'model-pill', 'composer-effort', 'send')]
+        require(attach[2] <= send[0] and model[3] <= send[1] and rail[3] <= send[1],
+                'the narrow controls overlap Send')
+        require(model[2] <= rail[0] or model[3] <= rail[1], 'model and rail overlap')
         for count in (1, 12, 40, 400):
             draft(window, '\n'.join(f'Narrow line {n + 1}: preserve the wrapping boundary.' for n in range(count)))
             window.ids.type_ascii(' end')

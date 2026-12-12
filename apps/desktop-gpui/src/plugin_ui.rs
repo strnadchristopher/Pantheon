@@ -1159,10 +1159,12 @@ impl Workspace {
                                 }
                                 remaining = &remaining[before_len + segment.len()..];
                                 let key = ViewKey::new(plugin, name, &id, sid.clone());
+                                let panel = key.plugin == "hermes-genui";
                                 nodes.push(
                                     div()
                                         .relative()
                                         .w_full()
+                                        .when(panel, |board| gimme_panel(board, palette))
                                         .children(probe::region(&self.probe, "plugin-block", None))
                                         .when(key.plugin == "parity-block", |node| {
                                             node.children(probe::region(&self.probe, "block", None))
@@ -1286,4 +1288,23 @@ impl Workspace {
             self.banner = Some("Plugin preferences could not be saved".into());
         }
     }
+}
+
+/// A GenUI board in the chat: one quiet outlined sheet (after Gimme's agent
+/// widgets). Inside it only type, hairlines and thin bars; no shadow.
+fn gimme_panel(board: Div, palette: Palette) -> Div {
+    let fill = if palette.glass {
+        palette.canvas.opacity(0.55)
+    } else {
+        palette.elevated
+    };
+    board
+        .max_w(px(520.))
+        .px(px(18.))
+        .py(px(16.))
+        .rounded(px(18.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(palette.ink.opacity(if palette.glass { 0.12 } else { 0.10 }))
+        .bg(fill)
 }

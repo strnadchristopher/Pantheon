@@ -16,7 +16,7 @@ Pantheon is Christopher's fork of **[Hermes Agent, built by Nous Research](https
 
 ![A hooded watchman in a belfry holds up a lantern to a turning astrolabe: keeping vigil over work in progress](assets/pantheon/liveness.webp)
 
-Every session shows **Working / Waiting / Idle / Stalled**, in both desktops and the CLI/TUI. Those labels are backed by an activity ledger: tool calls, output, and process heartbeats.
+Every session shows **Working / Waiting / Idle / Stalled**, in the desktop and the CLI/TUI. Those labels are backed by an activity ledger: tool calls, output, and process heartbeats.
 
 A watcher looks for soft locks, including a background terminal job that stops producing output or a turn that ends promising work with nothing running. It nudges the agent once to continue. Jobs that remain stuck surface as **Stalled**, rather than looking busy forever. The signal makes a failure visible; it does not guarantee every task will finish.
 
@@ -71,20 +71,14 @@ Both conditions passed every task in this small sample. The results show lower e
 
 - **Smaller agent-facing docs:** approximately **161 KB → 16.8 KB**. Enforceable rules moved into tests and lints instead of riding in every agent context.
 - **Measured quality, not just fewer bytes:** a preregistered, blinded ablation scored median **10.0** with full docs, **9.5** with area docs, **8.5** with minimal docs, and **9.0** with the pruned set. The pruned set passed the preregistered **8.5 non-inferiority bar**. These are results from that evaluation, not a promise about every model or task.
-- **Explicit lifecycle contracts:** **12 typed state machines** span the backend, Electron, and native desktop. Illegal transitions are rejected; a lint blocks new ad-hoc status strings.
+- **Explicit lifecycle contracts:** **12 typed state machines** span the backend and the clients. Illegal transitions are rejected; a lint blocks new ad-hoc status strings.
 - **Quicker terminal completion on Linux:** pidfd exit wake reduced measured median completion latency from **407 ms to 307 ms** in the fork's benchmark. This measures exit notification, not shell-command execution speed.
 
-## Two desktops, one agent
+## A native desktop
 
-The **Electron desktop is shipping**. The **native GPUI desktop is in progress on Linux**. Both carry Pantheon branding and an aligned **56 px navigation rail**. Native is an ongoing implementation, not a claim of full Electron feature parity.
+Pantheon's desktop is the **native GPUI client** ([`apps/desktop-gpui`](apps/desktop-gpui/README.md)), written in Rust, with Pantheon branding and a **56 px navigation rail**. It replaces the Electron client, which Pantheon no longer builds or ships. It is an ongoing implementation, not a claim of full feature parity with upstream's Electron desktop. Electron builds installed earlier keep connecting to Pantheon's gateway.
 
-### Electron · shipping
-
-![Real Pantheon Electron desktop showing the sidebar, session transcript, and composer](assets/pantheon/desktop-electron.webp)
-
-### Native GPUI · in progress, Linux
-
-![Real Pantheon native desktop showing the matching navigation rail and chat layout](assets/pantheon/desktop-native.webp)
+![Real Pantheon native desktop showing the navigation rail and chat layout](assets/pantheon/desktop-native.webp)
 
 <sub>Real application screenshots from a scripted parity fixture using a mock model. These demonstrate the interfaces, not a live model run or a completed user task.</sub>
 
@@ -98,18 +92,21 @@ The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnad
 
 ### Desktop
 
-Use **[this fork's Releases page](https://github.com/strnadchristopher/Pantheon/releases/latest)**, not the upstream Hermes download, to get the fork desktop. Release filenames and executable names may still say **Hermes**.
+Use **[this fork's Releases page](https://github.com/strnadchristopher/Pantheon/releases/latest)**, not the upstream Hermes download, to get the fork desktop. Release filenames and executable names may still say **Hermes**. Each release carries an installer script that verifies the archive's size and SHA-256 and installs without root or administrator rights.
 
-- **Linux x64:** download the Linux archive, compare its SHA-256 with the release metadata, extract it, and launch `./Hermes`. From a checkout of this fork, register the extracted directory for managed updates with:
+- **Linux x64:**
 
   ```bash
-  scripts/desktop-fork/install /path/to/extracted/Hermes-fork-BUILD-linux-x64
+  curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash
   ```
 
-- **Windows x64:** download and verify the Windows ZIP, extract it, and launch `Hermes.exe`.
-- **Native GPUI:** Linux development work; the shipping download described above is Electron.
+  It installs to `~/.local/share/pantheon-gpui` and adds a desktop entry and `~/.local/bin/pantheon-gpui`.
+- **Windows x64:** download `install-gpui.ps1` from the release and run it with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install-gpui.ps1`. The Start menu entry is **Pantheon**.
+- With the CLI installed, `hermes desktop` (or `hermes gui`) launches the installed desktop.
 
-**Rollback:** retain your previous version or verified archive. If an update causes trouble, quit Desktop and launch that known-good version. Do not delete your user data to roll back. Back up configuration and state before changing backend versions; keeping an old app binary is not a guarantee that every future data migration is reversible.
+Details, file layout and update behavior: [native release notes](apps/desktop-gpui/packaging/README.md).
+
+**Rollback:** installs keep the previous build beside the current one (`previous` and `current` under the install root). If an update causes trouble, quit Pantheon and switch back: on Windows re-run the bootstrap with `-Rollback`; on Linux point the `current` symlink at the `previous` release. Do not delete your user data to roll back. Back up configuration and state before changing backend versions; keeping an old app binary is not a guarantee that every future data migration is reversible.
 
 ### CLI and compatibility
 
@@ -182,6 +179,8 @@ Upstream docs explain the shared core; Pantheon-specific behavior is described a
 ![Hooded scholars gather around a glowing codex in a ruined cathedral open to the void](assets/pantheon/conclave.webp)
 
 **Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
+
+Pantheon uses direct provider and account model inventories, with profile-scoped offline caches. See the [runtime independence and migration notes](INDEPENDENCE.md) and [third-party notices](NOTICES).
 
 Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/Pantheon/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
 

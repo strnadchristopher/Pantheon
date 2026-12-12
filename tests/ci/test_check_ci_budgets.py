@@ -19,7 +19,7 @@ from hermes_platform.resolver import locate_command
 from scripts.ci import check_ci_budgets
 
 ROOT = Path(__file__).resolve().parents[2]
-CI_WORKFLOW = ROOT / ".github/workflows/ci.yaml"
+CI_WORKFLOW = ROOT / "tests/ci/fixtures/ci.yaml"
 _EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 # Jobs in ci.yaml / its reusable workflows intentionally exempt from per-lane execution budgets
 # (the aggregator job running the budget check itself, plus heavy conditional/release E2E lanes).
@@ -231,7 +231,7 @@ def _collect_ci_workflow_jobs() -> list[str]:
         caller = str(jcfg.get("name") or jid)
         uses = jcfg.get("uses")
         if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
-            sub_doc = yaml.load((ROOT / uses).read_text(encoding="utf-8"))
+            sub_doc = yaml.load((CI_WORKFLOW.parent / Path(uses).name).read_text(encoding="utf-8"))
             for sjid, sjcfg in sub_doc.get("jobs", {}).items():
                 for leaf in _expand_job_names(sjid, sjcfg):
                     names.append(f"{caller} / {leaf}")

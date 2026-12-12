@@ -383,9 +383,11 @@ cd "$REPO_ROOT"
 # ones and why a pool reading stdin: scripts/run_tests/precompile.py.
 # A failure only costs speed (children compile on import), so it warns.
 echo "▶ pre-compiling bytecode cache"
+_precompile_started=$SECONDS
 git ls-files -z '*.py' | "$PYTHON" scripts/run_tests/precompile.py \
   || echo "⚠ pre-compiling failed (exit $?); each test process compiles on import instead" >&2
 
+echo "  bytecode pre-compile: $((SECONDS - _precompile_started))s"
 echo "▶ launching test runner"
 exec env -i \
   PATH="$PATH" \

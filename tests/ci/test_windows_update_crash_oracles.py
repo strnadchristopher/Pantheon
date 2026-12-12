@@ -5,7 +5,6 @@ update was what the cell claims."""
 import importlib
 import inspect
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -13,7 +12,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import psutil
 import pytest
 from _pytest.mark.expression import Expression
 
@@ -27,7 +25,7 @@ _SUITE = "tests/e2e/core/windows_update"
 def _workflow_selection() -> str:
     """The ``-m`` expression the Windows install + update E2E workflow runs its suite with."""
     yaml = pytest.importorskip("hermes_yaml")
-    wf = yaml.safe_load((_REPO / ".github/workflows/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
+    wf = yaml.safe_load((_REPO / "tests/ci/fixtures/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
     step = next(s for s in wf["jobs"]["install-update"]["steps"] if s.get("name") == "Run Windows install + update E2E")
     argv = shlex.split(step["run"].replace("\\\n", " "))
     # One job per journey file: the suite directory plus the planned file of the matrix cell.
@@ -144,96 +142,13 @@ def test_marker_oracle_reads_a_marker_live_exactly_when_update_lock_does(other_p
     assert (verdict == "live", owner) == ((True, pid) if expected else (False, None)), verdict
 
 
-class _Journey:
-    def __init__(self, machine, cells: dict) -> None:
-        self.machine, self._cells = machine, cells
-
-    def __getitem__(self, cell: str) -> dict:
-        return self._cells[cell]
-
-
-@pytest.mark.parametrize("rc,receipt,completed", [
-    (0, None, True),  # exited 0 after logging completion
-    (crash.PY_FINAL_FLUSH_FAILED, "success", True),  # only the flush into the dead script failed
-    (crash.PY_FINAL_FLUSH_FAILED, "failed", False),  # 120 masked a failure exit
-    (crash.PY_FINAL_FLUSH_FAILED, None, False),  # 120 and no receipt of this run
-])
-def test_orphan_cell_accepts_exit_120_only_with_a_success_receipt(tmp_path, monkeypatch, rc, receipt, completed):
-    monkeypatch.delenv("HERMES_E2E_STRICT_ACCEPTANCE", raising=False)
-    target = "a" * 40
-    tree = {"head": target, "dirty": "", "diff_rc": 0, "diff_err": "", "target_file": True}
-    ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-    cell = {"orphan_finished": True, "orphan_reported_done": True, "orphan_rc": rc, "orphan_receipt": receipt,
-            "target": target, "tree_after_orphan": tree, "tree_final": tree, "holders": ["delegate"],
-            "turn": type("Turn", (), {"ok": True, "run": ok})(), "follow_up": ok, "marker_final": False,
-            "dead_while_running": None, "marker_after_orphan": None}
-    journey = _Journey(_Machine(tmp_path), {"orphaned_update": cell})
-    if completed:
-        crash.test_desktop_handoff_script_killed_alone_keeps_the_marker_live_until_its_update_ends(journey)
-    else:
-        with pytest.raises(AssertionError, match="did not finish the update"):
-            crash.test_desktop_handoff_script_killed_alone_keeps_the_marker_live_until_its_update_ends(journey)
-
-
-def test_orphan_receipt_is_the_newest_one_written_after_the_baseline(tmp_path):
-    receipts = tmp_path / "logs" / "update_receipts"
-    receipts.mkdir(parents=True)
-    machine = type("M", (), {"hermes_home": tmp_path})()
-    (receipts / "update_20261004_000000_1_a.json").write_text('{"outcome": "success"}', encoding="utf-8")
-    before = crash._receipts(machine)
-    assert crash._new_receipt_outcome(machine, before) is None  # an earlier run's success is not this run's
-    (receipts / "update_20261004_000100_2_b.json").write_text('{"outcome": "failed"}', encoding="utf-8")
-    assert crash._new_receipt_outcome(machine, before) == "failed"
-
-
-# Review CI1: a run-time xfail outlives its fix unless something checks the tree. PR CI never runs
-# the orphan cell (Windows, opt-in) nor strict acceptance, so this file is the expiry.
-def test_orphan_marker_wrapper_expires_once_its_fix_is_in_the_tree():
-    missing = crash.orphan_marker_fix_missing()
-    assert missing, ("the orphan-marker fix (#132354 + #132365) is in the tree: delete ORPHAN_MARKER_GAP, "
-                     "ORPHAN_MARKER_FIX, _orphan_gap_excuse and these guards, and assert the marker plainly")
-    # The halves already on this branch must still carry their footprint: a renamed judge would
-    # otherwise read as "not landed" forever and keep the excuse alive.
-    landed = {rel for rel, _ in crash.ORPHAN_MARKER_FIX} - {m.split(":")[0] for m in missing}
-    assert "hermes_cli/update_lock.py" in landed, f"the Python delegate judge lost its footprint: {missing}"
-
-
-def test_orphan_marker_fix_footprint_is_read_from_the_tree(tmp_path):
-    for rel, footprint in crash.ORPHAN_MARKER_FIX:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(f"x\n{footprint}\n", encoding="utf-8")
-    assert crash.orphan_marker_fix_missing(tmp_path) == []
-    (tmp_path / "scripts/desktop-update/windows.ps1").unlink()
-    assert crash.orphan_marker_fix_missing(tmp_path) == [
-        "scripts/desktop-update/windows.ps1: " + crash.ORPHAN_MARKER_FIX[2][1]]
-
-
-_GAP_FAILURE = "orphaned_update: .hermes-update-in-progress read DEAD 3s after the script died"
-
-
-@pytest.mark.parametrize("fix_in_tree", [False, True])
-def test_orphan_gap_is_excused_only_while_its_fix_is_absent(monkeypatch, fix_in_tree):
-    monkeypatch.delenv("HERMES_E2E_STRICT_ACCEPTANCE", raising=False)
-    monkeypatch.setattr(crash, "orphan_marker_fix_missing", lambda: [] if fix_in_tree else ["a half"])
-    expected = AssertionError if fix_in_tree else pytest.xfail.Exception
-    with pytest.raises(expected, match="read DEAD"):
-        with crash._orphan_gap_excuse():
-            raise AssertionError(_GAP_FAILURE)
-
-
-def test_orphan_marker_guard_fires_once_the_fix_lands(monkeypatch):
-    monkeypatch.setattr(crash, "orphan_marker_fix_missing", list)
-    with pytest.raises(AssertionError, match="delete ORPHAN_MARKER_GAP"):
-        test_orphan_marker_wrapper_expires_once_its_fix_is_in_the_tree()
-
-
 # Review 5411223855 (F52): a runtime proof the crash file ran, beside the static selection check
 # above: a lost opt-in env or any other zero-execution path also exits 0 per file.
 def test_workflow_requires_the_crash_journey_manifest(tmp_path, monkeypatch):
     from tests.ci import workflow_steps
 
     yaml = pytest.importorskip("hermes_yaml")
-    wf = yaml.safe_load((_REPO / ".github/workflows/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
+    wf = yaml.safe_load((_REPO / "tests/ci/fixtures/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
     steps = wf["jobs"]["install-update"]["steps"]
     names = [s.get("name") for s in steps]
     run, check = steps[names.index("Run Windows install + update E2E")], steps[names.index("Every crash cell ran")]

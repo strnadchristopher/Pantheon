@@ -21,6 +21,9 @@ from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, records_context_defaults
 from agent.model_metadata_llamacpp import llamacpp_context
+from agent.codex_catalog_metadata import (
+    _codex_catalog_key, cached_codex_entry, remember_codex_account_catalog,
+)
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
@@ -925,8 +928,8 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
         for model in response.json().get("data", []):
             model_id = model.get("id", "")
             entry = {
-                "context_length": model.get("context_length", 128000),
-                "max_completion_tokens": model.get("top_provider", {}).get("max_completion_tokens", 4096),
+                "context_length": model.get("context_length"),
+                "max_completion_tokens": (model.get("top_provider") or {}).get("max_completion_tokens"),
                 "name": model.get("name", model_id), "pricing": model.get("pricing", {}),
             }
             canonical = model.get("canonical_slug", "")
@@ -1749,6 +1752,7 @@ def _verified_codex_ctx_for_slug(model_bare: str) -> Optional[int]:
 _codex_oauth_context_cache: dict[str, tuple[dict[str, int], float]] = {}
 # ``{slug: max_context_window}`` from the same fetch and token fingerprint; read by the ``-900k`` rule (#105443).
 _codex_oauth_max_context_cache: dict[str, dict[str, int]] = {}
+_codex_account_metadata: dict[str, dict[str, tuple]] = {}
 _CODEX_OAUTH_CONTEXT_CACHE_TTL = 3600  # 1 hour
 _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL = 300  # a probe that found no catalog is retried after 5 minutes; must stay < TTL
 # The Codex models endpoint reads ``client_version`` as a Codex CLI compatibility version and
@@ -1816,7 +1820,10 @@ def fetch_codex_catalog_entries(get: Callable[[str], Any], base_url: str = "") -
 def _codex_oauth_token_fingerprint(access_token: str, base_url: str = "") -> str:
     """Non-secret cache key for a Codex OAuth access token (plus the base it was probed against —
     a gateway's catalog can differ from chatgpt.com's for the same forwarded token)."""
-    return hashlib.sha256(f"{access_token}\n{(base_url or '').strip().rstrip('/')}".encode()).hexdigest()[:16]
+    from hermes_constants import hermes_home_key
+    return hashlib.sha256(
+        f"{hermes_home_key()}\n{access_token}\n{(base_url or '').strip().rstrip('/')}".encode()
+    ).hexdigest()[:24]
 
 
 def _remember_no_codex_catalog(cache_key: str) -> dict[str, int]:
@@ -1866,27 +1873,8 @@ def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: 
         return _remember_no_codex_catalog(cache_key), False
     from agent.codex_service_tiers import remember_catalog
     remember_catalog(cache_key, entries)
-    result: dict[str, int] = {}
-    max_result: dict[str, int] = {}
-    for item in entries:
-        slug, ctx, max_ctx = (item.get("slug"), item.get("context_window"), item.get("max_context_window")) if isinstance(item, dict) else (None, None, None)
-        if isinstance(slug, str) and isinstance(ctx, int) and ctx > 0:
-            result[slug.strip()] = ctx
-            if isinstance(max_ctx, int) and max_ctx > 0:
-                max_result[slug.strip()] = max_ctx
-    if not result:
-        return _remember_no_codex_catalog(cache_key), False
-    # Max first: a reader that sees the fresh context entry must also see its cap.
-    with MEMO_LOCK:
-        bound_codex_caches(cache_key)
-        _codex_oauth_max_context_cache[cache_key] = max_result
-        _codex_oauth_context_cache[cache_key] = (result, now)
-    return result, True
-
-
-def _codex_catalog_key(keys, slug: str) -> Optional[str]:
-    """The catalog key for ``slug``: exact, then case-insensitive in case casing drifts."""
-    return slug if slug in keys else next((k for k in keys if k.lower() == slug.lower()), None)
+    result = remember_codex_account_catalog(access_token, base_url, entries)
+    return (result, True) if result else (_remember_no_codex_catalog(cache_key), False)
 
 
 def _cached_codex_catalog_max(access_token: str, base_url: str, slug: str) -> Optional[int]:
@@ -2167,7 +2155,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         # Guard against the known OpenRouter Kimi-family 32k underreport.
         if isinstance(or_ctx, int) and or_ctx > 0 and not (or_ctx == 32768 and _model_name_suggests_kimi(model)):
             return or_ctx
-    if effective_provider:
+    if effective_provider and effective_provider != "openai-codex":
         from agent.models_dev import lookup_models_dev_context
         ctx = lookup_models_dev_context(effective_provider, model)
         if ctx:
@@ -2231,7 +2219,8 @@ def get_model_context_length(
     # over the generic caches below; explicit user/endpoint overrides above still take precedence.
     from providers import get_provider_profile
     profile = get_provider_profile(provider)
-    context = profile.get_model_context_length(model) if profile else None
+    from agent.models_dev import route_catalog_context
+    context = route_catalog_context(profile, provider, model, base_url)
     if type(context) is int and context > 0:
         return context
     is_bedrock_context = _is_bedrock_context(base_url, provider)
@@ -2279,7 +2268,7 @@ def get_model_context_length(
     if not effective_provider:
         metadata = fetch_model_metadata()
         if model in metadata:
-            or_ctx = metadata[model].get("context_length", DEFAULT_FALLBACK_CONTEXT)
+            or_ctx = metadata[model].get("context_length") or DEFAULT_FALLBACK_CONTEXT
             if or_ctx == 32768 and _model_name_suggests_stale_32k_underreport(model):
                 logger.info("Rejecting OpenRouter metadata context=%s for %r (known 32K underreport); falling through to hardcoded defaults", or_ctx, model)
             else:
@@ -2288,6 +2277,8 @@ def get_model_context_length(
     local_ctx = _probe_local_context_length(model, base_url, api_key, provider) if _is_local_server(base_url, provider) else None
     if local_ctx:
         return local_ctx
+    from agent.models_dev import require_discovered_context
+    require_discovered_context(effective_provider, model, base_url)
     # 8. Hardcoded defaults: `key in model` only — the reverse would let "claude-sonnet-4" match "claude-sonnet-4-6" and return 1M.
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:

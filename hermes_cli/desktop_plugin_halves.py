@@ -3,7 +3,7 @@
 A unified package keeps its agent half in ``<home>/plugins/<name>/`` (the default home and every
 profile). Its desktop half is loaded from ``<root>/desktop-plugins/<name>/``, with a
 ``.hermes-package.json`` marker that pairs it back to the agent row. Native Desktop does this copy
-in Electron (``reconcileUnifiedDesktopHalves`` in ``apps/desktop/electron/desktop-plugins-root.ts``),
+in Electron (``reconcileUnifiedDesktopHalves`` in upstream ``apps/desktop/electron/desktop-plugins-root.ts``),
 so a host that Desktop only reaches over SSH never gets it. The Webapp serves that host's folder,
 so its routes (``web_routers/desktop_plugins.py``) run this pass at the same points Electron does:
 whenever the loader asks for the root, and on demand after an install.

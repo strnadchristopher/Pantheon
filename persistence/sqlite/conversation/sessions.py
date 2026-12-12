@@ -961,6 +961,12 @@ class SQLiteSessionRepository:
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
+    def project_and_unread_batch(self, session_ids: Sequence[str]) -> dict[str, tuple[Optional[str], bool]]:
+        from ._store.session_list import session_project_and_unread_batch
+        holder = self._store.holder()
+        with refusals(holder):
+            return session_project_and_unread_batch(holder, session_ids)
+
     def search_by_id(
         self,
         text: str,

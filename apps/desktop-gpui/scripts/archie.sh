@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|fullshell|accept
+# Usage: apps/desktop-gpui/scripts/archie.sh check|test|build|fullshell|accept [PARITY_*=value ...]
 #        apps/desktop-gpui/scripts/archie.sh pytest tests/path/test_x.py [more paths]
 # Noah lacks the GUI dev libraries, so this mirrors the current worktree to
 # Archie and runs cargo there. Each worktree gets its own source + target dir.
@@ -40,8 +40,12 @@ case "$cmd" in
     # this lane's source and release build. Run `build` first. `perf` swaps the
     # journey for scripts/perf_bench.py and turns on the long fixture + frame log.
     set -e; umask 077
+    # Extra `PARITY_*=value` arguments narrow the journey, e.g.
+    # `archie.sh accept PARITY_R5_ONLY=session_list,row_marks`.
+    for kv in "$@"; do case "$kv" in PARITY_*=*) export "$kv" ;; esac; done
     r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
     runner="$r/gamescope-shell-runner.py"
+
     if [ "$cmd" = perf ]; then
       runner="$HOME/.cache/gpui-mvp/perf-runner.py"
       sed "s/import_module('shell_acceptance')/import_module('perf_bench')/" "$r/gamescope-shell-runner.py" > "$runner"
@@ -57,6 +61,12 @@ case "$cmd" in
       XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \
       TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 MVP="$mvp"
     echo "Acceptance artifacts: archie:$out"
+    # Older cached Gamescope helpers predate the GPUI-owned parity fixtures.
+    # Adapt the disposable copy only; parallel worktrees share the original.
+    sed "s|PARITY_CONTENT=str(root / '[^']*')|PARITY_CONTENT=str(root / 'apps/desktop-gpui/tests/fixtures/parity/content.json')|" \
+      "$runner" > "$out/runner.py"
+    export PYTHONPATH="$r${PYTHONPATH:+:$PYTHONPATH}"
+    runner="$out/runner.py"
     rc=0
     timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \

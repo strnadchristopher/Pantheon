@@ -1,95 +1,88 @@
 #!/usr/bin/env bash
-# Publish the GitHub Release for a fork commit after fork-release.yml built it.
-# Runs on the merger (Archie) with the fork owner's gh login: the workflow's
-# GITHUB_TOKEN gets HTTP 403 creating releases on this fork. Idempotent.
-#   publish-release <commit-sha>
+# Publish the tested, versioned Pantheon stable release from fork-release.yml.
+#   publish-release <commit-sha> --artifacts DIR
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-sha=${1:?commit sha}
+sha=${1:?commit sha}; shift
+channel=stable artifacts=''
+while (($#)); do
+  case $1 in
+    --channel) channel=${2:?}; shift 2 ;;
+    --artifacts) artifacts=${2:?}; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "full commit sha required" >&2; exit 2; }
-repo=${HERMES_DESKTOP_FORK_REPO:-strnadchristopher/Pantheon}
-branch=${HERMES_DESKTOP_FORK_BRANCH:-main}
-user=${HERMES_DESKTOP_FORK_PUSH_USER:-strnadchristopher}
+[[ $channel == stable ]] || { echo "Beta follows refs/heads/beta; publish only stable releases" >&2; exit 2; }
+"$script_dir/stable-release-gate"
+[[ -n $artifacts && -d $artifacts && $sha == "${GITHUB_SHA:-}" ]] ||
+  { echo "The stable workflow's verified native packages and commit are required" >&2; exit 2; }
+repo=$GITHUB_REPOSITORY
+branch=main
 keep=${HERMES_DESKTOP_FORK_KEEP:-5}
-wait_seconds=${HERMES_DESKTOP_FORK_BUILD_WAIT:-5400}
-GH_TOKEN=$(gh auth token -u "$user")
-export GH_TOKEN
+: "${GH_TOKEN:?Stable workflow token is required}"
 
 head_sha() { gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha; }
 
-# The push triggers the build; give GitHub a moment to register the run.
-deadline=$((SECONDS + wait_seconds))
-run=''
-while :; do
-  run=$(gh run list -R "$repo" -w fork-release.yml -c "$sha" -L 1 --json databaseId,status,conclusion \
-    --jq '.[0] // empty | [.databaseId,.status,.conclusion] | @tsv')
-  if [[ -n $run && $(cut -f2 <<< "$run") == completed ]]; then break; fi
-  ((SECONDS < deadline)) || { echo "build for $sha did not finish within ${wait_seconds}s (${run:-no run})" >&2; exit 1; }
-  sleep 30
-done
-run_id=$(cut -f1 <<< "$run")
-# The workflow's own publish job is gone, so a successful build is the whole run.
-[[ $(cut -f3 <<< "$run") == success ]] || { echo "build run $run_id for $sha did not succeed" >&2; exit 1; }
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+find "$artifacts" -type f -exec cp -- {} "$dir/" \;
 
 if [[ $(head_sha) != "$sha" ]]; then
   echo "Skipping release for $sha; $branch has moved on."
   exit 0
 fi
 
+# Historical prereleases are excluded from stable release history and retention.
 releases=$(gh api --paginate "repos/$repo/releases?per_page=100" |
-  jq -s '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false)]')
-tags=$(jq -c 'map(.tag_name)' <<< "$releases")
-if jq -e --arg c "$sha" --arg s "-${sha:0:12}" 'any(.[]; .target_commitish == $c or (.tag_name | endswith($s)))' <<< "$releases" >/dev/null; then
-  echo "A fork release already exists for $sha."
+  jq -s '[.[][] | select(.tag_name | startswith("fork-")) | select(.draft == false) | {tag: .tag_name, beta: .prerelease, commit: .target_commitish}]')
+mine=$(jq -c 'map(select(.beta == false) | .tag)' <<< "$releases")
+
+cd "$dir"
+native_linux=$(ls Hermes-gpui-*-linux-x64.tar.gz)
+build_id=${native_linux#Hermes-gpui-}; build_id=${build_id%-linux-x64.tar.gz}
+native_windows="Hermes-gpui-$build_id-win32-x64.zip"
+[[ -s $native_windows && $build_id == *"-${sha:0:12}" ]] ||
+  { echo "archive names do not match build $build_id for $sha" >&2; exit 1; }
+tag="fork-$build_id"
+python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo"
+# A release without BOTH native archives (and their installers) must never be published.
+for required in "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh; do
+  [[ -s $required ]] || { echo "missing required native asset $required for $build_id" >&2; exit 1; }
+done
+jq -e '.assets["linux-x64-gpui"].sha256 and .assets["win32-x64-gpui"].sha256 and .assets["linux-x64-gpui"].size > 0 and .assets["win32-x64-gpui"].size > 0' latest.json >/dev/null ||
+  { echo "latest.json lacks linux-x64-gpui / win32-x64-gpui entries" >&2; exit 1; }
+if jq -e --arg c "$sha" --arg s "-${sha:0:12}" 'any(.[]; (.beta | not) and (.commit == $c or (.tag | endswith($s))))' <<< "$releases" >/dev/null; then
+  echo "A stable fork release already exists for $sha."
 else
-  dir=$(mktemp -d)
-  trap 'rm -rf -- "$dir"' EXIT
-  gh run download "$run_id" -R "$repo" -p 'fork-*' -D "$dir"
-  mapfile -t files < <(find "$dir" -type f \( -name 'Hermes-fork-*-linux-x64.tar.gz' -o -name 'Hermes-fork-*-win32-x64.zip' -o -name 'Hermes-gpui-*-linux-x64.tar.gz' -o -name 'Hermes-gpui-*-win32-x64.zip' -o -name 'install-gpui.ps1' -o -name 'install-gpui.sh' \))
-  ((${#files[@]} == 6)) || { echo "expected 4 build archives and both native bootstraps (install-gpui.ps1, install-gpui.sh), found ${#files[@]}" >&2; exit 1; }
-  cd "$dir"
-  for f in "${files[@]}"; do mv -- "$f" .; done
-  linux=$(ls Hermes-fork-*-linux-x64.tar.gz)
-  windows=$(ls Hermes-fork-*-win32-x64.zip)
-  build_id=${linux#Hermes-fork-}; build_id=${build_id%-linux-x64.tar.gz}
-  [[ $windows == "Hermes-fork-$build_id-win32-x64.zip" && $build_id == *"-${sha:0:12}" ]] ||
-    { echo "archive names do not match build $build_id for $sha" >&2; exit 1; }
-  tag="fork-$build_id"
-  base="https://github.com/$repo/releases/download/$tag"
-  python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo"
-  native_linux="Hermes-gpui-$build_id-linux-x64.tar.gz"
-  native_windows="Hermes-gpui-$build_id-win32-x64.zip"
-  # A release without BOTH native archives (and their installers) must never be published.
-  for required in "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh; do
-    [[ -s $required ]] || { echo "missing required native asset $required for $build_id" >&2; exit 1; }
-  done
-  jq -e '.assets["linux-x64-gpui"].sha256 and .assets["win32-x64-gpui"].sha256 and .assets["linux-x64-gpui"].size > 0 and .assets["win32-x64-gpui"].size > 0' latest.json >/dev/null ||
-    { echo "latest.json lacks linux-x64-gpui / win32-x64-gpui entries" >&2; exit 1; }
+  install_base="https://github.com/$repo/releases/latest/download"
+  title="Pantheon $build_id"
+  newest=$(jq -r 'max // ""' <<< "$mine")
+  if [[ $tag < $newest ]]; then flags=(--latest=false); else flags=(--latest=true); fi
   cat > notes.md <<EOF
-Desktop build for $sha. Electron and native Pantheon GPUI archives are separate installs.
+Pantheon stable build for $sha.
 
-First native Linux x64 install (one command; verifies SHA-256, installs to ~/.local/share/pantheon-gpui):
+Install on Linux x64 (verifies SHA-256, installs to ~/.local/share/pantheon-gpui):
 \`\`\`sh
-curl -fsSL $base/install-gpui.sh | bash
+curl -fsSL $install_base/install-gpui.sh | bash
 \`\`\`
 
-First native Windows install (PowerShell):
+Install on Windows (PowerShell):
 \`\`\`powershell
-Invoke-WebRequest '$base/install-gpui.ps1' -OutFile "\$env:TEMP\install-gpui.ps1"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$env:TEMP\install-gpui.ps1"
+Invoke-WebRequest '$install_base/install-gpui.ps1' -OutFile "\$env:TEMP\\install-gpui.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\$env:TEMP\\install-gpui.ps1"
 \`\`\`
 
-Native Windows installs use %LOCALAPPDATA%\\Hermes-Fork\\gpui and the Pantheon Start Menu shortcut; both platforms update from inside the app.
+An installed app updates itself from the channel chosen in Settings (Stable or Beta).
 See apps/desktop-gpui/packaging/README.md for rollback and update details.
 EOF
-  latest=true
-  newest=$(jq -r 'max // ""' <<< "$tags")
-  if [[ $tag < $newest ]]; then latest=false; fi
-  [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during download."; exit 0; }
-  gh release create "$tag" -R "$repo" --target "$sha" --latest="$latest" \
-    --title "${HERMES_DESKTOP_FORK_TITLE:-Pantheon $build_id}" --notes-file notes.md "$linux" "$windows" "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh latest.json
-  tags=$(jq -c --arg t "$tag" '. + [$t]' <<< "$tags")
-  echo "Published $tag."
+  [[ $(head_sha) == "$sha" ]] || { echo "Skipping release for $sha; $branch moved during packaging."; exit 0; }
+  gh release create "$tag" -R "$repo" --target "$sha" "${flags[@]}" \
+    --title "${HERMES_DESKTOP_FORK_TITLE:-$title}" --notes-file notes.md \
+    "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh latest.json
+  mine=$(jq -c --arg t "$tag" '. + [$t]' <<< "$mine")
+  echo "Published $tag on stable."
 fi
-jq -r --argjson keep "$keep" 'sort | reverse | .[$keep:][]' <<< "$tags" |
+
+jq -r --argjson keep "$keep" 'sort | reverse | .[$keep:][]' <<< "$mine" |
   while IFS= read -r old; do gh release delete "$old" -R "$repo" --cleanup-tag --yes; done

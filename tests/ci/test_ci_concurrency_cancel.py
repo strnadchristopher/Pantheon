@@ -2,8 +2,8 @@
 
 The real ``concurrency`` block is evaluated with the repo's Actions-expression
 evaluator for each way the workflow starts. A re-dispatch on a fix/debug branch
-replaces the stale run instead of queuing behind it; main and stable-release
-runs are never cancelled.
+replaces the stale run instead of queuing behind it; main and release
+(``inputs.release``) runs are never cancelled.
 """
 from pathlib import Path
 
@@ -12,7 +12,7 @@ from ruamel.yaml import YAML
 
 from tests.ci import _gha_expr as gha
 
-CI = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yaml"
+CI = Path(__file__).resolve().parent / "fixtures" / "ci.yaml"
 
 
 def _cancels(event: str, ref: str, release: bool = False) -> bool:

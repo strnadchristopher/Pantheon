@@ -2284,7 +2284,7 @@ dependencies = [
  "gpui_sum_tree",
  "gpui_util",
  "gpui_util_macros",
- "image 0.25.10",
+ "image",
  "inventory",
  "itertools 0.14.0",
  "libc",
@@ -2585,7 +2585,7 @@ dependencies = [
  "hermes-native-plugin",
  "hermes-native-quota",
  "hermes-native-session-appearance",
- "image 0.24.9",
+ "image",
  "keyring",
  "objc",
  "pulldown-cmark",
@@ -2920,19 +2920,6 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
-]
-
-[[package]]
-name = "image"
-version = "0.24.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5690139d2f55868e080017335e4b94cb7414274c74f1669c84fb5feba2c9f69d"
-dependencies = [
- "bytemuck",
- "byteorder",
- "color_quant",
- "num-traits",
- "png 0.17.16",
 ]
 
 [[package]]

@@ -51,11 +51,11 @@ Pick the row that matches your goal:
 ---
 
 ## 1. Install Hermes Agent
-### With the Hermes Desktop installer on macOS or Windows (recommended)
-To easily install the command-line and desktop applications, [download the Hermes Desktop installer](https://hermes-agent.nousresearch.com/) from our website and run it.
+### Desktop app
+Pantheon's desktop is the native GPUI client for Linux x64 and Windows x64. Install it from this fork's [GitHub Releases](https://github.com/strnadchristopher/Pantheon/releases/latest) with `install-gpui.sh` (Linux) or `install-gpui.ps1` (Windows); see [Desktop & Webapp → Install](../user-guide/desktop.md#install). It connects to the agent the command-line install below provides, or to one on another machine.
 
-### Without Hermes Desktop:
-For a command-line only install without Hermes Desktop, run:
+### Command line
+For the agent, CLI and gateway, run:
 
 For aarch64 Android devices, use the separate [Termux APT guide](./termux.md).
 

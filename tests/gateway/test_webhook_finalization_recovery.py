@@ -20,7 +20,7 @@ from tests.gateway.fixtures.webhook_route_authority import mount_authority
 
 
 @asynccontextmanager
-async def settled_before_finalizer(*, compress=False):
+async def settled_before_finalizer(*, compress=False, result=None):
     config = PlatformConfig(enabled=True, extra={
         "secret": "owned-secret",
         "routes": {"fixture": {"prompt": "{text}", "deliver": "log"}},
@@ -69,6 +69,7 @@ async def settled_before_finalizer(*, compress=False):
             admission_id=row["admission_id"],
             generation=claimed.generation,
             outcome="completed",
+            result=result,
         )
         # Crash after the durable settlement but before the process-local finalizer.
         for task in list(adapter._background_tasks):
@@ -172,3 +173,25 @@ async def test_duplicate_request_finalizes_settled_webhook_without_reexecution()
         assert authority.persistence.sessions.get(row["target_session_id"]).end_reason == "webhook_complete"
         assert scheduled == []
         assert len(raw_holder(authority.persistence)._read_all("SELECT * FROM session_admissions")) == 1
+
+
+@pytest.mark.asyncio
+async def test_routine_uses_the_settled_webhook_answer_and_owning_session():
+    from cron import routine_store, routines
+
+    answer = "The build added 3 warnings."
+    result = {"result": {"final_response": answer, "messages": []}, "usage": {}}
+    async with settled_before_finalizer(result=result) as (client, body, headers, _, authority, row):
+        home = authority.persistence.scope.profile_dir
+        inventory = [{"id": "webhook:fixture", "name": "fixture", "schedule_display": "On webhook event"}]
+        assert routines.snapshot(home, [], inventory)["items"] == []
+        for _retry in range(2):
+            response = await client.post("/webhooks/fixture", data=body, headers=headers)
+            assert response.status == 200
+        snapshot = routines.snapshot(home, [], inventory)
+        item, = snapshot["items"]
+        assert item["summary"] == answer
+        assert item["session_id"] == row["target_session_id"]
+        assert "one turn only" not in str(snapshot)
+        with routine_store.ledger(home) as conn:
+            assert len(routine_store.history(conn, "webhook:fixture")) == 1

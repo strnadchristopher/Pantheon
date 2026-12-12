@@ -2,7 +2,7 @@
 
 Every OS's leg calls this one helper instead of running its driver directly, so a one-off
 network or service flake clears inside its own job instead of waiting for the whole
-Stable Release run to finish before GitHub lets anyone rerun it.
+run to finish before GitHub lets anyone rerun it.
 
 A pass is the driver command run once per ``--phase`` (``{phase}`` in the command is
 replaced), or once when no phase is given. The phases share state through the workroot
@@ -17,7 +17,7 @@ phase runs again from the first one.
 
 Only a nonzero exit whose failing phase names a transient network or service fault in its
 last lines retries; the patterns are scripts/build/transient-failures.json, the definition
-the desktop build's own download retries use. Any other failure is deterministic until shown
+the build's own download retries use. Any other failure is deterministic until shown
 otherwise: retrying it only doubles the time to the same red (a whole Windows leg is 10-40
 minutes), so it fails at once and its log says why it was not retried. Each phase's console
 output still streams to the job log; it is also kept to be judged. A driver that classifies
@@ -39,7 +39,7 @@ and a Windows process started by a service or the shell on the phase's behalf (T
 Scheduler, COM, ShellExecute through explorer). A Windows phase starts suspended and only
 resumes once it is in its job, so not even its first child can be born outside it.
 
-The fixture's gateway is one such escapee: the desktop detaches it, and it keeps the first
+The fixture's gateway is one such escapee: it runs detached, and it keeps the first
 pass's mock-provider URL. ``--gateway-home HOME`` names a HERMES_HOME the leg's gateway runs
 from; before the retry, the gateway its ``gateway.pid`` records is stopped, but only once the
 live process's start-time fingerprint agrees with the recorded one (gateway.status's PID-reuse

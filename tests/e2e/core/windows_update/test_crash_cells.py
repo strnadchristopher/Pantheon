@@ -3,8 +3,7 @@
 Failure class: an update that never finishes. A user closes the console, Task Manager
 ends the tree, the machine loses power. On Windows the kill is ``taskkill /T /F``:
 no signal handler, no ``finally``, no atexit — exactly what these cells do to the
-real process tree that ``hermes.exe update`` (or the Desktop's hand-off script
-``scripts/desktop-update/windows.ps1``) started.
+real process tree that ``hermes.exe update`` started.
 
 Each cell kills at one point of the update and then asserts what the user is owed:
 
@@ -16,8 +15,8 @@ Each cell kills at one point of the update and then asserts what the user is owe
   that runs, not only in a marker file;
 * nothing the dead update left blocks the next one: a plain ``hermes update`` then
   completes to the target and no ``.hermes-update-in-progress`` marker survives it
-  (a marker naming a dead process that refuses every later update is the permanent
-  marker the hand-off contract forbids).
+  (a marker naming a dead process that refuses every later update is a permanent
+  marker).
 
 Cells (one machine; each publishes a fresh commit to update to; the ``mid_git`` cells run last;
 a cell that leaves the machine unsound is that cell's verdict, and the harness resets the checkout
@@ -37,19 +36,11 @@ before the next cell starts, noted in the evidence: ``_run_cells``):
   unlinked, so the next launch must repair from the recovery code the update published outside
   the tree before git wrote;
 * ``tree_moved``: killed right after the checkout moved to the target, before the
-  update finished (dependency sync, launcher refresh, completion stamp);
-* ``desktop_handoff``: the Desktop hand-off script's whole tree killed while its
-  ``hermes update`` child runs;
-* ``orphaned_update``: ONLY the hand-off script killed, once its ``hermes update`` child
-  holds its place under the script's claim (that child keeps running: the shape of an
-  ended PowerShell). The update must
-  finish, ``.hermes-update-in-progress`` must read LIVE for as long as it runs (contract
-  C1: the owner or its line-4 delegate is alive) and be gone once it exits.
+  update finished (dependency sync, launcher refresh, completion stamp).
 
 Kill points are observed states, never timings: a git child of the update in the
 process tree (by its argv), the held filter plus ``index.lock``, HEAD read straight from
-the ref files, the hand-off's ``hermes update``
-child past its lock acquisition (its banner in update.log) plus the claimed marker. Each waits with a bounded timeout and an update that
+the ref files. Each waits with a bounded timeout and an update that
 exits before its kill point is a harness verdict, never a pass.
 
 The crash-cell matrix (cell -> file -> fixing lane) is in
@@ -59,7 +50,6 @@ website/docs/developer-guide/source-update-completion.md.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shlex
@@ -69,11 +59,9 @@ import sys
 import time
 from pathlib import Path
 
-import psutil
 import pytest
 
 from hermes_cli import update_lock
-from tests.e2e.core._pending_fixes import known_failure
 
 from tests.e2e.core.windows._helpers import _decode
 from tests.e2e.core.windows_update._machine import (
@@ -376,27 +364,6 @@ def _cli_update(machine, label: str):
     return lambda: machine.spawn_logged([str(machine.hermes_exe), "update", "--yes"], label)
 
 
-def _handoff(machine, label: str):
-    script = machine.install_dir / "scripts" / "desktop-update" / "windows.ps1"
-    return lambda: machine.spawn_logged(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-         "-InstallRoot", str(machine.install_dir), "-DesktopPid", "0", "-NoUi", "-NoGateway"], label)
-
-
-def _update_child(proc, machine, target) -> str | None:
-    """The hand-off's ``hermes update`` child is running (marker claimed, tree not yet done)."""
-    for child in descendants(proc):
-        try:
-            argv = [a.lower() for a in child.cmdline()]
-        # Fails closed: an unreadable child is not counted as the update child, so the kill
-        # point waits on (bounded by _kill_when, whose timeout is a harness verdict).
-        except Exception:
-            continue
-        if "update" in argv and "--yes" in argv and "--help" not in argv:
-            return "update child " + str(child.pid)
-    return None
-
-
 def _tree_moved(proc, machine, target) -> str | None:
     """The checkout's HEAD is the target: git is done, the rest of the update is not.
 
@@ -414,7 +381,7 @@ def _marker_live(text: str) -> str | None:
 
     The updater's own judge (``update_lock``), not a copy: a second parser drifted from it
     (float started_at, create-time tolerance, a ``run:`` line before ``delegate:``) and graded
-    the orphaned update against rules the product does not follow. This process runs on the
+    markers against rules the product does not follow. This process runs on the
     host the marker's pids live on, so the product's process table reads them as the updater does.
     """
     marker = update_lock._parse_marker(text.encode("utf-8"))
@@ -441,198 +408,7 @@ def _marker_text(machine) -> str:
     return f"{text!r} judge={update_lock.judge_marker(text.encode('utf-8'))} live={_marker_live(text)}"
 
 
-# -- orphaned update: only the hand-off script dies --------------------------------
-
-
-def _direct_update_child(proc) -> psutil.Process | None:
-    try:
-        children = psutil.Process(proc.pid).children()
-    except psutil.Error:
-        return None
-    for child in children:
-        try:
-            argv = [a.lower() for a in child.cmdline()]
-        except psutil.Error:
-            continue
-        if "update" in argv and "--yes" in argv:
-            return child
-    return None
-
-
-# Printed by ``_cmd_update_impl``, which hermes_cli/main.py enters only after
-# ``UpdateLock.acquire()`` returned: once update.log gains one, the update child has
-# taken its place under the script's claim (and named itself in it, where it does).
-UPDATE_BANNER = "Updating Hermes Agent..."
-
-
-UPDATE_DONE = "Update complete!"
-# CPython's exit status when the final flush of stdout fails at shutdown. The orphan's
-# stdout is a pipe into the killed script, so its last flush has no reader; only that
-# dead script ever waited on this exit code (run 37149266852: the update's own receipt
-# says success, the checkout is at the target, the process exits 120). It replaces ANY
-# exit status, a failure's too, so 120 proves nothing without the run's own receipt.
-PY_FINAL_FLUSH_FAILED = 120
-# Run 37393368977 sampled the custodian's marker ~2 s before its release; a stuck one lives minutes.
-ORPHAN_RELEASE_GRACE = 30.0
-
-
-def _receipts(machine) -> set[Path]:
-    return set((machine.hermes_home / "logs" / "update_receipts").glob("update_*.json"))
-
-
-def _new_receipt_outcome(machine, before: set[Path]) -> str | None:
-    """The outcome of the newest update receipt not in ``before`` (hermes_cli/update_receipt.py)."""
-    new = _receipts(machine) - before
-    if not new:
-        return None
-    try:
-        return json.loads(max(new, key=lambda p: p.stat().st_mtime).read_text(encoding="utf-8-sig")).get("outcome")
-    except (OSError, ValueError):
-        return None
-
-
-def _orphan_completed(r: dict) -> bool:
-    """Logged its completion and exited 0, or exited 120 with its own receipt saying success."""
-    return r["orphan_reported_done"] and (
-        r["orphan_rc"] == 0 or (r["orphan_rc"] == PY_FINAL_FLUSH_FAILED and r["orphan_receipt"] == "success"))
-
-
-def _update_banners(machine, banner: str = UPDATE_BANNER) -> int:
-    try:
-        return (machine.hermes_home / "logs" / "update.log").read_text(
-            encoding="utf-8-sig", errors="replace").count(banner)
-    except OSError:
-        return 0
-
-
-class _ExitCode:
-    """An open handle on a process this test did not spawn, so its exit code stays readable
-    after it exits. ``psutil.Process.wait`` returns None for a non-child that is already
-    gone, which lost the orphaned update's rc whenever it exited between two samples."""
-
-    def __init__(self, pid: int) -> None:
-        import ctypes
-        from ctypes import wintypes
-
-        self._ctypes, self._wintypes = ctypes, wintypes
-        k = self._k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.OpenProcess.restype = wintypes.HANDLE
-        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k.WaitForSingleObject.restype = wintypes.DWORD
-        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        k.GetExitCodeProcess.restype = wintypes.BOOL
-        k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        k.CloseHandle.argtypes = [wintypes.HANDLE]
-        # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
-        self._h = k.OpenProcess(0x1000 | 0x00100000, False, pid)
-        if not self._h:
-            raise OSError(ctypes.get_last_error(), f"OpenProcess({pid}) failed")
-
-    def wait(self, timeout: float) -> int | None:
-        """The exit code once the process has exited, else None after ``timeout`` seconds."""
-        if self._k.WaitForSingleObject(self._h, int(timeout * 1000)) != 0:  # WAIT_OBJECT_0
-            return None
-        code = self._wintypes.DWORD()
-        if not self._k.GetExitCodeProcess(self._h, self._ctypes.byref(code)):
-            raise OSError(self._ctypes.get_last_error(), "GetExitCodeProcess failed")
-        return code.value
-
-    def close(self) -> None:
-        if self._h:
-            self._k.CloseHandle(self._h)
-            self._h = None
-
-
-def _orphan(machine, srv, label: str) -> dict:
-    """Start the hand-off script, kill ONLY its powershell once its ``hermes update``
-    child runs under the claimed marker, and watch that orphaned update to its end."""
-    pre = _head(machine)
-    target = machine.mint(pre, label, RUNTIME_FILES)
-    machine.publish(target)
-    with machine.gateway_phase():
-        # Both baselines BEFORE the script starts: a completion logged at any point after
-        # this (even while taskkill / wait below run) is this run's, never the baseline's.
-        banners = _update_banners(machine)
-        done_before = _update_banners(machine, UPDATE_DONE)
-        receipts_before = _receipts(machine)
-        proc = _handoff(machine, f"{label}-script")()
-        deadline = time.monotonic() + UPDATE_TIMEOUT
-        child = None
-        while time.monotonic() < deadline:
-            # Kill point: the script's own `hermes update` child is past its lock
-            # acquisition (a fresh banner in update.log) and the marker exists.
-            child = _direct_update_child(proc)
-            if child is not None and _read_marker(machine) is not None and _update_banners(machine) > banners:
-                break
-            child = None
-            if proc.poll() is not None:
-                raise AssertionError(fail_with(
-                    machine, f"{label}: the hand-off exited rc={proc.returncode} before its hermes update "
-                             f"child ran (transcript {proc.transcript.name})"))
-            time.sleep(0.05)
-        if child is None:
-            taskkill_tree(proc.pid)
-            raise AssertionError(fail_with(machine, f"{label}: no hermes update child within {UPDATE_TIMEOUT:.0f}s"))
-        # Held from before the kill, while the update is minutes from done.
-        exit_code = _ExitCode(child.pid)
-        marker_at_kill = _read_marker(machine)
-        # No /T: the script alone dies; its update child (in the script's job, which has
-        # no KILL_ON_JOB_CLOSE) keeps running.
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/F"], capture_output=True, timeout=60, check=False)
-        proc.wait(timeout=60)
-        killed_at = time.monotonic()
-        dead_while_running = None
-        holders: set[str] = set()
-        rc = None
-        while time.monotonic() < killed_at + UPDATE_TIMEOUT:
-            rc = exit_code.wait(0.25)
-            if rc is not None:
-                break
-            text = _read_marker(machine)
-            if text is not None and text.startswith("<unreadable"):
-                continue  # a writer is replacing it this instant; the next sample reads it
-            who = _marker_live(text) if text is not None else None
-            if not who:  # confirm on a second read: never call a mid-swap sample DEAD
-                time.sleep(0.1)
-                text = _read_marker(machine)
-                if text is None:
-                    who = None
-                else:
-                    who = "?" if text.startswith("<unreadable") else _marker_live(text)
-            if who and who != "?":
-                holders.add(who.split()[0])
-            elif not who and dead_while_running is None and exit_code.wait(0) is None:
-                dead_while_running = (round(time.monotonic() - killed_at, 1),
-                                      "<absent>" if text is None else repr(text))
-        if rc is None:
-            rc = exit_code.wait(0)
-        exit_code.close()
-        orphan_finished = rc is not None
-        if not orphan_finished:
-            machine.kill_owned()
-        tree_after_orphan = _tree(machine, label)
-        orphan_reported_done = _update_banners(machine, UPDATE_DONE) > done_before
-        orphan_receipt = _new_receipt_outcome(machine, receipts_before)
-        # The custodian that took the dead script's claim over (Start-MarkerCustodian) releases
-        # it on its next 1 s poll after the update ends; only a marker outliving that is a gap.
-        release_by = time.monotonic() + ORPHAN_RELEASE_GRACE
-        while orphan_finished and _read_marker(machine) is not None and time.monotonic() < release_by:
-            time.sleep(0.25)
-        marker_after_orphan = _read_marker(machine)
-        marker_after_orphan_text = _marker_text(machine)
-        turn = one_shot_turn(machine, srv, f"{label}-next-launch")
-        follow_up = machine.hermes("update", "--yes", label=f"{label}-follow-up-update", timeout=UPDATE_TIMEOUT)
-    return {"label": label, "pre": pre, "target": target, "seen": f"update child {child.pid}",
-            "marker_at_kill": marker_at_kill, "orphan_finished": orphan_finished, "orphan_rc": rc,
-            "orphan_reported_done": orphan_reported_done, "orphan_receipt": orphan_receipt,
-            "dead_while_running": dead_while_running, "holders": sorted(holders),
-            "tree_after_orphan": tree_after_orphan, "marker_after_orphan": marker_after_orphan,
-            "marker_after_orphan_text": marker_after_orphan_text,
-            "turn": turn, "follow_up": follow_up,
-            "tree_final": _tree(machine, label), "marker_final": (machine.hermes_home / MARKER).is_file()}
-
-
-# -- one machine, six cells: a broken cell must not take the later ones down ------------------
+# -- one machine, four cells: a broken cell must not take the later ones down ------------------
 
 def _unsound(machine, cell: str, result) -> str | None:
     """Why the next cell cannot trust the machine ``cell`` left (``None``: it can).
@@ -727,9 +503,6 @@ def journey(tmp_path_factory):
                                                  _cli_update(machine, "mid-fetch-update"), _git_fetching)),
                     ("tree_moved", lambda: _crash(machine, srv, "tree-moved",
                                                   _cli_update(machine, "tree-moved-update"), _tree_moved)),
-                    ("desktop_handoff", lambda: _crash(machine, srv, "handoff",
-                                                       _handoff(machine, "handoff-script"), _update_child)),
-                    ("orphaned_update", lambda: _orphan(machine, srv, "orphan")),
                     # Last: their hold edits the install's git config, and a tree the launch
                     # cannot repair is the hardest state for the restore to hand on.
                     ("mid_git", lambda: _crash(machine, srv, "mid-git",
@@ -817,77 +590,3 @@ def test_update_killed_writing_the_launch_repairs_own_code_leaves_a_runnable_ins
 
 def test_update_killed_after_the_tree_moved_leaves_a_runnable_install(journey: Journey) -> None:
     _assert_recovered(journey, "tree_moved")
-
-
-def test_desktop_handoff_killed_mid_run_leaves_a_runnable_install(journey: Journey) -> None:
-    _assert_recovered(journey, "desktop_handoff")
-
-
-# Main's hand-off claims the marker with the script's pid and its update child runs
-# under that claim without naming itself, so the marker reads DEAD the moment the
-# script dies while the update still runs (a second update is admitted), and nothing
-# removes it afterwards. The line-4 delegate (#132354 script side, #132365 Python side)
-# keeps it LIVE. Merge-order safe: XFAILs only on exactly this gap, and only after every
-# other assertion of the cell passed; an acceptance run of the integrated batch
-# (HERMES_E2E_STRICT_ACCEPTANCE=upd-txn) fails on it instead.
-ORPHAN_MARKER_GAP = (r"orphaned_update: \.hermes-update-in-progress (read DEAD|survived)",
-                     "upd-txn: the line-4 delegate lands in #132354 + #132365")
-# The expiry PR CI can check (it never runs this cell, nor strict): the fix's footprint in the
-# tree. Once every half is here the excuse is off, so the cell is strict on any runner, and
-# tests/ci/test_windows_update_crash_oracles.py (every PR) fails until the wrapper is deleted.
-ORPHAN_MARKER_FIX = (
-    ("hermes_cli/update_lock.py", "def delegate_live("),  # #132365: the judge honours a live delegate
-    ("scripts/desktop-update/marker.ps1", "function Add-MarkerDelegate("),  # #132354: the script names one
-    ("scripts/desktop-update/windows.ps1", "Add-MarkerDelegate @($proc.Id)"),  # ... its update child
-)
-_REPO = Path(__file__).resolve().parents[4]
-
-
-def orphan_marker_fix_missing(root: Path = _REPO) -> list[str]:
-    """The halves of the orphan-marker fix absent from ``root`` (``[]``: the gap is closed there)."""
-    missing = []
-    for rel, footprint in ORPHAN_MARKER_FIX:
-        try:
-            text = (root / rel).read_text(encoding="utf-8-sig", errors="replace")
-        except FileNotFoundError:
-            text = ""
-        if footprint not in text:
-            missing.append(f"{rel}: {footprint}")
-    return missing
-
-
-def _orphan_gap_excuse() -> contextlib.AbstractContextManager[None]:
-    """``known_failure`` for the orphan-marker gap while its fix is absent; nothing once it is here."""
-    return known_failure(*ORPHAN_MARKER_GAP) if orphan_marker_fix_missing() else contextlib.nullcontext()
-
-
-def test_desktop_handoff_script_killed_alone_keeps_the_marker_live_until_its_update_ends(
-        journey: Journey) -> None:
-    m, r = journey.machine, journey["orphaned_update"]
-    assert r["orphan_finished"], fail_with(
-        m, f"orphaned_update: the orphaned hermes update was still running {UPDATE_TIMEOUT:.0f}s after "
-           f"the script died")
-    assert _orphan_completed(r), fail_with(
-        m, f"orphaned_update: the hermes update orphaned by the dead script did not finish the update "
-           f"(rc={r['orphan_rc']}, '{UPDATE_DONE}' logged={r['orphan_reported_done']}, "
-           f"its receipt's outcome={r['orphan_receipt']}, "
-           f"tree {_tree_text(r['tree_after_orphan'])}, target {r['target']}; marker holders seen: {r['holders']})")
-    _assert_tree_is(m, "orphaned_update", "after the orphaned update finished", r["tree_after_orphan"],
-                    {"target": r["target"]}, r["target"])
-    turn = r["turn"]
-    assert turn.ok, fail_with(m, "orphaned_update: the launch after the orphaned update ran no turn", turn.run)
-    follow = r["follow_up"]
-    assert follow.returncode == 0 and not r["marker_final"], fail_with(
-        m, f"orphaned_update: the next update did not complete cleanly (rc={follow.returncode}, "
-           f"marker left={r['marker_final']}): {failure_line(follow)}", follow)
-    _assert_tree_is(m, "orphaned_update", "after the next update", r["tree_final"],
-                    {"target": r["target"]}, r["target"], follow)
-    # The marker contract last: the batch-owned gap, so its xfail can hide nothing above.
-    gaps = []
-    if r["dead_while_running"] is not None:
-        gaps.append(f"{MARKER} read DEAD {r['dead_while_running'][0]}s after the script died while its "
-                    f"hermes update still ran: {r['dead_while_running'][1]} (at kill: {r['marker_at_kill']!r})")
-    if r["marker_after_orphan"] is not None:
-        gaps.append(f"{MARKER} survived the orphaned update's exit: {r['marker_after_orphan_text']}")
-    with _orphan_gap_excuse():
-        assert not gaps, fail_with(m, "orphaned_update: " + "; ".join(gaps))

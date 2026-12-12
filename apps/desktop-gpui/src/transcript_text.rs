@@ -572,7 +572,7 @@ mod tests {
     fn fade_tail_splits_multibyte_tail_runs_and_scales_alpha() {
         let text = "hello café🎉";
         let (fade_tail, alphas) = Reveal::tail_fade(text);
-        let base_font = font("Mona Sans");
+        let base_font = font("Geist");
         let base_color: Hsla = rgb(0xffffff).into();
         let runs = build_styled_runs(text.len(), &[], &base_font, base_color, base_color);
         let faded = apply_fade_tail(text, runs, fade_tail, &alphas);
@@ -609,7 +609,7 @@ mod tests {
                 },
             ),
         ];
-        let base_font = font("Mona Sans");
+        let base_font = font("Geist");
         let base_color: Hsla = rgb(0xffffff).into();
         let accent: Hsla = rgb(0x4b8bff).into();
         let runs = build_styled_runs(text.len(), &spans, &base_font, base_color, accent);

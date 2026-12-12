@@ -203,11 +203,6 @@ RULES: tuple[Rule, ...] = (
     Rule("HX024", "raw gateway connection state", "Compare with Connection members from"
          " gateway-connection-state.ts and use transitionConnection for writes.", "ts",
          include=("apps/shared/src/json-rpc-gateway.ts",)),
-    Rule("HX025", "raw fork update phase", "Compare with ForkUpdatePhase members and use"
-         " transitionForkUpdate for writes.", "ts", include=("apps/desktop/electron/fork-update.ts",)),
-    Rule("HX026", "raw connecting overlay phase", "Compare with ConnectingOverlayPhase members and use"
-         " transitionConnectingOverlay to advance the animation.", "ts",
-         include=("apps/desktop/src/components/gateway-connecting-overlay.tsx",)),
     Rule("HX027", "raw admission status", "Compare with AdmissionStatus members and use"
          " transition_admission inside the fenced write.", "ast",
          include=("persistence/sqlite/authority/_admission_store.py",

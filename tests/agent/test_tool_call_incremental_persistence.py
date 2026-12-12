@@ -9,7 +9,9 @@ results that were produced before it fired.  These tests pin the contract:
        restarts/kills the process never orphans the tool-call block).
     2. The SEQUENTIAL tool path flushes each tool result to the session DB
        immediately after appending it — BEFORE the next tool dispatches.
-    3. The CONCURRENT tool path flushes each tool result in append order.
+    3. The CONCURRENT tool path persists every result, in append order, in one
+       flush once the batch's workers have finished (each tool has already run,
+       so a per-result flush would protect nothing more), before any projection.
 
 These exercise the REAL production dispatch surfaces:
 
@@ -605,11 +607,11 @@ def test_segmented_batch_stops_before_later_segment_after_persist_failure():
 
 
 # ---------------------------------------------------------------------------
-# Contract 3: the CONCURRENT path flushes each collected tool result in append
-# order.  Dispatch goes through agent._invoke_tool (the real concurrent
-# surface), which we mock for determinism.
+# Contract 3: the CONCURRENT path persists every collected tool result, in
+# append order, in one flush.  Dispatch goes through agent._invoke_tool (the
+# real concurrent surface), which we mock for determinism.
 # ---------------------------------------------------------------------------
-def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
+def test_execute_tool_calls_concurrent_flushes_all_tool_results_in_order():
     agent = _make_agent()
     tool_calls = [
         _mock_tool_call(name="web_search", call_id="c1"),
@@ -624,14 +626,11 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
         invoked_ids.append(tool_call_id)
         return f"result-{tool_call_id}"
 
-    # Each flush must observe exactly one more tool result than the previous
-    # flush, in append order — i.e. the tail tool_call_id sequence is c1, c2.
-    flushed_tool_ids: list = []
-    flush_lengths: list = []
+    # Snapshot the tool results each flush sees, in order.
+    flushed: list = []
 
     def _record_flush(flush_messages, conversation_history=None):
-        flushed_tool_ids.append(flush_messages[-1]["tool_call_id"])
-        flush_lengths.append(len([m for m in flush_messages if m.get("role") == "tool"]))
+        flushed.append([m["tool_call_id"] for m in flush_messages if m.get("role") == "tool"])
 
     agent._flush_messages_to_session_db = MagicMock(side_effect=_record_flush)
 
@@ -651,11 +650,9 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     # Results appended in deterministic order.
     assert [m["tool_call_id"] for m in messages] == ["c1", "c2"]
 
-    # Each tool result was flushed exactly once, in append order, with the
-    # running tool count growing by one each time (1 then 2).  Removing either
-    # production flush call breaks one of these assertions.
-    assert flushed_tool_ids == ["c1", "c2"]
-    assert flush_lengths == [1, 2]
+    # One flush carries both results in append order.  Removing the batch
+    # flush breaks this assertion.
+    assert flushed == [["c1", "c2"]]
 
 
 def test_empty_final_response_updates_already_flushed_blank_assistant_row(tmp_path):

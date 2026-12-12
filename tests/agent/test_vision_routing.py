@@ -97,8 +97,7 @@ def _seed_models_dev(monkeypatch, registry: dict) -> None:
     served live, and offline every model was "capability unknown"."""
     from agent import models_dev
 
-    monkeypatch.setattr(models_dev, "_models_dev_cache", registry)
-    monkeypatch.setattr(models_dev, "_models_dev_cache_time", float("inf"))
+    monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: registry)
 
 
 # ---------------------------------------------------------------------------

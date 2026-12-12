@@ -50,7 +50,7 @@ webbrowser = "1.0"
 unicode-segmentation = { version = "=1.13.3", optional = true }
 uuid = { version = "=1.26.1", features = ["v4"], optional = true }
 
-image = { version = "=0.24.9", default-features = false, features = ["png"], optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
 raw-window-handle = { version = "=0.6.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -75,3 +75,12 @@ hermes-native-session-appearance = { path = "plugins/better-session-appearance" 
 
 [build-dependencies]
 embed-resource = "=3.0.12"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+strip = "symbols"

@@ -1005,7 +1005,7 @@ def main(binary, out):
     private = out / "private"
     private.mkdir(mode=0o700, exist_ok=True)
     os.environ.update(WAYLAND_DISPLAY=os.environ["GAMESCOPE_WAYLAND_DISPLAY"],
-                      PARITY_CONTENT=str(tree / "tools/gpui-parity/fixtures/content.json"))
+                      PARITY_CONTENT=str(tree / "apps/desktop-gpui/tests/fixtures/parity/content.json"))
     backend = Backend(out)
     started = time.monotonic()
     x11 = None
@@ -1017,7 +1017,7 @@ def main(binary, out):
         runner = SimpleNamespace(binary=binary, extra=["--python", str(SCRIPTS / "real_pair_bridge.py")], x11=x11,
                                  private=private, contract={"viewports": VIEWPORTS},
                                  compositor=[sys.executable, __file__, "--capture", str(out), str(out / "frame.png")],
-                                 content=json.loads((tree / "tools/gpui-parity/fixtures/content.json").read_text()))
+                                 content=json.loads((tree / "apps/desktop-gpui/tests/fixtures/parity/content.json").read_text()))
         journey = Journey(runner, backend, out)
         journey.window = journey.launch()
         only = [s for s in os.environ.get("REAL_PAIR_STEPS", "").split(",") if s]

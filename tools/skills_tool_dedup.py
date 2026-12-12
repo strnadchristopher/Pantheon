@@ -14,6 +14,9 @@ import hashlib
 import json
 import threading
 
+from session_rules.turns import is_compaction_summary_message
+from tools.skill_provenance import is_background_review
+
 _skill_view_tracker: dict[str, dict[tuple, tuple[str, str, int]]] = {}
 _skill_view_tracker_lock = threading.Lock()
 _SKILL_VIEW_DEDUP_CAP = 200
@@ -77,6 +80,80 @@ def release_replaced_skill_views(task_id, batch: list[dict], contents_before: li
     for message, before in zip(batch, contents_before):
         if message.get("content") is not before:
             release_replaced_skill_view(task_id, message.get("tool_call_id"), message.get("content"))
+
+
+def _has_native_checkpoint(msg: dict) -> bool:
+    """Any ``compaction`` item in the Codex sidecar: a superset of
+    ``agent.native_compaction.has_compaction_checkpoint``, so doubt means a boundary."""
+    items = msg.get("codex_reasoning_items")
+    if isinstance(items, str):  # an undecoded sidecar
+        return '"compaction"' in items
+    return isinstance(items, list) and any(isinstance(i, dict) and i.get("type") == "compaction" for i in items)
+
+
+def seed_skill_view_dedup_from_messages(task_id: str | None, messages: list | None) -> int:
+    """Seed the per-task skill_view dedup cache from active uncompacted history on resume.
+
+    A stub is only correct while the full result is still in what the model is sent, so only
+    messages after the last content-loss boundary are considered: a ``_compressed_summary``
+    row, or a native (Codex/Responses) compaction checkpoint, after which the next request
+    drops every earlier item. Only verbatim JSON ``skill_view`` results (not spilled previews,
+    pruned stubs, dedup stubs, or ``setup_needed`` responses) are seeded; a later prune or
+    compaction resets the cache as it does for live views. The background-review fork never
+    seeds (its views never dedup either, see ``skills_tool._skill_view_with_bump``). Existing
+    entries for the same key are preserved. Returns the number of entries seeded.
+    """
+    if not task_id or not messages or is_background_review():
+        return 0
+    start = 0
+    for idx, msg in enumerate(messages):
+        # is_compaction_summary_message also matches by content: the key does not survive every load.
+        if isinstance(msg, dict) and (is_compaction_summary_message(msg) or _has_native_checkpoint(msg)):
+            start = idx + 1
+    decoder = json.JSONDecoder()
+    entries: list[tuple[tuple[str, str], str, str, int]] = []
+    for msg in messages[start:]:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        if (msg.get("tool_name") or msg.get("name")) != "skill_view":
+            continue
+        raw = msg.get("content")
+        if not isinstance(raw, str) or not raw.startswith("{"):
+            continue
+        try:
+            payload, end_idx = decoder.raw_decode(raw)
+        except ValueError:
+            continue
+        if (
+            not isinstance(payload, dict)
+            or payload.get("success") is not True
+            or payload.get("dedup")
+            or payload.get("setup_needed")
+            or payload.get("readiness_status") == "setup_needed"
+            or payload.get("content_returned") is False
+        ):
+            continue
+        resolved = payload.get("name")
+        if not isinstance(resolved, str) or not resolved:
+            continue
+        if not isinstance(payload.get("content"), str) or not payload["content"]:
+            continue
+        file_field = payload.get("file")
+        file_path = file_field if isinstance(file_field, str) and file_field != "SKILL.md" else ""
+        served = raw[:end_idx]
+        entries.append(((resolved, file_path), _digest(served), str(msg.get("tool_call_id") or ""), len(served)))
+    if not entries:
+        return 0
+    seeded = 0
+    with _skill_view_tracker_lock:
+        cache = _skill_view_tracker.setdefault(str(task_id), {})
+        for key, digest, call_id, length in entries:
+            if key not in cache:
+                cache[key] = (digest, call_id, length)
+                seeded += 1
+        while len(cache) > _SKILL_VIEW_DEDUP_CAP:
+            del cache[next(iter(cache))]
+    return seeded
 
 
 def reset_skill_view_dedup(task_id: str | None = None) -> None:

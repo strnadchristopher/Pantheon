@@ -38,7 +38,8 @@ DEFAULT_TIERS = frozenset({"official", "verified"})
 # Browse taxonomy for the catalog page / picker. Entries without one land on the Desktop shelf
 # (the common case for community submissions); "general" is for plugins that fit no shelf.
 CATALOG_CATEGORIES = ("desktop", "memory", "platform", "web", "tools", "voice", "automation", "models", "general")
-LIVE_CATALOG_URL = "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"
+# A distribution that supplies a live feed must opt in before any cache is used.
+LIVE_CATALOG_URL: Optional[str] = None
 LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 # Offline pins expire, but cached removals remain a permanent kill list.
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
@@ -465,7 +466,7 @@ _live_fetch_failed_until = 0.0
 
 def live_fetch_recently_failed() -> bool:
     """True when the most recent live catalog HTTP fetch failed within the failure-TTL window."""
-    return time.time() < _live_fetch_failed_until
+    return LIVE_CATALOG_URL is not None and time.time() < _live_fetch_failed_until
 
 
 def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
@@ -491,6 +492,8 @@ def _download_live_catalog(httpx: Any) -> bytes:
     """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
     over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
     url = LIVE_CATALOG_URL
+    if url is None:
+        raise ValueError("no live plugin catalog configured")
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
         with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
                           follow_redirects=False) as resp:
@@ -539,7 +542,9 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     ``HERMES_HOME/cache`` for :data:`LIVE_CATALOG_TTL_SECONDS`. ``None`` on ANY failure — callers fall
     back to the in-tree catalog. A failed network attempt is remembered for
     :data:`LIVE_CATALOG_FAILURE_TTL_SECONDS` so a dead host costs one timeout per TTL window, not one
-    per call (``force`` bypasses both caches)."""
+    per call (``force`` bypasses both caches). An unset URL disables both downloads and cache reads."""
+    if LIVE_CATALOG_URL is None:
+        return None
     global _live_fetch_failed_until
     cache = _live_cache_path()
     try:
@@ -673,6 +678,8 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
 def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
     """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
     *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
+    if LIVE_CATALOG_URL is None:
+        return None
     cache = _live_cache_path()
     try:
         st = cache.stat()
@@ -684,9 +691,10 @@ def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[
 
 
 def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
-    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
-    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
-    older, or unreadable."""
+    """Read bundled entries offline. With a live feed enabled, read and merge its cached entries
+    within *max_age*, returning ``None`` for a missing, expired, or unreadable cache."""
+    if LIVE_CATALOG_URL is None:
+        return load_catalog()
     cache = _live_cache_path()
     try:
         if time.time() - cache.stat().st_mtime >= max_age:

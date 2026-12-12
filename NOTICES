@@ -1,0 +1,19 @@
+Pantheon
+
+Pantheon is an independently maintained fork of Hermes Agent, created by Nous
+Research and its contributors. The upstream source is available at
+https://github.com/NousResearch/hermes-agent. Pantheon changes are maintained
+by Christopher Strnad and Pantheon contributors. The MIT license and the
+Nous Research copyright notice are reproduced in LICENSE.
+
+The Google Cloud OAuth fork notice in LICENSE also applies. A distribution
+needs its own Google Cloud OAuth client. Connect with Gemini requires Google's
+approval for that client.
+
+Hermes GenUI is distributed under the MIT license. Copyright Sagar Mainkar.
+See plugins/hermes-genui/LICENSE and plugins/hermes-genui/FORK.md.
+
+The native desktop tiling code carries the notices in
+apps/desktop-gpui/TILING-LICENSE. Pantheon artwork and typeface provenance
+are documented in assets/pantheon/README.md. Dependencies retain their
+respective licenses.

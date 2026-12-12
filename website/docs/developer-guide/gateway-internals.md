@@ -382,13 +382,13 @@ works without a service, including with no messaging platforms configured.
 
 > Run Hermes in the background at login? Routines and phone connections work without opening Hermes.
 
-Hermes-Setup and Desktop onboarding show the same choice as a switch that is on by default:
+The Electron desktop's onboarding (and upstream's Hermes-Setup bootstrap installer) show the same choice as a switch that is on by default:
 **Run Hermes in the background at login**, with an info tooltip: "Routines and phone connections
 work without opening the app. If this is off, open Hermes after you log in to use them. You can
 change this anytime in Settings → System → Startup."
 
 The agent's `gateway.service_install_choice` stores `null`, `install`, or `decline`.
-Whichever surface asks first (CLI setup, the installers, Hermes-Setup, Desktop onboarding)
+Whichever surface asks first (CLI setup, the installers, a desktop client's onboarding)
 records the answer, and later surfaces respect it, or an already installed service, without
 asking again. Declining records `decline` without creating, enabling, or removing a service.
 In the gateway wizard, choosing **Start now** but declining service installation launches an
@@ -411,7 +411,7 @@ The installers carry an explicit choice that needs no terminal:
 | `install.sh --no-gateway-service` / `install.ps1 -NoGatewayService` | Runs `hermes gateway install --decline`; nothing is installed. |
 | neither, with `--non-interactive` / `-NonInteractive` | Skips the gateway stage. CI, Docker, and scripted installs stay non-installing. |
 
-Hermes-Setup passes the first or second flag from its checkbox.
+Upstream's Hermes-Setup bootstrap installer (not built by Pantheon) passes the first or second flag from its checkbox.
 
 Machine interface for Desktop and installers (the `--profile` flag selects the agent):
 

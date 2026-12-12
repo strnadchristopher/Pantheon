@@ -13,6 +13,7 @@
 #              REAL_PAIR_TOOLS    extra PATH entry for xwininfo/xprop if the host lacks them
 #              REAL_PAIR_STEPS    comma list of journey steps to run (default: all)
 #              CARGO_TARGET_DIR   where the release client lives when no binary is given
+#              REAL_PAIR_WS_WIRE_COMPRESSION=0  the gateway refuses the client's compressed WebSocket frames
 set -euo pipefail
 umask 077
 scripts=$(dirname "$(realpath "$0")")

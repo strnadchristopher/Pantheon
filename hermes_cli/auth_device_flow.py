@@ -309,6 +309,8 @@ def _request_device_code(
     client: httpx.Client, portal_base_url: str, client_id: str, scope: Optional[str],
 ) -> dict[str, Any]:
     """POST to the device code endpoint. Returns device_code, user_code, etc."""
+    from hermes_cli.auth_nous import _require_independent_client
+    client_id = _require_independent_client(client_id)
     response = client.post(
         f"{portal_base_url}/api/oauth/device/code",
         data={"client_id": client_id, **({"scope": scope} if scope else {})})
@@ -448,6 +450,9 @@ def _poll_for_token(
     client: httpx.Client, portal_base_url: str, client_id: str, device_code: str,
     expires_in: int, poll_interval: int, cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """Poll the Nous token endpoint until the user approves or the code expires."""
+    from hermes_cli.auth_nous import _require_independent_client
+    client_id = _require_independent_client(client_id)
+
     def _validate(payload: dict[str, Any]) -> None:
         if "access_token" not in payload:
             raise ValueError("Token response did not include access_token")
