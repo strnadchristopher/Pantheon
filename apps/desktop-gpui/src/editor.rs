@@ -347,14 +347,7 @@ impl Editor {
                 .rev()
                 .find(|line| line.start <= self.caret)
                 .map_or(layout.line_height, |line| line.line_height);
-            let distance = if page {
-                layout.viewport.size.height.max(layout.line_height) - layout.line_height
-            } else if down {
-                row_height
-            } else {
-                layout.line_height
-            };
-            let next = local + point(px(0.), if down { distance } else { -distance });
+            let next = local + point(px(0.), vertical_delta(down, page, row_height, layout));
             // Past the first or last visual row, as in every text editor: Up
             // goes to the start of the text and Down to its end (aiming below
             // the last row used to land on that row's start).
@@ -367,6 +360,25 @@ impl Editor {
             self.preferred_x = Some(x);
         }
     }
+}
+
+fn vertical_delta(down: bool, page: bool, row_height: Pixels, layout: &Layout) -> Pixels {
+    if page {
+        let distance = layout.viewport.size.height.max(layout.line_height) - layout.line_height;
+        return if down { distance } else { -distance };
+    }
+    if down {
+        down_aim(row_height, layout.line_height)
+    } else {
+        -layout.line_height
+    }
+}
+
+/// Down aims at the middle of the next row, not at its top edge. Row tops are
+/// rounded to device pixels, so a hit exactly `row_height` below the caret row's
+/// top could fall back into the caret's own row and Down moved nowhere.
+fn down_aim(row_height: Pixels, line_height: Pixels) -> Pixels {
+    row_height + line_height * 0.5
 }
 
 /// Where a caret moved vertically to height `y` lands.
@@ -691,8 +703,22 @@ mod tests {
 
 #[cfg(test)]
 mod vertical_tests {
-    use super::{Edge, vertical_target};
+    use super::{Edge, down_aim, vertical_target};
     use gpui::px;
+
+    #[test]
+    fn down_aims_inside_the_next_row_even_when_row_tops_are_rounded() {
+        // 22.4px rows: the second row's top rounds to 22.5, above the old aim of 22.4.
+        let line = px(22.4);
+        let rounded_next_top = px(22.5);
+        let aim = down_aim(line, line);
+        assert!(aim > rounded_next_top && aim < rounded_next_top + line);
+        // Aiming from the last of three rows still lands past the text: End.
+        let height = px(67.2);
+        assert_eq!(vertical_target(px(44.8) + aim, height), Edge::End);
+        // From the first of three rows it stays inside the text.
+        assert_eq!(vertical_target(aim, height), Edge::Inside);
+    }
 
     #[test]
     fn down_past_the_last_row_ends_the_text_and_up_past_the_first_starts_it() {

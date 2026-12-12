@@ -144,6 +144,14 @@ def activity_journey(window, out, log):
                     f"activity toggle {key} did not reach {wanted}")
         time.sleep(0.15)
 
+    def open_praxis_processes():
+        if "rightbar-praxis" not in window.read()["anchors"]:
+            window.click("rightbar-toggle")
+            window.wait(lambda f: "rightbar-praxis" in f["anchors"], "right sidebar did not open")
+        window.click("rightbar-praxis")
+        window.wait(lambda f: "activity-process-watch" in f["anchors"], "Praxis view did not list the process")
+        time.sleep(0.3)
+
     def theme(glass):
         set_appearance(window, "Walglass" if glass else "Dark", glass)
 
@@ -156,7 +164,7 @@ def activity_journey(window, out, log):
     window.ids.key("Return")
     window.wait(lambda f: f["state"].get("activityStack", {}).get("subagents") == 2
                 and "activity-made-changes" in f["anchors"]
-                and "activity-process-watch" in f["anchors"], "two subagents and supporting activity did not hydrate")
+                and f["state"]["activityStack"]["runningProcesses"] == 1, "two subagents and supporting activity did not hydrate")
     time.sleep(0.3)
     capture("activity-two-subagents.png")
     capture("activity-tools-running.png")
@@ -192,10 +200,15 @@ def activity_journey(window, out, log):
     time.sleep(0.2)
     capture("activity-todo-shelf.png")
     stack_toggle("activity-todos", "todos", False)
+    # Background commands live in the Praxis view, not above the composer.
+    require("activity-process-watch" not in window.read()["anchors"], "a process row is loose above the composer")
+    open_praxis_processes()
     stack_toggle("activity-process-watch", "process:watch", True)
     time.sleep(0.2)
     capture("activity-background-process.png")
     stack_toggle("activity-process-watch", "process:watch", False)
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "Praxis view did not close")
     stack_toggle("activity-made-changes", "review", True)
     window.wait(lambda f: "activity-review" in f["anchors"], "review did not expand")
     time.sleep(0.3)
@@ -261,6 +274,7 @@ def activity_journey(window, out, log):
     time.sleep(0.4)  # The sidebar slides shut; let the shelf settle before Stop.
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
+    open_praxis_processes()
     window.click("activity-stop-process-watch")
     window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
     capture("activity-process-stopped.png")
