@@ -256,6 +256,8 @@ def write_home(port: int) -> None:
             "model": {"default": "claude-opus-5-5", "provider": "claude-max"},
             "fork_subscriptions": {"enabled": True, "accounts": seats},
             "memory": {"memory_enabled": False, "user_profile_enabled": False},
+            # REAL_PAIR_WS_WIRE_COMPRESSION=0: the gateway refuses the client's deflate-stream request.
+            "dashboard": {"ws_wire_compression": os.environ.get("REAL_PAIR_WS_WIRE_COMPRESSION") != "0"},
         }), encoding="utf-8")
     # The project evidence a new project needs: a repo in the dev folders.
     for repo in ("Gimme", "hermes-agent"):

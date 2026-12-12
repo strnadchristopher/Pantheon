@@ -790,8 +790,11 @@ pub struct Workspace {
     pub close_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
+    /// The last full page-1 `session.list` reply and its etag.
+    rows_etag: Option<ListedPage>,
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
+    active_list_etag: Option<String>,
     pub activity_open: Option<u64>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
@@ -926,8 +929,10 @@ impl Workspace {
             close_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
+            rows_etag: None,
             activity: BTreeMap::new(),
             activity_rows: BTreeMap::new(),
+            active_list_etag: None,
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
@@ -1066,6 +1071,7 @@ impl Workspace {
         self.configured = false;
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
         self.activity_open = None;
         for tile in &mut self.tabs {
             tile.live_activity.unsupported.clear();
@@ -1150,6 +1156,7 @@ impl Workspace {
         self.banner = Some(reason);
         self.activity.clear();
         self.activity_rows.clear();
+        self.active_list_etag = None;
         self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
@@ -1543,6 +1550,12 @@ impl Workspace {
             }
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
+                    if page.etag.is_some() {
+                        self.active_list_etag = page.etag;
+                    }
+                    if page.not_modified == Some(true) {
+                        return;
+                    }
                     let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
                         .into_iter()
@@ -1557,7 +1570,16 @@ impl Workspace {
             }
             Operation::List(append) => {
                 self.listing = false;
-                let result = reply.decode::<List>();
+                let mut result = reply.decode::<List>();
+                // `not_modified` stands for the cached first page it matched, so everything below runs
+                // exactly as for a full reply carrying those rows.
+                if !append
+                    && let Ok(page) = result.as_mut()
+                    && !expand_listed_page(&mut self.rows_etag, page)
+                {
+                    self.refresh_list(false, cx);
+                    return;
+                }
                 if matches!(self.boot, Boot::Connecting | Boot::Reconnecting)
                     && self.configured
                     && !append
@@ -2342,6 +2364,15 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn compact_wire_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == COMPACT_WIRE_CAPABILITY)
+        })
+    }
+
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
         let session_ids: Vec<_> = self
             .tabs
@@ -2380,7 +2411,11 @@ impl Workspace {
             .values()
             .any(|operation| matches!(operation, Operation::ActiveList))
         {
-            self.call(Operation::ActiveList, ReadActiveList {}, cx);
+            // Every tick, as before: an unchanged list answers `not_modified` in a few bytes.
+            let if_none_match = self
+                .compact_wire_supported()
+                .then(|| self.active_list_etag.clone().unwrap_or_default());
+            self.call(Operation::ActiveList, ReadActiveList { if_none_match }, cx);
         }
     }
 
@@ -2389,6 +2424,10 @@ impl Workspace {
             return;
         }
         let cursor = if append { self.cursor.clone() } else { None };
+        let compact = self.compact_wire_supported();
+        let if_none_match = (!append && compact)
+            .then(|| self.rows_etag.as_ref().map(|(etag, ..)| etag.clone()))
+            .flatten();
         self.listing = self.call(
             Operation::List(append),
             List {
@@ -2398,6 +2437,8 @@ impl Workspace {
                 limit: 80,
                 cursor,
                 query: None,
+                compact,
+                if_none_match,
             },
             cx,
         );
@@ -2438,6 +2479,8 @@ impl Workspace {
                 limit: 80,
                 cursor: self.history_cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
+                compact: self.compact_wire_supported(),
+                if_none_match: None,
             },
             cx,
         );
@@ -2660,11 +2703,15 @@ impl Workspace {
             return;
         };
         tile.turn_clock = TurnClock::default();
+        let compact = self.compact_wire_supported();
         let accepted = self.call(
             Operation::Resume(key),
             Resume {
                 session_id,
                 display_projection: true,
+                omit_messages: false,
+                display_only: compact,
+                include_inventory: compact.then_some(false),
             },
             cx,
         );

@@ -57,6 +57,8 @@ impl Workspace {
                 continue;
             }
             if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, child: pending_child, .. }) if *tile == key && *pending == kind && *pending_child == child)) { continue; }
+            // One git read per working directory: a sibling tile's read in flight answers this tile too.
+            if kind == ReadKind::Git && self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { kind: ReadKind::Git, path: pending, .. }) if *pending == cwd)) { continue; }
             let operation = Operation::StatusStack(Request::Read {
                 tile: key,
                 session: session.clone(),
@@ -293,7 +295,13 @@ impl Workspace {
                         }
                     },
                     ReadKind::Git => match reply.decode::<ReadGit>() {
-                        Ok(status) => tile.live_activity.git = status,
+                        Ok(status) => {
+                            for sibling in &mut self.tabs {
+                                if sibling.cwd == path {
+                                    sibling.live_activity.git = status.clone();
+                                }
+                            }
+                        }
                         Err(_) => {
                             tile.live_activity.unsupported.insert(kind);
                         }

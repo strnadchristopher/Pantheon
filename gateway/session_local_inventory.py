@@ -349,11 +349,13 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
     return copy.deepcopy(await asyncio.shield(task)), False
 
 
-async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
+async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include_inventory: bool = True):
     """``local_session_info`` plus main's inventory, every read off the owner loop. The inventory is
     cached and single-flight (:func:`_cached_session_inventory`); a cache hit still overlays fresh
     :func:`volatile_inventory`. *live_reconnect*: a live same-epoch WS reconnect, which reuses the
-    inventory for the longer reconnect window (#165070).
+    inventory for the longer reconnect window (#165070). *include_inventory*: false skips the heavy
+    banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``, ``usage``) for
+    clients that only render session metadata.
 
     A delete or prune can retire *ref* between the caller's ``authorize`` and the off-loop read; that
     answers ``not_found`` (a ``KeyError`` here would escape the RPC)."""
@@ -363,6 +365,22 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
     live = authority.sessions.get(ref.session_id)
     if live is None:
         raise AuthorityRefusal('not_found')
+    if not include_inventory:
+        def _read_slim_info():
+            try:
+                raw = local_session_info(authority, ref)
+            except KeyError:
+                if ref.session_id not in authority.sessions:
+                    raise AuthorityRefusal('not_found') from None
+                raise
+            # Drop heavy unused keys and nulls while keeping every session metadata field GPUI reads.
+            slim = {
+                k: v for k, v in raw.items()
+                if k != 'launch_request' and v is not None
+            }
+            slim.setdefault('desktop_protocol', raw.get('desktop_protocol', 'hermes-gateway-v1'))
+            return slim
+        return await asyncio.to_thread(_read_slim_info)
     policy = policy_for_source(authority.runner, live.source)
     agent = authority.agent(ref)
 
