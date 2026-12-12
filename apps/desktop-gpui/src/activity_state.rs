@@ -297,21 +297,7 @@ impl Method for ReadReview {
     type Reply = Review;
 }
 
-pub fn machine_notice(message: &Message) -> bool {
-    matches!(
-        message.display_kind.as_deref(),
-        Some(
-            "async_delegation_complete"
-                | "process_complete"
-                | "model_switch"
-                | "auto_continue"
-                | "personality_switch"
-                | "failed_turn"
-                | "content_refused"
-                | "plugin_card"
-        )
-    )
-}
+pub use crate::transcript::is_machine_notice as machine_notice;
 
 pub fn metadata(message: &Message) -> Value {
     match &message.display_metadata {

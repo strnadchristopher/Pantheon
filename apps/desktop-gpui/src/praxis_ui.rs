@@ -295,7 +295,7 @@ impl Workspace {
         let key = tile.key;
         let runs = praxis::runs(&tile.messages, tile.running);
         let view = &self.right_sidebar.praxis;
-        if runs.is_empty() {
+        if runs.is_empty() && tile.live_activity.processes.is_empty() {
             return column()
                 .relative()
                 .p(px(20.))
@@ -325,11 +325,30 @@ impl Workspace {
         };
         let mut children: Vec<AnyElement> = Vec::new();
         let mut target = None;
+        // Commands the chat started in the background live here, with their
+        // Stop and output, instead of loose above the composer.
+        if !tile.live_activity.processes.is_empty() {
+            children.push(
+                column()
+                    .flex_none()
+                    .w_full()
+                    .px(px(4.))
+                    .pb(px(6.))
+                    .children(tile.live_activity.processes.iter().enumerate().map(
+                        |(index, process)| self.process_row(tile, index, process, palette, cx),
+                    ))
+                    .into_any_element(),
+            );
+        }
         for (number, run) in runs.iter().enumerate() {
             let prompt = tile.messages[..run.anchor]
                 .iter()
                 .rev()
-                .find(|m| m.role == "user")
+                .find(|m| {
+                    m.role == "user"
+                        && m.display_kind.as_deref() != Some("hidden")
+                        && !hermes_desktop_gpui::transcript::is_machine_notice(m)
+                })
                 .map(|m| m.text())
                 .unwrap_or_default();
             if run_focus == Some(run.anchor) {
@@ -338,6 +357,7 @@ impl Workspace {
             let failures = praxis::failures(run);
             children.push(
                 column()
+                    .flex_none()
                     .w_full()
                     .px(px(8.))
                     .pt(px(if number == 0 { 4. } else { 18. }))
@@ -416,6 +436,7 @@ impl Workspace {
                 children.push(
                     div()
                         .relative()
+                        .flex_none()
                         .w_full()
                         .px(px(4.))
                         .rounded(px(8.))

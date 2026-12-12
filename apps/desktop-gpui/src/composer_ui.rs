@@ -173,10 +173,25 @@ impl Workspace {
                 },
             )
             .children(
-                tile.pending
-                    .iter()
-                    .filter(|pending| pending.status == "queued")
-                    .map(|pending| muted(format!("Queued · {}", pending.text), palette).px(px(8.))),
+                Self::queued_previews(&tile.pending)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, preview)| {
+                        muted(preview, palette)
+                            .relative()
+                            .children(
+                                probe
+                                    .as_ref()
+                                    .map(|p| p.region(format!("queued-preview/{index}"), None)),
+                            )
+                            .max_w_full()
+                            .px(px(8.))
+                            .min_w_0()
+                            .h(px(18.))
+                            .line_height(px(18.))
+                            .line_clamp(1)
+                            .text_ellipsis()
+                    }),
             )
             .children(tile.prompts.iter().take(3).map(|prompt| {
                 let label = if prompt.kind == PromptKind::Approval {

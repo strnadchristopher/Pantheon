@@ -7,7 +7,7 @@ use crate::{
     workspace::{Tile, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::activity_state::Subagent;
+use hermes_desktop_gpui::activity_state::{Process, Subagent};
 use std::time::Duration;
 
 fn title(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -86,7 +86,6 @@ impl Workspace {
         if leaving.is_empty()
             && children.is_empty()
             && state.todos.is_empty()
-            && state.processes.is_empty()
             && git.is_none()
         {
             return div().into_any_element();
@@ -95,13 +94,11 @@ impl Workspace {
         let collapsed = grouped && !state.expanded.contains("subagents");
         let observed = tile.key == self.active;
         let stoppable = !children.is_empty()
-            || !leaving.is_empty()
-            || state.processes.iter().any(|process| process.running());
+            || !leaving.is_empty();
         let action = if stoppable { ACTION } else { 0. };
         // Hairlines go between rows, never above the first one.
         let has_subagents = grouped || !children.is_empty() || !leaving.is_empty();
-        let above_processes = has_subagents || !state.todos.is_empty();
-        let above_git = above_processes || !state.processes.is_empty();
+        let above_git = has_subagents || !state.todos.is_empty();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -288,143 +285,6 @@ impl Workspace {
                         }),
                 )
             })
-            .children(state.processes.iter().enumerate().map(|(index, process)| {
-                let id = process.session_id.clone();
-                let expand_id = format!("process:{id}");
-                let open = state.expanded.contains(&expand_id);
-                let stop_id = id.clone();
-                let failed = process.exit_code.is_some_and(|code| code != 0);
-                column()
-                    .w_full()
-                    .when(above_processes || index > 0, |view| {
-                        view.border_t_1().border_color(palette.hairline)
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .child(
-                                row()
-                                    .id(SharedString::from(format!("process-{key}-{id}")))
-                                    .relative()
-                                    .min_h(px(36.))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .px(px(6.))
-                                    .gap(px(10.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .when(observed, |view| {
-                                        view.children(probe::region(
-                                            &self.probe,
-                                            &format!("activity-process-{id}"),
-                                            None,
-                                        ))
-                                    })
-                                    .hover(|style| style.bg(palette.hover))
-                                    .child(if process.running() {
-                                        dot(palette.online)
-                                    } else {
-                                        lead(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(palette.muted)
-                                                .when(failed, |view| view.text_color(palette.error))
-                                                .child(crate::icons::icon(
-                                                    if failed { "cross" } else { "check" },
-                                                    if failed {
-                                                        palette.error
-                                                    } else {
-                                                        palette.muted
-                                                    },
-                                                    13.,
-                                                )),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .font_family("JetBrains Mono")
-                                            .text_size(px(12.))
-                                            .text_color(palette.ink.opacity(0.85))
-                                            .child(
-                                                process
-                                                    .command
-                                                    .lines()
-                                                    .next()
-                                                    .unwrap_or("Background process")
-                                                    .to_owned(),
-                                            ),
-                                    )
-                                    .when_some(process.uptime_seconds, |view, seconds| {
-                                        view.child(
-                                            muted(duration(seconds as f64), palette)
-                                                .text_size(px(12.)),
-                                        )
-                                    })
-                                    .child(chevron(open, palette))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.toggle_stack(key, expand_id.clone(), cx)
-                                    })),
-                            )
-                            .child(action_column(action).when(process.running(), |view| {
-                                view.child(
-                                    stop_button(
-                                        SharedString::from(format!("stop-process-{key}-{id}")),
-                                        process.stopping,
-                                        palette,
-                                    )
-                                    .when(observed, |view| {
-                                        view.children(probe::region(
-                                            &self.probe,
-                                            &format!("activity-stop-process-{id}"),
-                                            None,
-                                        ))
-                                    })
-                                    .on_click(cx.listener(
-                                        move |app, _, window, cx| {
-                                            app.stop_stack_work(key, stop_id.clone(), true, cx);
-                                            // The button leaves with the process; keep keys live.
-                                            app.focus_draft(window, cx);
-                                        },
-                                    )),
-                                )
-                            })),
-                    )
-                    .when_some(process.feedback.clone(), |view, feedback| {
-                        view.child(
-                            muted(feedback, palette)
-                                .pl(px(6. + LEAD + 10.))
-                                .pb(px(6.))
-                                .text_size(px(12.)),
-                        )
-                    })
-                    .when(open, |view| {
-                        view.child(
-                            column()
-                                .id(SharedString::from(format!("process-output-{key}-{id}")))
-                                .w_full()
-                                .max_h(px(140.))
-                                .overflow_y_scroll()
-                                .pl(px(6. + LEAD + 10.))
-                                .pr(px(6.))
-                                .py(px(8.))
-                                .child(mono_tail(
-                                    process
-                                        .output_tail
-                                        .as_deref()
-                                        .filter(|text| !text.is_empty())
-                                        .unwrap_or(if process.output_preview.is_empty() {
-                                            "Waiting for output…"
-                                        } else {
-                                            &process.output_preview
-                                        }),
-                                    palette,
-                                )),
-                        )
-                    })
-            }))
             .when_some(git, |view, git| {
                 let open = state.expanded.contains("review");
                 let branch = if git.detached {
@@ -765,5 +625,164 @@ impl Workspace {
             )
             .into_any_element()
         }
+    }
+}
+
+/// Width of the Stop column when any process can be stopped.
+pub(crate) fn process_action(tile: &Tile) -> f32 {
+    if tile.live_activity.processes.iter().any(Process::running) {
+        ACTION
+    } else {
+        0.
+    }
+}
+
+impl Workspace {
+    /// One background-process row: command, uptime, Stop and its output tail.
+    /// These rows live in the right sidebar's Praxis view, not above the composer.
+    pub(crate) fn process_row(
+        &self,
+        tile: &Tile,
+        index: usize,
+        process: &Process,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &tile.live_activity;
+        let key = tile.key;
+        let observed = tile.key == self.active;
+        let action = process_action(tile);
+        let id = process.session_id.clone();
+        let expand_id = format!("process:{id}");
+        let open = state.expanded.contains(&expand_id);
+        let stop_id = id.clone();
+        let failed = process.exit_code.is_some_and(|code| code != 0);
+        column()
+            .w_full()
+            .when(index > 0, |view| {
+                view.border_t_1().border_color(palette.hairline)
+            })
+            .child(
+                row()
+                    .w_full()
+                    .child(
+                        row()
+                            .id(SharedString::from(format!("process-{key}-{id}")))
+                            .relative()
+                            .min_h(px(36.))
+                            .min_w_0()
+                            .flex_1()
+                            .px(px(6.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(observed, |view| {
+                                view.children(probe::region(
+                                    &self.probe,
+                                    &format!("activity-process-{id}"),
+                                    None,
+                                ))
+                            })
+                            .hover(|style| style.bg(palette.hover))
+                            .child(if process.running() {
+                                dot(palette.online)
+                            } else {
+                                lead(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(palette.muted)
+                                        .when(failed, |view| view.text_color(palette.error))
+                                        .child(crate::icons::icon(
+                                            if failed { "cross" } else { "check" },
+                                            if failed {
+                                                palette.error
+                                            } else {
+                                                palette.muted
+                                            },
+                                            13.,
+                                        )),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(12.))
+                                    .text_color(palette.ink.opacity(0.85))
+                                    .child(
+                                        process
+                                            .command
+                                            .lines()
+                                            .next()
+                                            .unwrap_or("Background process")
+                                            .to_owned(),
+                                    ),
+                            )
+                            .when_some(process.uptime_seconds, |view, seconds| {
+                                view.child(
+                                    muted(duration(seconds as f64), palette).text_size(px(12.)),
+                                )
+                            })
+                            .child(chevron(open, palette))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.toggle_stack(key, expand_id.clone(), cx)
+                            })),
+                    )
+                    .child(action_column(action).when(process.running(), |view| {
+                        view.child(
+                            stop_button(
+                                SharedString::from(format!("stop-process-{key}-{id}")),
+                                process.stopping,
+                                palette,
+                            )
+                            .when(observed, |view| {
+                                view.children(probe::region(
+                                    &self.probe,
+                                    &format!("activity-stop-process-{id}"),
+                                    None,
+                                ))
+                            })
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.stop_stack_work(key, stop_id.clone(), true, cx);
+                                // The button leaves with the process; keep keys live.
+                                app.focus_draft(window, cx);
+                            })),
+                        )
+                    })),
+            )
+            .when_some(process.feedback.clone(), |view, feedback| {
+                view.child(
+                    muted(feedback, palette)
+                        .pl(px(6. + LEAD + 10.))
+                        .pb(px(6.))
+                        .text_size(px(12.)),
+                )
+            })
+            .when(open, |view| {
+                view.child(
+                    column()
+                        .id(SharedString::from(format!("process-output-{key}-{id}")))
+                        .w_full()
+                        .max_h(px(140.))
+                        .overflow_y_scroll()
+                        .pl(px(6. + LEAD + 10.))
+                        .pr(px(6.))
+                        .py(px(8.))
+                        .child(mono_tail(
+                            process
+                                .output_tail
+                                .as_deref()
+                                .filter(|text| !text.is_empty())
+                                .unwrap_or(if process.output_preview.is_empty() {
+                                    "Waiting for output…"
+                                } else {
+                                    &process.output_preview
+                                }),
+                            palette,
+                        )),
+                )
+            })
     }
 }

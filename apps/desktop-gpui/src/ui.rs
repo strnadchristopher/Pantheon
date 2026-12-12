@@ -1330,9 +1330,7 @@ impl Workspace {
                 }
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
-                if transcript::is_machine_notice(item)
-                    || hermes_desktop_gpui::activity_state::machine_notice(item)
-                {
+                if transcript::is_machine_notice(item) {
                     // Same inset as tool rows: activity lines share one left edge.
                     return column()
                         .w_full()
@@ -1777,15 +1775,19 @@ impl Workspace {
 
     /// A transcript row's frame: centred at chat width, with the turn gap.
     fn thread_row(&self, inner: AnyElement) -> AnyElement {
-        column()
+        // Resolve the reading width on the main axis *before* measuring height.
+        // A centred column with a 100% child capped by max-width measures text
+        // at the wider list width, then wraps it into the next virtual row.
+        row()
             .w_full()
-            .items_center()
+            .justify_center()
+            .items_start()
             .px(px(if self.classic { 4. } else { 16. }))
             .pb(px(if self.classic { 12. } else { landing::TURN_GAP }))
             .child(
                 column()
-                    .w_full()
-                    .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                    .min_w_0()
+                    .w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
                     .px(px(if self.classic { 19. } else { CONTENT_PAD }))
                     .child(inner),
             )

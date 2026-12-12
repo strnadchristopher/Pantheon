@@ -3,11 +3,7 @@
 //! The transcript shows one compact widget per run (a status line and a pill
 //! per step); the full steps live in the right sidebar's Praxis view. Pure
 //! data here, so the grouping, wording and pill wrapping are testable.
-use crate::{
-    activity_state::{machine_notice, tool_call},
-    transcript::is_machine_notice,
-    wire::Message,
-};
+use crate::{activity_state::tool_call, transcript::is_machine_notice, wire::Message};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -43,7 +39,7 @@ pub struct Run {
 }
 
 fn boundary(message: &Message) -> bool {
-    message.role == "user" || is_machine_notice(message) || machine_notice(message)
+    message.role == "user" || is_machine_notice(message)
 }
 
 fn hidden(message: &Message) -> bool {
