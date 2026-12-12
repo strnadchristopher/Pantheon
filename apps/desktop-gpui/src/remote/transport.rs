@@ -625,8 +625,7 @@ fn workflow_route(
             false,
             "/api/profiles/sessions"
             | "/api/cron/jobs"
-            | "/api/hermes/update/check"
-            | "/api/actions/hermes-update/status"
+            | "/api/hermes/fork-runtime/check"
             | "/api/git/status"
             | "/api/git/review/list"
             | "/api/git/file-diff"
@@ -636,7 +635,6 @@ fn workflow_route(
         | (
             true,
             "/api/cron/jobs"
-            | "/api/hermes/update"
             | "/api/audio/transcribe"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
@@ -803,6 +801,30 @@ mod tests {
             .is_err()
         );
         assert!(workflow_route(&json!({"http_post":"/api/admin","params":{}}), "default").is_err());
+    }
+
+    #[test]
+    fn runtime_updates_read_either_channel_through_the_scoped_fork_route() {
+        for channel in ["stable", "beta"] {
+            let (method, path, body) = workflow_route(
+                &json!({"http_get":"/api/hermes/fork-runtime/check","params":{"channel":channel,"profile":"foreign"}}),
+                "owner",
+            )
+            .unwrap();
+            assert_eq!(method, reqwest::Method::GET);
+            assert_eq!(
+                path,
+                format!("/api/hermes/fork-runtime/check?channel={channel}&profile=owner")
+            );
+            assert!(body.is_none());
+        }
+        assert!(
+            workflow_route(
+                &json!({"http_post":"/api/hermes/update","params":{}}),
+                "owner",
+            )
+            .is_err()
+        );
     }
     #[test]
     fn sidebar_routes_use_the_authenticated_profile_and_fixed_endpoints() {

@@ -436,12 +436,17 @@ def execute_pooled_work(
 ) -> None:
     """Run *files* in pooled batches + isolated quarantine and emit outcomes to *on_file_result*."""
     durations = runner_mod._load_durations(repo_root)
+    # Fresh CI slices have no local duration cache. Seed scheduling from the same
+    # committed timings used to balance the slice, without changing retry timeouts.
+    estimates = runner_mod._load_slice_weights(repo_root) | {
+        Path(path).as_posix(): wall for path, wall in durations.items()
+    }
     batch_size = getattr(args, "batch_size", None) or DEFAULT_BATCH_SIZE
     shuffle_raw = getattr(args, "shuffle", None)
     shuffle_seed = str(shuffle_raw) if shuffle_raw else None
     strict_pooled = bool(getattr(args, "strict_pooled", False))
 
-    isolated, batches = plan_pooled_batches(files, durations, repo_root, batch_size=batch_size)
+    isolated, batches = plan_pooled_batches(files, estimates, repo_root, batch_size=batch_size)
     print(
         f"Pooled mode: {len(batches)} batches ({len(files) - len(isolated)} files, batch_size={batch_size}) "
         f"+ {len(isolated)} isolated files with -j {args.jobs}"
@@ -489,11 +494,13 @@ def execute_pooled_work(
 
     work: list[tuple[float, str, Any, list[Path]]] = []
     for f in isolated:
-        work.append((float(durations.get(_rel_posix(f, repo_root), 1.0)), "iso", f, [f]))
+        work.append((float(estimates.get(_rel_posix(f, repo_root), 1.0)), "iso", f, [f]))
     for b in batches:
-        est = sum(float(durations.get(_rel_posix(p, repo_root), 0.6)) for p in b)
+        est = sum(float(estimates.get(_rel_posix(p, repo_root), 0.6)) for p in b)
         work.append((est, "batch", b, b))
     work.sort(key=lambda item: -item[0])
+    print(f"  scheduler: {len(work)} tasks, {sum(item[0] for item in work):.1f}s estimated "
+          f"work, longest {max((item[0] for item in work), default=0):.1f}s", flush=True)
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futs: list[tuple[list[Path], Future[list[FileOutcome]]]] = []
