@@ -85,21 +85,21 @@ impl Method for ReadForkQuotas {
     type Reply = ForkQuotas;
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct ForkQuotas {
     pub enabled: bool,
     pub accounts: Vec<QuotaAccount>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct QuotaAccount {
     /// The account's stable id. For Claude seats it is the provider slug
     /// (`claude-max`, `claude-1`, `claude-2`); routing matches on it, never on the label.
     #[serde(default)]
     pub id: String,
     pub label: String,
-    five_hour: QuotaWindow,
-    weekly: QuotaWindow,
+    pub five_hour: QuotaWindow,
+    pub weekly: QuotaWindow,
 }
 
 /// What a subscription can still spend, as far as fresh readings tell.
@@ -160,15 +160,19 @@ impl QuotaAccount {
     }
 }
 
-#[derive(Deserialize)]
-struct QuotaWindow {
-    status: QuotaStatus,
-    remaining_pct: Option<f64>,
+#[derive(Clone, Debug, Deserialize)]
+pub struct QuotaWindow {
+    pub status: QuotaStatus,
+    #[serde(default)]
+    pub remaining_pct: Option<f64>,
+    /// Epoch seconds; older gateways and unknown windows leave it out.
+    #[serde(default)]
+    pub resets_at: Option<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum QuotaStatus {
+pub enum QuotaStatus {
     Known,
     Unknown,
     Stale,
@@ -235,6 +239,23 @@ mod tests {
     #[test]
     fn accounts_without_an_id_still_parse() {
         assert_eq!(account("known", "known").id, "");
+    }
+
+    #[test]
+    fn resets_at_is_read_when_present_and_optional_when_missing() {
+        let account: QuotaAccount = serde_json::from_value(serde_json::json!({
+            "label": "Claude Max",
+            "five_hour": {"status": "known", "remaining_pct": 62.0, "resets_at": 1765550400.5},
+            "weekly": {"status": "known", "remaining_pct": 41},
+        }))
+        .unwrap();
+        assert_eq!(account.five_hour.resets_at, Some(1765550400.5));
+        assert_eq!(account.weekly.resets_at, None);
+        assert_eq!(account.weekly.remaining_pct, Some(41.));
+        let unknown: QuotaWindow =
+            serde_json::from_value(serde_json::json!({"status": "unknown"})).unwrap();
+        assert_eq!(unknown.status, QuotaStatus::Unknown);
+        assert_eq!((unknown.remaining_pct, unknown.resets_at), (None, None));
     }
 
     #[test]

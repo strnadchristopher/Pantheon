@@ -1,6 +1,10 @@
 //! Docked, profile-scoped chat outputs and working-tree review.
 #[path = "artifacts_ui.rs"]
 mod artifacts;
+#[path = "quota_ui.rs"]
+mod quota;
+#[path = "quota_ring.rs"]
+mod quota_ring;
 #[path = "review_ui.rs"]
 mod review;
 use super::{Operation, Workspace};
@@ -35,6 +39,7 @@ pub struct State {
     animation: Option<(Instant, f32, f32)>,
     animation_task: Option<Task<()>>,
     pub(crate) praxis: super::praxis_ui::View,
+    quota: quota::Quota,
 }
 #[derive(Default)]
 struct Panel {
@@ -92,6 +97,8 @@ enum Read {
     Text(String),
     Image(String),
     Mutation,
+    /// `fork.subscriptions` for the Quota tab; shared by every tile.
+    Quota,
 }
 
 macro_rules! mutation {
@@ -138,6 +145,7 @@ impl State {
             panel.preview_loading = false;
             panel.confirm_revert = None;
         }
+        self.quota.disconnect();
     }
     fn save(&self) {
         if let Some(path) = &self.path {
@@ -213,6 +221,9 @@ impl Workspace {
         if open && tab == RightTab::Routines && (changed || tab_changed) {
             self.open_routines(cx);
         }
+        if open && tab == RightTab::Quota {
+            self.refresh_right_quota(changed || tab_changed, cx);
+        }
         cx.notify();
     }
     pub fn sync_right_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -240,6 +251,11 @@ impl Workspace {
         }
     }
     pub fn refresh_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.right_sidebar.prefs.tab == RightTab::Quota {
+            // A restored Quota tab reads once; tile switches do not re-read providers.
+            self.refresh_right_quota(false, cx);
+            return;
+        }
         if !self.right_sidebar.prefs.open || self.right_sidebar.prefs.tab != RightTab::Changes {
             return;
         }
@@ -298,6 +314,9 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
+        if let Read::Quota = pending.read {
+            return self.right_quota_response(pending.revision, reply, cx);
+        }
         let Some(panel) = self.right_sidebar.panels.get_mut(&pending.key) else {
             return;
         };
@@ -400,6 +419,7 @@ impl Workspace {
                     }
                 }
             }
+            Read::Quota => {}
         }
         cx.notify();
     }
@@ -635,7 +655,8 @@ impl Workspace {
                 }
             }));
         let tab = state.prefs.tab;
-        let tight = width < 340.;
+        let fit = HeaderFit::for_width(width);
+        let tight = fit != HeaderFit::Labels;
         panel = panel.child(
             row()
                 .w_full()
@@ -643,34 +664,36 @@ impl Workspace {
                 .px(px(if tight { 6. } else { 12. }))
                 .gap(px(if tight { 1. } else { 4. }))
                 .flex_none()
-                .children(
-                    [
-                        (RightTab::Artifacts, "Artifacts", "rightbar-artifacts"),
-                        (RightTab::Changes, "Changes", "rightbar-changes"),
-                        (RightTab::Routines, "Routines", "rightbar-routines"),
-                        (RightTab::Praxis, "Praxis", "rightbar-praxis"),
-                    ]
-                    .into_iter()
-                    .map(|(target, label, id)| {
+                .children(RightTab::ALL.into_iter().map(|(target, label, icon, id)| {
+                    let ink = if tab == target {
+                        palette.ink
+                    } else {
+                        palette.muted
+                    };
+                    let tab_button = if fit == HeaderFit::Icons {
+                        button(id, "", palette)
+                            .h(px(32.))
+                            .w(px(32.))
+                            .px_0()
+                            .justify_center()
+                            .child(theme::icon(icon, "", ink, 16., true))
+                            .tooltip(crate::shell_widgets::tooltip(label, palette))
+                    } else {
                         button(id, label, palette)
                             .h(px(32.))
                             .px(px(if tight { 4. } else { 8. }))
                             .text_size(px(if tight { 12. } else { 14. }))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if tab == target {
-                                palette.ink
-                            } else {
-                                palette.muted
-                            })
-                            .when(tab == target, |b| b.bg(palette.ink.opacity(0.045)))
-                            .children(probe::region(&self.probe, id, None))
-                            .on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    app.open_right_sidebar(target, cx)
-                                }),
-                            )
-                    }),
-                )
+                            .text_color(ink)
+                    };
+                    tab_button
+                        .flex_none()
+                        .when(tab == target, |b| b.bg(palette.ink.opacity(0.045)))
+                        .children(probe::region(&self.probe, id, None))
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.open_right_sidebar(target, cx)),
+                        )
+                }))
                 .child(div().flex_1())
                 .when(tab == RightTab::Changes, |header| {
                     let refresh = if tight {
@@ -682,6 +705,19 @@ impl Workspace {
                         refresh
                             .children(probe::region(&self.probe, "rightbar-refresh", None))
                             .on_click(cx.listener(|app, _, _, cx| app.refresh_right_sidebar(cx))),
+                    )
+                })
+                .when(tab == RightTab::Quota, |header| {
+                    header.child(
+                        right_icon(
+                            "rightbar-quota-refresh",
+                            "retry",
+                            "Refresh quota",
+                            palette,
+                            cx,
+                        )
+                        .children(probe::region(&self.probe, "rightbar-quota-refresh", None))
+                        .on_click(cx.listener(|app, _, _, cx| app.refresh_right_quota(true, cx))),
                     )
                 })
                 .child(
@@ -723,8 +759,10 @@ impl Workspace {
                 panel.child(self.routines_panel(false, palette, cx))
             }),
             RightTab::Praxis => panel.child(self.right_praxis(palette, cx)),
+            RightTab::Quota => panel.child(self.right_quota(palette)),
         };
-        if let Some(data) = data {
+        // Previews belong to the chat tabs; Quota has none.
+        if let Some(data) = data.filter(|_| tab != RightTab::Quota) {
             if data.preview_loading {
                 panel = panel.child(muted("Loading preview…", palette).p(px(20.)));
             }
