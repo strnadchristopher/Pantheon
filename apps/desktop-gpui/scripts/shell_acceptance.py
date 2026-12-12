@@ -881,11 +881,97 @@ def ux_journey(window, out):
 # --- end ux lane --------------------------------------------------------------
 
 
+def send_journey(window, out):
+    """Exercise the actual glass controls and hold each Send state for capture."""
+    reset_journey_chat(window)
+    window.resize("wide")
+    set_appearance(window, "Dark", True)
+    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
+    require(palette.is_relative_to(out), "palette must stay inside the fixture")
+    palette.parent.mkdir(parents=True, exist_ok=True)
+    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    slider = "walglass-transparency"
+    require(slider not in window.read()["anchors"], "slider visible in Dark")
+    window.click("appearance-walglass")
+    shell_look(window, walglassMissing=False, appearance="Walglass", walglassTransparency=3)
+    shell_shot(window, out, "glass-default")
+    window.click(f"{slider}-1")
+    shell_look(window, walglassTransparency=1)
+    shell_shot(window, out, "glass-min")
+    shell_hover(window, f"{slider}-1", settle=.1)
+    window.ids.button(True)
+    try:
+        shell_hover(window, f"{slider}-5", settle=.15)
+        shell_look(window, walglassTransparency=5)
+    finally:
+        window.ids.button(False)
+    shell_shot(window, out, "glass-max")
+    window.click("setting-transparent")
+    shell_look(window, transparent=False)
+    window.wait(lambda f: slider not in f["anchors"], "slider visible on opaque background")
+    window.click("setting-transparent")
+    shell_look(window, transparent=True, walglassTransparency=5)
+    window.click(f"{slider}-3")
+    shell_look(window, walglassTransparency=3)
+    window.ids.key("Escape")
+    window.ready()
+    shell_shot(window, out, "launcher-idle")
+    shell_hover(window, "noah-home", settle=.2)
+    window.png(out / "shell-launcher-hover.png")
+    window.ids.button(True)
+    try:
+        time.sleep(.08)
+        window.png(out / "shell-launcher-pressed.png")
+    finally:
+        window.ids.button(False)
+    window.state(home=True, draftFocused=True)
+
+    for theme, glass in [("Walglass", True), ("Light", False)]:
+        set_appearance(window, theme, glass)
+        prefix = f"send-{theme.lower()}"
+        count = window.read()["state"]["acceptedSends"]
+        window.click("send")
+        window.state(draft="", running=False, acceptedSends=count)
+        shell_shot(window, out, f"{prefix}-disabled")
+        window.click("draft")
+        window.ids.type_ascii("fixture hold")
+        window.state(draft="fixture hold")
+        shell_shot(window, out, f"{prefix}-idle")
+        shell_hover(window, "send", settle=.18)
+        window.png(out / f"shell-{prefix}-hover.png")
+        window.ids.button(True)
+        try:
+            time.sleep(.08)
+            window.png(out / f"shell-{prefix}-pressed.png")
+        finally:
+            window.ids.button(False)
+        window.state(running=True, draft="", acceptedSends=count + 1)
+        shell_shot(window, out, f"{prefix}-sending")
+        window.click("stop")
+        window.state(running=False, interrupting=False)
+
+    for theme in ("Dark", "Walglass"):
+        set_appearance(window, theme, False)
+        window.click("draft")
+        window.ids.type_ascii("Ready")
+        window.state(draft="Ready")
+        shell_shot(window, out, f"send-{theme.lower()}-opaque")
+        window.ids.key("a", "Control_L")
+        window.ids.key("BackSpace")
+        window.state(draft="")
+
+
 def journey(window, out, log):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get("PARITY_SEND_ONLY") == "1":
+        send_journey(window, out)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_ROUTINES_ONLY"):
         from routines_acceptance import journey as routines_journey
         routines_journey(window, out, log)
@@ -1259,6 +1345,8 @@ def main():
         env[key] = str(private / folder)
     if os.environ.get("PARITY_STUDIO_ONLY") == "1":
         env["PARITY_STUDIO_ONLY"] = "1"
+    if os.environ.get("PARITY_SEND_ONLY") == "1":
+        env["PARITY_SEND_ONLY"] = "1"
     os.environ.clear()
     os.environ.update(env)
     x11 = None

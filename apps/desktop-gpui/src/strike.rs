@@ -71,7 +71,7 @@ impl Render for Strike {
             self.changed = motion.then(Instant::now);
             self.gather = gather;
         }
-        let charged = self.progress();
+        let charged = if active { self.progress() } else { 0. };
         let pressed = self.pressed && active;
         let held = f.accepted.and_then(|_| f.probe.as_ref()?.release_frame());
         let age = held.unwrap_or_else(|| {
@@ -87,30 +87,19 @@ impl Render for Strike {
         {
             w.request_animation_frame();
         }
-        let accent = p.brand_ink;
-        let tint = |l: f32, a: f32| Hsla {
-            l,
-            a,
-            s: if accent.s < 0.08 { 0. } else { accent.s },
-            ..accent
+        // Walglass validates these pairs together. A hue-derived gradient
+        // under body ink loses that guarantee, especially over wallpaper.
+        let (fill, ink) = if active {
+            (p.brand, p.on_brand)
+        } else {
+            (p.elevated, p.ink.opacity(0.58))
         };
-        let light = tint(if p.dark { 0.74 } else { 0.38 }, 1.);
-        // Keep type on whole logical pixels. Even a keyboard admission
-        // gets a short return through the same one-pixel travel.
         let drop = if motion && (pressed || age < 0.105) {
             1.
         } else {
             0.
         };
-        let length = if pressed { 24. } else { 46. + 20. * charged };
-        let strength = if !active {
-            1. - ease(age * 2.5)
-        } else if pressed {
-            0.6
-        } else {
-            0.85 + 0.15 * charged
-        };
-        let ink = if active { p.ink } else { p.muted.opacity(0.72) };
+        let rim = if pressed { 0.12 } else { 0.28 + 0.42 * charged };
         let face = row()
             .absolute()
             .left_0()
@@ -120,55 +109,33 @@ impl Render for Strike {
             .rounded(px(10.))
             .border_1()
             .border_color(if active {
-                light.opacity(0.32 + 0.22 * charged)
+                ink.opacity(rim)
             } else {
-                p.ink.opacity(0.07)
+                p.ink.opacity(0.12)
             })
-            .bg(p.ink.opacity(0.035))
-            .when(active, |d| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(tint(if p.dark { 0.14 } else { 0.96 }, 0.98), 0.),
-                    linear_color_stop(
-                        tint(
-                            if p.dark {
-                                0.20 + 0.02 * charged
-                            } else {
-                                0.84 - 0.02 * charged
-                            },
-                            0.98,
-                        ),
-                        1.,
-                    ),
-                ))
-            })
+            .bg(fill)
             .justify_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
             .child(if f.steer { "Steer" } else { "Send" })
             .child(crate::icons::icon("enter", ink, 14.))
-            .when(active || (releasing && strength > 0.), |face| {
-                face.children(
-                    [(9., 0.08), (5., 0.16), (2., 0.34), (1., 1.)]
-                        .into_iter()
-                        .map(|(height, a)| {
-                            div()
-                                .absolute()
-                                .right(px(16.))
-                                .bottom(px(1. - height * 0.5))
-                                .w(px(length))
-                                .h(px(height))
-                                .rounded_full()
-                                .bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(light.opacity(0.), 0.),
-                                    linear_color_stop(light.opacity(a * strength), 1.),
-                                ))
-                        }),
+            .when(active && !pressed, |face| {
+                // A single inset reflection widens on hover or keyboard focus.
+                let inset = 24. - 12. * charged;
+                face.child(
+                    div()
+                        .absolute()
+                        .left(px(inset))
+                        .right(px(inset))
+                        .bottom(px(1.))
+                        .h(px(1.))
+                        .rounded_full()
+                        .bg(ink.opacity(rim)),
                 )
             });
+        let light = p.brand_ink;
         div()
             .relative()
             .size_full()
