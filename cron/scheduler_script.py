@@ -14,15 +14,18 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import threading
 import time
-from cron.env_settings import cron_env_setting
-from cron.jobs import _ensure_cron_dir
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
+
+from cron.env_settings import cron_env_setting
+from cron.jobs import _ensure_cron_dir
+from cron.routine_care_script import record_script, start_script, track_script
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
@@ -446,6 +449,7 @@ def _script_argv(
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
+    care_job: Optional[dict] = None,
 ) -> tuple[bool, str]:
     """Execute a cron job's script and return ``(success, output)``; on failure *output* is the
     error message for the LLM to report. Env goes through ``build_subprocess_env`` (SECURITY.md
@@ -502,10 +506,17 @@ def _run_job_script(
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
         # gateway sessions (#69396).
+        if care_job is not None:
+            try:
+                script_timeout = start_script(care_job, path, script_timeout)
+            except (OSError, sqlite3.Error, ValueError):
+                logger.warning("Routine care could not read the script deadline", exc_info=True)
+                care_job = None
         proc = subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
-        deadline = time.monotonic() + script_timeout
+        started = time.monotonic()
+        deadline = started + script_timeout
         while True:
             # Tree-kill on cancel AND timeout: killpg misses setsid grandchildren (watchdogs,
             # backgrounded shell jobs); kill_process_tree snapshots descendants BEFORE signalling.
@@ -518,6 +529,7 @@ def _run_job_script(
             if remaining <= 0:
                 _terminate_cron_script_tree(proc)
                 _drain_script_pipes(proc)
+                _note_care_script(care_job, "timeout", script_timeout)
                 # Phase 4a (#85125): a script timeout must leave ZERO living descendants. killpg only
                 # reaches the script's own process group — a grandchild that called setsid (backgrounded
                 # shell jobs, watchdogs) escapes it and keeps running after the job reports failure (#71148
@@ -530,6 +542,8 @@ def _run_job_script(
                 break
             except subprocess.TimeoutExpired:
                 continue
+        _note_care_script(care_job, "success" if proc.returncode == 0 else "failed",
+                          time.monotonic() - started)
 
         stdout = (stdout_raw or "").strip()
         stderr = (stderr_raw or "").strip()
@@ -555,6 +569,14 @@ def _run_job_script(
         return False, f"Script execution failed: {exc}"
 
 
+def _note_care_script(job: Optional[dict], outcome: str, elapsed: float) -> None:
+    if job is not None:
+        try:
+            record_script(job, outcome=outcome, elapsed=elapsed)
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("Routine care could not record script evidence", exc_info=True)
+
+
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
     """Start ``loop_fn`` on a daemon thread inside a copy of the current context (multiplexed
     profile ContextVars). On failure calls ``fail_log(exc)`` and returns None."""
@@ -577,8 +599,14 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        care_args = {}
+        try:
+            if track_script(job):
+                care_args["care_job"] = job
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("Routine care could not check script eligibility", exc_info=True)
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
-                               interpreter=job.get("interpreter"))
+                               interpreter=job.get("interpreter"), **care_args)
 
     schedule = job.get("schedule")
     claim = job.get("run_claim")

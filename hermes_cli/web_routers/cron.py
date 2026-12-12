@@ -25,6 +25,7 @@ from hermes_cli.web_server_cron import (
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
+from hermes_cli import web_server_routines as _routines
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
 from persistence.conversation.sessions import SessionWindow
@@ -788,6 +789,24 @@ _CRON_FIRE_RETRY_AFTER_SECONDS = 60
 @router.get("/api/cron/jobs")
 async def list_cron_jobs(profile: str = "all"):
     return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+
+
+@router.get("/api/routines")
+async def list_routines(profile: str | None = None):
+    return await _run_cron_dashboard_io(_routines.snapshot, profile)
+
+
+@router.post("/api/routines/create")
+async def create_routine(body: CronJobCreate, profile: str | None = None):
+    # Unlike the legacy cross-profile inventory, current here always means the bound home.
+    if body.routine_lifetime is None:
+        raise HTTPException(status_code=400, detail="Choose a routine lifetime.")
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+
+
+@router.post("/api/routines/action")
+async def act_on_routine(body: _routines.RoutineAction, profile: str | None = None):
+    return await _run_cron_dashboard_io(_routines.action, profile, body)
 
 
 @router.get("/api/cron/jobs/{job_id}")

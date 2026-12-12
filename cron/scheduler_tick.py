@@ -5,7 +5,7 @@ import contextlib
 import logging
 import time
 
-from cron import store_health
+from cron import routine_care, store_health
 from cron.constants import is_recurring
 
 logger = logging.getLogger("cron.scheduler")
@@ -131,6 +131,8 @@ def _tick_admitted(
             return 0
 
         _pre_dispatch_housekeeping(_sched, headless)
+        if not headless:
+            routine_care.dispatch_pending()
         due_jobs = _sched.get_due_jobs()
         _sched._sweep_stale_inflight_for_tick(due_jobs)
         if headless:
