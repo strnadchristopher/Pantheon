@@ -384,6 +384,20 @@ def row_marks(window, out):
 
 
 @step
+def release_channel(window, out):
+    """Settings → Release channel: the app and the backend each pick Stable or Beta."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    scroll_to(window, "update-channel-beta", "appearance-dark")
+    require(in_view(window.read(), "backend-update-channel-beta"), "the backend channel row is not in view")
+    shot(window, out, "release-channel-stable")
+    window.click("update-channel-beta")
+    window.click("backend-update-channel-beta")
+    shot(window, out, "release-channel-beta")
+    window.ids.key("Escape")
+
+
+@step
 def projects_settings(window, out):
     """Settings → Projects: create (40-character name), color, instructions, delete; Helper model."""
     window.click("sidebar-settings")
