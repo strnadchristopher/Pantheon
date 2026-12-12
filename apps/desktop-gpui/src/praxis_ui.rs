@@ -295,7 +295,7 @@ impl Workspace {
         let key = tile.key;
         let runs = praxis::runs(&tile.messages, tile.running);
         let view = &self.right_sidebar.praxis;
-        if runs.is_empty() {
+        if runs.is_empty() && tile.live_activity.processes.is_empty() {
             return column()
                 .relative()
                 .p(px(20.))
@@ -325,6 +325,26 @@ impl Workspace {
         };
         let mut children: Vec<AnyElement> = Vec::new();
         let mut target = None;
+        // Commands the chat started in the background live here, with their
+        // Stop and output, instead of loose above the composer.
+        if !tile.live_activity.processes.is_empty() {
+            children.push(
+                column()
+                    .w_full()
+                    .px(px(4.))
+                    .pb(px(6.))
+                    .children(
+                        tile.live_activity
+                            .processes
+                            .iter()
+                            .enumerate()
+                            .map(|(index, process)| {
+                                self.process_row(tile, index, process, palette, cx)
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
         for (number, run) in runs.iter().enumerate() {
             let prompt = tile.messages[..run.anchor]
                 .iter()
