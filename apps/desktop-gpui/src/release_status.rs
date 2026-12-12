@@ -2,7 +2,7 @@ use crate::workspace::Workspace;
 use gpui::Context;
 use hermes_desktop_gpui::{
     gateway::Mode,
-    native_update::{self, Platform, PreparedUpdate, Release},
+    native_update::{self, Channel, Platform, PreparedUpdate, Release},
 };
 use native_update::next_check_delay;
 
@@ -17,6 +17,57 @@ pub struct NativeUpdate {
 }
 
 impl Workspace {
+    /// The channel this app updates from: the Settings choice, else the installed build's own.
+    pub fn update_channel(&self) -> Channel {
+        self.ui_settings
+            .update_channel
+            .unwrap_or_else(native_update::installed_channel)
+    }
+
+    /// The channel the backend's runtime follows (stable until chosen).
+    pub fn backend_update_channel(&self) -> Channel {
+        self.ui_settings.backend_update_channel.unwrap_or_default()
+    }
+
+    /// Settings → Release channel → Desktop app. Drops an offer from the old channel and checks
+    /// the new one at once.
+    pub fn set_update_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        if self.ui_settings.update_channel == Some(channel) {
+            return;
+        }
+        let changed = self.update_channel() != channel;
+        self.ui_settings.update_channel = Some(channel);
+        self.save_ui_settings(cx);
+        if changed {
+            self.rewatch_release_status(cx);
+        }
+        cx.notify();
+    }
+
+    /// Settings → Release channel → Backend. The backend reads the saved choice the next time
+    /// it looks at its feed.
+    pub fn set_backend_update_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
+        if self.ui_settings.backend_update_channel == Some(channel) {
+            return;
+        }
+        self.ui_settings.backend_update_channel = Some(channel);
+        self.save_ui_settings(cx);
+        cx.notify();
+    }
+
+    /// The channel changed (in Settings, or the profile's saved choice just arrived): forget
+    /// what the old channel offered, unless that update is already downloading or staged, and
+    /// start a fresh watch that checks the new feed now.
+    pub fn rewatch_release_status(&mut self, cx: &mut Context<Self>) {
+        if !self.native_update.busy && self.native_update.ready.is_none() {
+            self.native_update.release = None;
+            self.native_update.check_error = None;
+            self.release_available = None;
+        }
+        self.release_watch += 1;
+        self.watch_release_status(cx);
+    }
+
     pub fn watch_release_status(&self, cx: &mut Context<Self>) {
         let fixture = matches!(self.launch.mode, Mode::Fixture { .. });
         if !fixture
@@ -27,26 +78,33 @@ impl Workspace {
         {
             return;
         }
-        let feed = if fixture {
-            let Some(feed) = std::env::var("HERMES_FORK_UPDATE_FEED")
-                .ok()
-                .filter(|f| f.starts_with("http://127.0.0.1:"))
-            else {
-                return;
-            };
-            feed
-        } else {
-            std::env::var("HERMES_FORK_UPDATE_FEED")
-                .unwrap_or_else(|_| native_update::RELEASE_FEED.into())
-        };
+        // `HERMES_FORK_UPDATE_FEED` pins one feed; otherwise each check reads the channel's.
+        let pinned = std::env::var("HERMES_FORK_UPDATE_FEED").ok();
+        if fixture
+            && !pinned
+                .as_deref()
+                .is_some_and(|feed| feed.starts_with("http://127.0.0.1:"))
+        {
+            return;
+        }
         let platform = if cfg!(target_os = "windows") {
             Platform::Windows
         } else {
             Platform::Linux
         };
+        // A later `rewatch_release_status` retires this loop by moving the generation on.
+        let generation = self.release_watch;
         cx.spawn(async move |app, cx| {
             loop {
-                let feed = feed.clone();
+                let Ok(Some(feed)) = app.update(cx, |app, _| {
+                    (app.release_watch == generation).then(|| {
+                        pinned
+                            .clone()
+                            .unwrap_or_else(|| app.update_channel().feed().to_owned())
+                    })
+                }) else {
+                    return;
+                };
                 let release = cx
                     .background_executor()
                     .spawn(async move {
@@ -54,8 +112,11 @@ impl Workspace {
                     })
                     .await;
                 let failed = release.is_err();
-                if app
-                    .update(cx, |app, cx| {
+                if !matches!(
+                    app.update(cx, |app, cx| {
+                        if app.release_watch != generation {
+                            return false;
+                        }
                         // A transient check failure keeps the last known offer.
                         if !app.native_update.busy && app.native_update.ready.is_none() {
                             match release {
@@ -69,9 +130,10 @@ impl Workspace {
                             }
                             cx.notify();
                         }
-                    })
-                    .is_err()
-                    || fixture
+                        true
+                    }),
+                    Ok(true)
+                ) || fixture
                 {
                     return;
                 }

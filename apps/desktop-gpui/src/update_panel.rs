@@ -304,7 +304,11 @@ impl Workspace {
             card()
                 .child(header(
                     "App",
-                    format!("{} · {build}", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "{} · {build} · {}",
+                        env!("CARGO_PKG_VERSION"),
+                        self.update_channel().label()
+                    ),
                 ))
                 .child(muted(
                     match &app.release {
