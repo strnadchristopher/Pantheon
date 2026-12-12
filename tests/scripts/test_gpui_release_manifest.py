@@ -59,7 +59,23 @@ def test_incomplete_or_mismatched_artifacts_never_produce_a_feed(tmp_path, probl
     assert not (tmp_path / "latest.json").exists()
 
 
-def test_publisher_downloads_and_uploads_the_native_archives_with_the_feed(tmp_path):
+def _workflow_env(tmp_path, tools):
+    return {
+        "HOME": str(tmp_path),
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "strnadchristopher/Pantheon",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": COMMIT,
+        "GH_TOKEN": "synthetic-test-token",
+        "RELEASE_PLAN": "success",
+        "RELEASE_GPUI_TESTS": "success",
+        "RELEASE_PYTHON": "success",
+        "RELEASE_PACKAGES": "success",
+    }
+
+
+@pytest.mark.platforms("linux")
+def test_publisher_uploads_the_verified_native_archives_with_the_feed(tmp_path):
     fixtures = tmp_path / "artifacts"
     fixtures.mkdir()
     archives(fixtures)
@@ -69,18 +85,10 @@ def test_publisher_downloads_and_uploads_the_native_archives_with_the_feed(tmp_p
     tools.mkdir()
     gh = tools / "gh"
     gh.write_text('''#!/usr/bin/env python3
-import json, os, pathlib, shutil, sys
+import json, os, pathlib, sys
 args = sys.argv[1:]
-if args[:2] == ['auth', 'token']:
-    print('synthetic-test-token')
-elif args[:2] == ['run', 'list']:
-    print('123\\tcompleted\\tsuccess')
-elif args[0] == 'api':
-    print(os.environ['FIXTURE_COMMIT'] if any('/git/ref/' in a for a in args) else '[]')
-elif args[:2] == ['run', 'download']:
-    assert args[args.index('-p') + 1] == 'fork-*'
-    dest = pathlib.Path(args[args.index('-D') + 1]) / 'fork-fixture'
-    shutil.copytree(os.environ['FIXTURE_ARCHIVES'], dest)
+if args[0] == 'api':
+    print(os.environ['GITHUB_SHA'] if any('/git/ref/' in arg for arg in args) else '[]')
 elif args[:2] == ['release', 'create']:
     pathlib.Path(os.environ['FIXTURE_OUTPUT']).write_text(json.dumps({'args':args, 'manifest':json.loads(pathlib.Path('latest.json').read_text()), 'notes':pathlib.Path(args[args.index('--notes-file')+1]).read_text() if '--notes-file' in args else ''}))
 else:
@@ -88,9 +96,9 @@ else:
 ''', encoding="utf-8")
     gh.chmod(0o755)
     output = tmp_path / "published.json"
-    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
-           "FIXTURE_COMMIT": COMMIT, "FIXTURE_ARCHIVES": str(fixtures), "FIXTURE_OUTPUT": str(output)}
-    subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, check=True, capture_output=True)
+    env = {**_workflow_env(tmp_path, tools), "FIXTURE_OUTPUT": str(output)}
+    subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT,
+                    "--artifacts", str(fixtures)], env=env, check=True, capture_output=True)
     published = json.loads(output.read_text(encoding="utf-8-sig"))
     assert set(published["manifest"]["assets"]) == {"linux-x64-gpui", "win32-x64-gpui"}
     for asset in published["manifest"]["assets"].values():
@@ -102,6 +110,7 @@ else:
     assert "Invoke-WebRequest" in published["notes"]
 
 
+@pytest.mark.platforms("linux")
 def test_publisher_refuses_a_release_without_the_linux_installer(tmp_path):
     fixtures = tmp_path / "artifacts"
     fixtures.mkdir()
@@ -111,16 +120,14 @@ def test_publisher_refuses_a_release_without_the_linux_installer(tmp_path):
     tools.mkdir()
     gh = tools / "gh"
     gh.write_text(
-        "#!/usr/bin/env python3\nimport os, pathlib, shutil, sys\na = sys.argv[1:]\n"
-        "if a[:2] == ['auth', 'token']: print('t')\n"
-        "elif a[:2] == ['run', 'list']: print('1\\tcompleted\\tsuccess')\n"
-        "elif a[0] == 'api': print(os.environ['C'] if any('/git/ref/' in x for x in a) else '[]')\n"
-        "elif a[:2] == ['run', 'download']: shutil.copytree(os.environ['A'], pathlib.Path(a[a.index('-D') + 1]) / 'f')\n"
-        "else: raise SystemExit('unexpected ' + repr(a))\n",
+        "#!/usr/bin/env python3\nimport os, sys\n"
+        "assert sys.argv[1] == 'api'\n"
+        "print(os.environ['GITHUB_SHA'] if any('/git/ref/' in arg for arg in sys.argv) else '[]')\n",
         encoding="utf-8",
     )
     gh.chmod(0o755)
-    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "C": COMMIT, "A": str(fixtures)}
-    result = subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run(["bash", str(ROOT / "scripts/desktop-fork/publish-release"), COMMIT,
+                             "--artifacts", str(fixtures)], env=_workflow_env(tmp_path, tools),
+                            capture_output=True, text=True, check=False)
     assert result.returncode != 0
-    assert "found 3" in result.stderr
+    assert "missing required native asset install-gpui.sh" in result.stderr

@@ -44,14 +44,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settings → Release channel → Backend. The backend reads the saved choice the next time
-    /// it looks at its feed.
+    /// Settings → Release channel → Backend. Refresh the connected backend's offer immediately.
     pub fn set_backend_update_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
         if self.ui_settings.backend_update_channel == Some(channel) {
             return;
         }
         self.ui_settings.backend_update_channel = Some(channel);
         self.save_ui_settings(cx);
+        self.backend_update_channel_changed(cx);
         cx.notify();
     }
 
@@ -78,8 +78,9 @@ impl Workspace {
         {
             return;
         }
-        // `HERMES_FORK_UPDATE_FEED` pins one feed; otherwise each check reads the channel's.
-        let pinned = std::env::var("HERMES_FORK_UPDATE_FEED").ok();
+        let pinned = fixture
+            .then(|| std::env::var("HERMES_FORK_UPDATE_FEED").ok())
+            .flatten();
         if fixture
             && !pinned
                 .as_deref()
@@ -96,19 +97,16 @@ impl Workspace {
         let generation = self.release_watch;
         cx.spawn(async move |app, cx| {
             loop {
-                let Ok(Some(feed)) = app.update(cx, |app, _| {
-                    (app.release_watch == generation).then(|| {
-                        pinned
-                            .clone()
-                            .unwrap_or_else(|| app.update_channel().feed().to_owned())
-                    })
+                let Ok(Some(channel)) = app.update(cx, |app, _| {
+                    (app.release_watch == generation).then(|| app.update_channel())
                 }) else {
                     return;
                 };
+                let pinned = pinned.clone();
                 let release = cx
                     .background_executor()
                     .spawn(async move {
-                        native_update::check(&feed, platform, native_update::installed_build_id())
+                        native_update::check_channel(channel, platform, pinned.as_deref())
                     })
                     .await;
                 let failed = release.is_err();
@@ -213,7 +211,9 @@ impl Workspace {
             match native_update::restart(prepared) {
                 Ok(()) => cx.quit(),
                 Err(error) => {
+                    self.native_update.ready = None;
                     self.native_update.error = Some(error);
+                    self.rewatch_release_status(cx);
                     cx.notify();
                 }
             }
@@ -225,6 +225,7 @@ impl Workspace {
         self.native_update.busy = true;
         self.native_update.error = None;
         cx.notify();
+        let generation = self.release_watch;
         let task = cx
             .background_executor()
             .spawn(async move { native_update::apply(&release) });
@@ -234,7 +235,13 @@ impl Workspace {
                 app.native_update.busy = false;
                 match result {
                     Ok(prepared) => app.native_update.ready = Some(prepared),
-                    Err(error) => app.native_update.error = Some(error),
+                    Err(error) => {
+                        app.native_update.error = Some(error);
+                        if generation != app.release_watch || app.update_channel() == Channel::Beta
+                        {
+                            app.rewatch_release_status(cx);
+                        }
+                    }
                 }
                 cx.notify();
             });

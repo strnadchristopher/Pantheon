@@ -1,67 +1,48 @@
-name: Pantheon release
-# Two channels, one workflow.
-#   beta   every push to the `beta` branch is built and published at once as a prerelease. Nothing
-#          but the build runs: no test suites, no install rehearsals.
-#   stable nightly on `main` (scheduled runs only ever use the default branch). If `main` has
-#          commits that no release carries yet, the full test suites run, and a green run is
-#          built and published as the latest release.
-# A manual dispatch does the same for whichever of the two branches it is started on.
+name: Pantheon stable release
+# Beta is the fork's branch tip. Only main produces versioned releases.
 on:
-  push:
-    branches: [beta]
   schedule:
     - cron: '0 9 * * *' # 03:00 America/Chicago (CST)
   workflow_dispatch:
     inputs:
       force:
-        description: Build and publish even if this commit already has a release
+        description: Rebuild and retest a commit that already has a stable release
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# A newer beta push supersedes an older beta run. Stable runs are never cancelled.
-concurrency:
-  group: pantheon-release-${{ github.ref == 'refs/heads/beta' && 'beta' || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   plan:
+    if: github.repository == 'strnadchristopher/Pantheon' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.stamp.outputs.build }}
       time: ${{ steps.stamp.outputs.time }}
-      channel: ${{ steps.stamp.outputs.channel }}
       run: ${{ steps.stamp.outputs.run }}
     steps:
       - id: stamp
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
+        shell: bash
         run: |
-          case "$GITHUB_REF" in
-            refs/heads/beta) channel=beta ;;
-            refs/heads/main) channel=stable ;;
-            *) echo "::error::Releases are cut from main (stable) or beta only, not $GITHUB_REF"; exit 1 ;;
-          esac
           run=true
           if [ "$FORCE" != true ]; then
             released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq "[.[] | select(.draft == false) | select(.tag_name | endswith(\"-${GITHUB_SHA:0:12}\"))] | length" | paste -sd+ | bc)
+              --jq "[.[] | select(.draft == false and .prerelease == false) | select(.tag_name | endswith(\"-${GITHUB_SHA:0:12}\"))] | length" | paste -sd+ | bc)
             if [ "${released:-0}" -gt 0 ]; then run=false; echo "::notice::$GITHUB_SHA already has a release; nothing to do."; fi
           fi
           {
-            echo "channel=$channel"; echo "run=$run"
+            echo "run=$run"
             echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}"
             echo "time=$(date -u +%FT%TZ)"
           } >> "$GITHUB_OUTPUT"
 
-  # Stable only. The Python suite in twelve slices on standard runners, and the GPUI client's
-  # Rust tests. Beta never runs these: it ships what compiles.
   tests:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.channel == 'stable'
+    if: needs.plan.outputs.run == 'true'
     name: Python tests (${{ matrix.slice }}/12)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -74,6 +55,7 @@ jobs:
       - name: Install ripgrep
         run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y ripgrep
       - name: Set up locked Python and test dependencies
+        id: pm
         uses: ./.github/actions/setup-pm
         with:
           packages: pnpm
@@ -83,6 +65,8 @@ jobs:
       - name: Run tests
         run: scripts/run_tests.sh
         env:
+          HERMES_PYTHON: ${{ steps.pm.outputs.python-path }}
+          __HERMES_TESTS_REEXEC: "1"
           HERMES_TEST_SLICE: ${{ matrix.slice }}/12
           HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_POOLED: "1"
@@ -93,8 +77,10 @@ jobs:
 
   tests-gpui:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.channel == 'stable'
+    if: needs.plan.outputs.run == 'true'
     name: GPUI tests
+    env:
+      CARGO_INCREMENTAL: '0'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -105,17 +91,44 @@ jobs:
           sudo apt-get install --no-install-recommends -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang lld cmake pkg-config
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - name: Select stable Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - name: Format, then every GPUI test
-        working-directory: apps/desktop-gpui
+        id: rust
         run: |
-          cargo fmt --check
-          cargo test --locked
+          ver="$(rustc --version | awk '{print $2}')"
+          if [ "$(printf '%s' "$ver" | cut -d. -f2)" -lt 88 ]; then
+            rustup update stable --no-self-update && rustup default stable
+          fi
+          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop-gpui/target/debug
+          key: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
+      - name: Check GPUI formatting
+        working-directory: apps/desktop-gpui
+        run: cargo fmt --check
+      # remote_gateway launches the real Python gateway with a clean child environment.
+      - name: Set up locked gateway fixture dependencies
+        id: gateway-pm
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '["all", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+      - name: Run every GPUI test
+        working-directory: apps/desktop-gpui
+        env:
+          HERMES_PYTHON: ${{ steps.gateway-pm.outputs.python-path }}
+        run: cargo test --locked
+      - name: Verify minimal Linux native contracts
+        working-directory: apps/desktop-gpui
+        run: cargo test --locked --no-default-features --lib
 
   gpui:
-    needs: [plan, tests, tests-gpui]
-    # Stable waits for green tests; beta has no tests job to wait for (it is skipped).
-    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') && (needs.tests-gpui.result == 'success' || needs.tests-gpui.result == 'skipped') }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -129,7 +142,7 @@ jobs:
     env:
       BUILD_ID: ${{ needs.plan.outputs.build }}
       BUILT_AT: ${{ needs.plan.outputs.time }}
-      CHANNEL: ${{ needs.plan.outputs.channel }}
+      CHANNEL: stable
       # Same length as BUILD_ID (YYYYMMDD.HHMM-<12 hex>); see the Windows build step.
       GPUI_VERSION_SLOT: PANTHEON-BUILD-ID-SLOT-000
       CARGO_INCREMENTAL: '0'
@@ -175,11 +188,12 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            apps/desktop-gpui/target
-          key: gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
+            apps/desktop-gpui/target/release
+            apps/desktop-gpui/target/debug
+            apps/desktop-gpui/target/.cargo-source-mtimes.json
+          key: gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
           restore-keys: |
-            gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
-            gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+            gpui-stable-release-v3-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
       - name: Restore unchanged source mtimes for Cargo fingerprint reuse
         # actions/checkout stamps every checked-out file with NOW. Restore the cached
         # mtime ONLY for files whose SHA-256 still matches the cached build (fail-closed:
@@ -207,7 +221,7 @@ jobs:
           & $compiler /nologo /target:exe /out:apps\desktop-gpui\target\fork-junction.exe scripts\desktop-fork\fork-junction.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native contracts
-        if: env.CHANNEL == 'stable'
+        if: runner.os == 'Windows'
         working-directory: apps/desktop-gpui
         run: cargo test --locked --no-default-features --lib
       - name: Build native desktop (Linux)
@@ -266,7 +280,7 @@ jobs:
           # The GPUI binary must not need a newer glibc than Ubuntu 22.04 / Debian 12 (2.35).
           python3 -m scripts.bundles.glibc_floor --arch x64 "$check"
       - name: Rehearse Linux install, update and rollback
-        if: runner.os == 'Linux' && env.CHANNEL == 'stable'
+        if: runner.os == 'Linux'
         run: bash scripts/desktop-fork/test-gpui-linux-update "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" apps/desktop-gpui/target/release/examples/native_update_cli
       - name: Package Windows GPUI archive
         if: runner.os == 'Windows'
@@ -292,7 +306,7 @@ jobs:
           Compress-Archive -Path "$package\*" -DestinationPath "artifacts\Hermes-gpui-$env:BUILD_ID-win32-x64.zip"
           Copy-Item apps\desktop-gpui\packaging\install-gpui.ps1 artifacts
       - name: Verify Windows install and rollback on isolated root
-        if: runner.os == 'Windows' && env.CHANNEL == 'stable'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: apps/desktop-gpui/packaging/test-install.ps1 -Package "$env:RUNNER_TEMP\gpui-package" -IdentityProbe apps\desktop-gpui\target\release\examples\native_update_cli.exe
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -303,8 +317,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [plan, gpui]
-    if: ${{ !cancelled() && needs.gpui.result == 'success' }}
+    concurrency:
+      group: pantheon-stable-publication
+      cancel-in-progress: false
+    needs: [plan, tests, tests-gpui, gpui]
+    if: ${{ success() && needs.plan.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -319,5 +336,8 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          HERMES_DESKTOP_FORK_REPO: ${{ github.repository }}
-        run: scripts/desktop-fork/publish-release "$GITHUB_SHA" --channel "${{ needs.plan.outputs.channel }}" --artifacts "$RUNNER_TEMP/release"
+          RELEASE_PLAN: ${{ needs.plan.result }}
+          RELEASE_PYTHON: ${{ needs.tests.result }}
+          RELEASE_GPUI_TESTS: ${{ needs.tests-gpui.result }}
+          RELEASE_PACKAGES: ${{ needs.gpui.result }}
+        run: scripts/desktop-fork/publish-release "$GITHUB_SHA" --artifacts "$RUNNER_TEMP/release"

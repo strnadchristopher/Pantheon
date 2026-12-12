@@ -46,7 +46,7 @@ pull_request / push main
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 
-push / dispatch          → fork-release.yml (Pantheon's GPUI client build and release)
+schedule / dispatch      → fork-release.yml (Pantheon stable GPUI build and release)
 dispatch                 → install-e2e.yml (install + update E2E against released tags)
 ```
 
@@ -91,7 +91,7 @@ The pattern repeats across files:
 - **Queued controllers:** `pages` (deploy) and `docs-search-monitor` queue
   (`cancel-in-progress: false`). GitHub keeps only one *pending* run per
   group, so a newer queued run replaces an older queued one. `fork-release`
-  gives every `main` run its own group.
+  serializes the publication job.
 
 ### "Skipped" is not "failed"
 
@@ -369,12 +369,12 @@ branch protection.
 
 ### Pantheon: `fork-release.yml`
 
-`fork-release.yml`, **Fork release (Pantheon GPUI)**, runs on `push` and
-`workflow_dispatch`. It builds the native GPUI desktop client
-(`apps/desktop-gpui`) for Linux and Windows, checks the archives, and publishes
-the release `scripts/desktop-fork/publish-release` waits for. Every `main` run
-gets its own concurrency group, so a newer push never cancels the run a
-publication waits on. Reference: `scripts/desktop-fork/README.md`.
+`fork-release.yml`, **Pantheon stable release**, runs on `main` by schedule or
+manual dispatch. The Linux and Windows GPUI package jobs run alongside the
+required stable tests. Every test and package leg must succeed before the
+publish job can create a release. Beta follows the fork's branch tip and builds
+locally when a user applies an update. See [Pantheon release
+channels](../../scripts/desktop-fork/README.md).
 
 Upstream's release controller (its stable, canary and commit-build workflows and
 the desktop bundle pipeline) is not part of Pantheon. The reusable workflows it
@@ -435,7 +435,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | none |
-| `fork-release.yml` | Fork release (Pantheon GPUI) | push, dispatch | none |
+| `fork-release.yml` | Pantheon stable release | schedule, main dispatch | none |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e |

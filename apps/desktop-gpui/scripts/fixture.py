@@ -990,11 +990,18 @@ class Fixture:
             }}
         if route == "/api/cron/jobs":
             return self.routines
-        if route == "/api/hermes/update/check":
-            if self.update_polls > 2:
-                return {"current_version": "0.15.0", "update_available": False, "can_apply": True, "behind": 0}
-            return {"current_version": "0.14.2", "source_version": "0.15.0", "update_available": True,
-                    "can_apply": True, "behind": 7}
+        if route == "/api/hermes/fork-runtime/check":
+            stable = "20261211.0715-" + "b" * 12
+            channel = params["channel"]
+            if channel == "stable" and self.update_polls > 2:
+                return {"current": stable, "selected_commit": "b" * 40, "running_commit": "b" * 40,
+                        "running_version": "0.15.0", "message": "The running backend matches Pantheon Stable."}
+            if channel not in {"beta", "stable"}:
+                raise ValueError("invalid channel")
+            build = "b" * 40 if channel == "beta" else stable
+            return {"running_commit": "a" * 40, "running_version": "0.14.2", "available": build,
+                    "message": "Select the release on the backend host.",
+                    "update_command": f"hermes fork-runtime --channel {channel} apply {build}"}
         if route == "/api/actions/hermes-update/status":
             self.update_polls += 1
             done = self.update_polls > 2

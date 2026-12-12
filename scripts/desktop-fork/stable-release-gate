@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Called by the stable publisher before credentials, artifacts or GitHub commands.
+set -euo pipefail
+if [[ ${GITHUB_REPOSITORY:-} != strnadchristopher/Pantheon ||
+      ${GITHUB_REF:-} != refs/heads/main || ${RELEASE_PLAN:-} != success ||
+      ${RELEASE_PYTHON:-} != success || ${RELEASE_GPUI_TESTS:-} != success ||
+      ${RELEASE_PACKAGES:-} != success ]]; then
+  echo "Stable publication requires a successful main plan, every Python shard, GPUI tests and both native packages." >&2
+  exit 1
+fi
