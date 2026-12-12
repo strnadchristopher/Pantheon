@@ -358,7 +358,22 @@ class Intake:
                 git(worktree, "-c", "user.name=Hermes Upstream", "-c", "user.email=upstream@local",
                     "commit", "--allow-empty", "--no-edit", "--no-verify")
         tests = focused_tests(worktree, group.files)
-        return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}"
+        return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}{new_tests_note(worktree, group.base)}"
+
+
+def new_tests_note(worktree: Path, base: str) -> str:
+    """Point the reviewer at the test files this take adds, so low-value ones can be scored.
+
+    Pantheon prunes low-value tests (scripts/test_value_audit.py); upstream keeps adding new ones.
+    """
+    added = [path for path in git(worktree, "diff", "--name-only", "--diff-filter=A", "-z",
+                                  f"{base}..HEAD", "--", "tests").stdout.split("\0")
+             if path and Path(path).name.startswith("test_") and path.endswith(".py")]
+    if not added:
+        return ""
+    shown = " ".join(added[:5]) + (" ..." if len(added) > 5 else "")
+    return (f" Adds {len(added)} upstream test file(s); score them with "
+            f"`scripts/test_value_audit.py --paths {shown}` before merging.")
 
 
 def focused_tests(worktree: Path, files: list[str]) -> str:
