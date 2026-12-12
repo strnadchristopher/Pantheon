@@ -1,33 +1,121 @@
-name: Fork release (Pantheon GPUI)
+name: Pantheon release
+# Two channels, one workflow.
+#   beta   every push to the `beta` branch is built and published at once as a prerelease. Nothing
+#          but the build runs: no test suites, no install rehearsals.
+#   stable nightly on `main` (scheduled runs only ever use the default branch). If `main` has
+#          commits that no release carries yet, the full test suites run, and a green run is
+#          built and published as the latest release.
+# A manual dispatch does the same for whichever of the two branches it is started on.
 on:
   push:
-    branches: [main]
+    branches: [beta]
+  schedule:
+    - cron: '0 9 * * *' # 03:00 America/Chicago (CST)
   workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish even if this commit already has a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# Superseded runs on feature branches are cancelled. Every main run gets its own group:
-# scripts/desktop-fork/publish-release waits on the run for one exact commit and must never
-# see it cancelled (or queued behind) a newer push.
+# A newer beta push supersedes an older beta run. Stable runs are never cancelled.
 concurrency:
-  group: fork-release-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  group: pantheon-release-${{ github.ref == 'refs/heads/beta' && 'beta' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  identity:
+  plan:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.stamp.outputs.build }}
       time: ${{ steps.stamp.outputs.time }}
+      channel: ${{ steps.stamp.outputs.channel }}
+      run: ${{ steps.stamp.outputs.run }}
     steps:
       - id: stamp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
         run: |
-          echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
-          echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          case "$GITHUB_REF" in
+            refs/heads/beta) channel=beta ;;
+            refs/heads/main) channel=stable ;;
+            *) echo "::error::Releases are cut from main (stable) or beta only, not $GITHUB_REF"; exit 1 ;;
+          esac
+          run=true
+          if [ "$FORCE" != true ]; then
+            released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq "[.[] | select(.draft == false) | select(.tag_name | endswith(\"-${GITHUB_SHA:0:12}\"))] | length" | paste -sd+ | bc)
+            if [ "${released:-0}" -gt 0 ]; then run=false; echo "::notice::$GITHUB_SHA already has a release; nothing to do."; fi
+          fi
+          {
+            echo "channel=$channel"; echo "run=$run"
+            echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}"
+            echo "time=$(date -u +%FT%TZ)"
+          } >> "$GITHUB_OUTPUT"
+
+  # Stable only. The Python suite in twelve slices on standard runners, and the GPUI client's
+  # Rust tests. Beta never runs these: it ships what compiles.
+  tests:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.channel == 'stable'
+    name: Python tests (${{ matrix.slice }}/12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install ripgrep
+        run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y ripgrep
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: pnpm
+          extras: '["all", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+      - name: Run tests
+        run: scripts/run_tests.sh
+        env:
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/12
+          HERMES_TEST_FORKSERVER: "1"
+          HERMES_TEST_POOLED: "1"
+          HERMES_TEST_FILE_TIMEOUT: 600
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
+  tests-gpui:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.channel == 'stable'
+    name: GPUI tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install Linux GPUI dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libssl-dev clang lld cmake pkg-config
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Format, then every GPUI test
+        working-directory: apps/desktop-gpui
+        run: |
+          cargo fmt --check
+          cargo test --locked
 
   gpui:
-    needs: identity
+    needs: [plan, tests, tests-gpui]
+    # Stable waits for green tests; beta has no tests job to wait for (it is skipped).
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') && (needs.tests-gpui.result == 'success' || needs.tests-gpui.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,8 +127,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
-      BUILD_ID: ${{ needs.identity.outputs.build }}
-      BUILT_AT: ${{ needs.identity.outputs.time }}
+      BUILD_ID: ${{ needs.plan.outputs.build }}
+      BUILT_AT: ${{ needs.plan.outputs.time }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       # Same length as BUILD_ID (YYYYMMDD.HHMM-<12 hex>); see the Windows build step.
       GPUI_VERSION_SLOT: PANTHEON-BUILD-ID-SLOT-000
       CARGO_INCREMENTAL: '0'
@@ -118,6 +207,7 @@ jobs:
           & $compiler /nologo /target:exe /out:apps\desktop-gpui\target\fork-junction.exe scripts\desktop-fork\fork-junction.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native contracts
+        if: env.CHANNEL == 'stable'
         working-directory: apps/desktop-gpui
         run: cargo test --locked --no-default-features --lib
       - name: Build native desktop (Linux)
@@ -153,8 +243,8 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/gpui-package"
           mkdir -p artifacts "$RUNNER_TEMP/gpui-package"
-          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" \
-            '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > "$RUNNER_TEMP/gpui-package/fork-build.json"
+          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" --arg channel "$CHANNEL" \
+            '{buildId:$buildId,commit:$commit,builtAt:$builtAt,channel:$channel}' > "$RUNNER_TEMP/gpui-package/fork-build.json"
       - name: Package Linux GPUI archive
         if: runner.os == 'Linux'
         run: |
@@ -168,15 +258,16 @@ jobs:
             tar -czf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$pkg" .
           fi
           cp apps/desktop-gpui/packaging/install-gpui.sh artifacts/
-      - name: Verify Linux GPUI archive ABI, install and update
+      - name: Check the Linux binary runs on the glibc floor
         if: runner.os == 'Linux'
         run: |
-          archive="artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz"
           check=$(mktemp -d)
-          tar -xzf "$archive" -C "$check"
+          tar -xzf "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" -C "$check"
           # The GPUI binary must not need a newer glibc than Ubuntu 22.04 / Debian 12 (2.35).
           python3 -m scripts.bundles.glibc_floor --arch x64 "$check"
-          bash scripts/desktop-fork/test-gpui-linux-update "$archive" apps/desktop-gpui/target/release/examples/native_update_cli
+      - name: Rehearse Linux install, update and rollback
+        if: runner.os == 'Linux' && env.CHANNEL == 'stable'
+        run: bash scripts/desktop-fork/test-gpui-linux-update "artifacts/Hermes-gpui-$BUILD_ID-linux-x64.tar.gz" apps/desktop-gpui/target/release/examples/native_update_cli
       - name: Package Windows GPUI archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -201,7 +292,7 @@ jobs:
           Compress-Archive -Path "$package\*" -DestinationPath "artifacts\Hermes-gpui-$env:BUILD_ID-win32-x64.zip"
           Copy-Item apps\desktop-gpui\packaging\install-gpui.ps1 artifacts
       - name: Verify Windows install and rollback on isolated root
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.CHANNEL == 'stable'
         shell: pwsh
         run: apps/desktop-gpui/packaging/test-install.ps1 -Package "$env:RUNNER_TEMP\gpui-package" -IdentityProbe apps\desktop-gpui\target\release\examples\native_update_cli.exe
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -211,5 +302,22 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-# Publishing is a manual step (scripts/desktop-fork/publish-release) with the
-# owner's gh login: this fork's GITHUB_TOKEN gets HTTP 403 creating releases.
+  publish:
+    needs: [plan, gpui]
+    if: ${{ !cancelled() && needs.gpui.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: fork-gpui-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERMES_DESKTOP_FORK_REPO: ${{ github.repository }}
+        run: scripts/desktop-fork/publish-release "$GITHUB_SHA" --channel "${{ needs.plan.outputs.channel }}" --artifacts "$RUNNER_TEMP/release"

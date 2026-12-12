@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
-def create_manifest(directory: Path, commit: str, repo: str) -> dict:
+def create_manifest(directory: Path, commit: str, repo: str, channel: str = "stable") -> dict:
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("full commit sha required")
     archives = sorted(directory.glob("Hermes-gpui-*-linux-x64.tar.gz"))
@@ -38,7 +38,9 @@ def create_manifest(directory: Path, commit: str, repo: str) -> dict:
                 digest.update(chunk)
         assets[key] = {"name": name, "url": f"https://github.com/{repo}/releases/download/fork-{build}/{name}",
                        "sha256": digest.hexdigest(), "size": size}
-    return {"buildId": build, "commit": commit, "publishedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "assets": assets}
+    if channel not in ("stable", "beta"):
+        raise ValueError("channel must be stable or beta")
+    return {"buildId": build, "commit": commit, "channel": channel, "publishedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "assets": assets}
 
 
 def main() -> None:
@@ -46,8 +48,9 @@ def main() -> None:
     parser.add_argument("directory", type=Path)
     parser.add_argument("commit")
     parser.add_argument("repo")
+    parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
     args = parser.parse_args()
-    manifest = create_manifest(args.directory, args.commit, args.repo)
+    manifest = create_manifest(args.directory, args.commit, args.repo, args.channel)
     (args.directory / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
