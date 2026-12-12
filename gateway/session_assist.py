@@ -133,6 +133,10 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
                 facts[row['session_id']] = _row_facts(store, sid)
             except Exception:  # health: allow BLE001 -- a row we cannot read keeps the old shape
                 facts[row['session_id']] = (None, False)
+    inferred = _inferred_projects(store, home, {
+        row['session_id']: row.get('resolved_id') or row['session_id']
+        for row in rows if not facts.get(row['session_id'], (None, False))[0]})
+    facts = {key: (pid or (inferred.get(key) or {}).get('id'), unread) for key, (pid, unread) in facts.items()}
     badges = project_badges(home, (pid for pid, _ in facts.values()))
     for row in rows:
         pid, unread = facts.get(row['session_id'], (None, False))
@@ -141,10 +145,45 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     return rows
 
 
+def _inferred_projects(store, home: Path, targets: dict[str, str]) -> dict[str, dict]:
+    """Folder inference for sessions whose membership is ``NULL`` (``""`` means detached and is never
+    inferred): ``{row key: project dict}`` from the session's cwd, else its git repo root. Recomputed on
+    every read, so a new project or folder re-sorts existing sessions at once. ``targets`` maps the
+    caller's key to the session id whose workspace is read."""
+    batch_fn = getattr(store.sessions, 'inferable_workspaces_batch', None)
+    if not targets or not callable(batch_fn) or not (home / 'projects.db').exists():
+        return {}
+    try:
+        workspaces = batch_fn(list(dict.fromkeys(targets.values())))
+        from hermes_cli import projects_db as pdb
+        by_path: dict[str, Optional[dict]] = {}
+        with _projects(home) as conn:
+            for cwd, root in workspaces.values():
+                for path in (cwd, root):
+                    if path and path not in by_path:
+                        found = pdb.project_for_path(conn, path)
+                        by_path[path] = found.badge() if found else None
+    except Exception:  # health: allow BLE001 -- an unreadable projects.db leaves rows unsorted, never failing the list
+        logger.debug('project inference failed', exc_info=True)
+        return {}
+    out: dict[str, dict] = {}
+    for key, sid in targets.items():
+        cwd, root = workspaces.get(sid, ('', ''))
+        project = by_path.get(cwd) or by_path.get(root)
+        if project:
+            out[key] = project
+    return out
+
+
 def session_project(authority, session_id: str) -> Optional[dict]:
-    record = authority_persistence(authority).sessions.get(session_id)
+    store = authority_persistence(authority)
+    record = store.sessions.get(session_id)
     pid = record.project_id if record is not None else None
-    return project_badges(_home(authority), [pid]).get(pid) if pid else None
+    if pid:
+        return project_badges(_home(authority), [pid]).get(pid)
+    if record is not None and pid is None:
+        return _inferred_projects(store, _home(authority), {session_id: session_id}).get(session_id)
+    return None
 
 
 def info_fields(authority, session_id: str) -> dict:
