@@ -14,10 +14,12 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
+from hermes_cli.nous_session import _nous_jwt_deadline, _nous_status_from_state, _scoped_operator_override
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
@@ -35,6 +37,33 @@ if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
 logger = logging.getLogger("hermes_cli.auth")
 
 _UNUSABLE_JWT_RELOGIN = "Re-authenticate with: hermes auth add nous"
+
+
+@dataclass(frozen=True)
+class NousDistributionPolicy:
+    """Nous capabilities granted to the distribution, independent of profile settings."""
+
+    oauth_client_ids: frozenset[str] = frozenset()
+    allow_guests: bool = False
+    portal_inference: bool = False
+
+    def approves_oauth_client(self, client_id: Any) -> bool:
+        return isinstance(client_id, str) and client_id in self.oauth_client_ids
+
+
+NOUS_DISTRIBUTION_POLICY = NousDistributionPolicy()
+
+
+def nous_distribution_policy() -> NousDistributionPolicy:
+    return NOUS_DISTRIBUTION_POLICY
+
+
+def _require_independent_client(client_id: str | None) -> str:
+    client_id = client_id or DEFAULT_NOUS_CLIENT_ID
+    if not nous_distribution_policy().approves_oauth_client(client_id):
+        raise _nous_err("Pantheon requires an approved independent Nous OAuth client. "
+                        "For inference, use a Nous public API key.", "nous_client_not_approved")
+    return client_id
 
 
 def _unusable_invoke_jwt_error(reason: str, *, no_refresh_token: bool = False) -> AuthError:
@@ -229,32 +258,7 @@ def _validate_nous_inference_url_from_network(url: Optional[str]) -> Optional[st
     return cleaned.rstrip("/")
 
 
-def _scoped_operator_override(*names: str) -> Optional[str]:
-    """The first set operator routing override among ``names`` (``NOUS_INFERENCE_BASE_URL``,
-    ``HERMES_PORTAL_BASE_URL`` / its ``NOUS_PORTAL_BASE_URL`` alias), resolved through the profile
-    secret scope, or None.
 
-    ``get_secret`` already reads ``os.environ`` for a single-profile process, so the only time it
-    raises is a multi-profile call that has lost its profile scope. That call has no authority to
-    route on the launch profile's value — returning the ambient env there would send a secondary's
-    tokens to the launch profile's Portal or inference host — so the override is simply absent.
-    Absent is not free: default routing then applies, so a non-production deployment's token is
-    spent against the production hosts. One WARNING per lost-scope event names the override; the
-    downstream "ignoring invalid portal_base_url" line never says which caller lost its scope.
-    """
-    from agent.secret_scope import UnscopedSecretError, get_secret
-    try:
-        for name in names:
-            value = get_secret(name)
-            if value:
-                return value
-        return None
-    except UnscopedSecretError:
-        logger.warning(
-            "nous: %s unreadable — no profile secret scope on a multiplexed call; treating the "
-            "override as absent (default routing applies). The caller needs a profile scope binding.",
-            "/".join(names))
-        return None
 
 
 def _nous_inference_env_override() -> Optional[str]:
@@ -340,21 +344,7 @@ def nous_refresh_scope(granted: Any) -> Optional[str]:
     return nous_install_scope(granted)
 
 
-def _nous_jwt_deadline(claims: dict[str, Any], obtained_at: Any = None) -> Optional[float]:
-    """When a JWT stops working, on THIS machine's clock (epoch seconds), or None without ``exp``.
 
-    ``exp`` is the issuer's clock. A PC clock running ahead read a fresh 15-minute token as already
-    expired and discarded every sign-in (#157720, #148580), so when the token carries ``iat`` and we
-    recorded when it arrived (``obtained_at``, local clock) the deadline is arrival + issued lifetime.
-    """
-    from hermes_cli.auth import _parse_iso_timestamp
-    exp, iat = claims.get("exp"), claims.get("iat")
-    if not isinstance(exp, (int, float)):
-        return None
-    received = _parse_iso_timestamp(obtained_at)
-    if isinstance(iat, (int, float)) and received is not None and exp > iat:
-        return received + (float(exp) - float(iat))
-    return float(exp)
 
 
 def _nous_invoke_jwt_status(
@@ -568,6 +558,8 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
     renewed = shared.get(_SHARED_RENEWAL_KEY)
     if isinstance(renewed, dict) and _nous_identity(renewed) == _nous_identity(state):
         shared = renewed
+    if not nous_distribution_policy().approves_oauth_client(shared.get("client_id") or DEFAULT_NOUS_CLIENT_ID):
+        return False
     shared_refresh = shared.get("refresh_token")
     if not _nonempty_str(shared_refresh):
         return False  # a free-tier identity has no refresh token; nothing to merge into an OAuth state
@@ -843,6 +835,7 @@ def _refresh_access_token(
     *, client: httpx.Client, portal_base_url: str, client_id: str, refresh_token: str,
     scope: Optional[str] = None,
 ) -> dict[str, Any]:
+    client_id = _require_independent_client(client_id)
     response = client.post(
         f"{portal_base_url}/api/oauth/token",
         headers={"x-nous-refresh-token": refresh_token},
@@ -1082,6 +1075,7 @@ def refresh_nous_oauth_from_state(
     src: dict[str, Any], *, timeout_seconds: float = 15.0, force_refresh: bool = False,
     on_state_update: Optional[Callable[[dict[str, Any], str], None]] = None) -> dict[str, Any]:
     """Refresh Nous OAuth from a state dict (defaults filled in) without mutating auth.json."""
+    _require_independent_client(src.get("client_id"))
     from hermes_cli.auth import (
         _assert_nous_inference_jwt_usable, _refresh_access_token, _resolve_verify,
         _select_nous_invoke_jwt)
@@ -1337,6 +1331,22 @@ class _NousRuntimeResolve:
                 self.refresh(client, invoke_jwt_status)
 
 
+def public_api_credentials(*, api_key: str | None = None, base_url: str | None = None) -> dict[str, Any]:
+    """Resolve only an operator-supplied key for the public, credit-billed API."""
+    from agent.secret_scope import get_secret
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    key = api_key or get_secret("NOUS_API_KEY")
+    key = key.strip() if isinstance(key, str) else ""
+    base = normalize_route_base_url(base_url or _nous_inference_env_override() or DEFAULT_NOUS_INFERENCE_URL)
+    if base != normalize_route_base_url(DEFAULT_NOUS_INFERENCE_URL):
+        raise _nous_err("Use a named custom provider for a different Nous endpoint.", "nous_custom_endpoint_required")
+    if not key or key.startswith("anon_") or _decode_jwt_claims(key):
+        raise _nous_err("Set NOUS_API_KEY for the credit-billed Nous public API.", "nous_public_key_required")
+    return {"provider": "nous", "base_url": DEFAULT_NOUS_INFERENCE_URL, "api_key": key,
+            "source": "nous-public-api"}
+
+
 def resolve_nous_runtime_credentials(
     *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None,
     ca_bundle: Optional[str] = None, force_refresh: bool = False,
@@ -1347,6 +1357,9 @@ def resolve_nous_runtime_credentials(
     replaced here: the welcome trial is claimed once per OS user, so that user goes on to sign-in or
     provider setup.
     """
+    if not nous_distribution_policy().portal_inference:
+        raise _nous_err("Nous Portal inference is disabled. Select the Nous public API to use a public key.",
+                        "nous_client_not_approved")
     from hermes_cli.anon_auth import AnonCredentialDead, clear_dead_guest
     from hermes_cli.anon_challenge import run_with_challenge
     try:
@@ -1379,7 +1392,9 @@ def _resolve_nous_runtime_credentials(
     with _provider_state_transaction("nous") as (auth_store, state, state_source_path):
         if not state:
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing", relogin=True)
-        from hermes_cli.anon_auth import guest_without_free_tier
+        from hermes_cli.anon_auth import guest_without_free_tier, is_guest_state
+        if not is_guest_state(state):
+            _require_independent_client(state.get("client_id"))
         if guest_without_free_tier(state):
             # Not terminal (no relogin): the identity stays for connectors.
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing")
@@ -1469,23 +1484,7 @@ def _snapshot_nous_pool_status() -> dict[str, Any]:
         return _empty_nous_auth_status()
 
 
-def _nous_status_from_state(
-    state: dict[str, Any], *, logged_in: bool, source: str) -> dict[str, Any]:
-    """Auth-store-backed Nous status snapshot (shared by the live and refresh-free variants)."""
-    from hermes_cli.anon_auth import is_guest_state
-    access_token = state.get("access_token")
-    account_tier = state.get("account_tier")
-    return {
-        "logged_in": logged_in, "portal_base_url": state.get("portal_base_url"),
-        "inference_base_url": state.get("inference_base_url"),
-        "access_expires_at": state.get("expires_at"),
-        "agent_key_expires_at": state.get("agent_key_expires_at"),
-        "has_refresh_token": bool(state.get("refresh_token")), "access_token": access_token,
-        "inference_credential_present": bool(access_token or state.get("agent_key")),
-        "credential_source": "auth_store", "source": source,
-        # Free tier: display surfaces render it with the free-tier copy, never as an account login.
-        "account_tier": account_tier if isinstance(account_tier, str) else None,
-        "free_tier": is_guest_state(state)}
+
 
 
 def _compute_nous_auth_status() -> dict[str, Any]:
@@ -1671,7 +1670,7 @@ def _nous_device_code_login(
     requested_inference_url = (
         inference_base_url or os.getenv("NOUS_INFERENCE_BASE_URL")
         or pconfig.inference_base_url).rstrip("/")
-    client_id = client_id or pconfig.client_id
+    client_id = _require_independent_client(client_id)
     scope = scope or nous_install_scope(pconfig.scope)
     verify: bool | str = False if insecure else (ca_bundle if ca_bundle else True)
     if _is_remote_session():
@@ -1878,7 +1877,8 @@ def _offer_shared_nous_import(timeout_seconds: float) -> Optional[dict[str, Any]
     from hermes_cli.auth import _prompt_yes_no, _read_shared_nous_state
     from hermes_cli.anon_auth import is_guest_state
     shared = _read_shared_nous_state()
-    if not shared or is_guest_state(shared) or nous_grant_expiring(shared):
+    if (not shared or is_guest_state(shared) or nous_grant_expiring(shared)
+            or not nous_distribution_policy().approves_oauth_client(shared.get("client_id") or DEFAULT_NOUS_CLIENT_ID)):
         # A free-tier identity is not an OAuth credential to import; a real sign-in replaces it
         # (persist_nous_credentials overwrites the singleton and the shared store). A grant about to
         # expire renews nothing when imported: the fresh device code below starts a new one.
@@ -1922,12 +1922,17 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         getattr(args, "ca_bundle", None) or os.getenv("HERMES_CA_BUNDLE")
         or os.getenv("SSL_CERT_FILE"))
     try:
-        auth_state = _offer_shared_nous_import(timeout_seconds)
+        if not nous_distribution_policy().portal_inference:
+            raise _nous_err("Select the Nous public API and supply your own NOUS_API_KEY.",
+                            "nous_client_not_approved")
+        requested_client_id = getattr(args, "client_id", None)
+        client_id = _require_independent_client(requested_client_id or pconfig.client_id)
+        auth_state = None if requested_client_id else _offer_shared_nous_import(timeout_seconds)
         if auth_state is None:
             auth_state = _nous_device_code_login(
                 portal_base_url=getattr(args, "portal_url", None),
                 inference_base_url=getattr(args, "inference_url", None),
-                client_id=getattr(args, "client_id", None) or pconfig.client_id,
+                client_id=client_id,
                 scope=getattr(args, "scope", None),
                 open_browser=not getattr(args, "no_browser", False),
                 timeout_seconds=timeout_seconds, insecure=bool(getattr(args, "insecure", False)),

@@ -23,6 +23,11 @@ def _entry(name: str, tier: str = "official"):
                                "default": True}, name)
 
 
+def _opt_in(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
+
+
 @pytest.fixture
 def installs(monkeypatch):
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)  # the suite turns fetching off
@@ -43,6 +48,7 @@ def test_a_tree_the_left_core_migrator_could_not_enable_is_owed_not_settled(tmp_
     marker); nobody enabled or disabled it since. The default pass retries it instead of recording that tree as
     an install the home already has, which would stop both installers retrying and leave the plugin off."""
     home = tmp_path / "home"
+    _opt_in(home)
     (home / "plugins" / "accent-picker").mkdir(parents=True)
     lcm_homes._placed(home, "accent-picker").parent.mkdir(parents=True)
     lcm_homes._placed(home, "accent-picker").touch()
@@ -58,6 +64,7 @@ def test_the_default_retry_enables_the_left_core_migrators_tree_in_place(tmp_pat
     import json
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     home = tmp_path / "home"
+    _opt_in(home)
     tree = home / "plugins" / "weixin"
     tree.mkdir(parents=True)
     (tree / "plugin.yaml").write_text("name: weixin\n", encoding="utf-8")
@@ -94,8 +101,9 @@ def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enab
     """The same refused-enable tree, in a home whose ``plugins.disabled`` names Weixin by its core-era key: the
     user chose it off, so the default pass keeps that copy as it is (never discards it to retry a download)."""
     home = tmp_path / "home"
+    _opt_in(home)
     (home / "plugins" / "weixin").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  disabled: [{name}]\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"security:\n  allow_lazy_installs: true\nplugins:\n  disabled: [{name}]\n", encoding="utf-8")
     lcm_homes._placed(home, "weixin").parent.mkdir(parents=True)
     lcm_homes._placed(home, "weixin").touch()
 
@@ -108,7 +116,7 @@ def test_a_tree_the_left_core_migrator_placed_and_the_user_removed_stays_removed
     user removed that copy. The default pass reads the missing tree as the user's removal, as it does for a tree
     its own failed attempt left, and installs nothing."""
     home = tmp_path / "home"
-    home.mkdir()
+    _opt_in(home)
     lcm_homes._placed(home, "weixin").parent.mkdir(parents=True)
     lcm_homes._placed(home, "weixin").touch()
 
@@ -121,6 +129,7 @@ def test_a_left_core_leftover_the_retry_removed_and_then_failed_stays_owed(tmp_p
     refetch fails. That missing tree is ours, not the user's removal: the next pass tries again."""
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     home = tmp_path / "home"
+    _opt_in(home)
     (home / "plugins" / "weixin").mkdir(parents=True)
     lcm_homes._placed(home, "weixin").parent.mkdir(parents=True)
     lcm_homes._placed(home, "weixin").touch()
@@ -150,8 +159,9 @@ def test_a_core_era_choice_keeps_the_qqbot_tree_the_left_core_migrator_could_not
     core-era key (the loader honours both): the user chose, so the default pass keeps that copy as it is (never
     discards a working copy to retry a download that may fail)."""
     home = tmp_path / "home"
+    _opt_in(home)
     (home / "plugins" / "qqbot").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  {listed}: [{name}]\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"security:\n  allow_lazy_installs: true\nplugins:\n  {listed}: [{name}]\n", encoding="utf-8")
     lcm_homes._placed(home, "qqbot").parent.mkdir(parents=True)
     lcm_homes._placed(home, "qqbot").touch()
 
@@ -166,8 +176,9 @@ def test_a_core_era_choice_keeps_the_tree_the_left_core_migrator_could_not_enabl
     core-era key (the loader honours both): the user chose, so the default pass keeps that copy as it is (never
     discards a working copy to retry a download that may fail)."""
     home = tmp_path / "home"
+    _opt_in(home)
     (home / "plugins" / "feishu").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  {listed}: [{name}]\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"security:\n  allow_lazy_installs: true\nplugins:\n  {listed}: [{name}]\n", encoding="utf-8")
     lcm_homes._placed(home, "feishu").parent.mkdir(parents=True)
     lcm_homes._placed(home, "feishu").touch()
 
@@ -177,7 +188,7 @@ def test_a_core_era_choice_keeps_the_tree_the_left_core_migrator_could_not_enabl
 
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):
     home = tmp_path / "home"
-    home.mkdir()
+    _opt_in(home)
     entries = [_entry("accent-picker")]
 
     assert default_plugins.install_defaults(home, entries=entries)["installed"] == ["accent-picker"]
@@ -198,10 +209,11 @@ def test_a_refused_enable_is_retried_until_the_user_decides(tmp_path, monkeypatc
     import json
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     home = tmp_path / "home"
+    _opt_in(home)
     for name in ("kept-off", "by-hand"):  # disabled by the user; installed by hand with the enable declined
         (home / "plugins" / name).mkdir(parents=True)
     config = home / "config.yaml"
-    config.write_text("plugins:\n  disabled: [kept-off]\n", encoding="utf-8")
+    config.write_text("security:\n  allow_lazy_installs: true\nplugins:\n  disabled: [kept-off]\n", encoding="utf-8")
     calls: list[str] = []
 
     def install_into(h, consent=None):
@@ -222,13 +234,13 @@ def test_a_refused_enable_is_retried_until_the_user_decides(tmp_path, monkeypatc
     # An older install record (top-level catalog_name) under another dir name, disabled by the user.
     (home / "plugins" / "legacy-dir").mkdir()
     (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"legacy-dir": {"catalog_name": "hermes-legacy"}}))
-    config.write_text("plugins:\n  disabled: [kept-off, legacy-dir]\n", encoding="utf-8")
+    config.write_text("security:\n  allow_lazy_installs: true\nplugins:\n  disabled: [kept-off, legacy-dir]\n", encoding="utf-8")
     entries.append(_entry("hermes-legacy"))
 
     first = default_plugins.install_defaults(home, entries=entries)
     assert first["owed"] == ["accent-picker", "user-on", "hermes-user-off"]
     # The user settles two of the leftover trees by hand before the next attempt (by their installed names).
-    config.write_text("plugins:\n  enabled: [user-on]\n  disabled: [kept-off, user-off]\n", encoding="utf-8")
+    config.write_text("security:\n  allow_lazy_installs: true\nplugins:\n  enabled: [user-on]\n  disabled: [kept-off, user-off]\n", encoding="utf-8")
     assert default_plugins.install_defaults(home, entries=entries) == {"installed": ["accent-picker"], "owed": []}
     assert calls == ["accent-picker", "user-on", "hermes-user-off", "accent-picker"], "retried the wrong trees"
     assert default_plugins.install_defaults(home, entries=entries) == {"installed": [], "owed": []}
@@ -295,11 +307,13 @@ def test_a_new_home_or_a_failed_pass_unsettles_the_revision(tmp_path, monkeypatc
     import pm.plugins_state
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-1")
+    monkeypatch.setattr(hermes_cli.plugin_catalog, "LIVE_CATALOG_URL", "https://catalog.example.invalid/plugins.json")
     live: list = [None]  # the live catalog is unreadable until the first pass
     monkeypatch.setattr(hermes_cli.plugin_catalog, "fetch_live_catalog", lambda **kwargs: live[0])
     entries = [_entry("accent-picker")]
     monkeypatch.setattr(default_plugins, "default_entries", lambda: list(entries))
     homes = [tmp_path / "home"]
+    _opt_in(homes[0])
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: list(homes))
     online = [True]
 
@@ -327,6 +341,7 @@ def test_a_new_home_or_a_failed_pass_unsettles_the_revision(tmp_path, monkeypatc
     assert default_plugins.step_install_default_plugins() == {"ok": True}  # settled for this revision
     # A profile is created; its first boot runs before the detached install finishes.
     homes.append(tmp_path / "work")
+    _opt_in(homes[-1])
     assert default_plugins.spawn_install(homes[-1]) and len(children) == 1
     assert default_plugins.step_install_default_plugins().get("owed"), "the new profile's boot closed early"
 
@@ -395,7 +410,7 @@ def test_an_unreadable_config_keeps_the_home_owed_and_a_repinned_leftover_is_rep
     # Fetch nothing, but stay owed: a repaired file is picked up later (unlike allow_lazy_installs: false).
     assert default_plugins.install_defaults(home, entries=[entry]) == {"installed": [], "owed": [str(home)]}
     assert calls == []
-    config.write_text("model: {}\n", encoding="utf-8")
+    config.write_text("security:\n  allow_lazy_installs: true\nmodel: {}\n", encoding="utf-8")
     assert default_plugins.install_defaults(home, entries=[entry])["owed"] == ["accent-picker"]  # enable refused
     # The catalog re-pins before the retry: the leftover tree is replaced at the new pin.
     repinned = dataclasses.replace(entry, sha="b" * 40)
@@ -408,7 +423,7 @@ def test_a_retry_that_removed_our_leftover_and_then_failed_stays_owed(tmp_path, 
     publishing (offline). The missing tree is ours, not the user's removal: the next pass tries again."""
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     home = tmp_path / "home"
-    home.mkdir()
+    _opt_in(home)
     attempts: list[str] = []
 
     def install_into(h, consent=None):

@@ -1,4 +1,5 @@
 """Tests for agent.models_dev — models.dev registry integration."""
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -139,21 +140,15 @@ class TestFetchModelsDev:
     def _reset_fetch_state(self):
         import agent.models_dev as md
 
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
         yield
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
 
     def _mock_response(self, data, etag="", status_code=200):
         """Build a MagicMock response with optional ETag header."""
         resp = MagicMock()
         resp.status_code = status_code
-        resp.json.return_value = data
+        resp.iter_content.return_value = [json.dumps(data).encode()]
         resp.headers = {"ETag": etag} if etag else {}
         resp.raise_for_status = MagicMock()
         return resp
@@ -167,8 +162,8 @@ class TestFetchModelsDev:
     def test_stale_disk_cache_returns_without_foreground_network(self, mock_get):
         """#35838: stale disk cache should not wait on models.dev timeout."""
         import agent.models_dev as md
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
+        md._registry_state(md._get_cache_path()).data = {}
+        md._registry_state(md._get_cache_path()).fetched_at = 0
 
         with patch.object(md, "_disk_cache_age_seconds",
                           return_value=md._MODELS_DEV_CACHE_TTL + 60), \
@@ -188,8 +183,8 @@ class TestFetchModelsDev:
         import agent.models_dev as md
 
         mock_get.side_effect = OSError("models.dev unreachable")
-        md._models_dev_cache = SAMPLE_REGISTRY
-        md._models_dev_cache_time = time.time() - md._MODELS_DEV_CACHE_TTL - 1
+        md._registry_state(md._get_cache_path()).data = SAMPLE_REGISTRY
+        md._registry_state(md._get_cache_path()).fetched_at = time.time() - md._MODELS_DEV_CACHE_TTL - 1
 
         with patch.object(
             md,
@@ -206,17 +201,17 @@ class TestFetchModelsDev:
                     assert not worker.is_alive()
 
         assert first == SAMPLE_REGISTRY
-        assert not md._models_dev_refresh_in_flight
-        assert md._models_dev_retry_after > time.time()
+        assert not md._registry_state(md._get_cache_path()).refreshing
+        assert md._registry_state(md._get_cache_path()).retry_after > time.time()
         mock_get.assert_called_once()
 
         # A subsequent stale-cache hit inside the backoff window must not
         # spawn another refresh worker (in_flight is set synchronously
         # before the worker thread starts, so False proves no spawn).
-        md._models_dev_cache_time = time.time() - md._MODELS_DEV_CACHE_TTL - 1
+        md._registry_state(md._get_cache_path()).fetched_at = time.time() - md._MODELS_DEV_CACHE_TTL - 1
         second = fetch_models_dev()
         assert second == SAMPLE_REGISTRY
-        assert not md._models_dev_refresh_in_flight
+        assert not md._registry_state(md._get_cache_path()).refreshing
         mock_get.assert_called_once()
 
     @patch("agent.models_dev.requests.get")
@@ -227,25 +222,24 @@ class TestFetchModelsDev:
         response = self._mock_response(SAMPLE_REGISTRY, etag='"abc123"')
         mock_get.return_value = response
 
-        md._models_dev_cache = {"stale": {}}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = time.time() - 1
+        md._registry_state(md._get_cache_path()).data = {"stale": {}}
+        md._registry_state(md._get_cache_path()).fetched_at = 0
+        md._registry_state(md._get_cache_path()).retry_after = time.time() - 1
 
         with patch.object(md, "_save_disk_cache") as mock_save, \
              patch.object(md, "_load_etag", return_value=""), \
              patch.object(md, "_save_etag") as mock_save_etag:
             # Run the worker synchronously — deterministic, no thread.
-            md._models_dev_refresh_in_flight = True
-            md._background_refresh_models_dev()
+            fetch_models_dev(force_refresh=True)
 
         # ETag is committed together with the cache body so the sidecar
         # can never get ahead of the data it vouches for.
         mock_save.assert_called_once_with(SAMPLE_REGISTRY, '"abc123"')
         mock_save_etag.assert_not_called()
-        assert md._models_dev_cache == SAMPLE_REGISTRY
-        assert md._models_dev_cache_time > 0
-        assert md._models_dev_retry_after == 0
-        assert not md._models_dev_refresh_in_flight
+        assert md._registry_state(md._get_cache_path()).data == SAMPLE_REGISTRY
+        assert md._registry_state(md._get_cache_path()).fetched_at > 0
+        assert md._registry_state(md._get_cache_path()).retry_after == 0
+        assert not md._registry_state(md._get_cache_path()).refreshing
 
 
     @patch("agent.models_dev.requests.get")
@@ -291,7 +285,7 @@ class TestFetchModelsDev:
             assert fetch_models_dev(force_refresh=True) == SAMPLE_REGISTRY
 
         assert mock_get.call_count == 2
-        assert md._models_dev_retry_after == 0
+        assert md._registry_state(md._get_cache_path()).retry_after == 0
 
     @pytest.mark.parametrize(
         ("cache", "cache_time", "disk_data", "expected"),
@@ -313,8 +307,8 @@ class TestFetchModelsDev:
     ):
         import agent.models_dev as md
 
-        md._models_dev_cache = cache
-        md._models_dev_cache_time = cache_time(md)
+        md._registry_state(md._get_cache_path()).data = cache
+        md._registry_state(md._get_cache_path()).fetched_at = cache_time(md)
         with patch.object(md, "_load_disk_cache", return_value=disk_data):
             result = fetch_models_dev(allow_network=False)
 
@@ -338,15 +332,9 @@ class TestETagConditionalGet:
     @pytest.fixture(autouse=True)
     def _reset_fetch_state(self):
         import agent.models_dev as md
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
         yield
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
 
     @patch("agent.models_dev.requests.get")
     def test_etag_sent_when_cached(self, mock_get):
@@ -355,15 +343,15 @@ class TestETagConditionalGet:
 
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
+        response.iter_content.return_value = [json.dumps(SAMPLE_REGISTRY).encode()]
         response.headers = {"ETag": '"v2"'}
         response.raise_for_status = MagicMock()
         mock_get.return_value = response
 
         # Conditional GET requires a servable in-memory registry — an
         # If-None-Match without one invites a 304 against nothing.
-        md._models_dev_cache = SAMPLE_REGISTRY
-        md._models_dev_cache_time = 0
+        md._registry_state(md._get_cache_path()).data = SAMPLE_REGISTRY
+        md._registry_state(md._get_cache_path()).fetched_at = 0
 
         with patch.object(md, "_disk_cache_age_seconds", return_value=None), \
              patch.object(md, "_load_disk_cache", return_value={}), \
@@ -385,25 +373,24 @@ class TestETagConditionalGet:
         response.status_code = 304
         mock_get.return_value = response
 
-        md._models_dev_cache = SAMPLE_REGISTRY
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = time.time() + 100  # backoff was armed
+        md._registry_state(md._get_cache_path()).data = SAMPLE_REGISTRY
+        md._registry_state(md._get_cache_path()).fetched_at = 0
+        md._registry_state(md._get_cache_path()).retry_after = time.time() + 100  # backoff was armed
 
         with patch.object(md, "_load_etag", return_value='"v1"'), \
              patch.object(md, "_save_etag"):
             # Run the background worker synchronously
-            md._models_dev_refresh_in_flight = True
-            md._background_refresh_models_dev()
+            fetch_models_dev(force_refresh=True)
 
         # Cache content unchanged
-        assert md._models_dev_cache == SAMPLE_REGISTRY
+        assert md._registry_state(md._get_cache_path()).data == SAMPLE_REGISTRY
         # Freshness timestamp advanced
-        assert md._models_dev_cache_time > 0
+        assert md._registry_state(md._get_cache_path()).fetched_at > 0
         # Backoff cleared
-        assert md._models_dev_retry_after == 0
-        assert not md._models_dev_refresh_in_flight
+        assert md._registry_state(md._get_cache_path()).retry_after == 0
+        assert not md._registry_state(md._get_cache_path()).refreshing
         # response.json() was never called — no body to parse
-        response.json.assert_not_called()
+        response.iter_content.assert_not_called()
 
     @patch("agent.models_dev.requests.get")
     def test_foreground_304_returns_existing_cache(self, mock_get):
@@ -414,9 +401,9 @@ class TestETagConditionalGet:
         response.status_code = 304
         mock_get.return_value = response
 
-        md._models_dev_cache = SAMPLE_REGISTRY
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
+        md._registry_state(md._get_cache_path()).data = SAMPLE_REGISTRY
+        md._registry_state(md._get_cache_path()).fetched_at = 0
+        md._registry_state(md._get_cache_path()).retry_after = 0
 
         with patch.object(md, "_disk_cache_age_seconds", return_value=None), \
              patch.object(md, "_load_disk_cache", return_value={}), \
@@ -425,7 +412,7 @@ class TestETagConditionalGet:
             result = fetch_models_dev(force_refresh=True)
 
         assert result == SAMPLE_REGISTRY
-        assert md._models_dev_cache_time > 0
+        assert md._registry_state(md._get_cache_path()).fetched_at > 0
 
 
     @patch("agent.models_dev.requests.get")
@@ -435,7 +422,7 @@ class TestETagConditionalGet:
 
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
+        response.iter_content.return_value = [json.dumps(SAMPLE_REGISTRY).encode()]
         response.headers = {}
         response.raise_for_status = MagicMock()
         mock_get.return_value = response
@@ -469,7 +456,7 @@ class TestCorruptCacheRejection:
         assert not _validate_registry([])
 
     def test_validate_registry_accepts_populated_dict(self):
-        assert _validate_registry({"anthropic": {}})
+        assert _validate_registry(SAMPLE_REGISTRY)
 
     def test_corrupt_json_on_disk_rejected_with_warning(self, tmp_path, caplog):
         """Invalid JSON in a REAL cache file is rejected with a warning."""
@@ -540,21 +527,20 @@ class TestCorruptCacheRejection:
 
         captured: dict = {}
 
-        def fake_get(url, headers=None, timeout=None):
+        def fake_get(url, headers=None, timeout=None, stream=False):
             captured["headers"] = dict(headers or {})
             resp = MagicMock()
             resp.status_code = 200
-            resp.json.return_value = {"anthropic": {"models": {}}}
+            resp.iter_content.return_value = [json.dumps(SAMPLE_REGISTRY).encode()]
             resp.headers = {"ETag": "fresh"}
             return resp
 
         with patch.object(md.requests, "get", side_effect=fake_get), \
-             patch.object(md, "_load_etag", return_value="stale-etag"), \
-             patch.object(md, "_models_dev_cache", {}):
+             patch.object(md, "_load_etag", return_value="stale-etag"):
             data, etag = md._fetch_models_dev_from_network()
 
         assert "If-None-Match" not in captured["headers"]
-        assert data == {"anthropic": {"models": {}}}
+        assert data == SAMPLE_REGISTRY
         assert etag == "fresh"
 
     def test_304_with_empty_cache_arms_backoff_and_clears_etag(self, tmp_path):
@@ -565,15 +551,12 @@ class TestCorruptCacheRejection:
         etag = tmp_path / "models_dev_cache.etag"
         etag.write_text("stale", encoding="utf-8")
 
+        state = md._RegistryState()
         with patch.object(md, "_get_etag_path", return_value=etag), \
-             patch.object(md, "_models_dev_cache", {}):
-            before = md._models_dev_retry_after
-            try:
-                md._confirm_cache_not_modified(where="test")
-                assert not etag.exists()
-                assert md._models_dev_retry_after > time.time() - 1
-            finally:
-                md._models_dev_retry_after = before
+             patch.object(md, "_fetch_models_dev_from_network", side_effect=md._NotModified):
+            assert md._refresh_locked(state) == {}
+        assert not etag.exists()
+        assert state.retry_after > time.time() - 1
 
 
 # ---------------------------------------------------------------------------
@@ -587,15 +570,9 @@ class TestMirrorUrlOverride:
     @pytest.fixture(autouse=True)
     def _reset_fetch_state(self):
         import agent.models_dev as md
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
         yield
-        md._models_dev_cache = {}
-        md._models_dev_cache_time = 0
-        md._models_dev_retry_after = 0
-        md._models_dev_refresh_in_flight = False
+        md._registry_state.cache_clear()
 
     @patch("agent.models_dev.requests.get")
     def test_mirror_url_used_when_configured(self, mock_get):
@@ -604,7 +581,7 @@ class TestMirrorUrlOverride:
 
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
+        response.iter_content.return_value = [json.dumps(SAMPLE_REGISTRY).encode()]
         response.headers = {}
         response.raise_for_status = MagicMock()
         mock_get.return_value = response
@@ -630,7 +607,7 @@ class TestMirrorUrlOverride:
 
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
+        response.iter_content.return_value = [json.dumps(SAMPLE_REGISTRY).encode()]
         response.headers = {}
         response.raise_for_status = MagicMock()
         mock_get.return_value = response

@@ -38,6 +38,7 @@ def _entry_dict(name: str) -> dict:
 def home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-timeout-1")
@@ -201,11 +202,13 @@ def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, mo
     to the detached child instead of blocking synchronously on HTTP, so --timeout bounds it."""
     home = tmp_path / "uncached-home"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     release_file = tmp_path / "release-discovery"
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-uncached-1")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://catalog.example.invalid/plugins.json")
     monkeypatch.setattr(pc, "fetch_live_catalog", lambda **_k: pytest.fail("parent must not fetch catalog synchronously"))
     monkeypatch.setattr(pc, "_download_live_catalog", lambda *_a, **_k: pytest.fail("parent must not do HTTP"))
     monkeypatch.setattr(default_plugins, "_child_argv",
@@ -282,6 +285,7 @@ def test_the_ensure_child_installs_and_writes_its_result_with_step_timing(home, 
 def test_the_profile_child_installs_only_its_home(home, tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()
+    (other / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home, other])
     calls: list = []
 
@@ -308,6 +312,10 @@ def test_profile_create_timeout_hands_off_to_one_child_for_that_home(tmp_path, m
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.setattr(default_plugins, "PROFILE_CREATE_ENSURE_TIMEOUT", 0.3)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     (root / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
     monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
     monkeypatch.setattr(default_plugins, "default_entries", lambda: [entry_from_mapping(_entry_dict("langfuse"), "langfuse")])

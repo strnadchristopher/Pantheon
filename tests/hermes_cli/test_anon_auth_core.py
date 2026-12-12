@@ -1,7 +1,7 @@
 """Nous free tier core: identity lifecycle, token-acquisition seam, routing pin, opt-out.
 
 Behaviour contracts on the public seams (``ensure_portal_identity``, ``resolve_provider``,
-``resolve_runtime_provider``, ``normalize_model_for_provider``), driven through a fake portal so
+``resolve_nous_runtime_credentials``, ``normalize_model_for_provider``), driven through a fake portal so
 the wire contract is exercised, never mocked away.
 """
 
@@ -12,15 +12,17 @@ import os
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 from hermes_cli import anon_auth
-from hermes_cli.auth import _load_auth_store, resolve_provider
+from hermes_cli.auth import _load_auth_store, resolve_nous_runtime_credentials, resolve_provider
 from tests.hermes_cli.anon_portal import PORTAL, WELCOME, claimed_trial, install_portal, make_jwt as _jwt, off_local_desktop
 
 
+
 @pytest.fixture
-def portal(monkeypatch, tmp_path):
+def portal(monkeypatch, tmp_path, legacy_nous_policy):
     return install_portal(monkeypatch, tmp_path)
 
 
@@ -106,8 +108,7 @@ class TestExplicitProvision:
         token = _load_auth_store()["providers"]["nous"]["anon_token"]
         # A second provision is idempotent, and the runtime now serves nous/welcome on the welcome host.
         anon_auth.ensure_portal_identity(explicit=True)
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider(requested="nous", target_model=anon_auth.GUEST_MODEL)
+        runtime = resolve_nous_runtime_credentials()
         assert runtime["base_url"].rstrip("/") == WELCOME
         assert resolve_provider("auto") == "nous"
         # A sibling profile adopts the same identity implicitly; no second create call.
@@ -152,8 +153,7 @@ class TestResolverIsUnchanged:
 
     def test_runtime_routes_to_welcome_host(self, portal, monkeypatch):
         claimed_trial(monkeypatch)
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider()
+        runtime = resolve_nous_runtime_credentials()
         assert runtime["provider"] == "nous"
         assert runtime["base_url"].rstrip("/") == WELCOME
         assert runtime["api_key"]
@@ -165,8 +165,7 @@ class TestRouteFallback:
     def test_exchange_without_inference_url_routes_to_welcome_literal(self, portal, monkeypatch):
         portal.inference_base_url = None
         claimed_trial(monkeypatch)
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider()
+        runtime = resolve_nous_runtime_credentials()
         assert runtime["base_url"].rstrip("/") == WELCOME
         state = _load_auth_store()["providers"]["nous"]
         assert state["inference_base_url"].rstrip("/") == WELCOME
@@ -174,8 +173,7 @@ class TestRouteFallback:
     def test_disallowed_inference_host_heals_to_welcome_literal(self, portal, monkeypatch):
         portal.inference_base_url = "https://welcome-api.staging-nousresearch.com/v1"
         claimed_trial(monkeypatch)
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        runtime = resolve_runtime_provider()
+        runtime = resolve_nous_runtime_credentials()
         assert runtime["base_url"].rstrip("/") == WELCOME
 
     def test_guest_state_without_url_never_resolves_to_the_paid_host(self, portal):
@@ -479,3 +477,26 @@ class TestConnectorTokenPath:
         assert token and token != _jwt(exp=1)
         assert _load_auth_store()["providers"]["nous"]["anon_token"] != first["anon_token"]
         assert portal.minted == 2
+
+
+def test_pantheon_refuses_guests_even_with_profile_opt_in(monkeypatch, tmp_path):
+    from hermes_cli.auth import _auth_file_path
+    from hermes_cli.welcome_trial import claim_desktop_free_tier
+    from tests.hermes_cli.anon_portal import as_local_desktop_backend
+
+    portal = install_portal(monkeypatch, tmp_path)
+    as_local_desktop_backend(monkeypatch)
+    _write_config(monkeypatch, guest=True)
+
+    assert anon_auth.guest_allowed() is False
+    assert anon_auth.ensure_portal_identity(explicit=True) is None
+    assert claim_desktop_free_tier() is None
+    with httpx.Client() as client:
+        with pytest.raises(anon_auth.AuthError) as mint:
+            anon_auth.mint_guest(client, PORTAL)
+        with pytest.raises(anon_auth.AuthError) as exchange:
+            anon_auth.exchange_anon_jwt(client, PORTAL, "anon_fixture", auth_state={}, purpose="connectors")
+    assert mint.value.code == exchange.value.code == "nous_client_not_approved"
+    assert not _auth_file_path().exists()
+    assert _shared_store(tmp_path) == {}
+    assert portal.calls == []

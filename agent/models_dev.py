@@ -9,14 +9,18 @@ quarantined, never served as ``{}``. ``models_dev.url`` in config.yaml = mirror.
 
 import contextlib
 import copy
+import contextvars
+import hashlib
 import json
 import logging
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypeGuard
+from urllib.parse import urlsplit
 
 from utils import atomic_json_write, atomic_write_text
 
@@ -29,14 +33,24 @@ MODELS_DEV_URL = "https://models.dev/api.json"
 _MODELS_DEV_CACHE_TTL = 4 * 3600  # 4 hours — ETag conditional GET makes refresh cheap
 _MODELS_DEV_RETRY_DELAY = 300  # 5 minutes after a failed refresh
 _MODELS_DEV_FETCH_DEADLINE = 15.0  # whole download; ~600 KB gzipped fits at ~40 KB/s
-# In-memory cache
-_models_dev_cache: dict[str, Any] = {}
-_models_dev_cache_time: float = 0
-_models_dev_retry_after: float = 0
-_models_dev_fetch_lock = threading.Lock()
-_models_dev_refresh_lock = threading.Lock()
-_models_dev_refresh_in_flight = False
-_models_dev_download_slot = threading.Lock()  # held by the one live download, abandoned or not
+_MAX_REGISTRY_BYTES = 24 * 1024 * 1024
+_MAX_TOKEN_LIMIT = 100_000_000
+_models_dev_download_slot = threading.Lock()
+
+
+@dataclass
+class _RegistryState:
+    data: dict[str, Any] = field(default_factory=dict)
+    fetched_at: float = 0
+    retry_after: float = 0
+    fetch_lock: Any = field(default_factory=threading.Lock)
+    refresh_lock: Any = field(default_factory=threading.Lock)
+    refreshing: bool = False
+
+
+@lru_cache(maxsize=8)
+def _registry_state(path: Path) -> _RegistryState:
+    return _RegistryState()
 
 
 @dataclass
@@ -112,7 +126,7 @@ class ModelCapabilities:
 # Hermes provider names → models.dev provider IDs
 PROVIDER_TO_MODELS_DEV: dict[str, str] = {
     "openrouter": "openrouter", "novita": "novita-ai", "anthropic": "anthropic",
-    "openai": "openai", "openai-api": "openai", "openai-codex": "openai", "zai": "zai",
+    "openai": "openai", "openai-api": "openai", "zai": "zai",
     "kimi": "kimi-for-coding", "kimi-coding": "kimi-for-coding",
     "moonshot": "kimi-for-coding", "stepfun": "stepfun",
     "kimi-coding-cn": "kimi-for-coding", "minimax": "minimax",
@@ -239,11 +253,14 @@ def _hermes_path(name: str) -> Path:
 
 
 def _get_cache_path() -> Path:
-    return _hermes_path("models_dev_cache.json")
+    url = _get_models_dev_url()
+    if url == MODELS_DEV_URL:
+        return _hermes_path("models_dev_cache.json")
+    return _hermes_path(f"models_dev_cache-{hashlib.sha256(url.encode()).hexdigest()}.json")
 
 
 def _get_etag_path() -> Path:
-    return _hermes_path("models_dev_cache.etag")
+    return _get_cache_path().with_suffix(".etag")
 
 
 def _quietly(what: str, fn, default=None):
@@ -283,9 +300,43 @@ def _get_models_dev_url() -> str:
     return url.strip() if isinstance(url, str) and url.strip() else MODELS_DEV_URL
 
 
-def _validate_registry(data: Any) -> bool:
-    """True if *data* is a non-empty dict suitable for serving."""
-    return isinstance(data, dict) and len(data) > 0
+def _validate_registry(data: Any) -> TypeGuard[dict[str, Any]]:
+    """Validate route identifiers and the fields used for capability and budget resolution."""
+    if not isinstance(data, dict) or not data:
+        return False
+    return all(
+        _valid_id(provider_id) and isinstance(provider, dict)
+        and provider.get("id", provider_id) == provider_id
+        and isinstance(provider.get("models"), dict)
+        and all(_valid_model(model_id, model) for model_id, model in provider["models"].items())
+        for provider_id, provider in data.items()
+    ) and any(provider["models"] for provider in data.values())
+
+
+def _valid_id(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 256 and all(c.isprintable() and not c.isspace() for c in value)
+
+
+def _valid_model(model_id: str, model: Any) -> bool:
+    if not (_valid_id(model_id) and isinstance(model, dict) and model.get("id", model_id) == model_id):
+        return False
+    limits = model.get("limit", {})
+    if not isinstance(limits, dict) or any(
+        type(limits[key]) is not int or not 0 <= limits[key] <= _MAX_TOKEN_LIMIT
+        for key in ("context", "input", "output") if key in limits
+    ):
+        return False
+    modalities = model.get("modalities", {})
+    if not isinstance(modalities, dict) or any(
+        not isinstance(modalities[key], list) or not all(isinstance(value, str) for value in modalities[key])
+        for key in ("input", "output") if key in modalities
+    ):
+        return False
+    cost = model.get("cost", {})
+    return isinstance(cost, dict) and all(
+        cost.get(key) is None or (type(cost[key]) in (int, float) and 0 <= cost[key] <= 1_000_000)
+        for key in ("input", "output", "cache_read", "cache_write")
+    ) and all(type(model[key]) is bool for key in ("reasoning", "tool_call", "attachment") if key in model)
 
 
 def _load_disk_cache() -> dict[str, Any]:
@@ -294,8 +345,9 @@ def _load_disk_cache() -> dict[str, Any]:
     try:
         cache_path = _get_cache_path()
         if cache_path.exists():
-            with open(cache_path, encoding="utf-8-sig") as f:
-                data = json.load(f)
+            with cache_path.open("rb") as f:
+                body = f.read(_MAX_REGISTRY_BYTES + 1)
+            data = json.loads(body) if len(body) <= _MAX_REGISTRY_BYTES else None
             if _validate_registry(data):
                 return data
             logger.warning("models.dev disk cache is corrupt or empty; quarantining (will refetch from network)")
@@ -331,7 +383,7 @@ def _disk_cache_age_seconds() -> Optional[float]:
 def _save_disk_cache(data: dict[str, Any], etag: str = "") -> None:
     """Save the registry atomically, plus the ETag sidecar when non-empty."""
     _quietly("save models.dev disk cache", lambda: atomic_json_write(_get_cache_path(), data, indent=None, separators=(",", ":")))
-    if etag:
+    if etag and len(etag) <= 512:
         _save_etag(etag)
 
 
@@ -362,11 +414,19 @@ def _fetch_models_dev_from_network(*, conditional: bool = False) -> tuple[dict[s
         started.set()
         try:
             # (connect, read) bounds each socket op, not the download: a trickling body never trips it.
-            response = requests.get(url, headers=headers, timeout=(5, 10))
-            if response.status_code == 304:
-                return 304, None, ""
-            response.raise_for_status()
-            return response.status_code, response.json(), response.headers.get("ETag", "")
+            response = requests.get(url, headers=headers, timeout=(5, 10), stream=True)
+            try:
+                if response.status_code == 304:
+                    return 304, None, ""
+                response.raise_for_status()
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=65536):
+                    body.extend(chunk)
+                    if len(body) > _MAX_REGISTRY_BYTES:
+                        raise ValueError("models.dev registry exceeds size limit")
+                return response.status_code, json.loads(body), response.headers.get("ETag", "")
+            finally:
+                response.close()
         finally:
             _models_dev_download_slot.release()
 
@@ -389,163 +449,77 @@ def _fetch_models_dev_from_network(*, conditional: bool = False) -> tuple[dict[s
     return data, etag
 
 
-def _mark_stale_cache_grace() -> None:
-    """Give stale cache data a 5-minute in-memory grace before retrying refresh. Only ever moves the
-    timestamp forward, so a background refresh that completed meanwhile keeps its fresh stamp."""
-    global _models_dev_cache_time
-    _models_dev_cache_time = max(_models_dev_cache_time, time.time() - _MODELS_DEV_CACHE_TTL + _MODELS_DEV_RETRY_DELAY)
-
-
-def _serve_stale(msg: str, *args: Any) -> dict[str, Any]:
-    """Arm the grace window, kick off a background refresh, return the held cache."""
-    _mark_stale_cache_grace()
-    _start_background_refresh_models_dev()
-    logger.debug(msg, *args)
-    return _models_dev_cache
-
-
-def _commit_registry(data: dict[str, Any], *, etag: str = "", where: str) -> None:
-    """Persist a fetched registry: disk + in-mem + clear backoff. Callers hold ``_models_dev_fetch_lock``
-    so a failing refresh on one path can never stomp state a succeeding refresh just committed."""
-    global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
-    _save_disk_cache(data, etag)
-    _models_dev_cache = data
-    _models_dev_cache_time = time.time()
-    _models_dev_retry_after = 0
-    logger.debug(
-        "Refreshed models.dev registry (%s): %d providers, %d total models", where, len(data),
-        sum(len(p.get("models", {})) for p in data.values() if isinstance(p, dict)),
-    )
-
-
-def _confirm_cache_not_modified(*, where: str) -> None:
-    """After a 304: clear backoff and re-mark the held cache fresh (disk is untouched — only the
-    freshness marker advances). Caller holds the lock."""
-    global _models_dev_cache_time, _models_dev_retry_after
-    if not _models_dev_cache:
-        # Should be unreachable (conditional GETs require a servable cache) but previously caused a
-        # permanent empty-registry loop: drop the sidecar and arm the backoff rather than marking {} "fresh".
-        _clear_etag()
-        _models_dev_retry_after = time.time() + _MODELS_DEV_RETRY_DELAY
-        logger.warning("models.dev returned 304 but no cached registry is held (%s); "
-                       "cleared ETag sidecar, will refetch unconditionally", where)
-        return
-    _models_dev_cache_time = time.time()
-    _models_dev_retry_after = 0
-    logger.debug("models.dev registry unchanged (304 Not Modified, %s); cache re-confirmed fresh", where)
-
-
-def _note_refresh_failure(exc: Exception, *, where: str) -> None:
-    """Arm the process-wide 5-minute backoff. Caller holds the lock."""
-    global _models_dev_retry_after
-    _models_dev_retry_after = time.time() + _MODELS_DEV_RETRY_DELAY
-    logger.debug("models.dev refresh failed (%s); retry suppressed for %ds: %s", where, _MODELS_DEV_RETRY_DELAY, exc)
-
-
-def _refresh_locked(where: str) -> Optional[dict[str, Any]]:
-    """One conditional fetch + state update; caller holds ``_models_dev_fetch_lock``. Returns the
-    registry to serve, or None when the fetch failed (backoff armed)."""
+def _refresh_locked(state: _RegistryState) -> dict[str, Any]:
     try:
-        data, etag = _fetch_models_dev_from_network(conditional=bool(_models_dev_cache))
-        _commit_registry(data, etag=etag, where=where)
-        return data
+        data, etag = _fetch_models_dev_from_network(conditional=bool(state.data))
     except _NotModified:
-        _confirm_cache_not_modified(where=where)
-        return _models_dev_cache
-    except Exception as e:
-        _note_refresh_failure(e, where=where)
-        return None
+        if not state.data:
+            _clear_etag()
+            state.retry_after = time.time() + _MODELS_DEV_RETRY_DELAY
+            return {}
+    except (ValueError, OSError, RuntimeError, requests.RequestException) as exc:
+        state.retry_after = time.time() + _MODELS_DEV_RETRY_DELAY
+        logger.debug("models.dev refresh failed: %s", type(exc).__name__)
+        return state.data
+    else:
+        _save_disk_cache(data, etag)
+        if not etag:
+            _clear_etag()
+        state.data = data
+    state.fetched_at = time.time()
+    state.retry_after = 0
+    return state.data
 
 
-def _background_refresh_models_dev() -> None:
-    """Best-effort refresh after serving stale cache data."""
-    global _models_dev_refresh_in_flight
-    try:
-        # Fetch INSIDE the lock, symmetric with the foreground path: the conditional-GET inputs (memory
-        # cache + sidecar) can't be mutated mid-fetch by a concurrent force_refresh and the two paths
-        # can't double-download. Hot-path callers never touch this lock.
-        with _models_dev_fetch_lock:
-            _refresh_locked("background")
-    finally:
-        with _models_dev_refresh_lock:
-            _models_dev_refresh_in_flight = False
-
-
-def _start_background_refresh_models_dev() -> None:
-    """Start one daemon refresh worker if none is running and the failure backoff has elapsed."""
-    global _models_dev_refresh_in_flight
-    if time.time() < _models_dev_retry_after:
-        return
-    with _models_dev_refresh_lock:
-        if _models_dev_refresh_in_flight:
+def _start_background_refresh_models_dev(state: _RegistryState) -> None:
+    with state.refresh_lock:
+        if state.refreshing or time.time() < state.retry_after:
             return
-        _models_dev_refresh_in_flight = True
-    thread = threading.Thread(target=_background_refresh_models_dev, name="models-dev-refresh", daemon=True)
+        state.refreshing = True
+
+    def refresh():
+        try:
+            with state.fetch_lock:
+                if time.time() - state.fetched_at >= _MODELS_DEV_CACHE_TTL:
+                    _refresh_locked(state)
+        finally:
+            with state.refresh_lock:
+                state.refreshing = False
+
     try:
-        thread.start()
-    except Exception as e:
-        # Thread/fd exhaustion: clear the flag so refresh isn't disabled for the rest of the process.
-        with _models_dev_refresh_lock:
-            _models_dev_refresh_in_flight = False
-        logger.debug("Failed to start models.dev refresh thread: %s", e)
+        threading.Thread(target=contextvars.copy_context().run, args=(refresh,),
+                         name="models-dev-refresh", daemon=True).start()
+    except RuntimeError:
+        with state.refresh_lock:
+            state.refreshing = False
 
 
 def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True) -> dict[str, Any]:
-    """Fetch the models.dev registry (dict keyed by provider ID; {} on failure). Cache hierarchy:
-    fresh in-memory → stale in-memory (served now, refreshed in one background daemon thread — stale
-    beats a foreground timeout) → disk of any age (stale triggers the same background refresh) →
-    singleflight foreground fetch. A failed refresh suppresses automatic refreshes for 5 minutes.
-    ``force_refresh=True`` bypasses the cache fast paths and the backoff, falling back to cached data
-    only if the call fails. ``allow_network=False`` returns any memory/disk cache and never makes a request."""
-    global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
+    """Serve the active profile and source's last-good metadata. Stale reads refresh off-thread."""
+    state = _registry_state(_get_cache_path())
+    if not state.data and (disk := _load_disk_cache()):
+        with state.refresh_lock:
+            if not state.data:
+                state.fetched_at = time.time() - (_disk_cache_age_seconds() or 0)
+                state.data = disk
     if not allow_network:
-        if not _models_dev_cache and (disk_data := _load_disk_cache()):
-            _models_dev_cache = disk_data
-            disk_age = _disk_cache_age_seconds()
-            _models_dev_cache_time = time.time() - disk_age if disk_age is not None else 0
-        return _models_dev_cache
-    if not force_refresh:
-        # Stage 1: fresh in-memory cache — the hot path, no I/O.
-        if _models_dev_cache and (time.time() - _models_dev_cache_time) < _MODELS_DEV_CACHE_TTL:
-            return _models_dev_cache
-        # Stage 2: stale in-memory cache beats blocking on the network.
-        if _models_dev_cache:
-            return _serve_stale("Using stale in-memory models.dev cache; refreshing in background")
-        # Stage 3: disk cache (cold-start only). A stale disk cache is deliberately usable so
-        # resolution doesn't hang when models.dev is unreachable.
-        disk_age = _disk_cache_age_seconds()
-        if disk_age is not None and (disk_data := _load_disk_cache()):
-            _models_dev_cache = disk_data
-            if disk_age >= _MODELS_DEV_CACHE_TTL:
-                return _serve_stale("Using stale models.dev disk cache (age=%.0fs); refreshing in background", disk_age)
-            # Anchor the in-mem TTL to the file's age so an aging cache isn't extended by another full TTL.
-            _models_dev_cache_time = time.time() - disk_age
-            logger.debug("Loaded models.dev from fresh disk cache (%d providers, age=%.0fs)", len(disk_data), disk_age)
-            return _models_dev_cache
-        # Process-wide backoff: don't make every caller retry an unreachable endpoint while no usable cache exists.
-        if time.time() < _models_dev_retry_after:
-            return _models_dev_cache
-    # Stage 4: singleflight foreground fetch. Recheck state under the lock — another caller may
-    # have refreshed or armed the backoff while we waited.
-    with _models_dev_fetch_lock:
-        if not force_refresh and (_models_dev_cache or time.time() < _models_dev_retry_after):
-            return _models_dev_cache
-        # Cold force_refresh: stages 1-3 were skipped, so hydrate memory from disk first so the
-        # conditional GET fires and a 304 can re-confirm it.
-        if force_refresh and not _models_dev_cache and (disk := _load_disk_cache()):
-            _models_dev_cache = disk
-            _models_dev_cache_time = 0  # servable but not fresh
-        served = _refresh_locked("foreground")
-        if served is not None:
-            return served
-        # Stage 5: network failed — serve any stale memory/disk cache. Freshness stays expired;
-        # the retry-after timestamp gates the next attempt.
-        if not _models_dev_cache:
-            _models_dev_cache = _load_disk_cache()
-            _models_dev_cache_time = 0
-            if _models_dev_cache:
-                logger.debug("Loaded stale models.dev disk cache (%d providers)", len(_models_dev_cache))
-        return _models_dev_cache
+        return state.data
+    if not force_refresh and state.data:
+        if time.time() - state.fetched_at >= _MODELS_DEV_CACHE_TTL:
+            _start_background_refresh_models_dev(state)
+        return state.data
+    with state.fetch_lock:
+        if not force_refresh and (state.data or time.time() < state.retry_after):
+            return state.data
+        return _refresh_locked(state)
+
+
+def warm_models_dev() -> None:
+    """Queue metadata refresh without waiting for a cold network fetch."""
+    fetch_models_dev(allow_network=False)
+    state = _registry_state(_get_cache_path())
+    if time.time() - state.fetched_at >= _MODELS_DEV_CACHE_TTL:
+        _start_background_refresh_models_dev(state)
 
 
 def _registry_provider(mdev_id: str, allow_network: bool) -> Optional[dict[str, Any]]:
@@ -652,12 +626,94 @@ def _find_model_entry(
 def _extract_limit(entry: Any, key: str) -> Optional[int]:
     """Positive int ``entry.limit[key]`` or None (audio/image models have context=0)."""
     value = _dict_or_empty(_dict_or_empty(entry).get("limit")).get(key)
-    return int(value) if isinstance(value, (int, float)) and value > 0 else None
+    return value if type(value) is int and 0 < value <= _MAX_TOKEN_LIMIT else None
 
 
 def _extract_context(entry: dict[str, Any]) -> Optional[int]:
     """Context length from a models.dev model entry, or None if invalid/zero."""
     return _extract_limit(entry, "context")
+
+
+@dataclass(frozen=True)
+class CatalogLimits:
+    context: int | None
+    input: int | None
+    output: int | None
+
+
+def exact_model_entry(provider: str, model: str) -> dict[str, Any] | None:
+    """Metadata for an exact provider-scoped wire ID, without aliases or synthesized defaults."""
+    models = _get_provider_models(provider, allow_network=False)
+    entry = models.get(model) if models else None
+    return entry if isinstance(entry, dict) else None
+
+
+def exact_model_limits(provider: str, model: str, base_url: str, *, api_key: Any = None) -> CatalogLimits | None:
+    """Registry limits apply only on the provider's canonical endpoint."""
+    from hermes_cli.providers import is_official_openai_host
+    from hermes_cli.route_identity import normalize_route_base_url
+    from providers import get_provider_profile
+
+    if provider == "openai-codex":
+        from agent.model_metadata import cached_codex_entry
+        limits, _ = cached_codex_entry(api_key, base_url, model)
+        return limits
+    if provider in ("", "custom") and is_official_openai_host(base_url):
+        provider = "openai-api"
+    if not models_dev_id_for(provider) or not base_url:
+        return None
+    if provider in ("openai", "openai-api"):
+        try:
+            endpoint = urlsplit(normalize_route_base_url(base_url))
+        except ValueError:
+            return None
+        if (not is_official_openai_host(base_url) or endpoint.scheme != "https" or endpoint.path != "/v1"
+                or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
+            return None
+    else:
+        profile = get_provider_profile(provider)
+        if not profile or not profile.base_url or (
+            normalize_route_base_url(base_url) != normalize_route_base_url(profile.base_url)
+        ):
+            return None
+    entry = exact_model_entry(provider, model) or {}
+    direct = {}
+    if provider == "openrouter":
+        from hermes_cli.models import openrouter_catalog_limits
+        direct = {"limit": openrouter_catalog_limits(model)}
+    limits = CatalogLimits(*(_extract_limit(direct, key) or _extract_limit(entry, key)
+                            for key in ("context", "input", "output")))
+    return limits if any((limits.context, limits.input, limits.output)) else None
+
+
+def require_discovered_context(provider: str, model: str, base_url: str) -> None:
+    """A newly advertised OpenAI SKU needs published context or an explicit user pin."""
+    if provider not in ("openai", "openai-api"):
+        return
+    from hermes_cli.providers import is_official_openai_host
+    from hermes_cli.models import (
+        _cache_entry_valid, _credential_fingerprint, _load_provider_models_cache, _normalized_cache_slug,
+        static_catalog,
+    )
+
+    if not is_official_openai_host(base_url) or model in static_catalog(provider):
+        return
+    slug = _normalized_cache_slug(provider)
+    cached = _load_provider_models_cache().get(slug)
+    if (_cache_entry_valid(cached, _credential_fingerprint(slug))
+            and not cached.get("fallback") and model in cached["models"]):
+        raise ValueError(f"No published context limit for {provider}/{model}. Set model.context_length explicitly.")
+
+
+def route_catalog_context(profile: Any, provider: str, model: str, base_url: str) -> int | None:
+    declared = profile.get_model_context_length(model) if profile else None
+    if type(declared) is int and declared > 0:
+        return declared
+    # Let the account-specific probe and the M3 underreport guard run first.
+    if provider == "anthropic" or "minimax-m3" in model.lower():
+        return None
+    limits = exact_model_limits(provider, model, base_url)
+    return limits.context if limits else None
 
 
 def lookup_models_dev_context(provider: str, model: str, *, allow_network: bool = False) -> Optional[int]:

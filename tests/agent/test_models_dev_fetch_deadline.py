@@ -39,8 +39,7 @@ def trickling_registry(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(md, "_get_models_dev_url", lambda: f"http://127.0.0.1:{server.server_port}/api.json")
     monkeypatch.setattr(md, "_MODELS_DEV_FETCH_DEADLINE", 0.5, raising=False)
-    for name, value in (("_models_dev_cache", {}), ("_models_dev_cache_time", 0), ("_models_dev_retry_after", 0)):
-        monkeypatch.setattr(md, name, value)
+    md._registry_state.cache_clear()
     yield server
     server.stop.set()
     # The abandoned download ends once the body stops; it must hand its slot back.

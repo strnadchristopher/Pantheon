@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextvars
 import copy
-import gzip
 import json
 import logging
 import os
@@ -67,26 +66,20 @@ from hermes_cli.models_local import (
     _root_for_ollama_native_api,
     fetch_ollama_cloud_models)
 
+from hermes_cli.models_catalog_http import _get_json
+from hermes_cli.models_openrouter_cache import (
+    _openrouter_catalog_disk_path,
+    _openrouter_catalog_disk_ttl,
+    _read_openrouter_catalog_disk, _write_openrouter_catalog_disk,
+    openrouter_catalog_limits,
+)
+
 logger = logging.getLogger(__name__)
 
 
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
     return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
-
-
-def _get_json(
-    url: str, *, timeout: float, headers: Optional[dict[str, str]] = None, opener=None, **open_kwargs: Any
-) -> Any:
-    """GET ``url`` and parse the JSON body. ``opener`` defaults to the catalog opener (resolved at
-    call time so monkeypatching ``_urlopen_model_catalog_request`` still applies). Raises on failure."""
-    req = urllib.request.Request(url, headers=headers or {})
-    with (opener or _urlopen_model_catalog_request)(req, timeout=timeout, **open_kwargs) as resp:
-        body = resp.read()
-        if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
-            body = gzip.decompress(body)
-        return json.loads(body.decode())
-
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
@@ -146,45 +139,6 @@ _openrouter_catalog_cache: list[tuple[str, str]] | None = None
 # stale together.
 
 
-def _openrouter_catalog_disk_ttl() -> float:
-    """Same TTL as the catalog manifest this list is filtered from (honours ``model_catalog.ttl_minutes``)."""
-    from hermes_cli.model_catalog import refresh_interval_seconds
-
-    return refresh_interval_seconds()
-
-
-def _openrouter_catalog_disk_path() -> Path:
-    from hermes_constants import get_hermes_home
-
-    return get_hermes_home() / "cache" / "openrouter_curated_catalog.json"
-
-
-def _read_openrouter_catalog_disk(*, allow_stale: bool = False) -> list[tuple[str, str]] | None:
-    """Fresh curated catalog from disk, or None (missing, corrupt, expired, or empty).
-
-    ``allow_stale`` ignores the TTL — the cache-only read path prefers a stale copy over a live GET."""
-    obj = _read_json_cache(_openrouter_catalog_disk_path())
-    if obj is None:
-        return None
-    try:
-        if not allow_stale and time.time() - float(obj.get("fetched_at", 0)) > _openrouter_catalog_disk_ttl():
-            return None
-    except (TypeError, ValueError):
-        return None
-    items = obj.get("curated")
-    if not isinstance(items, list):
-        return None
-    out = [(str(it[0]), str(it[1])) for it in items if isinstance(it, (list, tuple)) and len(it) == 2]
-    return out or None
-
-
-def _write_openrouter_catalog_disk(curated: list[tuple[str, str]]) -> None:
-    try:
-        _write_json_cache(
-            _openrouter_catalog_disk_path(),
-            {"fetched_at": time.time(), "curated": [list(c) for c in curated]})
-    except Exception as exc:
-        logger.debug("openrouter curated catalog disk write failed: %s", exc)
 _ai_gateway_catalog_cache: list[tuple[str, str]] | None = None
 
 
@@ -636,12 +590,14 @@ def _fetch_live_catalog_index(url: str, timeout: float, opener) -> Optional[tupl
         payload = _get_json(url, timeout=timeout, headers={"Accept": "application/json"}, opener=opener)
     except Exception:
         return None
-    live_items = payload.get("data", [])
-    if not isinstance(live_items, list):
+    live_items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(live_items, list) or not live_items or len(live_items) > 8192:
         return None
-    live_by_id = {
-        mid: item for item in live_items if isinstance(item, dict) and (mid := str(item.get("id") or "").strip())
-    }
+    if any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+           or not 0 < len(item["id"]) <= 256 or not item["id"].isprintable()
+           or any(char.isspace() for char in item["id"]) for item in live_items):
+        return None
+    live_by_id = {item["id"]: item for item in live_items}
     return live_items, live_by_id
 
 
@@ -706,12 +662,25 @@ def fetch_openrouter_models(
             desc = "free" if _openrouter_model_is_free(live_item.get("pricing")) else ""
         curated.append((preferred_id, desc))
 
+    included = {model for model, _ in curated}
+    if not remote:
+        curated.extend((model, "free" if _openrouter_model_is_free(item.get("pricing")) else "")
+                       for model, item in live_by_id.items()
+                       if model not in included and isinstance(item.get("supported_parameters"), list)
+                       and _openrouter_model_supports_tools(item))
     if not curated:
         return list(cached or fallback)
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
     profile_slot_set(_me, "_openrouter_catalog_cache", curated)
-    _write_openrouter_catalog_disk(curated)
+    limits = {}
+    for model, _ in curated:
+        item = live_by_id[model]
+        top = item.get("top_provider")
+        top = top if isinstance(top, dict) else {}
+        limits[model] = {"context": item.get("context_length"), "input": item.get("max_input_tokens"),
+                         "output": top.get("max_completion_tokens")}
+    _write_openrouter_catalog_disk(curated, limits)
     return list(curated)
 
 
@@ -1354,19 +1323,13 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
 
 
 def _nous_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
+    from hermes_cli.auth_nous import public_api_credentials
+    from hermes_cli.auth_constants import AuthError
     try:
-        from hermes_cli.anon_challenge import background_caller
-        from hermes_cli.auth import fetch_nous_models, resolve_nous_runtime_credentials
-        with background_caller():  # never waits on or opens a challenge
-            creds = resolve_nous_runtime_credentials()
-        if creds:
-            live = fetch_nous_models(api_key=creds.get("api_key", ""), inference_base_url=creds.get("base_url", ""))
-            if live:
-                return live
-    except Exception:
-        pass
-    # Live failed / no creds: the docs-hosted manifest, so new Portal models surface without a release.
-    return get_curated_nous_model_ids() or None
+        creds = public_api_credentials()
+        return fetch_api_models(creds["api_key"], creds["base_url"]) or None
+    except AuthError:
+        return None
 
 
 def _api_key_credentials(normalized: str) -> tuple[str, str]:
@@ -1448,13 +1411,16 @@ def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
         return live
     live_lower = {m.lower() for m in live}
     curated = list(static_catalog(normalized))
-    # Curated order, only models the account has access to; an account serving none of them (rare)
-    # falls back to curated so the picker still offers sane defaults.
+    from agent.models_dev import exact_model_entry
     discovered = [m for m in curated if m.lower() in live_lower]
-    # Astra is intentionally absent from offline/static catalogs: the official API's
-    # account-scoped /models response is the only source that may advertise it.
-    discovered.extend(m for m in live if is_astra_model(m))
-    return discovered or curated or live
+    seen = set(discovered)
+    for model in live:
+        if model in seen:
+            continue
+        meta = exact_model_entry("openai", model)
+        if is_astra_model(model) or (meta and "text" in (meta.get("modalities") or {}).get("output", [])):
+            discovered.append(model)
+    return discovered
 
 
 def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1782,8 +1748,11 @@ def _live_result_entry(fp: str, live: list[str], existing: Any, at: Optional[flo
     """Row to store for a ``provider_model_ids`` result, or ``None`` to keep *existing*: a curated
     fallback never replaces the account's real catalog for the same credentials, and when it is
     stored it is flagged so it expires on the short fallback TTL."""
+    candidate = _cache_entry(fp, live, at)
+    if not _cache_entry_valid(candidate, fp, allow_empty=True):
+        return None
     if not isinstance(live, CuratedFallbackModels):
-        return _cache_entry(fp, live, at)
+        return candidate
     if _cache_entry_valid(existing, fp) and not existing.get("fallback"):
         return None
     return {**_cache_entry(fp, live, at), "fallback": True}
@@ -1814,9 +1783,11 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
         _swr_refresh_inflight.add(inflight_key)
 
     def _default_refresh():
+        fp = _credential_fingerprint(cache_key)
         live = provider_model_ids(cache_key, force_refresh=True)
+        if fp != _credential_fingerprint(cache_key):
+            return None
         if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
-            fp = _credential_fingerprint(cache_key)
             return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
         return None
 
@@ -1947,7 +1918,11 @@ def _credential_fingerprint(provider: str) -> str:
 def _load_provider_models_cache() -> dict:
     """Return the full cache dict, or {} on any error."""
     try:
-        return _read_json_cache(_provider_models_cache_path()) or {}
+        path = _provider_models_cache_path()
+        with path.open("rb") as stream:
+            body = stream.read(4 * 1024 * 1024 + 1)
+        data = json.loads(body) if len(body) <= 4 * 1024 * 1024 else None
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -1960,6 +1935,13 @@ def _save_provider_models_cache(data: dict) -> None:
         pass
 
 
+def _cache_timestamp(entry: Any) -> float:
+    value = entry.get("at") if isinstance(entry, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return value if 0 < value <= time.time() + 60 else 0.0
+
+
 def _store_cache_entry(cache_key: str, entry: dict) -> None:
     """Write one row into the disk cache, re-reading it under the thread + cross-process locks: a slow
     fetch worker or another process must never write back the snapshot it loaded before fetching."""
@@ -1967,8 +1949,18 @@ def _store_cache_entry(cache_key: str, entry: dict) -> None:
 
     def write_row() -> None:
         cache = _load_provider_models_cache()
+        if _cache_timestamp(cache.get(cache_key)) > entry["at"]:
+            return
         cache[cache_key] = entry
-        _save_provider_models_cache(cache)
+        newest = sorted(cache.items(), key=lambda item: _cache_timestamp(item[1]), reverse=True)
+        bounded = {}
+        size = 2
+        for key, row in newest[:512]:
+            size += len(json.dumps({key: row}, ensure_ascii=False).encode()) + 2
+            if size > 4 * 1024 * 1024:
+                break
+            bounded[key] = row
+        _save_provider_models_cache(bounded)
 
     write_under_cache_lock(_provider_models_cache_path(), write_row)
 
@@ -2022,11 +2014,9 @@ def cached_provider_model_ids(
         return []
 
     live = provider_model_ids(normalized, force_refresh=force_refresh)
-    if live:
-        fresh = _live_result_entry(fp, live, entry, now)
-        if fresh is None:
-            # The live fetch degraded to the curated list; the account's real catalog is on disk.
-            return _chat_catalog_rows([model for model in (entry["models"] if entry is not None else []) if not _model_requires_account_discovery(normalized, model)])
+    if fp != _credential_fingerprint(normalized):
+        return []
+    if live and (fresh := _live_result_entry(fp, live, entry, now)):
         _store_cache_entry(normalized, fresh)
         return _chat_catalog_rows(list(live))
 
@@ -2544,8 +2534,12 @@ def _cache_entry_valid(
         and entry.get("fp") == fp
         and isinstance(entry.get("models"), list)
         and (allow_empty or bool(entry["models"]))
-        and isinstance(entry.get("at"), (int, float))
-        and not isinstance(entry.get("at"), bool))
+        and len(entry["models"]) <= 8192
+        and all(isinstance(model, str) and 0 < len(model) <= 256
+                and all(char.isprintable() and not char.isspace() for char in model)
+                for model in entry["models"])
+        and type(entry.get("at")) in (int, float)
+        and 0 < entry["at"] <= time.time() + 60)
 
 
 def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,

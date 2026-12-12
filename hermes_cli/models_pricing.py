@@ -380,31 +380,15 @@ _DEFAULT_NOUS_INFERENCE_BASE = "https://inference-api.nousresearch.com"
 
 
 def _resolve_nous_pricing_credentials() -> tuple[str, str]:
-    """``(api_key, base_url)`` for Nous Portal pricing; base_url is the bare origin (no ``/v1``).
-    Precedence mirrors runtime credential resolution: ``NOUS_INFERENCE_BASE_URL`` (staging /
-    preview) → resolved credential ``base_url`` → production default. Without the override a
-    staging profile's sale ``pricing.original`` would never reach the pickers."""
-    try:
-        from hermes_cli.auth import _nous_inference_env_override
+    """Prices on the credit-billed catalog use the same route and key as inference."""
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.auth_nous import public_api_credentials
 
-        env_base = _nous_inference_env_override()
-    except Exception:
-        env_base = None
-    api_key = creds_base = ""
     try:
-        from hermes_cli.anon_challenge import background_caller
-        from hermes_cli.auth import resolve_nous_runtime_credentials
-
-        with background_caller():  # a pricing read never opens a free-tier challenge
-            creds = resolve_nous_runtime_credentials()
-        if creds:
-            api_key = creds.get("api_key", "") or ""
-            creds_base = (creds.get("base_url", "") or "").strip()
-    except Exception:
-        pass
-    base_url = (env_base or creds_base or _DEFAULT_NOUS_INFERENCE_BASE).rstrip("/")
-    base_url = base_url.removesuffix("/v1")
-    return (api_key, base_url)
+        creds = public_api_credentials()
+    except AuthError:
+        return "", ""
+    return creds["api_key"], creds["base_url"].removesuffix("/v1")
 
 
 # How long a Nous catalog stays trusted. Its contents depend on the org's policy, which an admin

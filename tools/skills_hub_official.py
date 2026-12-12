@@ -41,12 +41,13 @@ class OptionalSkillSource(SkillSource):
     OFFICIAL_REPO = "NousResearch/hermes-agent"
     OPTIONAL_SKILLS_PREFIX = "optional-skills"
 
-    def __init__(self, auth: Optional[GitHubAuth] = None):
+    def __init__(self, auth: Optional[GitHubAuth] = None, *, live_repo: bool = False):
         from hermes_constants import get_optional_skills_dir
 
         from hermes_cli._startup_fast import project_root_str
         self._optional_dir = get_optional_skills_dir(Path(project_root_str()) / "optional-skills")
         self._auth = auth
+        self._live_repo = live_repo
         # GitHubSource for the live-repo fallback, created only when a skill is missing locally.
         self._github: Optional[GitHubSource] = None
         # "category/skill" -> True from the live repo tree; None = not fetched yet.
@@ -112,7 +113,7 @@ class OptionalSkillSource(SkillSource):
         # after this install was cut — use the live repo.
         skill_dir = resolved if resolved.is_dir() else self._find_skill_dir(rel.rsplit("/", 1)[-1])
         if not skill_dir:
-            return self._fetch_from_live_repo(rel)
+            return self._fetch_from_live_repo(rel) if self._live_repo else None
         rel_id = skill_dir.resolve().relative_to(optional_root).as_posix()
 
         # Catalog stubs point at the real skill in an upstream-maintained repo
@@ -162,7 +163,6 @@ class OptionalSkillSource(SkillSource):
         if parts is None:
             return None
         rel = "/".join(parts)
-        github = self._get_github()
         if rel not in self._list_remote_skill_dirs():
             # Bare name (or stale category) — locate by final path segment.
             matches = self._remote_matches(parts[-1])
@@ -172,6 +172,7 @@ class OptionalSkillSource(SkillSource):
 
         # Download the FULL directory byte-exact (root-level install scripts, LICENSE, tests/).
         # GitHubSource.fetch() would only pull SKILL.md + referenced support dirs.
+        github = self._get_github()
         tree = github._get_repo_tree(self.OFFICIAL_REPO)
         if tree is None:
             return None
@@ -197,6 +198,8 @@ class OptionalSkillSource(SkillSource):
         """``category/skill`` dirs under optional-skills/ on live main. One repo-tree call (cached
         per-process by GitHubSource + the on-disk index cache). {} when the network/API is
         unavailable — callers degrade to local-only."""
+        if not self._live_repo:
+            return {}
         if self._remote_dirs is not None:
             return self._remote_dirs
 

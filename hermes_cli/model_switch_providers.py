@@ -11,6 +11,7 @@ import http.client
 import os
 import time
 import threading as _threading
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
@@ -211,7 +212,7 @@ def prewarm_picker_cache_async() -> Optional[_threading.Thread]:
     return t
 
 
-def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
+def _prefetch_provider_models_parallel(provider_slugs: list[str], *, force: bool = False) -> None:
     """Fetch the provider catalogs the serial picker loop would block on, in parallel.
 
     Only providers the serial call cannot serve from disk are fetched — missing,
@@ -234,8 +235,8 @@ def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
     cache = _load_provider_models_cache()
     for slug in provider_slugs:
         key = _normalized_cache_slug(slug)
-        if key and _disk_serve_tier(cache.get(key), _credential_fingerprint(key), now,
-                                    is_ollama=key == "ollama") is None:
+        if key and (force or _disk_serve_tier(cache.get(key), _credential_fingerprint(key), now,
+                                              is_ollama=key == "ollama") is None):
             stale_slugs.append(key)
 
     if not stale_slugs:
@@ -251,7 +252,9 @@ def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=min(8, len(stale_slugs)), thread_name_prefix="model-cache-prefetch",
     ) as executor:
-        list(executor.map(_fetch_one, stale_slugs))
+        pending = [executor.submit(copy_context().run, _fetch_one, slug) for slug in stale_slugs]
+        for future in pending:
+            future.result()
 
 
 def _any_env(env_vars, read_env=os.environ.get) -> bool:
@@ -706,9 +709,7 @@ def _collect_authed_provider_slugs(
         if has_creds or _auth_store_has_provider(cp.slug) or _pool_usable(cp.slug):
             _emit(cp.slug, cp.slug)
 
-    # Nous excluded: its picker branch builds from the curated list and never reads the
-    # api_key-only cache entry a prefetch would write.
-    return [s for s in slugs if s != "nous"]
+    return slugs
 
 
 @dataclass
@@ -778,9 +779,7 @@ class _PickerBuild:
             "models": _cap_models(model_ids, self.max_models, slug if uncapped_ok else ""),
             "total_models": len(model_ids), "source": source}
         if slug == "nous":
-            # Free-tier identity: one row "Nous · free tier" / nous/welcome, or no row when
-            # nous.guest is off. Still marks the slug seen so a later lap cannot re-emit it.
-            row = _free_tier_nous_row(row)
+            row = {**row, "name": "Nous Research API"}
         if row is not None:
             self.results.append(row)
         self.seen_slugs.add(slug.lower())
@@ -945,11 +944,10 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             model_ids = _aws_live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
                                                  non_blocking=b.non_blocking_catalogs)
         elif hermes_slug == "nous":
-            # A guest identity never needs the Portal catalog: add_builtin_row pins nous/welcome
-            # (or drops the row when nous.guest is off), so only a real account fetches.
-            tier_row = _free_tier_nous_row({"name": get_label(hermes_slug), "models": []})
-            real_account = tier_row is not None and not tier_row["models"]
-            model_ids = _nous_picker_model_ids(b.curated, b.force_fresh_nous_tier) if real_account else []
+            from hermes_cli.auth import get_nous_auth_status
+            if not get_nous_auth_status()["logged_in"]:
+                continue
+            model_ids = _live_or_curated_ids("nous", b.curated, non_blocking=b.non_blocking_catalogs)
         else:
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
                                              non_blocking=b.non_blocking_catalogs)
@@ -1275,16 +1273,8 @@ def list_authenticated_providers(
 
     non_blocking_catalogs = bool(non_blocking_catalogs)
 
-    # Explicit refresh: drop every cached list so the calls below re-fetch live. A stale cache
-    # can fall back to the curated static list when its live fetch fails, silently dropping
-    # live-only models the user had seen.
     if refresh:
-        non_blocking_catalogs = False  # an explicit refresh is allowed to block on live probes
-        try:
-            from hermes_cli.models import clear_provider_models_cache
-            clear_provider_models_cache()
-        except Exception:
-            pass
+        non_blocking_catalogs = False
 
     # YAML parses unquoted numeric names (`provider: 2070`) as int.
     # seen_slugs: set = set()  # lowercase-normalized to catch case variants (#9545)
@@ -1292,7 +1282,7 @@ def list_authenticated_providers(
     current_base_url = str(current_base_url or "").strip()
     current_model = str(current_model or "").strip()
     user_providers = stringify_provider_map(user_providers)
-    data = fetch_models_dev()
+    data = fetch_models_dev(allow_network=False) if non_blocking_catalogs else fetch_models_dev()
 
     # A single excluded entry like ``kimi-coding`` hides the provider under every key it surfaces
     # as (hermes_id / mdev_id / canonical slug).
@@ -1305,18 +1295,10 @@ def list_authenticated_providers(
         curated=_build_curated_lists(current_provider, current_base_url, current_model,
                                      non_blocking=non_blocking_catalogs))
 
-    # Warm the disk cache in parallel before the serial section loops (otherwise 15-30s of live
-    # round-trips on a cold cache). Skipped when refresh=True (serial path force-refreshes) and
-    # for <=3 providers (serial is fast enough; avoids thread-pool overhead). The GUI read path
-    # collects nothing either: every cache-only row read spawns its own deduped background refresh,
-    # so no thread pool is joined and no probe can hold up the response.
-    prefetch_slugs = ([] if (refresh or non_blocking_catalogs)
-                      else _collect_authed_provider_slugs(data, b.curated, excluded_providers or []))
-    if len(prefetch_slugs) > 3:
-        try:
-            _prefetch_provider_models_parallel(prefetch_slugs)
-        except Exception:
-            pass  # best-effort; serial path still works
+    if not non_blocking_catalogs:
+        slugs = _collect_authed_provider_slugs(data, b.curated, excluded_providers or [])
+        if refresh or len(slugs) > 3:
+            _prefetch_provider_models_parallel(slugs, force=refresh)
 
     _lap_lmstudio_row(b, user_providers if isinstance(user_providers, dict) else {})
     _lap_builtin_rows(b, data, user_providers)
@@ -1455,35 +1437,7 @@ def list_picker_providers(
 
 
 def _attach_window_model_notes(providers: list[dict]) -> None:
-    """Nous on a usage-window plan, for the messaging pickers (same words as the CLI/TUI/desktop pickers):
-    ``model_labels`` {id: "3×" | "0.4×" | "<0.1×" | "Free"} (the gateway's multiplier as sent; plan shape, any-age
-    snapshot; rows without one carry no chip), and
-    from a fresh snapshot only (a stale percent would mislabel it) ``plan_line`` (the limit line: "Weekly
-    limit reached · resets in 21h · paid models now use your credits (pay as you go)").
-    Every field is omitted when empty and for any account not on a window plan. Never raises."""
-    try:
-        nous = next((p for p in providers if str(p.get("slug", "")).lower() == "nous"), None)
-        if nous is None:
-            return
-        from hermes_cli.model_picker_usage import nous_picker_usage, usage_chip_label
-        fresh = nous_picker_usage()
-        usage = fresh or nous_picker_usage(any_age=True)
-        if usage is None:
-            return
-        from agent.plan_limits import cached_pricing
-        pricing = cached_pricing()  # this profile's catalog only (cache-only, no credential refresh)
-        models = [str(m) for m in nous.get("models", [])]
-        # Subscription-billed rows carry no chip (usage_chip_label).
-        labels = {m: label for m in models if (label := usage_chip_label(m, pricing))}
-        if labels:
-            nous["model_labels"] = labels
-        if fresh is None:
-            return
-        line = usage.limit_line()
-        if line:
-            nous["plan_line"] = line
-    except Exception:
-        logger.debug("window model notes failed", exc_info=True)
+    """Compatibility hook for legacy picker integrations."""
 
 
 def _saved_entry_on_other_origin(name: str, base_url: str) -> bool:

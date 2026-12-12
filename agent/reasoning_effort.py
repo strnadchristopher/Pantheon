@@ -157,6 +157,17 @@ def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     )
 
 
+def catalog_reasoning_efforts(entry: dict) -> tuple[str, ...] | None:
+    """Read an exact effort declaration from an account catalog or provider metadata."""
+    levels = entry.get("supported_reasoning_levels", entry.get("reasoning_efforts"))
+    if not isinstance(levels, list):
+        return None
+    values = [item.get("effort") if isinstance(item, dict) else item for item in levels]
+    if not all(isinstance(value, str) and value in EFFORT_LADDER for value in values):
+        return None
+    return tuple(dict.fromkeys(values))
+
+
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for a Moonshot/Kimi slug (bare ``k3``, ``k3-256k``, ``kimi-k3*`` → K3).
 

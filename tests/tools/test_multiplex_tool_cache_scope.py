@@ -73,8 +73,7 @@ def test_home_keyed_caches_serve_each_profile_its_own_config(tmp_path, monkeypat
 
     ac._reset_aux_semaphores()
     # The catalog memo is process-wide: start cold so the seeded disk catalog is what answers.
-    monkeypatch.setattr(models_dev, "_models_dev_cache", {})
-    monkeypatch.setattr(models_dev, "_models_dev_cache_time", 0)
+    models_dev._registry_state.cache_clear()
 
     with _scoped(a):
         assert cu._should_route_through_aux_vision() is False  # no explicit aux vision: native path
