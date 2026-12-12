@@ -1128,13 +1128,24 @@ impl Workspace {
         let mut found = false;
         let mut nodes = vec![];
         let normal = |block, cx: &Context<Self>| {
-            crate::ui::render_transcript_block(
-                block,
-                palette,
-                self.probe.as_ref(),
-                self.highlighting.as_ref().map(|model| (model, &**cx)),
-            )
-            .into_any_element()
+            let highlighting = self.highlighting.as_ref().map(|model| (model, &**cx));
+            match block {
+                // Prose around a block is markdown, same as any other reply.
+                Block::Paragraph(prose) => crate::ui::render_markdown(
+                    prose,
+                    palette,
+                    self.probe.as_ref(),
+                    highlighting,
+                )
+                .into_any_element(),
+                code => crate::ui::render_transcript_block(
+                    code,
+                    palette,
+                    self.probe.as_ref(),
+                    highlighting,
+                )
+                .into_any_element(),
+            }
         };
         for block in transcript::blocks(&text) {
             match block {
