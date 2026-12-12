@@ -877,7 +877,7 @@ class WebhookAdapter(BasePlatformAdapter):
         binding = getattr(event, '_webhook_receipt', None)
         if binding is not None:
             authority, receipt = binding
-            finalize_webhook(authority, receipt)
+            await asyncio.to_thread(finalize_webhook, authority, receipt)
 
     # --- Signature validation ---
 

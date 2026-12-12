@@ -272,6 +272,9 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     text = (error or "unknown error").strip()
     lower = text.lower()
 
+    if routine_usage.is_admission_error(text):
+        return text
+
     # Script runner contract ("Script timed out after {n}s: {path}") — also for agent jobs with a
     # context script. Must precede provider classification so it never claims a model failure.
     # See #78503, #82460.
@@ -527,7 +530,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
-from cron import job_args as _job_args, store_health
+from cron import job_args as _job_args, routine_usage, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -1507,10 +1510,12 @@ def _apply_monitor_gate(
 
     if not job_has_monitor(job):
         return None, extra_prompt, None
-    _mon = check_monitor(job)
+    _mon = check_monitor(job, before_change=lambda: routine_usage.monitor_budget_reason(job_id))
     _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
     if not _mon.ok:
+        if _mon.changed:
+            return (False, f"{header}**Status:** model start blocked\n\n{_mon.error}\n", "", _mon.error), extra_prompt, None
         # Source failure is an ERROR, never a change: alert so a broken monitor can't silently
         # stop watching. Stored hash untouched.
         logger.error("Job '%s': monitor source failed: %s", job_id, _mon.error)
@@ -2452,6 +2457,7 @@ def run_job(
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
+    usage_id = None
     try:
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
@@ -2474,6 +2480,9 @@ def run_job(
         if setup.blocked is not None:
             return setup.blocked
         model = setup.model
+        usage_id, blocked = routine_usage.admit_turn(job_id, execution_id or uuid.uuid4().hex)
+        if blocked:
+            return False, f"# Cron Job: {job_name}\n\n{blocked}\n", "", blocked
 
         # Open state.db only after every early-return gate has passed.
         _session_db = _open_cron_session_db(job)
@@ -2538,6 +2547,8 @@ def run_job(
         return False, output, "", error_msg
 
     finally:
+        if usage_id is not None:
+            routine_usage.settle_turn(usage_id, agent, result)
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
                         agent, _worker_state.get("future"), defer_agent_teardown)

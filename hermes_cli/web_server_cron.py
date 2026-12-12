@@ -84,7 +84,7 @@ def _validate_dashboard_cron_effective_job(job: dict[str, Any]) -> None:
 
 
 def _validate_dashboard_cron_security(
-    profile: str, effective: dict[str, Any], updates: Optional[dict[str, Any]] = None,
+    profile: str | None, effective: dict[str, Any], updates: Optional[dict[str, Any]] = None,
 ) -> None:
     """Prompt-scan and credential-safety guards the agent tool path applies
     (``tools/cronjob_tools.py``). A dashboard-created or -edited job must not
@@ -130,13 +130,16 @@ def _validate_dashboard_cron_security(
         raise HTTPException(status_code=400, detail=error)
 
 
-def _validate_dashboard_cron_context_from(refs: Optional[list[str]], profile_name: str) -> None:
+def _validate_dashboard_cron_context_from(
+    refs: Optional[list[str]], profile_name: str, *, home: Path | None = None,
+) -> None:
     for ref in refs or ():
         # "self" (the continuity toggle) resolves to the job's own id at run time — it can't be
         # validated against the store (create precedes the job's existence).
         if isinstance(ref, str) and ref.strip().lower() == "self":
             continue
-        if not _call_cron_for_profile(profile_name, "get_job", ref):
+        if not (_call_cron_for_profile(profile_name, "get_job", ref) if home is None
+                else _call_cron_in_home(profile_name, home, "get_job", ref)):
             raise HTTPException(
                 status_code=400,
                 detail=f"context_from job '{ref}' not found in profile '{profile_name}'")
@@ -194,6 +197,18 @@ def _cron_profile_home(profile: Optional[str]) -> tuple[str, Path]:
     return canon, home
 
 
+def _routine_profile_home(profile: str | None) -> tuple[str, Path]:
+    if (profile or "").strip().lower() not in ("", "current"):
+        return _cron_profile_home(profile)
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    from hermes_constants import get_hermes_home, profile_name_for_home
+
+    home = get_hermes_home()
+    if (elsewhere := run_elsewhere_for_home(home)) is not None:
+        raise HTTPException(status_code=409, detail=elsewhere.message())
+    return profile_name_for_home(home) or "default", home
+
+
 def _annotate_cron_job(
     job: dict[str, Any], profile: str, home: Path, heartbeat_age: Optional[float] = None,
 ) -> dict[str, Any]:
@@ -229,6 +244,10 @@ def _cron_store_scope(home: Path):
 def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
     """Run a cron.jobs helper against the selected profile's cron directory."""
     profile_name, home = _cron_profile_home(target_profile)
+    return _call_cron_in_home(profile_name, home, func_name, *args, **kwargs)
+
+
+def _call_cron_in_home(profile_name: str, home: Path, func_name: str, *args, **kwargs):
     with _cron_store_scope(home) as cron_jobs:
         if func_name == "create_job":
             from cron.scheduler import create_job_with_scheduler_registration
@@ -243,16 +262,17 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
     return result
 
 
-def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
+def _notify_cron_provider_for_profile(target_profile: Optional[str], *, home: Path | None = None) -> None:
     """Best-effort provider reconcile against one profile's job store; a no-op on a multi-profile
     host, whose effective scheduler is the built-in ticker (the external registry is unscoped)."""
     try:
-        _profile_name, home = _cron_profile_home(target_profile)
         from cron.scheduler_provider import effective_cron_scheduler
+        if home is None:
+            _profile_name, home = _cron_profile_home(target_profile)
         with _cron_store_scope(home):
             effective_cron_scheduler().on_jobs_changed()
     except Exception:
-        _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
+        _log.exception("Cron provider reconciliation failed for profile %s", target_profile)
 
 
 def _mutate_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
@@ -295,11 +315,16 @@ def _raise_if_cron_registration_error(e: Exception) -> None:
 
 def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
     try:
-        profile_name, profile_home = _cron_profile_home(profile)
+        routine = {key: getattr(body, key) for key in ("routine_lifetime", "routine_notify", "origin_session_id")
+                   if getattr(body, key) is not None}
+        resolve = _routine_profile_home if routine else _cron_profile_home
+        profile_name, profile_home = resolve(profile)
+        if routine and (_cron_optional_text(body.deliver) or "local") != "local":
+            raise HTTPException(status_code=400, detail="Routine creation requires deliver='local'.")
         script = _normalize_dashboard_cron_script(body.script, profile_home)
         skills = _cron_string_list(body.skills)
         context_from = _cron_string_list(body.context_from)
-        _validate_dashboard_cron_context_from(context_from, profile_name)
+        _validate_dashboard_cron_context_from(context_from, profile_name, home=profile_home if routine else None)
         no_agent = bool(body.no_agent)
         # Finite repeat: non-positive counts are a client error (the core chokepoint
         # would silently make them unlimited — indistinguishable from omission);
@@ -314,15 +339,18 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             repeat = normalize_repeat_value(repeat)
         _validate_dashboard_cron_effective_job(
             {"prompt": body.prompt, "skills": skills, "script": script, "no_agent": no_agent})
-        _validate_dashboard_cron_security(profile_name, {
+        security_fields = {
             "prompt": body.prompt,
             "provider": _cron_optional_text(body.provider),
             "base_url": _cron_optional_text(body.base_url, strip_trailing_slash=True),
             "deliver": _cron_optional_text(body.deliver) or "local",
-        })
-        return _mutate_cron_for_profile(
-            profile_name,
-            "create_job",
+        }
+        if routine:
+            with _cron_store_scope(profile_home):
+                _validate_dashboard_cron_security(None, security_fields)
+        else:
+            _validate_dashboard_cron_security(profile_name, security_fields)
+        fields = dict(
             prompt=body.prompt or "",
             schedule=body.schedule,
             name=body.name,
@@ -341,8 +369,14 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
+            **routine,
             **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
                if key in body.model_fields_set})
+        if routine:
+            result = _call_cron_in_home(profile_name, profile_home, "create_job", **fields)
+            _notify_cron_provider_for_profile(profile_name, home=profile_home)
+            return result
+        return _mutate_cron_for_profile(profile_name, "create_job", **fields)
     except HTTPException:
         raise
     except Exception as e:

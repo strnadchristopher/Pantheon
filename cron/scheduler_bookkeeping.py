@@ -10,6 +10,9 @@ EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error
 def fail_empty_response(d, final_response):
     """A "successful" run with a blank answer is a soft failure (never ``ok``): the ordinary tail and
     receipt recovery both book it, so a recovered whitespace answer cannot turn the job green."""
+    # Both finalization paths pass the unwrapped answer here. The routine
+    # observer may publish it only after the execution ledger accepts the finish.
+    d.routine_response = final_response
     if d.success and not str(final_response or "").strip():
         d.success = False
         d.error = EMPTY_RESPONSE_ERROR
@@ -52,6 +55,31 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
+def _record_routine_completion(d, finished, *, local, logger):
+    job = d.job
+    try:
+        from cron import routine_outcomes, routine_store
+        from hermes_constants import get_hermes_home
+
+        outcome = routine_outcomes.classify(
+            d.success, getattr(d, "routine_response", None) if d.success else finished["error"],
+            quiet=not d.should_deliver,
+        )
+        routine_store.record(
+            get_hermes_home(), job["id"], finished["id"], outcome, at=finished["finished_at"],
+            session_id=job.get("_run_session_id"), attention=local,
+            briefing=job.get("routine_lifetime") == "briefing",
+        )
+    except Exception:
+        logger.warning("Could not record the routine outcome for cron job %s", job["id"], exc_info=True)
+    try:
+        from cron import routine_care
+
+        routine_care.completed(job, finished["id"], d.success, finished["error"])
+    except Exception:
+        logger.warning("Could not record Routine Care completion for cron job %s", job["id"], exc_info=True)
+
+
 def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
                          adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
@@ -90,9 +118,12 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         mark_kwargs["status"] = "delivery_queued"
     if fire_owner is not None:
         mark_kwargs["expected_fire_owner"] = fire_owner
-    # A successful run with nothing to deliver is a silent tick ([SILENT], no_change, an
-    # empty/gated script); the desktop tray must not announce it as a result.
-    mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
+    # Quiet ticks and opted-in local jobs leave attention to Routines instead of the legacy tray.
+    lane = scheduler._normalize_deliver_value(
+        scheduler._delivery_lane_value(job, for_failure=not d.success))
+    local = lane.strip() == "local"
+    routine_local = local and any(job.get(key) for key in ("routine_lifetime", "routine_notify", "origin_session_id"))
+    mark_kwargs["silent"] = bool(routine_local or (d.success and not d.should_deliver))
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
@@ -110,8 +141,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         should_deliver=d.should_deliver,
         unresolved_origin=d.unresolved_origin,
         # Read the lane the notice was actually routed through (failure_deliver on failure).
-        normalized_deliver=scheduler._normalize_deliver_value(
-            scheduler._delivery_lane_value(job, for_failure=not d.success)),
+        normalized_deliver=lane,
         incident_acked=d.incident_acked,
         success=d.success,
     )
@@ -135,6 +165,8 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     finish = partial(recover_receipted_execution, job_id=job['id']) if recovered else scheduler.finish_execution
     finished = finish(
         execution_id, success=d.success, error=d.error, delivery_outcome=delivery_outcome)
+    if marked and finished:
+        _record_routine_completion(d, finished, local=local, logger=scheduler.logger)
     if recovered and finished is None:
         current = get_execution(execution_id)
         # A live foreign firer still owns this row. Keep its only recovery link until settlement.

@@ -381,6 +381,9 @@ class CronJobCreate(BaseModel):
     enabled_toolsets: Optional[list[str]] = None
     workdir: Optional[str] = None
     no_agent: bool = False
+    routine_lifetime: Literal["ongoing", "review", "briefing", "once"] | None = None
+    routine_notify: Literal["changes", "failures", "off"] | None = None
+    origin_session_id: str | None = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9_.:-]+$")
     # Validated in cron.jobs.create_job (unknown IANA zone / out-of-range grace -> 400).
     timezone: Optional[str] = None
     grace_minutes: Optional[int | str] = None
