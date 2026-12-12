@@ -50,7 +50,11 @@ pub(super) fn mono<T: Styled>(element: T) -> T {
     element.font_family("Geist Mono")
 }
 fn fade(angle: f32, from: Hsla, to: Hsla) -> Background {
-    linear_gradient(angle, linear_color_stop(from, 0.), linear_color_stop(to, 1.))
+    linear_gradient(
+        angle,
+        linear_color_stop(from, 0.),
+        linear_color_stop(to, 1.),
+    )
 }
 fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
@@ -67,7 +71,9 @@ pub(super) fn card(palette: Palette) -> Div {
         .rounded(px(14.))
         .border_1()
         .border_color(palette.ink.opacity(0.08))
-        .bg(palette.ink.opacity(if palette.dark { 0.035 } else { 0.022 }))
+        .bg(palette
+            .ink
+            .opacity(if palette.dark { 0.035 } else { 0.022 }))
 }
 pub(super) fn badge(text: &str, tone: &str, palette: Palette) -> Div {
     let color = tone_color(tone, palette);
@@ -76,7 +82,9 @@ pub(super) fn badge(text: &str, tone: &str, palette: Palette) -> Div {
         .h(px(20.))
         .px(px(8.))
         .rounded_full()
-        .bg(color.unwrap_or(palette.ink).opacity(if color.is_some() { 0.14 } else { 0.07 }))
+        .bg(color
+            .unwrap_or(palette.ink)
+            .opacity(if color.is_some() { 0.14 } else { 0.07 }))
         .text_size(px(11.))
         .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
@@ -128,7 +136,17 @@ pub(super) fn rich(node: &Node, glyph: Option<&'static str>, palette: Palette) -
             tone,
             direction,
             spark,
-        } => stat(label, value, prefix, unit, delta.as_deref(), *tone, *direction, spark, palette),
+        } => stat(
+            label,
+            value,
+            prefix,
+            unit,
+            delta.as_deref(),
+            *tone,
+            *direction,
+            spark,
+            palette,
+        ),
         Kind::Item { .. } => item(node, glyph, palette),
         Kind::Meter {
             label,
@@ -215,7 +233,11 @@ fn stat(
                         .bg(color.opacity(0.14))
                         .children((direction != 0).then(|| {
                             icon(
-                                if direction > 0 { "arrow-up" } else { "arrow-down" },
+                                if direction > 0 {
+                                    "arrow-up"
+                                } else {
+                                    "arrow-down"
+                                },
                                 color,
                                 11.,
                             )
@@ -411,7 +433,12 @@ pub(super) fn chart(
     let lo = (min / step).floor() * step;
     let ticks = (((max - lo) * 1.04 / step).ceil() as usize).clamp(1, 8);
     let hi = lo + step * ticks as f64;
-    let count = series.iter().map(|s| s.values.len()).max().unwrap_or(0).max(1);
+    let count = series
+        .iter()
+        .map(|s| s.values.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
     let bars = matches!(kind, "bar" | "hbar" | "histogram" | "stacked");
     let header = row()
         .w_full()
@@ -440,35 +467,31 @@ pub(super) fn chart(
                 }),
         )
         .when(series.len() > 1, |r| {
-            r.child(
-                row()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_x(px(12.))
-                    .children(series.iter().enumerate().map(|(i, s)| {
-                        // The unit already sits beside the title.
-                        let name = s
-                            .name
-                            .strip_suffix(&format!(" ({unit})"))
-                            .unwrap_or(&s.name)
-                            .to_string();
-                        row()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(2.5))
-                                    .bg(series_color(i, palette)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(20.))
-                                    .text_color(palette.muted)
-                                    .child(name),
-                            )
-                    })),
-            )
+            r.child(row().flex_wrap().justify_end().gap_x(px(12.)).children(
+                series.iter().enumerate().map(|(i, s)| {
+                    // The unit already sits beside the title.
+                    let name = s
+                        .name
+                        .strip_suffix(&format!(" ({unit})"))
+                        .unwrap_or(&s.name)
+                        .to_string();
+                    row()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .rounded(px(2.5))
+                                .bg(series_color(i, palette)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(20.))
+                                .text_color(palette.muted)
+                                .child(name),
+                        )
+                }),
+            ))
         });
     if values.is_empty() {
         return card(palette).p(px(16.)).gap(px(8.)).child(header).child(
@@ -560,9 +583,8 @@ pub(super) fn chart(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    let y = |v: f64| {
-                        bounds.top() + bounds.size.height * ((hi - v) / (hi - lo)) as f32
-                    };
+                    let y =
+                        |v: f64| bounds.top() + bounds.size.height * ((hi - v) / (hi - lo)) as f32;
                     let slot = bounds.size.width / count as f32;
                     for (si, s) in lines.iter().enumerate().rev() {
                         let color = series_color(si, palette);
@@ -591,10 +613,9 @@ pub(super) fn chart(
                         let whole = s.values.iter().all(Option::is_some);
                         for (i, v) in s.values.iter().chain([&None]).enumerate() {
                             match v {
-                                Some(v) => run.push(point(
-                                    bounds.left() + slot * (i as f32 + 0.5),
-                                    y(*v),
-                                )),
+                                Some(v) => {
+                                    run.push(point(bounds.left() + slot * (i as f32 + 0.5), y(*v)))
+                                }
                                 None => {
                                     paint_series(
                                         &run,
@@ -630,26 +651,23 @@ pub(super) fn chart(
                 .child(label.clone())
         }))
     } else {
-        row().w_full().justify_between().children(
-            (0..5).map(|i| div().child(labels[i * (labels.len() - 1) / 4].clone())),
-        )
+        row()
+            .w_full()
+            .justify_between()
+            .children((0..5).map(|i| div().child(labels[i * (labels.len() - 1) / 4].clone())))
     }
     .pt(px(8.))
     .text_size(px(11.))
     .line_height(px(14.))
     .text_color(palette.muted);
-    card(palette)
-        .p(px(16.))
-        .gap(px(18.))
-        .child(header)
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .child(axis)
-                .child(column().flex_1().min_w_0().child(plot).child(names)),
-        )
+    card(palette).p(px(16.)).gap(px(18.)).child(header).child(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .child(axis)
+            .child(column().flex_1().min_w_0().child(plot).child(names)),
+    )
 }
 
 fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
@@ -762,7 +780,16 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                             ),
                     ),
             )
-            .child(row().flex_1().min_w_0().items_start().gap(px(10.)).pb(px(if *last { 2. } else { 16. })).child(body).child(tail)),
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(10.))
+                    .pb(px(if *last { 2. } else { 16. }))
+                    .child(body)
+                    .child(tail),
+            ),
         "event" => row()
             .w_full()
             .gap(px(12.))
@@ -847,9 +874,7 @@ fn meter(
     segments: &[Segment],
     palette: Palette,
 ) -> Div {
-    let share = value
-        .filter(|_| max > 0.)
-        .map(|v| (v / max).clamp(0., 1.));
+    let share = value.filter(|_| max > 0.).map(|v| (v / max).clamp(0., 1.));
     let done = share.is_some_and(|s| s >= 1.);
     let color = if done { good(palette) } else { accent(palette) };
     let segment_color = |i: usize, tone: &str| {
@@ -874,16 +899,20 @@ fn meter(
                 )
             })
         } else {
-            div().flex().size_full().gap(px(2.)).children(
-                segments.iter().enumerate().map(|(i, s)| {
+            div()
+                .flex()
+                .size_full()
+                .gap(px(2.))
+                .children(segments.iter().enumerate().map(|(i, s)| {
                     let c = segment_color(i, &s.tone);
                     div()
                         .h_full()
-                        .w(relative((s.value / max.max(f64::EPSILON)).clamp(0., 1.) as f32))
+                        .w(relative(
+                            (s.value / max.max(f64::EPSILON)).clamp(0., 1.) as f32
+                        ))
                         .rounded(px(5.))
                         .bg(fade(90., c.opacity(0.7), c))
-                }),
-            )
+                }))
         })
         .children(marks.iter().filter(|m| m.at > 0. && m.at < max).map(|m| {
             div()
@@ -954,129 +983,125 @@ fn meter(
                 .gap(px(6.))
                 .child(bar)
                 .when(!marks.is_empty(), |c| {
-                    c.child(div().relative().w_full().h(px(14.)).children(marks.iter().map(
-                        |m| {
-                            let at = (m.at / max.max(f64::EPSILON)).clamp(0., 1.) as f32;
-                            div()
-                                .absolute()
-                                .top(px(0.))
-                                .when(at >= 0.3, |l| l.right(relative(1. - at)).pr(px(3.)))
-                                .when(at < 0.3, |l| l.left(relative(at)).pl(px(5.)))
-                                .whitespace_nowrap()
-                                .text_size(px(10.5))
-                                .line_height(px(14.))
-                                .text_color(palette.muted)
-                                .child(m.label.clone())
-                        },
-                    )))
+                    c.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(14.))
+                            .children(marks.iter().map(|m| {
+                                let at = (m.at / max.max(f64::EPSILON)).clamp(0., 1.) as f32;
+                                div()
+                                    .absolute()
+                                    .top(px(0.))
+                                    .when(at >= 0.3, |l| l.right(relative(1. - at)).pr(px(3.)))
+                                    .when(at < 0.3, |l| l.left(relative(at)).pl(px(5.)))
+                                    .whitespace_nowrap()
+                                    .text_size(px(10.5))
+                                    .line_height(px(14.))
+                                    .text_color(palette.muted)
+                                    .child(m.label.clone())
+                            })),
+                    )
                 }),
         )
         .when(!segments.is_empty(), |c| {
-            c.child(
-                row()
-                    .flex_wrap()
-                    .gap_x(px(16.))
-                    .gap_y(px(4.))
-                    .children(segments.iter().enumerate().map(|(i, s)| {
-                        row()
-                            .gap(px(6.))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(2.5))
-                                    .bg(segment_color(i, &s.tone)),
-                            )
-                            .child(div().text_color(palette.muted).child(s.label.clone()))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.ink.opacity(0.9))
-                                    .child(s.shown.clone()),
-                            )
-                    })),
-            )
+            c.child(row().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).children(
+                segments.iter().enumerate().map(|(i, s)| {
+                    row()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .rounded(px(2.5))
+                                .bg(segment_color(i, &s.tone)),
+                        )
+                        .child(div().text_color(palette.muted).child(s.label.clone()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.ink.opacity(0.9))
+                                .child(s.shown.clone()),
+                        )
+                }),
+            ))
         })
 }
 
 fn streak(count: &str, unit: &str, days: &[Day], palette: Palette) -> Div {
     let fire = ember(palette);
-    card(palette)
-        .p(px(16.))
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(14.))
-                .child(
-                    row()
-                        .gap(px(12.))
-                        .child(
-                            row()
-                                .flex_none()
-                                .size(px(42.))
-                                .justify_center()
-                                .rounded_full()
-                                .bg(fire.opacity(0.16))
-                                .shadow(glow(fire.opacity(0.28), 18.))
-                                .child(icon("flame", fire, 20.)),
-                        )
-                        .child(
-                            column()
-                                .child(
-                                    div()
-                                        .text_size(px(26.))
-                                        .line_height(px(28.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.ink)
-                                        .child(count.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(palette.muted)
-                                        .child(unit.to_string()),
-                                ),
-                        ),
-                )
-                .child(row().gap(px(8.)).children(days.iter().map(|day| {
-                    column()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            row()
-                                .size(px(30.))
-                                .justify_center()
-                                .rounded_full()
-                                .when(day.done, |d| {
-                                    d.bg(fade(160., fire, fire.opacity(0.72)))
-                                        .shadow(glow(fire.opacity(0.4), 10.))
-                                        .child(icon("check", white(), 14.))
-                                })
-                                .when(!day.done && day.today, |d| {
-                                    d.border_2()
-                                        .border_color(fire.opacity(0.75))
-                                        .child(div().size(px(6.)).rounded_full().bg(fire))
-                                })
-                                .when(!day.done && !day.today, |d| {
-                                    d.bg(palette.ink.opacity(0.06))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .line_height(px(14.))
-                                .when(day.today, |l| {
-                                    l.font_weight(FontWeight::SEMIBOLD).text_color(palette.ink)
-                                })
-                                .when(!day.today, |l| l.text_color(palette.muted))
-                                .child(day.label.clone()),
-                        )
-                }))),
-        )
+    card(palette).p(px(16.)).child(
+        row()
+            .w_full()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(14.))
+            .child(
+                row()
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .flex_none()
+                            .size(px(42.))
+                            .justify_center()
+                            .rounded_full()
+                            .bg(fire.opacity(0.16))
+                            .shadow(glow(fire.opacity(0.28), 18.))
+                            .child(icon("flame", fire, 20.)),
+                    )
+                    .child(
+                        column()
+                            .child(
+                                div()
+                                    .text_size(px(26.))
+                                    .line_height(px(28.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.ink)
+                                    .child(count.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(palette.muted)
+                                    .child(unit.to_string()),
+                            ),
+                    ),
+            )
+            .child(row().gap(px(8.)).children(days.iter().map(|day| {
+                column()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        row()
+                            .size(px(30.))
+                            .justify_center()
+                            .rounded_full()
+                            .when(day.done, |d| {
+                                d.bg(fade(160., fire, fire.opacity(0.72)))
+                                    .shadow(glow(fire.opacity(0.4), 10.))
+                                    .child(icon("check", white(), 14.))
+                            })
+                            .when(!day.done && day.today, |d| {
+                                d.border_2()
+                                    .border_color(fire.opacity(0.75))
+                                    .child(div().size(px(6.)).rounded_full().bg(fire))
+                            })
+                            .when(!day.done && !day.today, |d| d.bg(palette.ink.opacity(0.06))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .when(day.today, |l| {
+                                l.font_weight(FontWeight::SEMIBOLD).text_color(palette.ink)
+                            })
+                            .when(!day.today, |l| l.text_color(palette.muted))
+                            .child(day.label.clone()),
+                    )
+            }))),
+    )
 }
 
 fn week(days: &[Day], palette: Palette) -> Div {
@@ -1113,12 +1138,9 @@ fn week(days: &[Day], palette: Palette) -> Div {
                     .text_color(palette.ink)
                     .child(day.sub.clone()),
             )
-            .child(
-                row().h(px(5.)).gap(px(3.)).children(
-                    (0..day.count.min(3))
-                        .map(|_| div().size(px(4.)).rounded_full().bg(color)),
-                ),
-            )
+            .child(row().h(px(5.)).gap(px(3.)).children(
+                (0..day.count.min(3)).map(|_| div().size(px(4.)).rounded_full().bg(color)),
+            ))
     }))
 }
 
@@ -1130,7 +1152,10 @@ fn heat(
     palette: Palette,
 ) -> Div {
     let all = values.iter().flatten().flatten().copied();
-    let peak = all.clone().fold(0., |a: f64, v| a.max(v.abs())).max(f64::EPSILON);
+    let peak = all
+        .clone()
+        .fold(0., |a: f64, v| a.max(v.abs()))
+        .max(f64::EPSILON);
     let diverging = all.clone().any(|v| v < 0.);
     let side = |text: String| {
         div()
@@ -1144,18 +1169,21 @@ fn heat(
     card(palette)
         .p(px(14.))
         .gap(px(5.))
-        .child(row().gap(px(5.)).child(side(String::new())).children(cols.iter().map(
-            |c| {
-                div()
-                    .flex_1()
-                    .text_center()
-                    .text_size(px(10.5))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.muted)
-                    .child(c.to_uppercase())
-            },
-        )))
+        .child(
+            row()
+                .gap(px(5.))
+                .child(side(String::new()))
+                .children(cols.iter().map(|c| {
+                    div()
+                        .flex_1()
+                        .text_center()
+                        .text_size(px(10.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.muted)
+                        .child(c.to_uppercase())
+                })),
+        )
         .children(values.iter().enumerate().map(|(i, line)| {
             row()
                 .gap(px(5.))
@@ -1234,13 +1262,11 @@ fn weather(
             )
         })
         .when(!clear, |g| {
-            g.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .bottom(px(-4.))
-                    .child(icon("cloud", palette.ink.opacity(0.92), 46.)),
-            )
+            g.child(div().absolute().left(px(0.)).bottom(px(-4.)).child(icon(
+                "cloud",
+                palette.ink.opacity(0.92),
+                46.,
+            )))
         });
     div()
         .relative()
@@ -1308,7 +1334,12 @@ fn weather(
                                     .text_color(palette.muted)
                                     .child(label.to_string()),
                             )
-                            .child(div().font_weight(FontWeight::MEDIUM).text_color(palette.ink).child(format!("{v}°")))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.ink)
+                                    .child(format!("{v}°")),
+                            )
                     };
                     c.child(
                         row()

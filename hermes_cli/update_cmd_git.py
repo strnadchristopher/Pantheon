@@ -287,8 +287,14 @@ def _get_origin_url(git_cmd: list[str], cwd: Path) -> Optional[str]:
 
 
 def _is_fork(origin_url: Optional[str]) -> bool:
-    """Check if the origin remote points to a fork (not the official repo)."""
+    """Only downstream forks participate in the inherited upstream sync flow."""
+    from hermes_cli.source_releases import _GITHUB_ORIGIN
+
     if not origin_url:
+        return False
+    # An existing upstream remote is historical, never a Pantheon update source.
+    origin = _GITHUB_ORIGIN.fullmatch(origin_url.strip())
+    if origin and origin[1].casefold() == "strnadchristopher/pantheon":
         return False
 
     def _norm(url: str) -> str:

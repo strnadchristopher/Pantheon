@@ -550,7 +550,7 @@ _CHILD_PROC_RE = re.compile(
 )
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _child_process_names(path: Path) -> frozenset[str]:
     """Top-level functions/classes of a helper module that start a child process,
     directly or by calling another such name in the same module."""

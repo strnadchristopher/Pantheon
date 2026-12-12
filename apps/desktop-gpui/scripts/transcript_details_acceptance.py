@@ -157,7 +157,6 @@ def transcript_details_journey(window, out):
         roles = [row[0] for row in window.read()['state']['messages']]
         require(roles[-2:] == ['user', 'assistant'], 'live reasoning appeared before its admitted user row')
         live = len(roles) - 1
-        status = window.read()['anchors'].get(f'praxis-status/{live}', {}).get('text', {})
         require(f'praxis-widget/{live}' in window.read()['anchors'], 'live thinking drew no Praxis widget')
         capture(window, out, 'praxis-widget-live')
         window.click('transcript-thinking-live')

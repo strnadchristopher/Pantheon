@@ -357,18 +357,20 @@ fn inspect(
             if source.is_empty() {
                 continue;
             }
-            body = body.child(fixed(ink(label, 11., palette.muted))).child(fixed(node(
-                &tool::parse(source),
-                label,
-                format!("{id}/{label}"),
-                0,
-                None,
-                all,
-                palette,
-                presentation,
-                cx,
-                &mut budget,
-            )));
+            body = body
+                .child(fixed(ink(label, 11., palette.muted)))
+                .child(fixed(node(
+                    &tool::parse(source),
+                    label,
+                    format!("{id}/{label}"),
+                    0,
+                    None,
+                    all,
+                    palette,
+                    presentation,
+                    cx,
+                    &mut budget,
+                )));
         }
         if result.is_empty() && running {
             body = body.child(fixed(muted("Waiting for output…", palette)));

@@ -815,6 +815,7 @@ def _judge_commit_snapshot(
         tree_dir.mkdir()
         index_file = Path(tmp) / "index"
         snap_env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index_file)}
+        checkout_started = time.monotonic()
         for git_args in (
             ["git", "read-tree", local_sha],
             ["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"],
@@ -826,6 +827,7 @@ def _judge_commit_snapshot(
             if step.returncode != 0:
                 print(f"pre-push: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)
                 return 2
+        print(f"pre-push: snapshot materialized in {time.monotonic() - checkout_started:.2f}s", flush=True)
         check_script = tree_dir / "scripts" / "check"
         if not check_script.is_file():
             if _has_js_workspace_changes(changed):
@@ -839,27 +841,36 @@ def _judge_commit_snapshot(
             return _run_for_diff(
                 tree_dir, effective_base, local_sha, changed_override=changed, dry_run=dry_run, env=tree_env
             )
-        check_rc = 0
         check_argv = [sys.executable, str(check_script)]
         if base is not None and base != _EMPTY_TREE:
             check_argv.extend(["--base", base])
         check_argv.extend(["--commit", local_sha])
         if dry_run:
             print(f"snapshot check: {' '.join(check_argv)}")
-        else:
-            run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
-            run_env["GIT_DIR"] = git_dir
-            proc = subprocess.run(
-                check_argv,
-                cwd=tree_dir,
-                env=run_env,
-                stdin=subprocess.DEVNULL,
-                timeout=900,
-                check=False,
-            )
-            check_rc = proc.returncode
-        js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
-        return check_rc if check_rc != 0 else js_rc
+            return _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=True)
+
+        run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
+        run_env["GIT_DIR"] = git_dir
+
+        def check_snapshot() -> int:
+            started = time.monotonic()
+            try:
+                return subprocess.run(
+                    check_argv, cwd=tree_dir, env=run_env, stdin=subprocess.DEVNULL,
+                    timeout=900, check=False,
+                ).returncode
+            finally:
+                print(f"pre-push: snapshot Python checks in {time.monotonic() - started:.2f}s", flush=True)
+
+        if not _has_js_workspace_changes(changed):
+            return check_snapshot()
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            check = pool.submit(check_snapshot)
+            js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed)
+            check_rc = check.result()
+        print(f"pre-push: snapshot Python and JS checks in {time.monotonic() - started:.2f}s", flush=True)
+        return check_rc or js_rc
 
 
 def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:
@@ -876,6 +887,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         return clean_cache[allow_untracked]
 
     status = 0
+    judged: set[tuple[str, str]] = set()
     for line in raw_lines:
         parts = line.split()
         if len(parts) < 2:
@@ -895,8 +907,9 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         if probe.returncode != 0:
             continue
         base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
-        if base == local_sha:
+        if base == local_sha or (base, local_sha) in judged:
             continue
+        judged.add((base, local_sha))
         if local_sha == head_sha:
             changed = _changed_files(repo, base, local_sha)
             allow_untracked = not _needs_strict_clean(repo, changed)

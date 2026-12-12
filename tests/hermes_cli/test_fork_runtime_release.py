@@ -1,3 +1,4 @@
+import argparse
 import json
 import shlex
 import subprocess
@@ -67,7 +68,7 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
             assert "--exact-lock" not in argv and "--resolve" not in argv
-            executable = directory / "venv/bin/hermes"
+            executable = release._entry(directory, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()
 
@@ -113,10 +114,10 @@ def test_stage_installs_enabled_plugin_dependencies_before_publication(tmp_path,
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
             events.append("build")
-            executable = directory / "venv/bin/hermes"
+            executable = release._entry(directory, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()
-        elif argv[0] == str(directory / "venv/bin/python"):
+        elif argv[0] == str(release._entry(directory, "python")):
             assert events == ["build"]
             assert argv[-4] == str(directory / "venv")
             assert json.loads(argv[-2]) == [
@@ -325,3 +326,121 @@ def test_services_refuse_active_dashboard_and_restore_on_reload_mismatch(tmp_pat
     assert effective == originals
     services.services(tmp_path, "rollback")
     assert effective == originals
+
+
+@pytest.mark.parametrize("outcome", ["success", "moved", "compiler-failed", "stale-check"])
+def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_path, monkeypatch, capsys, outcome):
+    root = tmp_path / "runtime"
+    old = release.Release.parse("20261206.1200-aaaaaaaaaaaa", "a" * 40)
+    new = release.Release.beta("a" * 12 + "b" * 28)
+    old_dir = root / "releases" / old.build
+    old_dir.mkdir(parents=True)
+    release._atomic_json(old_dir / "verified.json",
+                         {"build": old.build, "commit": old.commit, "version": "0.23.0"})
+    release._atomic_json(root / "selection.json", {"current": old.build, "previous": None})
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
+    monkeypatch.setattr(release, "latest", lambda name=None: new)
+    monkeypatch.setattr(release, "_git", lambda: ["git"])
+    from gateway import status
+
+    monkeypatch.setattr(status, "read_runtime_status", lambda: {"code_sha": old.commit, "code_version": "0.22.0"})
+    monkeypatch.setattr(status, "get_runtime_status_running_pid", lambda _: 42)
+    fetched = []
+
+    def run(argv, cwd, env, *, read=False):
+        assert cwd.is_relative_to(root)
+        assert env["HOME"] != str(tmp_path / "profile")
+        if argv[:2] == ["git", "fetch"]:
+            assert argv[-2:] == [release.FORK + ".git", "refs/heads/beta"]
+            fetched.append(cwd)
+        if argv[:2] == ["git", "rev-parse"]:
+            if cwd.parent == old_dir:
+                return old.commit
+            return old.commit if outcome == "moved" else new.commit
+        if argv[:2] == ["git", "status"]:
+            return ""
+        if argv[1:3] == ["-m", "pm.build_env"]:
+            if outcome == "compiler-failed":
+                raise subprocess.CalledProcessError(1, argv)
+            assert "--resolve" not in argv
+            executable = release._entry(cwd.parent, "hermes")
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+
+    def dashboard(directory, source, env):
+        path = source / "hermes_cli" / "web_dist" / "index.html"
+        path.parent.mkdir(parents=True)
+        path.touch()
+
+    path = old_dir / "source/hermes_cli/web_dist/index.html"
+    path.parent.mkdir(parents=True)
+    path.touch()
+    old_executable = release._entry(old_dir, "hermes")
+    old_executable.parent.mkdir(parents=True)
+    old_executable.touch()
+    monkeypatch.setattr(release, "_run", run)
+    monkeypatch.setattr(release, "_version", lambda *_: "0.23.0")
+    monkeypatch.setattr(release, "_stage_dashboard", dashboard)
+    monkeypatch.setattr(release, "_stage_plugin_dependencies", lambda *_, locked_only: locked_only)
+    parser = argparse.ArgumentParser()
+    release.build_parser(parser.add_subparsers(required=True))
+    prefix = ["fork-runtime", "--root", str(root), "--channel", "beta"]
+
+    def cli(*argv):
+        return release.command(parser.parse_args([*prefix, *argv]))
+
+    assert cli("check") == 0
+    assert json.loads(capsys.readouterr().out)["available"] == new.commit
+    assert not fetched
+    assert release._read_selection(root)["current"] == old.build
+    assert cli("apply", "c" * 40 if outcome == "stale-check" else new.commit) == (0 if outcome == "success" else 1)
+    assert len(fetched) == (outcome != "stale-check")
+    if outcome == "success":
+        assert release._read_selection(root) == {"current": new.build, "previous": old.build}
+        applied = json.loads(capsys.readouterr().out)
+        assert applied["selection_only"] is True
+        assert any("fork-runtime run -- gateway run" in step for step in applied["handoff"])
+        assert cli("check") == 0
+        checked = json.loads(capsys.readouterr().out)
+        assert checked["available"] is None
+        assert checked["selected_commit"] == new.commit
+        assert checked["running_commit"] == old.commit
+        assert checked["running_version"] == "0.22.0"
+        assert checked["handoff_required"] is True
+        assert cli("rollback") == 0
+    else:
+        assert not (root / "releases" / new.build / "verified.json").exists()
+    assert release._read_selection(root)["current"] == old.build
+
+
+@pytest.mark.parametrize("changed", ["selection", "feed"])
+def test_beta_apply_refuses_a_stale_activation(tmp_path, monkeypatch, capsys, changed):
+    older = release.Release.beta("a" * 40)
+    requested = release.Release.beta("b" * 40)
+    newer = release.Release.beta("c" * 40)
+    tip = requested
+    monkeypatch.setattr(release, "latest", lambda _: tip)
+    monkeypatch.setattr(release, "_verified", lambda root, build: (root, {"build": build}))
+    release.activate(tmp_path, older.build)
+
+    def stage(root, candidate):
+        nonlocal tip
+        assert candidate == requested
+        if changed == "selection":
+            release.activate(root, newer.build)
+        else:
+            tip = newer
+        return {"build": candidate.build}
+
+    monkeypatch.setattr(release, "stage", stage)
+    parser = argparse.ArgumentParser()
+    release.build_parser(parser.add_subparsers(required=True))
+    args = parser.parse_args([
+        "fork-runtime", "--root", str(tmp_path), "--channel", "beta", "apply", requested.build,
+    ])
+    assert release.command(args) == 1
+    assert f"{changed} changed while staging" in capsys.readouterr().err
+    assert release._read_selection(tmp_path) == (
+        {"current": newer.build, "previous": older.build} if changed == "selection"
+        else {"current": older.build, "previous": None}
+    )

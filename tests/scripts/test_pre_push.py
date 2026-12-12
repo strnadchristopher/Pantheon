@@ -625,3 +625,27 @@ def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_c
     (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
     proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_hook_checks_duplicate_ref_ranges_only_once(tmp_path, monkeypatch):
+    head, base = "a" * 40, "b" * 40
+    refs = "".join(
+        f"refs/heads/{branch} {head} refs/heads/{branch} {base}\n"
+        for branch in ("main", "alias")
+    )
+    monkeypatch.setattr(pre_push.sys, "stdin", io.StringIO(refs))
+    monkeypatch.setattr(pre_push.gitio, "commit_or_none", lambda *_: head)
+    monkeypatch.setattr(pre_push, "_resolve_push_base", lambda *_: base)
+    monkeypatch.setattr(pre_push, "_changed_files", lambda *_: ["test.py"])
+    monkeypatch.setattr(pre_push, "_needs_strict_clean", lambda *_: False)
+    monkeypatch.setattr(pre_push, "_worktree_is_clean", lambda *_, **__: True)
+    monkeypatch.setattr(pre_push.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0))
+    judged = []
+
+    def run_for_diff(_repo, base, head, **_):
+        judged.append((base, head))
+        return 1
+
+    monkeypatch.setattr(pre_push, "_run_for_diff", run_for_diff)
+    assert pre_push._run_from_git_stdin(tmp_path) == 1
+    assert judged == [(base, head)]

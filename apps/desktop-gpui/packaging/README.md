@@ -89,23 +89,56 @@ local Python leaves the application shell open and never invokes the Microsoft
 Store alias. Remote machine transport and its controls are provided by the remote
 lane; installing a local backend is not a prerequisite for displaying the shell.
 
-### Updater API (Linux and Windows)
+## Beta updates
 
-`native_update` exposes the same three calls on both platforms, for the UI to wire up:
+Choose **Beta** under **Settings → Release channel → Desktop app**. Pantheon checks
+the full SHA of `strnadchristopher/Pantheon:beta`. Checks read the ref and the
+installed identity. **Update app** fetches the same branch into an install-owned
+staging directory, verifies that its tip still matches the checked SHA, and runs
+`cargo build --locked --release`. If the tip moved, Pantheon checks again.
+Cargo downloads and build outputs are cached under `beta-cache` in the install root.
+**Restart to update** launches the selected build. The previous install is retained
+for rollback.
 
-* `check_latest() -> Result<Option<Release>>` reads the feed (`HERMES_FORK_UPDATE_FEED` overrides it).
-* `apply(&Release) -> Result<PreparedUpdate>` downloads, verifies size and SHA-256, unpacks to
-  `releases/<buildId>`, verifies `fork-build.json` matches the feed, then atomically switches
-  `current`/`previous` (symlinks on Linux, junctions on Windows). Any failure leaves the
-  running release and `previous` untouched. Linux then prunes releases other than
-  `current`/`previous`; Windows keeps every release directory.
-* `restart(&PreparedUpdate) -> Result<()>` launches the new `current` binary; if it cannot be
-  spawned the pointers are swapped back. The caller quits afterwards.
-* `rollback_in(root, platform)` swaps `current` and `previous`.
+Before building, install Git and a current stable Rust toolchain with Cargo on PATH.
+On Linux, install the GPUI development libraries and build tools listed in
+[`fork-release.yml`](../../../.github/workflows/fork-release.yml). On Windows, install
+the x64 MSVC C++ build tools, CMake and the Windows SDK with `fxc.exe`. If the
+ordinary launcher cannot find MSVC, launch Pantheon from an x64 Developer PowerShell.
+Build errors include the path to `beta-cache/build.log`. A fetch or build failure
+leaves the current install and rollback target in place. Restart requires a successful
+build and install check.
 
-Linux archives are `.tar.gz` with only regular files and directories (links are refused).
-`scripts/desktop-fork/test-gpui-linux-update` exercises install -> update -> rollback and a
-tampered-hash failure against a local fake feed, and runs in CI after the Linux native build.
+For a new machine, start with the verified stable GPUI bootstrap above. Older beta
+binaries that still poll `channel-beta`, or a stable bootstrap that predates branch
+updates, need a one-time migration using a **reviewed** Pantheon source checkout
+containing this updater. Build the headless updater with an external Cargo target
+directory, then use the resulting `release/examples/native_update_cli` or
+`native_update_cli.exe`:
+
+```sh
+cargo build --locked --release --no-default-features --target-dir /absolute/owned/build-cache \
+  --manifest-path apps/desktop-gpui/Cargo.toml --example native_update_cli
+native_update_cli beta-check
+native_update_cli beta-apply FULL_SHA_FROM_CHECK
+```
+
+Quit the old app before running the migration and reopen Pantheon from its normal
+launcher. The result follows Beta by default unless a channel was explicitly saved in
+Settings. Select Stable to return to the versioned archive channel. The headless
+driver also provides `rollback`.
+
+### Updater verification
+
+Stable checks require the archive name, size, SHA-256 and installed build identity
+to match. Linux uses atomic symlink replacement and Windows uses the junction
+helper. The headless driver reads the same install layout. Use `PANTHEON_GPUI_ROOT`
+on Linux or an isolated `LOCALAPPDATA` and Start Menu profile on Windows for testing.
+
+`scripts/desktop-fork/test-gpui-linux-update` exercises stable install, update,
+rollback and a tampered archive. `packaging/test-install.ps1` exercises the Windows
+installer in a private root. The native unit fixtures cover full-SHA beta selection,
+moved refs, failed builds and pointer rollback.
 
 ## Build and verification
 
