@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import functools
 import json
 import re
 import sys
@@ -192,6 +193,8 @@ class FileMetrics:
     functions: tuple[FunctionSignal, ...] = ()
     syntax_error: bool = False
     has_foreign_os_tests: bool = False
+    # The file's subject is a helper module under tests/ (coverage omits tests/).
+    has_helper_subject: bool = False
 
 
 @dataclass
@@ -254,6 +257,10 @@ _REFERENCE_SKIP_NAMES = frozenset({
     "run_tests_slice_weights.json", "test_durations.json", "test_value_audit.py",
     "pantheon-pruned-tests.txt", "io_guard_allowlist.txt", "test_value_keep.txt",
 })
+_REFERENCE_SKIP_DIRS = frozenset({
+    "node_modules", "__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".hypothesis", ".venv", "venv", ".tox", "target",
+})
 _REFERENCE_SUFFIXES = (
     ".py", ".md", ".mdx", ".txt", ".toml", ".yml", ".yaml", ".sh", ".cfg", ".ini", ".rs", ".ts",
     ".tsx", ".mjs", ".cjs", ".js", ".ps1", "",
@@ -283,7 +290,9 @@ def collect_repo_referenced_tests(repo_root: Path, test_paths: set[str]) -> dict
     for path in candidates:
         if path.name in _REFERENCE_SKIP_NAMES or path.suffix not in _REFERENCE_SUFFIXES:
             continue
-        if "node_modules" in path.parts or "__pycache__" in path.parts:
+        # Tool caches (only seen in the non-git fallback): pytest's nodeids cache names
+        # every collected test and would protect all of them.
+        if not _REFERENCE_SKIP_DIRS.isdisjoint(path.relative_to(repo_root).parts):
             continue
         try:
             if path.stat().st_size > 2_000_000:
@@ -535,6 +544,96 @@ def _module_uses_repo_source_read(tree: ast.AST) -> bool:
     return False
 
 
+_CHILD_PROC_RE = re.compile(
+    r"\b(subprocess\.(?:run|Popen|check_output|check_call)|create_subprocess_exec|"
+    r"create_subprocess_shell|bwrap|multiprocessing|os\.fork|pexpect)\b"
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _child_process_names(path: Path) -> frozenset[str]:
+    """Top-level functions/classes of a helper module that start a child process,
+    directly or by calling another such name in the same module."""
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        tree = ast.parse(text)
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    lines = text.splitlines()
+    defs = {
+        n.name: n for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    spawning = {
+        name for name, n in defs.items()
+        if _CHILD_PROC_RE.search("\n".join(lines[n.lineno - 1:n.end_lineno]))
+    }
+    calls = {
+        name: {c.func.id for c in ast.walk(n) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+        for name, n in defs.items()
+    }
+    changed = True
+    while changed:
+        changed = False
+        for name, called in calls.items():
+            if name not in spawning and called & spawning:
+                spawning.add(name)
+                changed = True
+    return frozenset(spawning)
+
+
+def _resolve_test_helper(repo_root: Path, rel_path: str, node: ast.ImportFrom) -> Path | None:
+    if node.level:
+        base = (repo_root / rel_path).parent
+        for _ in range(node.level - 1):
+            base = base.parent
+    elif node.module and node.module.split(".")[0] == "tests":
+        base = repo_root
+    else:
+        return None
+    stem = base / (node.module or "").replace(".", "/") if node.module else base
+    for cand in (stem.with_suffix(".py"), stem / "__init__.py"):
+        if cand.is_file() and cand != repo_root / rel_path:
+            return cand
+    return None
+
+
+def _coverage_blind_helpers(tree: ast.AST, rel_path: str, repo_root: Path) -> tuple[bool, bool]:
+    """(drives a child process through a tests/ helper or conftest fixture,
+    tests a helper module under tests/ itself).
+
+    Coverage is collected in-process with tests/ omitted, so it sees neither what a child
+    process (e.g. a real ``gateway.run`` started by a ``daemon`` fixture) executes nor the
+    helper modules under tests/ that some tests exist to check.
+    """
+    stem = Path(rel_path).stem.removeprefix("test_")
+    spawns = False
+    helper_subject = rel_path.startswith(("tests/fixtures/", "tests/_fixtures/"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        helper = _resolve_test_helper(repo_root, rel_path, node)
+        if helper is None:
+            continue
+        if helper.stem.lstrip("_") == stem and not helper.stem.startswith(("test_", "conftest")):
+            helper_subject = True
+        if {a.name for a in node.names} & _child_process_names(helper):
+            spawns = True
+    if not spawns:
+        params = {
+            a.arg for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for a in (*n.args.posonlyargs, *n.args.args, *n.args.kwonlyargs)
+        }
+        directory = (repo_root / rel_path).parent
+        while params and directory != repo_root and repo_root in directory.parents:
+            conftest = directory / "conftest.py"
+            if conftest.is_file() and params & _child_process_names(conftest):
+                spawns = True
+                break
+            directory = directory.parent
+    return spawns, helper_subject
+
+
 def analyze_test_file(path: Path, repo_root: Path) -> FileMetrics:
     """Parse a single test file and extract AST & behavioral metrics."""
     rel = path.relative_to(repo_root).as_posix()
@@ -591,7 +690,8 @@ def analyze_test_file(path: Path, repo_root: Path) -> FileMetrics:
     has_src_inspect = _module_uses_repo_source_read(tree)
     has_real_db = bool(_REAL_DB_RE.search(text))
     has_real_net = bool(_REAL_NET_RE.search(text))
-    has_real_subproc = bool(_REAL_SUBPROC_RE.search(text))
+    helper_spawns, has_helper_subject = _coverage_blind_helpers(tree, rel, repo_root)
+    has_real_subproc = bool(_REAL_SUBPROC_RE.search(text)) or helper_spawns
     has_cap_only = bool(_CAP_FIXTURE_RE.search(text)) and not (
         has_real_db or has_real_net or has_real_subproc
     )
@@ -624,6 +724,7 @@ def analyze_test_file(path: Path, repo_root: Path) -> FileMetrics:
         imported_test_paths=tuple(sorted(imported_tests)),
         functions=tuple(func_signals),
         has_foreign_os_tests=bool(_FOREIGN_OS_MARK_RE.search(text)),
+        has_helper_subject=has_helper_subject,
     )
 
 
@@ -665,6 +766,8 @@ def _hard_protection_reason(
         return "subprocess_driven"
     if m.has_foreign_os_tests:
         return "foreign_os_only"
+    if m.has_helper_subject:
+        return "test_helper_subject"
     nt = max(m.n_tests, 1)
     mocks_per_test = m.n_mocks / nt
     priv_per_test = m.n_priv / nt

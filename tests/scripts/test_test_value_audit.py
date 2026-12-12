@@ -279,6 +279,10 @@ def test_repo_references_and_coverage_blind_kinds_are_never_pruned(tmp_path: Pat
     _write(tmp_path, "tests/pkg/test_windows_only.py", "import pytest\n"
            "pytestmark = pytest.mark.platforms('windows')\n" + weak)
     _write(tmp_path, "tests/pkg/test_unreferenced.py", weak)
+    # Tool caches name every collected test; they are not a reference (tmp_path is not a
+    # git checkout, so the scorer walks the tree and would otherwise read them).
+    _write(tmp_path, ".pytest_cache/v/cache/nodeids",
+           '["tests/pkg/test_unreferenced.py::test_only_mock"]\n')
 
     audits, _ = audit.audit_repository(tmp_path, threshold=4, enforce_module_floor=False)
     why = {a.metrics.rel_path: (a.decision, a.protection_reason) for a in audits}
@@ -287,6 +291,37 @@ def test_repo_references_and_coverage_blind_kinds_are_never_pruned(tmp_path: Pat
     assert why["tests/pkg/test_spawns_cli.py"] == ("keep", "subprocess_driven")
     assert why["tests/pkg/test_windows_only.py"] == ("keep", "foreign_os_only")
     assert why["tests/pkg/test_unreferenced.py"][0] == "prune"
+
+
+def test_child_processes_via_helpers_and_tests_of_test_helpers_are_never_pruned(tmp_path: Path) -> None:
+    weak_body = "    m = MagicMock()\n    m()\n    m.assert_called_once()\n"
+    head = "from unittest.mock import MagicMock\n"
+    # A conftest fixture and a helper module that start the product in a child process.
+    _write(tmp_path, "tests/pkg/conftest.py",
+           "import subprocess, sys\nimport pytest\n\n"
+           "def _spawn():\n    return subprocess.Popen([sys.executable, '-m', 'gateway.run'])\n\n"
+           "@pytest.fixture\ndef daemon():\n    yield _spawn()\n\n"
+           "@pytest.fixture\ndef plain():\n    return 1\n")
+    _write(tmp_path, "tests/pkg/_probe.py",
+           "import subprocess\n\ndef observe_child():\n    return subprocess.run(['true'])\n\n"
+           "def describe():\n    return 'x'\n")
+    _write(tmp_path, "tests/pkg/test_uses_daemon.py", head + "def test_x(daemon):\n" + weak_body)
+    _write(tmp_path, "tests/pkg/test_uses_plain_fixture.py", head + "def test_x(plain):\n" + weak_body)
+    _write(tmp_path, "tests/pkg/test_observes_child.py",
+           head + "from tests.pkg._probe import observe_child\ndef test_x():\n" + weak_body)
+    _write(tmp_path, "tests/pkg/test_describes.py",
+           head + "from tests.pkg._probe import describe\ndef test_x():\n" + weak_body)
+    # A test whose subject is a helper under tests/ (coverage omits tests/).
+    _write(tmp_path, "tests/pkg/test_probe.py",
+           head + "from tests.pkg._probe import describe\ndef test_x():\n" + weak_body)
+
+    audits, _ = audit.audit_repository(tmp_path, threshold=4, enforce_module_floor=False)
+    why = {a.metrics.rel_path: (a.decision, a.protection_reason) for a in audits}
+    assert why["tests/pkg/test_uses_daemon.py"] == ("keep", "subprocess_driven")
+    assert why["tests/pkg/test_observes_child.py"] == ("keep", "subprocess_driven")
+    assert why["tests/pkg/test_probe.py"] == ("keep", "test_helper_subject")
+    assert why["tests/pkg/test_uses_plain_fixture.py"][0] == "prune"
+    assert why["tests/pkg/test_describes.py"][0] == "prune"
 
 
 def _coverage_run(root: Path, runs: dict[str, tuple[str, list[tuple[str, int, int]]]]) -> Path:
