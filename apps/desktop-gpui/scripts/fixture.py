@@ -769,6 +769,9 @@ class Fixture:
                  "five_hour": {"status": "known", "remaining_pct": five},
                  "weekly": {"status": "known", "remaining_pct": week}}
                 for slug, (five, week) in zip(("claude-max", "claude-1", "claude-2"), windows)]}
+        staged = self.fork_quota_stage()  # None unless the Quota-tab lane wrote its stage file
+        if staged is not None:
+            return staged
         enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
         accounts = []
         if enabled:
@@ -778,6 +781,31 @@ class Fixture:
                 accounts.append({"label": label, "five_hour": {"status": five_hour, "remaining_pct": 82},
                                  "weekly": {"status": status, "remaining_pct": 37}})
         return {"enabled": enabled, "accounts": accounts}
+
+    def fork_quota_stage(self):
+        """Quota-tab lane: `fork-quota-stage` beside the quota log picks the reply."""
+        stage = self.quota_log_path.with_name("fork-quota-stage") if self.quota_log_path else None
+        if not stage or not stage.is_file():
+            return None
+        mode = stage.read_text().strip()
+        if mode == "fail":
+            raise ValueError("subscription read failed")
+        if mode == "off":
+            return {"enabled": False, "accounts": []}
+        now = time.time()
+
+        def window(remaining, reset, status="known"):
+            # +30s keeps the shown minute steady while the lane captures.
+            return {"status": status, "remaining_pct": remaining, "resets_at": now + reset + 30}
+
+        return {"enabled": True, "accounts": [
+            {"id": "claude-max", "label": "Claude Max", "observed_at": now,
+             "five_hour": window(62, 2 * 3600 + 14 * 60), "weekly": window(41, 2 * 86400 + 3 * 3600)},
+            {"id": "openai-codex", "label": "OpenAI", "observed_at": now,
+             "five_hour": {"status": "unsupported"}, "weekly": window(18, 4 * 86400 + 6 * 3600)},
+            {"id": "claude-2", "label": "Claude 2", "observed_at": now - 7200,
+             "five_hour": window(35, -40 * 60, "stale"), "weekly": {"status": "unknown"}},
+        ]}
 
     def request(self, method, p):
         self.composer_log(method, p)
