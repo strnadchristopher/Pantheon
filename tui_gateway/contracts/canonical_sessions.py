@@ -77,6 +77,12 @@ class CanonicalResumeParams(ProfileParams):
     # A renderer (the Ink TUI) asks for main's display projection of the same rows
     # (``tui_gateway.session_history._history_to_messages``) as ``display_messages``.
     display_projection: bool = False
+    # With ``display_projection``: the caller renders ``display_messages``, so ``messages`` keeps every row
+    # but each tool result carries only its ``MEDIA:`` lines or a failed result's ``{"ok":false}``.
+    display_only: bool = False
+    # Set false to omit CLI/Ink banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``)
+    # from ``info`` for clients that only render session metadata.
+    include_inventory: bool = True
 
 
 class CanonicalSessionHandle(Result):
@@ -214,15 +220,19 @@ class CanonicalListParams(ProfileParams):
     query: str | None = None
     cursor: str | None = None
     archived: Literal['exclude', 'only', 'include'] = 'exclude'
+    # Omit redundant/unused row fields (``id``, ``last_reply``, ``cwd``, ``git_branch``, ``workspace``, nulls).
+    compact: bool = False
+    # Conditional list read: when this matches the page's ``etag``, ``sessions`` is empty and ``not_modified`` is true.
+    if_none_match: str | None = None
 
 
 class CanonicalSessionListRow(Result):
     session_id: str
-    id: str
+    id: str | None = None
     title: str
-    source: str | None
-    started_at: float | None
-    message_count: int
+    source: str | None = None
+    started_at: float | None = None
+    message_count: int | None = None
     running: bool
     archived: bool = False
     model: str | None = None
@@ -251,6 +261,8 @@ class CanonicalListResult(Result):
     scope: Literal['stored', 'live']
     # Stored scope: null once the listing is exhausted (a last page may be empty). Live scope: absent.
     next_cursor: str | None = None
+    etag: str | None = None
+    not_modified: bool | None = None
 
 
 class CanonicalAttachment(Params):

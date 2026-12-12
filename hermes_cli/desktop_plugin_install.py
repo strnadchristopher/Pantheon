@@ -1,6 +1,6 @@
 """Install a desktop plugin from Git onto the host that serves the Webapp.
 
-Native Desktop clones one in Electron (``apps/desktop/electron/desktop-plugin-install.ts``,
+Native Desktop clones one in Electron (upstream ``apps/desktop/electron/desktop-plugin-install.ts``,
 ``installDesktopPluginFromGit``). A browser-hosted tab has no disk of its own, so until now the install
 dialog could only *read* a repository through the gateway (``plugins_cmd_inspect``) and then had
 nothing to install with: a desktop-only package answered "nothing to install here", and the desktop

@@ -112,14 +112,27 @@ def _row_facts(store, session_id) -> tuple[Optional[str], bool]:
 
 def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     """``project`` and ``unread`` on each ``session.list`` row (the resolved compression tip's)."""
+    if not rows:
+        return rows
     store, home = authority_persistence(authority), _home(authority)
-    facts = {}
-    for row in rows:
-        sid = row.get('resolved_id') or row.get('session_id')
+    batch_fn = getattr(store.sessions, 'project_and_unread_batch', None)
+    facts: dict[str, tuple[Optional[str], bool]] = {}
+    if callable(batch_fn):
+        resolved_ids = [row.get('resolved_id') or row.get('session_id') for row in rows]
         try:
-            facts[row['session_id']] = _row_facts(store, sid)
-        except Exception:  # health: allow BLE001 -- a row we cannot read keeps the old shape
-            facts[row['session_id']] = (None, False)
+            batched = batch_fn(resolved_ids)
+        except Exception:  # health: allow BLE001 -- fall back to per-row reads if batch fails
+            batched = None
+        if batched is not None:
+            for row, sid in zip(rows, resolved_ids):
+                facts[row['session_id']] = batched.get(str(sid), (None, False))
+    if not facts:
+        for row in rows:
+            sid = row.get('resolved_id') or row.get('session_id')
+            try:
+                facts[row['session_id']] = _row_facts(store, sid)
+            except Exception:  # health: allow BLE001 -- a row we cannot read keeps the old shape
+                facts[row['session_id']] = (None, False)
     badges = project_badges(home, (pid for pid, _ in facts.values()))
     for row in rows:
         pid, unread = facts.get(row['session_id'], (None, False))
@@ -146,19 +159,25 @@ def info_fields(authority, session_id: str) -> dict:
     return out
 
 
-def annotate_history(authority, session_id: str, history: list) -> list:
-    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed."""
-    home = _home(authority)
-    if not assist.db_path(home).exists():
-        return history
+def _lineage(session_id: str, rows: list) -> list[str]:
     lineage = {session_id}
-    for row in history:
+    for row in rows:
         if isinstance(row, dict) and row.get('session_id'):
             lineage.add(str(row['session_id']))
+    return sorted(lineage)
+
+
+def _load_submissions(authority, lineage: list[str]) -> dict:
+    home = _home(authority)
+    if not assist.db_path(home).exists():
+        return {}
     try:
-        saved = assist.submissions_for(home, sorted(lineage))
+        return assist.submissions_for(home, lineage)
     except Exception:  # health: allow BLE001 -- a transcript never fails over its annotation
-        return history
+        return {}
+
+
+def _apply_annotations(history: list, saved: dict) -> list:
     if not saved:
         return history
     by_text = {row['sent_text']: row for row in saved.values()}
@@ -171,6 +190,26 @@ def annotate_history(authority, session_id: str, history: list) -> list:
                 row = {**row, 'original_text': hit['original_text'], 'enhanced': bool(hit['enhanced'])}
         out.append(row)
     return out
+
+
+def annotate_history(authority, session_id: str, history: list) -> list:
+    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed."""
+    return _apply_annotations(history, _load_submissions(authority, _lineage(session_id, history)))
+
+
+def annotate_history_and_display(authority, session_id: str, history: list,
+                                 build_display) -> tuple[list, Optional[list]]:
+    """``annotate_history`` of *history*, and of ``build_display(annotated history)`` when *build_display* is
+    given (else ``None``). The submissions are read once when the display rows name the same lineage."""
+    lineage = _lineage(session_id, history)
+    saved = _load_submissions(authority, lineage)
+    annotated = _apply_annotations(history, saved)
+    if build_display is None:
+        return annotated, None
+    projected = build_display(annotated)
+    shown_lineage = _lineage(session_id, projected)
+    return annotated, _apply_annotations(
+        projected, saved if shown_lineage == lineage else _load_submissions(authority, shown_lineage))
 
 
 def _text_of(row: dict) -> str:

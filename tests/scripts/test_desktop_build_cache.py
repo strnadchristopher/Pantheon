@@ -10,7 +10,14 @@ import sys
 import pytest
 
 from scripts.ci.setup_toolchain import current_target
-from tests.ci.desktop_release_roles import gate
+from tests.ci import _gha_expr as gha
+
+
+def gate(expression, inputs, needs, *, job_if=False, cancelled=False, failed=False, steps=None) -> bool:
+    """A step ``if:`` of the cache action under one modelled job status (every one names a status function)."""
+    del job_if
+    status = {"always": True, "cancelled": cancelled, "success": not (cancelled or failed), "failure": failed}
+    return gha.condition(expression, {"inputs": inputs, "needs": needs, "steps": steps or {}, "__status__": status})
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,9 +113,9 @@ def test_keys_follow_dependency_inputs_not_checkout_or_release_identity(tmp_path
 
     for relative in ("apps/editor/package.json", "ui/packages/helper/package.json", "pnpm-lock.yaml",
                      "pnpm-workspace.yaml", "pm/lock.json", "uv.lock",
-                     "scripts/build/node-deps.mjs", "apps/desktop/scripts/stage-native-deps.mjs",
-                     "scripts/bundles/desktop_prepare.py", "scripts/bundles/native_prepared.py",
-                     "apps/desktop/scripts/prepared-native-deps.mjs", "pm/build_operations.py"):
+                     "scripts/build/node-deps.mjs",
+                     "scripts/bundles/native_toolchain.py", "scripts/bundles/native_prepared.py",
+                     "pm/build_operations.py"):
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         old = path.read_bytes() if path.exists() else b""
@@ -130,10 +137,10 @@ def test_keys_follow_dependency_inputs_not_checkout_or_release_identity(tmp_path
     assert describe_cache(source, cache, "payload-only")["restore_keys"][1] != rerun["restore_keys"][1]
 
 
-# The Python entry points of desktop preparation. Importing them shows their module-level imports
+# The Python entry points of payload preparation. Importing them shows their module-level imports
 # at runtime; the late imports inside functions are covered by keying the preparation packages whole
 # (_INPUT_GLOBS), and shared modules a function imports late are listed by hand.
-_PYTHON_ENTRIES = ("scripts.bundles.desktop_prepare", "scripts.bundles.desktop", "scripts.bundles.native",
+_PYTHON_ENTRIES = ("scripts.bundles.native_build", "scripts.bundles.native_toolchain", "scripts.bundles.native",
                    "scripts.ci.desktop_build_cache")
 _LOADED_MODULES = """
 import importlib, json, sys
@@ -167,18 +174,18 @@ def _stale_modules(tmp_path, modules):
     return stale
 
 
-def test_keys_follow_every_python_module_desktop_preparation_imports(tmp_path):
+def test_keys_follow_every_python_module_payload_preparation_imports(tmp_path):
     """Editing a repo module that preparation's Python loads must miss the input cache."""
     graph = subprocess.run([sys.executable, "-c", _LOADED_MODULES, *_PYTHON_ENTRIES], cwd=ROOT,
                            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     assert graph.returncode == 0, graph.stdout + graph.stderr
     modules = json.loads(graph.stdout)
-    assert {"scripts/bundles/desktop_prepare.py", "scripts/bundles/desktop.py"} < set(modules)
+    assert {"scripts/bundles/native_build.py", "scripts/bundles/native_toolchain.py"} < set(modules)
     stale = _stale_modules(tmp_path, modules)
     assert not stale, f"desktop cache key ignores imported modules: {stale}"
 
 
-@pytest.mark.parametrize("package", ["scripts/bundles", "scripts/build", "pm", "apps/desktop/scripts"])
+@pytest.mark.parametrize("package", ["scripts/bundles", "scripts/build", "pm"])
 def test_a_new_module_in_a_preparation_package_misses_the_input_cache(tmp_path, package):
     """A late import of a module added to a preparation package needs no key-list edit."""
     from scripts.ci.desktop_build_cache import describe_cache

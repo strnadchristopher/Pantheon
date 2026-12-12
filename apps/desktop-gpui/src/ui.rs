@@ -10,6 +10,8 @@ mod settings_ui;
 #[path = "sidebar_ui.rs"]
 mod sidebar_ui;
 
+#[path = "row_fade.rs"]
+pub(crate) mod row_fade;
 #[path = "transcript_edge.rs"]
 pub(crate) mod transcript_edge;
 
@@ -213,7 +215,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
         .min_w_0()
         .line_clamp(1)
         .text_ellipsis()
-        .child(title.into())
+        .child(row_fade::Leaf(StyledText::new(title.into())))
 }
 
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
@@ -1000,7 +1002,7 @@ impl Workspace {
 
     fn startup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let (title, subtitle) = match self.boot {
-            Boot::Connecting => ("Opening Hermes", "Connecting to the gateway…"),
+            Boot::Connecting => ("Lighting the altar…", "Connecting to the gateway…"),
             Boot::Offline => (
                 "Gateway disconnected",
                 "Reconnect to the gateway serving this profile.",
@@ -1247,30 +1249,25 @@ impl Workspace {
         let probe = (tile.key == self.active)
             .then_some(self.probe.as_ref())
             .flatten();
-        let presentation = crate::activity_rows::Presentation {
-            probe: probe.cloned(),
-            highlighting: self.highlighting.clone(),
-        };
         let inner = match entry {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
-                if item.role == "tool" {
-                    return div()
-                        .relative()
-                        .w_full()
-                        .px(px(16.))
-                        .children(probe.map(|probe| probe.region("activity-tools", None)))
-                        .child(crate::activity_rows::render_tool_rows(
-                            key,
-                            &tile.messages,
-                            msg_ix,
-                            tile.running,
-                            palette,
-                            &presentation,
-                            cx,
-                        ))
-                        .into_any_element();
+                // Praxis: a turn's thinking and tool use show as one widget at
+                // its first step; the rows themselves live in the Praxis view.
+                let run =
+                    hermes_desktop_gpui::praxis::anchored_at(&tile.messages, msg_ix, tile.running);
+                let step_only = item.role == "tool"
+                    || (item.text().trim().is_empty()
+                        && hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix));
+                if step_only {
+                    return match run {
+                        Some(run) => {
+                            let widget = self.praxis_widget(key, &run, palette, cx);
+                            self.thread_row(widget)
+                        }
+                        None => div().into_any_element(),
+                    };
                 }
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
@@ -1305,7 +1302,7 @@ impl Workspace {
                         )
                     });
                 let actions = (matches!(item.role.as_str(), "user" | "assistant")
-                    && !item.text().is_empty())
+                    && !item.text_str().is_empty())
                 .then(|| {
                     let user = item.role == "user";
                     let source = item.text();
@@ -1476,15 +1473,7 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
-                let reasoning = (!item.reasoning_text().trim().is_empty()).then(|| {
-                    crate::activity_rows::render_thinking(
-                        item,
-                        &format!("thinking-{key}-{msg_ix}"),
-                        palette,
-                        &presentation,
-                        cx,
-                    )
-                });
+                let reasoning = run.map(|run| self.praxis_widget(key, &run, palette, cx));
                 let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
@@ -1685,6 +1674,12 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
+                // Once the turn has thinking or tool use, its widget says it.
+                if !tile.interrupting
+                    && hermes_desktop_gpui::praxis::current(&tile.messages, tile.running).is_some()
+                {
+                    return div().into_any_element();
+                }
                 let label = muted(
                     if tile.interrupting {
                         "Waiting for the turn to stop".into()
@@ -1718,6 +1713,11 @@ impl Workspace {
                 }
             }
         };
+        self.thread_row(inner.into_any_element())
+    }
+
+    /// A transcript row's frame: centred at chat width, with the turn gap.
+    fn thread_row(&self, inner: AnyElement) -> AnyElement {
         column()
             .w_full()
             .items_center()
@@ -1845,6 +1845,28 @@ impl Workspace {
                             }),
                     ),
             )
+    }
+
+    /// What a KPI `paint` mark reports (see `hermes_desktop_gpui::kpi`); built only when enabled.
+    fn kpi_state(&self, cx: &App) -> String {
+        let tile = self.tile();
+        format!(
+            "boot={:?} sid={} msgs={} attached={} tabs={} overlay={} sidebar={} right={} draft={} rows={} stream={}",
+            self.boot,
+            tile.stored.as_deref().unwrap_or("-"),
+            tile.messages.len(),
+            tile.session.is_some() && !tile.refreshing,
+            self.tabs.len(),
+            self.current_overlay().map_or_else(
+                || "-".to_owned(),
+                |overlay| format!("{overlay:?}").replace(' ', "")
+            ),
+            self.sidebar,
+            self.right_sidebar.prefs.open,
+            tile.draft.read(cx).text.len(),
+            self.rows.len(),
+            tile.stream.len(),
+        )
     }
 
     fn render_state(&self, dark: bool, window: &Window, cx: &App) -> serde_json::Value {
@@ -3101,6 +3123,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
+        hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
@@ -3165,25 +3188,26 @@ impl Render for Workspace {
         for tile in &mut self.tabs {
             tile.pane_focused = tile.pane_focus.contains_focused(window, cx);
         }
+        let draft_hint: SharedString = if self.boot == Boot::Reconnecting {
+            "Reconnecting…".into()
+        } else {
+            format!(
+                "Ask {}",
+                self.agent_name
+                    .as_ref()
+                    .map(SharedString::as_ref)
+                    .unwrap_or("Hermes")
+            )
+            .into()
+        };
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let hint: SharedString = if self.boot == Boot::Reconnecting {
-                "Reconnecting…".into()
-            } else {
-                format!(
-                    "Ask {}",
-                    self.agent_name
-                        .as_ref()
-                        .map(SharedString::as_ref)
-                        .unwrap_or("Hermes")
-                )
-                .into()
-            };
             let compact = self.composer_compact(tile, cx);
-            if tile.draft.read(cx).placeholder != hint
+            if tile.draft.read(cx).placeholder != draft_hint
                 || tile.draft.read(cx).compact_landing != compact
             {
+                let hint = draft_hint.clone();
                 tile.draft.update(cx, |editor, cx| {
                     editor.placeholder = hint;
                     editor.compact_landing = compact;
@@ -3397,6 +3421,15 @@ impl Render for Workspace {
                 app.cycle_layout(cx);
             }))
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                // A release outside the window never reaches on_mouse_up; the
+                // first move back without the button down ends the drag there.
+                if event.pressed_button != Some(MouseButton::Left) {
+                    app.finish_right_sidebar_drag();
+                    if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                        app.schedule_save(cx);
+                        cx.notify();
+                    }
+                }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
                 app.drag_right_sidebar(event.position.x, cx);
@@ -3583,6 +3616,16 @@ impl Render for Workspace {
                     canvas(
                         |_, _, _| (),
                         move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when(hermes_desktop_gpui::kpi::enabled(), |view| {
+                view.child(
+                    canvas(
+                        |_, _, _| (),
+                        |_, (), _, _| hermes_desktop_gpui::kpi::frame_painted(),
                     )
                     .absolute()
                     .inset_0(),

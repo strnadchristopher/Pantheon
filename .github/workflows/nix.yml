@@ -21,7 +21,7 @@ on:
         type: string
         default: ''
       release:
-        description: 'Stable-release candidate run: force the flake-check lane regardless of the classifier.'
+        description: 'Release-mode run: force the flake-check lane regardless of the classifier.'
         required: false
         type: boolean
         default: false
@@ -35,7 +35,7 @@ on:
 permissions:
   contents: read
 
-# A workflow_call run (stable release) is never cancelled: its group uses
+# A release-mode workflow_call run is never cancelled: its group uses
 # github.run_id so a parent rerun cannot kill this child mid-flight, and
 # cancel-in-progress is false there — each run saves the store cache that
 # later PRs restore from.

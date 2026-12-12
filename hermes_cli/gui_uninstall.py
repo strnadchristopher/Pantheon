@@ -3,6 +3,7 @@ app, and the desktop's own ``userData`` — never agent source, venv, config, se
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +11,42 @@ from hermes_constants import get_hermes_home
 
 from hermes_cli.colors import Colors, color
 
+
+
+# The Linux menu entry the Electron launcher used to install (its app id) and the name it used before
+# that rename. Pantheon no longer installs either; uninstall still removes them from earlier installs.
+DESKTOP_ENTRY_NAME = "com.nousresearch.hermes.desktop"
+LEGACY_DESKTOP_ENTRY_NAME = "hermes.desktop"
+
+
+def desktop_entry_path() -> Path:
+    raw = os.environ.get("XDG_DATA_HOME")
+    data = Path(raw).expanduser() if raw and raw.strip() else Path.home() / ".local" / "share"
+    return data / "applications" / DESKTOP_ENTRY_NAME
+
+
+def refresh_desktop_databases(applications_dir: Path) -> list[str]:
+    """Reindex the menu caches. Run each tool only when it exists."""
+
+    def quiet(cmd: list[str]) -> bool:
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  check=False, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    ran: list[str] = []
+    update_db = shutil.which("update-desktop-database")
+    if update_db and quiet([update_db, str(applications_dir)]):
+        ran.append("update-desktop-database")
+    # Plasma 6 first, then Plasma 5. Only one of them is ever installed.
+    for tool in ("kbuildsycoca6", "kbuildsycoca5"):
+        resolved = shutil.which(tool)
+        if resolved:
+            if quiet([resolved, "--noincremental"]):
+                ran.append(tool)
+            break
+    return ran
 
 def _logger(mark: str, col: str):
     return lambda msg: print(f"{color(mark, col)} {msg}")
@@ -35,11 +72,12 @@ def desktop_userdata_dir() -> Path:
 
 
 def source_built_gui_artifacts(hermes_home: Path) -> list[Path]:
-    """GUI build artifacts produced by ``hermes desktop`` inside the checkout (same ``hermes-agent/`` layout
-    install.sh uses). The workspace-root node_modules is shared with the TUI, dashboard and other
+    """Electron build artifacts an earlier, upstream-style ``hermes desktop`` left inside the checkout
+    (upstream's ``apps/desktop`` layout under ``hermes-agent/``). Pantheon builds none, but uninstall
+    still removes them. The workspace-root node_modules is shared with the TUI, dashboard and other
     workspaces, so only the desktop workspace's own dependencies belong to GUI removal."""
     agent_root = hermes_home / "hermes-agent"
-    desktop_dir = agent_root / "apps" / "desktop"
+    desktop_dir = agent_root / "apps" / "desktop"  # upstream's Electron workspace
     return [desktop_dir / "dist", desktop_dir / "release", desktop_dir / "node_modules",
             hermes_home / "desktop-build-stamp.json"]
 
@@ -55,7 +93,7 @@ def desktop_install_record() -> Path:
 def packaged_gui_app_paths() -> list[Path]:
     """Standard install locations of the packaged desktop distributable for the current OS. Every candidate
     is returned; the caller filters to those that exist. Never globs system-wide — only the well-known
-    electron-builder output locations for the "Hermes" product."""
+    upstream electron-builder output locations for the "Hermes" product."""
     home = Path.home()
     if sys.platform == "darwin":
         return [Path("/Applications/Hermes.app"), home / "Applications" / "Hermes.app"]
@@ -67,7 +105,6 @@ def packaged_gui_app_paths() -> list[Path]:
             [Path(program_files) / "Hermes"] if program_files else [])
     # Linux: an AppImage lives wherever the user put it and deb/rpm files belong to the package manager
     # (see the hint in ``uninstall_gui``), so only the desktop entry + hicolor icons are cleaned here.
-    from hermes_cli.linux_desktop_entry import LEGACY_DESKTOP_ENTRY_NAME, desktop_entry_path
     data_base = _env_dir("XDG_DATA_HOME", home / ".local" / "share")
     icons = data_base / "icons" / "hicolor"
     # "scalable" plus every fixed-size dir the installer may have written (panel sizes + older native copies).
@@ -161,7 +198,6 @@ def uninstall_gui(hermes_home: Path | None = None, *, remove_userdata: bool = Tr
         # The desktop entry was removed above but the menu caches still list it; reindex so Hermes
         # disappears from the launcher.
         try:
-            from hermes_cli.linux_desktop_entry import desktop_entry_path, refresh_desktop_databases
             entry = desktop_entry_path()
             if entry in removed:
                 for tool in refresh_desktop_databases(entry.parent):

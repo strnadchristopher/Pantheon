@@ -76,11 +76,21 @@ def scroll_to(window, name, over):
 
 
 def visible_row(window, predicate, reason):
-    """A painted chat row (sid) whose round 5 view matches."""
-    frame = window.read()
-    for row in frame["state"]["pantheon"]["rows"]:
-        if in_view(frame, f"stored:{row['id']}") and predicate(row):
-            return row["id"]
+    """A painted chat row (sid) whose round 5 view matches, wheeling the
+    list down when none is on screen (more fixture chats push rows lower)."""
+    for _ in range(8):
+        frame = window.read()
+        for row in frame["state"]["pantheon"]["rows"]:
+            if in_view(frame, f"stored:{row['id']}") and predicate(row):
+                return row["id"]
+        left, top, right, bottom = apply_rect(frame["anchors"]["sidebar"])
+        window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+        for _ in range(3):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, True, 0)
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, False, 0)
+            window.ids.lib.XFlush(window.ids.display)
+            time.sleep(0.04)
+        time.sleep(0.2)
     raise AssertionError(reason)
 
 
@@ -350,6 +360,41 @@ def session_list(window, out):
                 "the deleted chat came back after the undo window")
     require(unread not in r5(window)["notes"], f"delete was refused: {r5(window)['notes']}")
     reset_journey_chat(window)
+
+
+@step
+def row_marks(window, out):
+    """Project bars, unread-only dots and the title fade under hover actions."""
+    from shell_acceptance import reset_journey_chat, shell_visible_rows
+    reset_journey_chat(window)
+    window.resize("wide")
+    window.wait(lambda f: any(row["project"] for row in f["state"]["pantheon"]["rows"]), "no row carries a project")
+    visible_row(window, lambda row: row["unread"] and not row["pinned"], "no visible unread chat")
+    shot(window, out, "row-marks")
+    # The longest visible title, so the fade has text to run under the actions.
+    frame = window.read()
+    titles = {row["id"]: row["title"] for row in frame["state"]["pantheon"]["rows"]}
+    shown = [name.split(":", 1)[1] for name in shell_visible_rows(frame)]
+    target = max((sid for sid in shown if sid in titles), key=lambda sid: len(titles[sid]))
+    left, top, right, bottom = apply_rect(frame["anchors"][f"stored:{target}"])
+    window.ids.move_in_client(window.window, round(left + 24), round((top + bottom) / 2))
+    window.wait(lambda f: f"archive:{target}" in f["anchors"], "hover actions did not appear")
+    shot(window, out, "row-hover-fade", settle=0.4, park=False)
+    window.ids.move(0, 0)
+
+
+@step
+def release_channel(window, out):
+    """Settings → Release channel: the app and the backend each pick Stable or Beta."""
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    scroll_to(window, "update-channel-beta", "appearance-dark")
+    require(in_view(window.read(), "backend-update-channel-beta"), "the backend channel row is not in view")
+    shot(window, out, "release-channel-stable")
+    window.click("update-channel-beta")
+    window.click("backend-update-channel-beta")
+    shot(window, out, "release-channel-beta")
+    window.ids.key("Escape")
 
 
 @step

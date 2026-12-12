@@ -25,7 +25,7 @@ Read the nearest `AGENTS.md` before editing.
 | `run_agent.py` | [agent](agent/AGENTS.md) |
 | `cli.py` and `hermes_cli/web_routers/` | [CLI](hermes_cli/AGENTS.md) and [dashboard](web/AGENTS.md) |
 | `hermes_cli/plugins*.py` and platform adapters | [plugins](plugins/AGENTS.md) and [gateway](gateway/AGENTS.md) |
-| `ui-tui/` and `apps/desktop/` | [TUI gateway](tui_gateway/AGENTS.md) and [desktop](apps/desktop/AGENTS.md) |
+| `ui-tui/` and `apps/desktop-gpui/` | [TUI gateway](tui_gateway/AGENTS.md) and [native desktop](apps/desktop-gpui/README.md) |
 | Kanban and dependency metadata | [cron](cron/AGENTS.md) and [PM](pm/AGENTS.md) |
 | `optional-skills/`, curator, and ACP | [skills](skills/AGENTS.md) |
 

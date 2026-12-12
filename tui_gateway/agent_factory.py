@@ -518,7 +518,7 @@ def _tool_lifecycle_required_for_ui(name: str) -> bool:
 
     Desktop renders these from the tool-call part itself, so suppressing the
     lifecycle hides the turn's deliverable entirely (`isCardTool` /
-    `isFileEditTool` in apps/desktop/src/lib/tool-render-class.ts must stay in
+    `isFileEditTool` in upstream apps/desktop/src/lib/tool-render-class.ts must stay in
     sync with `_TOOL_LIFECYCLE_UI_TOOLS`): clarify / connection cards are
     consent surfaces, image_generate / manage_catalog / delegate_task draw the
     thing the user asked for, and file edits are the diff the user reviews.

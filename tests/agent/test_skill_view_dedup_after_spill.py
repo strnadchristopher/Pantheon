@@ -200,3 +200,107 @@ def test_tool_executor_does_not_swallow_missing_skills_tool_dedup_module(monkeyp
     monkeypatch.setitem(sys.modules, "tools.skills_tool_dedup", None)
     with _without_tool_executor(), pytest.raises(ModuleNotFoundError):
         importlib.import_module("agent.tool_executor")
+
+
+def test_seed_skill_view_dedup_from_resumed_history_respects_compaction_and_spills():
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    old_payload = {"success": True, "name": "compacted-skill", "content": "old body"}
+    live_payload = {"success": True, "name": "live-skill", "content": "live body " * 400}
+    ref_payload = {"success": True, "name": "live-skill", "file": "references/guide.md", "content": "ref body"}
+    setup_payload = {"success": True, "name": "setup-skill", "setup_needed": True, "content": "needs setup"}
+
+    old_json = json.dumps(old_payload, ensure_ascii=False)
+    live_json = json.dumps(live_payload, ensure_ascii=False)
+    ref_json = json.dumps(ref_payload, ensure_ascii=False)
+    setup_json = json.dumps(setup_payload, ensure_ascii=False)
+
+    history = [
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_old", "content": old_json},
+        {"role": "user", "content": "[CONTEXT SUMMARY] compacted", "_compressed_summary": True},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_live", "content": live_json + "\n[subdir hint]"},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_ref", "content": ref_json},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_setup", "content": setup_json},
+        {"role": "tool", "name": "skill_view", "tool_name": "skill_view", "tool_call_id": "tc_spilled", "content": f"{PERSISTED_OUTPUT_TAG}\npreview"},
+    ]
+
+    seeded = seed_skill_view_dedup_from_messages("resume-task-1", history)
+    assert seeded == 2
+
+    # Active verbatim skill (even with trailing subdir hint) and its ref file dedup cleanly.
+    live_stub = dedup_skill_view("resume-task-1", "live-skill", None, live_payload, live_json)
+    assert live_stub is not None and STUB_MARKER in live_stub
+    ref_stub = dedup_skill_view("resume-task-1", "live-skill", "references/guide.md", ref_payload, ref_json)
+    assert ref_stub is not None and STUB_MARKER in ref_stub
+
+    # Pre-compaction and setup_needed skills are NOT deduped.
+    assert dedup_skill_view("resume-task-1", "compacted-skill", None, old_payload, old_json) is None
+    assert dedup_skill_view("resume-task-1", "setup-skill", None, setup_payload, setup_json) is None
+    reset_skill_view_dedup("resume-task-1")
+
+
+def _seed_history(content_json: str, *before: dict) -> list:
+    return [
+        {"role": "tool", "tool_name": "skill_view", "tool_call_id": "tc_early", "content": content_json},
+        *before,
+        {"role": "user", "content": "next"},
+    ]
+
+
+def test_seed_skips_views_before_a_native_compaction_checkpoint():
+    """A Codex/Responses compaction checkpoint drops every earlier item from the next request:
+    a view before it is not in what the model is sent, so a repeat view must serve content."""
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    payload = {"success": True, "name": "native-skill", "content": "body " * 200}
+    raw = json.dumps(payload)
+    checkpoint = {"role": "assistant", "content": "", "codex_reasoning_items": [
+        {"type": "compaction", "encrypted_content": "opaque-checkpoint"}]}
+    assert seed_skill_view_dedup_from_messages("native-task", _seed_history(raw, checkpoint)) == 0
+    assert dedup_skill_view("native-task", "native-skill", None, payload, raw) is None
+
+    # Reasoning items without a checkpoint are not a boundary.
+    reset_skill_view_dedup()
+    plain = {"role": "assistant", "content": "", "codex_reasoning_items": [{"type": "reasoning", "summary": []}]}
+    assert seed_skill_view_dedup_from_messages("native-task", _seed_history(raw, plain)) == 1
+    reset_skill_view_dedup()
+
+
+def test_seed_is_skipped_in_the_background_review_fork():
+    from tools.skill_provenance import is_background_review
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    raw = json.dumps({"success": True, "name": "fork-skill", "content": "body"})
+    with patch("tools.skill_provenance.get_current_write_origin", return_value="background_review"):
+        assert is_background_review()
+        assert seed_skill_view_dedup_from_messages("fork-task", _seed_history(raw)) == 0
+    reset_skill_view_dedup()
+
+
+def test_prune_reset_after_seeding_serves_full_content_again():
+    """A committed prune or compaction after resume resets the cache like it does for live views."""
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    payload = {"success": True, "name": "pruned-skill", "content": "body " * 50}
+    raw = json.dumps(payload)
+    assert seed_skill_view_dedup_from_messages("prune-task", _seed_history(raw)) == 1
+    reset_skill_view_dedup("prune-task")
+    assert dedup_skill_view("prune-task", "pruned-skill", None, payload, raw) is None
+    reset_skill_view_dedup()
+
+
+def test_seed_treats_a_summary_without_its_metadata_key_as_a_boundary():
+    """Wire sanitizers and some store round-trips strip ``_compressed_summary``; the summary's
+    content still marks it, and nothing before it may be seeded."""
+    from session_rules.turns import LEGACY_SUMMARY_PREFIX
+    from tools.skills_tool_dedup import seed_skill_view_dedup_from_messages
+
+    reset_skill_view_dedup()
+    raw = json.dumps({"success": True, "name": "summarized-skill", "content": "body"})
+    summary = {"role": "user", "content": f"{LEGACY_SUMMARY_PREFIX} earlier turns were compacted."}
+    assert seed_skill_view_dedup_from_messages("summary-task", _seed_history(raw, summary)) == 0
+    reset_skill_view_dedup()

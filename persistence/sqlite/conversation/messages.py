@@ -36,7 +36,7 @@ from ._store.identity import _restore_row_identity
 from ._store.messages import (
     _append_messages_in_transaction, _ensure_display_order, _execute_transcript_write,
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
-    clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
+    clear_messages, conversation_revision, deactivate_message, display_fingerprint, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
     get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row, has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
@@ -574,6 +574,11 @@ class SQLiteMessageRepository:
             ids, count, max_id, revision = conversation_revision(holder, session_id, include_ancestors=include_lineage)
         return ConversationRevision(lineage_ids=tuple(SessionId(i) for i in ids), active_count=count,
                                     max_active_id=max_id, transcript_revision=revision)
+
+    def display_fingerprint(self, session_id: SessionId) -> tuple:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return display_fingerprint(holder, session_id)
 
     def read_conversation(self, session_id: SessionId,
                           request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:

@@ -71,6 +71,20 @@ new_hash=$(sha "$root/current/hermes-desktop-gpui")
 [[ $new_hash != "$old_hash" && $new_hash == "$(sha "$work/new/hermes-desktop-gpui")" ]] || fail "binary hash did not change to the new build"
 [[ $("$cli" check) == *"up to date"* ]] || fail "should be up to date after apply"
 
+echo "== runtime build id (read from fork-build.json beside the executable)"
+# The app reports the fork-build.json beside its own executable. Launched like the
+# installed app (bin symlink -> current symlink -> releases/<id>), it must see that release.
+probe=$root/current/.identity-probe
+cp "$cli" "$probe"
+ln -s "$root/current/.identity-probe" "$work/bin/identity-probe"
+[[ $("$work/bin/identity-probe" installed-id) == "$new_build" ]] || fail "installed binary did not report $new_build"
+[[ $(HERMES_FORK_BUILD_ID=20200101.0000-ffffffffffff "$work/bin/identity-probe" installed-id) == "$new_build" ]] ||
+  fail "environment override beat the packaged identity"
+rm -f -- "$probe" "$work/bin/identity-probe"
+dev=$work/dev; mkdir "$dev"; cp "$cli" "$dev/"   # a dev build has no fork-build.json
+[[ $(env -u HERMES_FORK_BUILD_ID "$dev/$(basename "$cli")" installed-id) == none ]] || fail "dev build invented an identity"
+[[ $(HERMES_FORK_BUILD_ID=$new_build "$dev/$(basename "$cli")" installed-id) == "$new_build" ]] || fail "dev build ignored the override"
+
 echo "== rollback"
 "$cli" rollback
 [[ $(readlink "$root/current") == "$root/releases/$old_build" && $(sha "$root/current/hermes-desktop-gpui") == "$old_hash" ]] || fail "rollback"

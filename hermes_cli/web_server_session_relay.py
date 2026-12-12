@@ -291,7 +291,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
 
 # --- Old request shapes. The in-process dispatcher accepted these; the gateway refuses them with
 # 4001 ``invalid_params``. Each is rewritten here and nowhere else, the way current Desktop's own
-# canonical adapter (``apps/desktop/src/api/canonical-protocol.ts``) rewrites them, so an older client
+# canonical adapter (upstream ``apps/desktop/src/api/canonical-protocol.ts``) rewrites them, so an older client
 # that never negotiates the gateway's wire (Desktop older than v0.23.0, a web dashboard tab loaded
 # before the update, scripts) keeps working:
 #

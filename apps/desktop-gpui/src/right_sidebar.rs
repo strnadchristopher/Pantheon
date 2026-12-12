@@ -17,6 +17,8 @@ pub enum RightTab {
     #[default]
     Artifacts,
     Changes,
+    /// A chat's thinking and tool use, gathered out of the transcript.
+    Praxis,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -274,6 +276,9 @@ fn deliverable_call(call: &Value, items: &mut Vec<Artifact>) {
 pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
     let mut items = Vec::new();
     let mut files = BTreeMap::new();
+    // The ids of tool results that report `"ok": false`, read once on the first declared output
+    // (a scan of every result per call was quadratic in a long chat).
+    let mut failed_ids: Option<std::collections::HashSet<&str>> = None;
     for (index, message) in messages.iter().enumerate() {
         if message.role == "assistant" {
             for call in &message.tool_calls {
@@ -281,15 +286,22 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                 if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
                     continue;
                 }
-                let failed = call["id"].as_str().is_some_and(|id| {
-                    messages.iter().any(|result| {
-                        result.role == "tool"
-                            && result.tool_call_id.as_deref() == Some(id)
-                            && serde_json::from_str::<Value>(&result.text())
+                let failed_ids = failed_ids.get_or_insert_with(|| {
+                    messages
+                        .iter()
+                        .filter(|result| result.role == "tool")
+                        .filter_map(|result| {
+                            let id = result.tool_call_id.as_deref()?;
+                            serde_json::from_str::<Value>(&result.text())
                                 .ok()
                                 .is_some_and(|v| v["ok"] == false)
-                    })
+                                .then_some(id)
+                        })
+                        .collect()
                 });
+                let failed = call["id"]
+                    .as_str()
+                    .is_some_and(|id| failed_ids.contains(id));
                 if !failed {
                     deliverable_call(call, &mut items);
                 }

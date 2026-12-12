@@ -218,11 +218,15 @@ impl Workspace {
                     else {
                         return;
                     };
+                    let compact = self.compact_wire_supported();
                     let sent = self.call(
                         Operation::MessageRewound(key, text, typed),
                         Resume {
                             session_id,
                             display_projection: true,
+                            omit_messages: false,
+                            display_only: compact,
+                            include_inventory: compact.then_some(false),
                         },
                         cx,
                     );
@@ -272,7 +276,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let result = reply.decode::<Resume>();
+        let result = reply.into_hydrated_snapshot("session.resume");
         let ok = result.is_ok();
         self.snapshot(key, result, false, cx);
         let submitted = ok && self.submit_text(key, text.clone(), typed, cx);

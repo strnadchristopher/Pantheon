@@ -119,6 +119,7 @@ ICONS = {
     "layout-columns": FRAME + '<path d="M6 2.5v11M10 2.5v11"/>',
     "sidebar-left": FRAME + '<path d="M6 2.5v11"/>',
     "sidebar-right": FRAME + '<path d="M10 2.5v11"/>',
+    "sidebar-collapse": FRAME + '<path d="M6 2.5v11M11 6L9 8l2 2"/>',
     "panel-bottom": FRAME + '<path d="M2 10h12"/>',
     "swap": '<path d="M4.75 2.5L2.25 5l2.5 2.5M2.25 5h10.5"/><path d="M11.25 8.5l2.5 2.5-2.5 2.5M13.75 11H3.25"/>',
     "fullscreen": '<path d="M2.25 5.75v-2.5a1 1 0 0 1 1-1h2.5M10.25 2.25h2.5a1 1 0 0 1 1 1v2.5M13.75 10.25v2.5a1 1 0 0 1-1 1h-2.5M5.75 13.75h-2.5a1 1 0 0 1-1-1v-2.5"/>',

@@ -27,7 +27,7 @@ export default defineConfig(async () => ({
     // suites (SessionsPage) legitimately run 3.5-4.5s on green CI runners —
     // right against vitest's 5s default, so a loaded runner tips them into a
     // timeout (main run 34600757569: 5079ms). Same headroom rationale as
-    // apps/desktop/vitest.config.ts; genuinely hung tests still fail.
+    // the desktop client's vitest config had; genuinely hung tests still fail.
     testTimeout: 15_000,
     // React 19 ships `act` only in its development build, and the jsdom suites
     // here drive components through `act()`. A shell that already exports

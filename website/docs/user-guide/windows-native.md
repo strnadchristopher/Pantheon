@@ -48,40 +48,18 @@ No admin rights required. The installer goes to `%LOCALAPPDATA%\hermes\` and add
 The current script does not accept `-NoVenv` or `-Tag`. `-SkipSetup` is still accepted as a deprecated alias for `-NonInteractive` so older install wrappers keep binding.
 To diagnose an unexpected short Windows path, use `-ShowResolvedPaths` first.
 
-### MSIX / App Installer and Microsoft Store
+### Desktop app
 
-The bundled desktop is separate from the source script. Both the Microsoft Store
-package and the sideload `.appinstaller` MSIX bundle (x64 and ARM64) require
-**Windows 11 22H2 or later (`10.0.22621.0`)**. Windows 10 source-script support
-does not extend to MSIX packages: on Windows 10 or Windows 11 earlier than 22H2,
-use the [Windows source installer (`install.ps1`)](#quick-install) above or
-[WSL2](./windows-wsl-quickstart.md).
+Pantheon's Windows desktop is the native GPUI client, installed per user (no
+administrator rights) by `install-gpui.ps1` from this fork's GitHub release into
+`%LOCALAPPDATA%\Hermes-Fork\gpui`, with a **Pantheon** Start menu entry. It
+connects to the backend this page's script installs, or to a remote one. See
+[Desktop & Webapp](./desktop.md#install).
 
-Install from the Microsoft Store, or open the downloaded `.appinstaller` file
-with Windows App Installer. It installs a signed universal bundle and records
-the update source. The package includes Python, Node, supported dependencies,
-and prebuilt interfaces. It does not clone a checkout or build the base runtime
-on first launch.
-
-The MSIX execution aliases expose `hermes`, `hermes-agent`, and `hermes-acp`.
-If another installation shadows an alias, inspect `Get-Command hermes -All`.
-Windows Settings → Apps → Advanced app settings → App execution aliases
-controls the aliases.
-
-Sideload updates use the app's Update control and Windows App Installer.
-Hermes downloads a local descriptor before teardown and registers automatic
-relaunch. It does not require the `ms-appinstaller:` URL protocol. An unknown
-update-check result is not a claim that the package is current. See
-[Bundled desktop updates](../getting-started/updating.md#bundled-desktop-updates)
-for package sizes and update timing.
-
-The Microsoft Store variant uses its Partner Center package identity and Store
-updates. It does not use the sideload feed. `hermes update` inside either
-bundled runtime does not run Git against package files.
-
-`Hermes-Setup.exe` is a different, bootstrap installer. It provisions a source
-checkout through the scripts. Do not confuse it with the self-contained MSIX
-package. See [Updating & Uninstalling](../getting-started/updating.md).
+Upstream's Electron desktop packages (the Microsoft Store package, the sideload
+`.appinstaller` MSIX bundle and the `Hermes-Setup.exe` bootstrap installer) are
+not built by Pantheon. An MSIX install made earlier keeps its own package-owned
+runtime and execution aliases; remove it through Windows Settings → Apps.
 
 ### Dependency bootstrap
 

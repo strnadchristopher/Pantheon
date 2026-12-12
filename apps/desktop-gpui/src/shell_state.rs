@@ -150,6 +150,8 @@ struct ListArchived {
     limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compact: bool,
 }
 
 impl Method for ListArchived {
@@ -356,6 +358,7 @@ impl Workspace {
                 archived: "only",
                 limit: 80,
                 cursor,
+                compact: self.compact_wire_supported(),
             },
             cx,
         );
@@ -564,6 +567,7 @@ mod tests {
             archived: "only",
             limit: 80,
             cursor: None,
+            compact: false,
         })
         .unwrap();
         assert_eq!(params["archived"], "only");
