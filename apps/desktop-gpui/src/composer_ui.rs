@@ -89,6 +89,8 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
+        let dock = self.praxis_dock(tile, palette, cx);
+        let progress = self.praxis_progress(tile);
         column()
             .relative()
             .w_full()
@@ -281,6 +283,8 @@ impl Workspace {
                     }),
             )
             .child(
+                // The live Praxis run docks flush on the input's top edge.
+                column().w_full().children(dock).child(
                 column()
                     .w_full()
                     .relative()
@@ -310,6 +314,9 @@ impl Workspace {
                     .when(palette.glass, |card| {
                         card.bg(palette.elevated.opacity(0.28))
                     })
+                    .children(progress.map(|progress| {
+                        crate::workspace::praxis_ui::progress_meter(key, progress, palette)
+                    }))
                     .children(probe::region(&probe, "composer-input-surface", None))
                     .px(px(if !landing && self.tight_composer {
                         12.
@@ -498,7 +505,7 @@ impl Workspace {
                                     }),
                             ),
                     ),
-            )
+            ))
             .children(self.subscription_menu(tile, palette, compact, cx))
     }
 

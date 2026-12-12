@@ -3,7 +3,12 @@
 //! The transcript shows one compact widget per run (a status line and a pill
 //! per step); the full steps live in the right sidebar's Praxis view. Pure
 //! data here, so the grouping, wording and pill wrapping are testable.
-use crate::{activity_state::tool_call, transcript::is_machine_notice, wire::Message};
+use crate::{
+    activity_state::tool_call,
+    activity_summary::{self, Summary},
+    transcript::is_machine_notice,
+    wire::Message,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -27,6 +32,20 @@ pub struct Step {
     pub name: String,
     pub state: State,
     pub seconds: Option<f64>,
+    /// What the step does, in public words (never its raw command or reasoning).
+    pub summary: Summary,
+}
+
+impl Step {
+    /// The step's transcript line: "Reading the Home directory" while it
+    /// runs, "Read the Home directory" once done.
+    pub fn line(&self) -> String {
+        match self.state {
+            State::Active => self.summary.live(),
+            State::Done => self.summary.settled(),
+            State::Failed => self.summary.failed(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,12 +75,14 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
             "failed" | "error" | "interrupted" => State::Failed,
             _ => State::Done,
         };
+        let summary = activity_summary::tool(&call.name, &serde_json::Value::String(call.args));
         return Some(Step {
             message: index,
             kind: Kind::Tool,
             name: call.name,
             state,
             seconds: call.duration_s,
+            summary,
         });
     }
     if message.role == "assistant" && !message.reasoning_text().trim().is_empty() {
@@ -76,6 +97,7 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
             name: "Thinking".into(),
             state,
             seconds: message.thinking_duration_s.map(|s| s as f64),
+            summary: activity_summary::thinking(),
         });
     }
     None
@@ -116,6 +138,15 @@ pub fn anchored_at(messages: &[Message], index: usize, running: bool) -> Option<
     step(messages, index, false)?;
     let (start, end) = turn(messages, index);
     run_in(messages, start, end, running).filter(|run| run.anchor == index)
+}
+
+/// The step at `index`, live only when it belongs to a running chat's newest turn.
+pub fn step_at(messages: &[Message], index: usize, running: bool) -> Option<Step> {
+    if index >= messages.len() || boundary(&messages[index]) {
+        return None;
+    }
+    let (_, end) = turn(messages, index);
+    step(messages, index, running && end == messages.len())
 }
 
 /// True when `index` is a thinking or tool step (its own row is folded into
@@ -171,8 +202,7 @@ pub fn status(run: &Run) -> String {
             .rev()
             .find(|step| step.state == State::Active)
         {
-            Some(step) if step.kind == Kind::Thinking => "Thinking…".into(),
-            Some(step) => format!("Using {}…", tool_label(&step.name)),
+            Some(step) => format!("{}…", step.summary.live()),
             None => "Working…".into(),
         };
     }
@@ -207,6 +237,37 @@ pub fn failures(run: &Run) -> usize {
         .iter()
         .filter(|step| step.state == State::Failed)
         .count()
+}
+
+/// How far along the live turn is, for the composer's top-border meter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Progress {
+    /// Nothing to estimate from: an indeterminate sweep.
+    Unknown,
+    /// A fraction in `[0, LIVE_CEILING]`.
+    Estimate(f32),
+    /// The turn has ended.
+    Complete,
+}
+
+/// A live turn never draws a full bar: the last stretch belongs to the
+/// moment the turn actually ends.
+pub const LIVE_CEILING: f32 = 0.92;
+
+/// The estimate comes only from the agent's own task list (`done` of
+/// `total` items settled). Without one the meter is indeterminate rather
+/// than inventing a number, and while the turn is live it never completes,
+/// even when every listed task is done.
+pub fn progress(live: bool, done: usize, total: usize) -> Progress {
+    if !live {
+        return Progress::Complete;
+    }
+    if total == 0 {
+        return Progress::Unknown;
+    }
+    let fraction = done.min(total) as f32 / total as f32;
+    // A small floor so a started list reads as started.
+    Progress::Estimate((0.04 + fraction * (LIVE_CEILING - 0.04)).min(LIVE_CEILING))
 }
 
 /// Narrowest a pill may get before the bar wraps onto another line.
@@ -290,8 +351,10 @@ mod tests {
         messages[1].thinking_started_at = None;
         messages.push(tool("1", "mcp__hermes__web_search", "running"));
         let run = current(&messages, true).unwrap();
-        assert_eq!(status(&run), "Using web search…");
+        assert_eq!(status(&run), "Searching the web…");
         assert_eq!(run.steps[1].state, State::Active);
+        assert_eq!(run.steps[1].line(), "Searching the web");
+        assert_eq!(run.steps[0].line(), "Thought it through");
         // A finished chat never shows a step as active, even if stale.
         let run = current(&messages, false).unwrap();
         assert!(!run.live && run.steps.iter().all(|s| s.state != State::Active));
@@ -328,6 +391,38 @@ mod tests {
         assert_eq!(pills_per_line(600., 25), 13);
         assert_eq!(pills_per_line(600., 80), 20);
         assert_eq!(pills_per_line(5., 3), 1);
+    }
+
+    #[test]
+    fn transcript_lines_describe_commands_without_echoing_them() {
+        let mut terminal = tool("1", "terminal", "done");
+        terminal.tool_args = Some(json!({"command": "ls ~"}));
+        let mut failed = tool("2", "read_file", "failed");
+        failed.tool_args = Some(json!({"path": "/srv/app/.env"}));
+        let messages = vec![user("a"), terminal, failed];
+        let run = current(&messages, false).unwrap();
+        assert_eq!(run.steps[0].line(), "Read the Home directory");
+        assert_eq!(run.steps[1].line(), "Couldn't read a private file");
+        assert!(run.steps.iter().all(|s| !s.line().contains("ls ")));
+    }
+
+    #[test]
+    fn progress_is_honest_and_never_completes_early() {
+        assert_eq!(progress(true, 0, 0), Progress::Unknown);
+        assert_eq!(progress(false, 0, 0), Progress::Complete);
+        let Progress::Estimate(start) = progress(true, 0, 4) else {
+            panic!()
+        };
+        let Progress::Estimate(half) = progress(true, 2, 4) else {
+            panic!()
+        };
+        let Progress::Estimate(all) = progress(true, 4, 4) else {
+            panic!()
+        };
+        assert!(start > 0. && start < half && half < all);
+        // Every task done but the turn still live: short of full.
+        assert!(all <= LIVE_CEILING && all < 1.);
+        assert_eq!(progress(true, 9, 4), progress(true, 4, 4));
     }
 
     #[test]
