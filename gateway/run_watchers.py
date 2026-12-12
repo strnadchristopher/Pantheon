@@ -54,6 +54,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
     ``GatewayAutoResumeMixin``, the ``delegation.auto_resume`` scheduler)."""
 
     _running: bool
+    config: Any
 
     async def _session_housekeeping_watcher(self, interval: int = 300):
         """Reclaim resources without ending durable conversations."""
@@ -459,22 +460,35 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         return True
 
     async def _model_catalog_refresh_watcher(self) -> None:
-        """Refresh the /model picker's remote catalogs every TTL window. The picker itself only
-        refreshes on a cold/stale open, so if nobody opens ``/model`` the cache never updates."""
+        """Refresh each served profile's catalogs on its own cadence off the event loop."""
+        from gateway.run import _multiplex_profile_homes, _profile_runtime_scope
         from hermes_cli.model_catalog import refresh_catalogs, refresh_interval_seconds
-        await asyncio.sleep(30)  # let startup settle
+        from hermes_constants import get_hermes_home
+
+        def homes():
+            if getattr(self.config, "multiplex_profiles", False):
+                return [home for _, home in _multiplex_profile_homes(self.config)]
+            return [get_hermes_home()]
+
+        def refresh(home):
+            with _profile_runtime_scope(home):
+                try:
+                    refresh_catalogs()
+                except Exception as exc:  # health: allow BLE001 -- refresh failure must leave other profiles running
+                    logger.debug("Model catalog refresh failed: %s", type(exc).__name__)
+                return refresh_interval_seconds()
+
+        await asyncio.sleep(30)
+        due = {}
         while self._running:
-            try:
-                await asyncio.to_thread(refresh_catalogs)
-            except Exception as exc:
-                logger.debug("Model catalog refresh failed: %s", exc)
-            try:
-                interval = refresh_interval_seconds()
-            except Exception:
-                interval = 1200.0
-            deadline = time.monotonic() + interval
-            while self._running and time.monotonic() < deadline:
-                await asyncio.sleep(min(30.0, max(0.0, deadline - time.monotonic())))
+            served = await asyncio.to_thread(homes)
+            due = {home: due.get(home, 0) for home in served}
+            for home in served:
+                if not self._running:
+                    return
+                if time.monotonic() >= due[home]:
+                    due[home] = time.monotonic() + await asyncio.to_thread(refresh, home)
+            await asyncio.sleep(30)
 
     async def _session_stall_watcher(self, interval: float = 30.0):
         """Pending-inbound + stale-activity stall watchdog. Progress comes only from

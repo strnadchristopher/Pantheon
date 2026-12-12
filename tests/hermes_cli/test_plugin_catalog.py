@@ -114,22 +114,45 @@ def test_find_removed_matches_name_or_normalized_repo(tmp_path):
     assert pc.find_removed("git@gitlab.com:x/evil.git", tmp_path) is None  # different host stays distinct
 
 
+def test_bundled_catalog_ignores_inherited_cache_by_default(tmp_path, monkeypatch):
+    catalog = tmp_path / "bundled"
+    catalog.mkdir()
+    (catalog / "bundled.yaml").write_text(yaml.safe_dump(_entry("bundled")), encoding="utf-8")
+    (catalog / "removed.yaml").write_text(
+        yaml.safe_dump({"removed": [{"name": "bundled-removal", "reason": "withdrawn"}]}), encoding="utf-8",
+    )
+    cache = tmp_path / "plugin-catalog.json"
+    cache.write_text(json.dumps({
+        "entries": [_entry("bundled", sha="b" * 40), _entry("remote-only")],
+        "removed": [{"name": "cache-only-removal", "reason": "withdrawn"}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: catalog)
+    monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
+    monkeypatch.setattr(pc, "_download_live_catalog", lambda *_: pytest.fail("unexpected catalog download"))
+
+    for load in (pc.load_catalog_live, pc.load_catalog_cached):
+        assert [(e.name, e.sha) for e in load()] == [("bundled", SHA)]
+    assert pc.fetch_live_catalog(force=True) is None
+    assert pc.live_cache_signature() is None
+    assert pc.find_removed("bundled-removal").reason == "withdrawn"
+    assert pc.find_removed("cache-only-removal") is None
+
+
 @pytest.mark.parametrize("stale", [False, True])
 def test_live_catalog_falls_back_to_in_tree_and_unions_removals(tmp_path, monkeypatch, stale):
     """Offline live pins expire, but a cached removal keeps blocking installs."""
     import httpx
 
     requests = []
-    stream = httpx.stream
 
-    def record_stream(*args, **kwargs):
-        requests.append(args)
-        return stream(*args, **kwargs)
+    def unreachable(request):
+        requests.append(request.url)
+        raise httpx.ConnectError("offline fixture", request=request)
 
-    monkeypatch.setattr(httpx, "stream", record_stream)
+    _serve_with(monkeypatch, unreachable)
     cache = tmp_path / "cache" / "plugin-catalog.json"
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://catalog.example.invalid/plugins.json")
     assert [e.name for e in pc.load_catalog_live()] == [e.name for e in pc.load_catalog()]
 
     cache.parent.mkdir(parents=True)
@@ -159,7 +182,7 @@ def _fresh_cache(tmp_path, monkeypatch, doc: dict):
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(doc))
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # never reached / unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://catalog.example.invalid/plugins.json")
     return cache
 
 

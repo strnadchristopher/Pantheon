@@ -20,8 +20,7 @@ from tests.fixtures.child_env import hermes_child_env
 def test_xai_floor_reuses_the_process_models_dev_copy_without_network(monkeypatch):
     catalog = {"xai": {"id": "xai", "models": {"grok-z": {}, "grok-a": {}}}}
     parses = []
-    monkeypatch.setattr(models_dev, "_models_dev_cache", {})
-    monkeypatch.setattr(models_dev, "_models_dev_cache_time", 0)
+    models_dev._registry_state.cache_clear()
     monkeypatch.setattr(models_dev, "_load_disk_cache", lambda: parses.append(1) or catalog)
     monkeypatch.setattr(models_dev, "_disk_cache_age_seconds", lambda: 10.0)
     monkeypatch.setattr(models_dev, "_refresh_locked", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
@@ -48,7 +47,7 @@ after_other_row = len(parses)
 copied = dict(_PROVIDER_MODELS)
 json.dump({"at_import": at_import, "after_other_row": after_other_row, "copy_xai": copied["xai"],
            "row_xai_oauth": _PROVIDER_MODELS["xai-oauth"],
-           "shared": models_dev.fetch_models_dev(allow_network=False) is models_dev._models_dev_cache,
+           "shared": models_dev.fetch_models_dev(allow_network=False) is models_dev.fetch_models_dev(allow_network=False),
            "total": len(parses)}, sys.stdout)
 """
 

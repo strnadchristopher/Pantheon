@@ -33,6 +33,9 @@ from agent.error_classifier import (
     is_reasoning_field_rejection,
     is_reasoning_required_rejection,
 )
+from agent.auxiliary_provider_adapters import (
+    _creds_pair, _resolve_nous_public_api, _nous_portal_inference_enabled, _convert_openai_images_to_anthropic,
+)
 from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
@@ -800,6 +803,8 @@ def _get_aux_model_for_provider(provider_id: str, *, prefer_fast: bool = False) 
     then ``default_aux_model`` (curated); then the legacy dict. ``prefer_fast`` is opt-in (titling)
     so other callers keep their static behaviour and cache keys.
     """
+    if provider_id == "nous" and not _nous_portal_inference_enabled():
+        return ""
     profile = None
     with contextlib.suppress(Exception):
         from providers import get_provider_profile
@@ -862,6 +867,8 @@ _PROVIDER_VISION_MODELS: dict[str, str] = {"xiaomi": "mimo-v2.5", "zai": "glm-5.
 def _resolve_provider_vision_default(provider: str) -> Optional[str]:
     """Provider default vision model id, or None: static ``_PROVIDER_VISION_MODELS`` (vision-only
     names absent from any catalog) win, else ``ProviderProfile.default_vision_model()``."""
+    if provider == "nous" and not _nous_portal_inference_enabled():
+        return None
     static = _PROVIDER_VISION_MODELS.get(provider)
     if static:
         return static
@@ -1970,6 +1977,8 @@ def _resolve_nous_runtime_api(
     """Fresh Nous runtime credentials (pool first, then auth store + JWT refresh) — mirrors the main
     agent's 401 recovery. ``stale_access_token`` is the bearer that just 401'd; with ``force_refresh``
     it lets the auth store adopt a sibling process's rotation instead of re-POSTing the shared grant."""
+    if not _nous_portal_inference_enabled():
+        return None if force_refresh else _resolve_nous_public_api()
     pooled = _resolve_nous_pool_runtime_api(force_refresh=force_refresh)
     if pooled is not None:
         return pooled
@@ -1989,13 +1998,7 @@ def _resolve_nous_runtime_api(
     return _creds_pair(creds)
 
 
-def _creds_pair(creds: dict[str, Any]) -> Optional[tuple[str, str]]:
-    """``(api_key, base_url)`` from a runtime-credentials dict, or None when either is missing."""
-    api_key = str(creds.get("api_key") or "").strip()
-    base_url = str(creds.get("base_url") or "").strip().rstrip("/")
-    if not api_key or not base_url:
-        return None
-    return api_key, base_url
+
 
 
 def _resolve_xai_oauth_for_aux(model: Optional[str] = None) -> Optional[tuple[str, str]]:
@@ -2079,13 +2082,13 @@ def _read_codex_singleton_token() -> Optional[str]:
 def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
     """Try each API-key provider in PROVIDER_REGISTRY order; (client, model) or (None, None)."""
     try:
-        from hermes_cli.auth import PROVIDER_REGISTRY, is_provider_explicitly_configured, resolve_api_key_provider_credentials
+        from hermes_cli.auth import is_provider_explicitly_configured, resolve_api_key_provider_credentials
     except ImportError:
         logger.debug("Could not import PROVIDER_REGISTRY for API-key fallback")
         return None, None
     from hermes_cli.auth_plugin_providers import canonical_registry_rows
     for provider_id, pconfig in canonical_registry_rows():
-        if pconfig.auth_type != "api_key":
+        if pconfig.auth_type != "api_key" or provider_id == "nous":
             continue
         if _is_provider_unhealthy(provider_id):
             logger.debug("Auxiliary api-key chain: %s is unhealthy, skipping", provider_id)
@@ -2295,7 +2298,15 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
     return "no usable OpenRouter credentials found"
 
 
-def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
+def _try_nous(
+    vision: bool = False, *, api_key: Optional[str | Callable[[], str]] = None, base_url: Optional[str] = None,
+) -> tuple[Optional[OpenAI], Optional[str]]:
+    if not _nous_portal_inference_enabled():
+        runtime = _resolve_nous_public_api(api_key=api_key, base_url=base_url)
+        if runtime is None:
+            return None, None
+        api_key, base_url = runtime
+        return _create_openai_client(api_key=api_key, base_url=base_url), None
     nous = _read_nous_auth()
     runtime = _resolve_nous_runtime_api(force_refresh=False)
     if runtime is None and not nous:
@@ -3060,7 +3071,8 @@ def _get_provider_chain() -> list[tuple]:
     ``openai-codex`` is deliberately absent (shifting allow-list breaks guessed-model fallback).
     """
     return [
-        ("openrouter", _try_openrouter), ("nous", _try_nous),
+        ("openrouter", _try_openrouter),
+        *([("nous", _try_nous)] if _nous_portal_inference_enabled() else []),
         ("local/custom", _try_custom_endpoint), ("api-key", _resolve_api_key_provider),
     ]
 
@@ -3589,6 +3601,8 @@ def _refresh_codex_credentials() -> bool:
 
 
 def _refresh_nous_credentials() -> bool:
+    if not _nous_portal_inference_enabled():
+        return False
     from hermes_cli.auth import resolve_nous_runtime_credentials
     return _creds_have_api_key(resolve_nous_runtime_credentials(
         timeout_seconds=env_float("HERMES_NOUS_TIMEOUT_SECONDS", 15), force_refresh=True
@@ -4756,7 +4770,12 @@ def _resolve_openrouter_branch(req: _ResolveRequest) -> _ResolveResult:
 
 
 def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
-    """Nous Portal (OAuth)."""
+    """Build the Nous client for this distribution's inference credential."""
+    if not _nous_portal_inference_enabled():
+        if not req.model:
+            return None, None
+        client, _ = _try_nous(api_key=req.explicit_api_key, base_url=req.explicit_base_url)
+        return _route_client(req, client, req.model) if client is not None else (None, None)
     model = req.model
     # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
@@ -5195,9 +5214,9 @@ def resolve_provider_client(
         explicit_base_url, explicit_api_key = local
     # Model for concrete providers: caller ``model`` → catalog default (empty for OAuth-gated providers whose
     # lists drift) → configured main model (MoA → aggregator), keeping OAuth aux tasks off the Step-2 fallback.
-    # Excluded: ``auto`` (a stale main slug could pair with any picked provider) and Nous + vision (the
-    # Portal's tier-aware vision recommendation must win over a text-only model).
-    if not model and provider != "auto" and not (provider == "nous" and is_vision):
+    # Public Nous requests carry a selected model. Legacy Portal vision has its own model selection.
+    use_nous_model_default = provider == "nous" and _nous_portal_inference_enabled() and not is_vision
+    if not model and (provider not in {"auto", "nous"} or use_nous_model_default):
         # ``auto`` is intentionally excluded: `_resolve_auto_route(main_runtime=...)` returns the model paired
         # with the provider it actually selected. Pre-filling an auto call from `_read_main_model()` can
         # leak a stale process-global runtime into a different provider (for example Claude model slug on
@@ -5256,7 +5275,10 @@ def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str
     )
 
 
-_VISION_AUTO_PROVIDER_ORDER = ("openrouter", "nous", "deepinfra")
+def _vision_auto_provider_order() -> tuple[str, ...]:
+    if _nous_portal_inference_enabled():
+        return "openrouter", "nous", "deepinfra"
+    return "openrouter", "deepinfra"
 
 
 def _main_model_supports_vision(provider: str, model: Optional[str]) -> bool:
@@ -5312,13 +5334,13 @@ def get_available_vision_backends() -> list[str]:
     available: list[str] = []
     main_provider = _read_main_provider()
     if main_provider and main_provider not in {"auto", ""}:
-        if main_provider in _VISION_AUTO_PROVIDER_ORDER:
+        if main_provider in _vision_auto_provider_order():
             main_ok = _resolve_strict_vision_backend(main_provider)[0] is not None
         else:
             main_ok = resolve_provider_client(main_provider, _read_main_model())[0] is not None
         if main_ok:
             available.append(main_provider)
-    for p in _VISION_AUTO_PROVIDER_ORDER:  # skip if already covered by main provider
+    for p in _vision_auto_provider_order():  # skip if already covered by main provider
         if p not in available and _resolve_strict_vision_backend(p)[0] is not None:
             available.append(p)
     return available
@@ -5347,7 +5369,7 @@ def _vision_main_provider_client(
     # model; the pinned chat model usually isn't, so only fall back to it when no default exists.
     provider_vision_default = _resolve_provider_vision_default(main_provider)
     vision_model = provider_vision_default or main_model
-    if main_provider == "nous":
+    if main_provider == "nous" and _nous_portal_inference_enabled():
         # Nous picks its vision model from Portal tier-aware slots inside _try_nous(vision=True);
         # passing the chat model would override that and 404. Only auxiliary.vision.model may.
         sync_client, default_model = _resolve_strict_vision_backend(main_provider, resolved_model or provider_vision_default)
@@ -5405,7 +5427,7 @@ def _vision_auto_route(
         if client is not None:
             return _finalize_vision_client(main_provider, client, default_model, resolved_model, async_mode)
     # Aggregators use their dedicated vision model, not the user's main model.
-    for candidate in _VISION_AUTO_PROVIDER_ORDER:
+    for candidate in _vision_auto_provider_order():
         if candidate == main_provider:
             continue  # already tried above
         sync_client, default_model = _resolve_strict_vision_backend(candidate)
@@ -5446,7 +5468,12 @@ def resolve_vision_provider_client(
         return provider_for_base_override, client, (final_model if client is not None else None)
     if requested == "auto":
         return _vision_auto_route(runtime, resolved_model, resolved_api_mode, async_mode)
-    if requested in _VISION_AUTO_PROVIDER_ORDER:
+    if requested == "nous" and not _nous_portal_inference_enabled():
+        client, final_model = resolve_provider_client(
+            requested, resolved_model, async_mode=async_mode,
+            explicit_api_key=resolved_api_key, is_vision=True)
+        return requested, client, final_model
+    if requested in _vision_auto_provider_order():
         sync_client, default_model = _resolve_strict_vision_backend(requested, resolved_model)
         return _finalize_vision_client(requested, sync_client, default_model, resolved_model, async_mode)
     if requested == "zai":
@@ -5470,7 +5497,8 @@ def auxiliary_max_tokens_param(value: int, *, model: Optional[str] = None) -> di
     it, and newer OpenAI-family models (by ``model`` name: custom endpoints fronting gpt-5.x) need max_completion_tokens."""
     from agent.provider_route_hooks import model_forces_max_completion_tokens, route_answer
     _custom_base = _current_custom_base_url()
-    direct_openai_family = not _scoped_key_env("OPENROUTER_API_KEY") and _read_nous_auth() is None and (
+    has_portal_auth = _nous_portal_inference_enabled() and _read_nous_auth() is not None
+    direct_openai_family = not _scoped_key_env("OPENROUTER_API_KEY") and not has_portal_auth and (
         base_url_hostname(_custom_base) == "api.openai.com"
         or route_answer("max_tokens_param", base_url=_custom_base, model=model or "") == "max_completion_tokens")
     if direct_openai_family or model_forces_max_completion_tokens(model):
@@ -5973,7 +6001,10 @@ def _resolve_task_provider_model(
     if provider:
         return provider, resolved_model, base_url, api_key, resolved_api_mode
     if cfg_base_url and cfg_api_key:
-        kept = cfg_provider if (cfg_provider and cfg_provider.strip().lower() in _LOCAL_SERVER_ALIASES) else "custom"
+        keep_provider = cfg_provider and (
+            _normalize_aux_provider(cfg_provider) == "nous" or cfg_provider.strip().lower() in _LOCAL_SERVER_ALIASES
+        )
+        kept = cfg_provider if keep_provider else "custom"
         return kept, resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
     if cfg_base_url and cfg_provider and cfg_provider != "auto":
         # base_url without api_key: keep the provider so it can resolve credentials from env
@@ -6239,41 +6270,7 @@ def _is_anthropic_compat_endpoint(provider: str, base_url: str) -> bool:
     return provider in _ANTHROPIC_COMPAT_PROVIDERS or "/anthropic" in (base_url or "").lower()
 
 
-# OpenAI block type → (Anthropic block type, default media type for data: URLs). MiniMax's
-# Anthropic-compatible endpoint wants type="video" (not "video_url"/"input_video") with the same
-# ``source`` shape as "image".
-_ANTHROPIC_MEDIA_BLOCKS = {"image_url": ("image", "image/png"), "video_url": ("video", "video/mp4")}
 
-
-def _convert_openai_images_to_anthropic(messages: list) -> list:
-    """Convert OpenAI ``image_url``/``video_url`` blocks to Anthropic ``image``/``video``;
-    only list-content messages with such blocks change."""
-    converted = []
-    for msg in messages:
-        content = msg.get("content")
-        if not isinstance(content, list):
-            converted.append(msg)
-            continue
-        new_content = []
-        changed = False
-        for block in content:
-            block_type = block.get("type")
-            if block_type not in _ANTHROPIC_MEDIA_BLOCKS:
-                new_content.append(block)
-                continue
-            url = (block.get(block_type) or {}).get("url", "")
-            anth_type, media_type = _ANTHROPIC_MEDIA_BLOCKS[block_type]
-            if url.startswith("data:"):
-                header, _, b64data = url.partition(",")
-                if ":" in header and ";" in header:
-                    media_type = header.split(":", 1)[1].split(";", 1)[0]
-                source = {"type": "base64", "media_type": media_type, "data": b64data}
-            else:
-                source = {"type": "url", "url": url}
-            new_content.append({"type": anth_type, "source": source})
-            changed = True
-        converted.append({**msg, "content": new_content} if changed else msg)
-    return converted
 
 
 _NOUS_PROVIDER_NAMES = frozenset({"nous", "nous-portal", "nousresearch"})
@@ -6281,7 +6278,7 @@ _NOUS_PROVIDER_NAMES = frozenset({"nous", "nous-portal", "nousresearch"})
 
 def _nous_on_messages_wire(provider_norm: str, model: str) -> bool:
     """True when a Nous Portal route serves ``model`` over /v1/messages (dual-wire catalog)."""
-    if provider_norm not in _NOUS_PROVIDER_NAMES:
+    if provider_norm not in _NOUS_PROVIDER_NAMES or not _nous_portal_inference_enabled():
         return False
     from hermes_cli.providers import nous_api_mode
     return nous_api_mode(model) == "anthropic_messages"
@@ -6424,7 +6421,7 @@ def _merge_aux_extra_body(
     # Portal tags + sticky session_id fallback when the profile didn't supply them; session_id
     # keeps aux calls on the main turn's upstream instance (cache warmth) — tags alone are not
     # enough on /v1/messages.
-    if provider_norm in _NOUS_PROVIDER_NAMES:
+    if provider_norm in _NOUS_PROVIDER_NAMES and _nous_portal_inference_enabled():
         if "tags" not in merged_extra:
             merged_extra["tags"] = _nous_portal_tags()
         if "session_id" not in merged_extra:
@@ -7456,11 +7453,13 @@ def _ladder_nous_rungs(
     """Nous-only rungs: stale-model self-heal, paid-account refresh, 401 refresh. ``kwargs`` already omit what the
     parameter rungs stripped (``repairs``); a refreshed request failing after them is judged as after a spent rung.
     Returns ``(response, None)`` or ``(None, first_err)`` to fall through."""
+    if not client_is_nous or not _nous_portal_inference_enabled():
+        return None, first_err
     client, task, tag = route.client, route.task, route.tag
     accept = functools.partial(aux_errors.ladder_accepts, rung_spent=bool(repairs))
     # A long-lived process can pin a Portal model since dropped from the catalog (every call
     # 404s); force a fresh Portal fetch and retry once.
-    if first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous:
+    if first_err.verdict.reason is FailoverReason.model_not_found:
         healed_model = _refresh_nous_recommended_model(
             vision=(task == "vision"), stale_model=kwargs.get("model"))
         if healed_model and healed_model != kwargs.get("model"):
@@ -7472,8 +7471,7 @@ def _ladder_nous_rungs(
             if first_err is None:
                 return resp, None
     # Auth refresh parity with the main agent.
-    if (aux_errors.benches_provider(first_err.verdict) and client_is_nous
-            and _nous_portal_account_has_fresh_paid_access()):
+    if aux_errors.benches_provider(first_err.verdict) and _nous_portal_account_has_fresh_paid_access():
         step = _refreshed_nous_step(
             route, kwargs,
             "Auxiliary %s%s: refreshed Nous runtime credentials after paid account check, retrying")
@@ -7481,7 +7479,7 @@ def _ladder_nous_rungs(
             resp, first_err = yield from _rung(step, accept, route)
             if first_err is None:
                 return resp, None
-    if aux_errors.auth_refresh(first_err.verdict) and client_is_nous:
+    if aux_errors.auth_refresh(first_err.verdict):
         step = _refreshed_nous_step(
             route, kwargs, "Auxiliary %s%s: refreshed Nous runtime credentials after 401, retrying")
         if step is not None:
@@ -7500,6 +7498,8 @@ def _failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> tuple[Opt
     """The credential pool a failure's verdict is about, and the key that sent the request. A rebuilt retry an
     auto route resolved to another backend belongs to no pool of this route, so its verdict benches nothing here."""
     pool_provider = _recoverable_pool_provider(route.resolved_provider, route.client, main_runtime=route.main_runtime)
+    if pool_provider == "nous" and not _nous_portal_inference_enabled():
+        return None, ""
     sender = _failure_sender(route, failure)
     if sender is not route.client and _recoverable_pool_provider(
             route.resolved_provider, sender, main_runtime=route.main_runtime) != pool_provider:
@@ -7703,7 +7703,7 @@ def _aux_recovery_ladder(
         _failure(route, first_err), route, kwargs, max_tokens)
     if first_err is None:
         return resp
-    client_is_nous = (resolved_provider == "nous"
+    client_is_nous = (_normalize_aux_provider(resolved_provider) in _NOUS_PROVIDER_NAMES
                       or base_url_host_matches(base_info, "inference-api.nousresearch.com"))
     resp, first_err = yield from _ladder_nous_rungs(first_err, route, kwargs, client_is_nous, repairs)
     if first_err is None:

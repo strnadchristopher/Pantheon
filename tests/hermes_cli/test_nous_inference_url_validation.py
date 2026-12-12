@@ -23,10 +23,14 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from hermes_cli.auth import (
     DEFAULT_NOUS_INFERENCE_URL,
     _validate_nous_inference_url_from_network,
 )
+
+
 
 class TestValidatorRules:
 
@@ -52,6 +56,7 @@ class TestValidatorRules:
         )
 
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 class TestHealsPoisonedStoredValue:
     """A stored inference_base_url that is NOT in the allowlist (e.g. a
     stale ``stg-inference-api.nousresearch.com`` persisted before the
@@ -116,6 +121,7 @@ class TestHealsPoisonedStoredValue:
             f"got {result['inference_base_url']!r}"
         )
 
+@pytest.mark.usefixtures("legacy_nous_policy")
 class TestEnvOverrideWins:
     """``NOUS_INFERENCE_BASE_URL`` must win over the stored value for the
     URL used to build the inference client / returned to callers.
@@ -204,3 +210,13 @@ class TestEnvOverrideWins:
             "poisoned stored URL must heal to the production default on the "
             f"no-refresh read path, got {result['base_url']!r}"
         )
+
+
+def test_pantheon_public_key_cannot_follow_inference_url_override(monkeypatch):
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_nous import public_api_credentials
+
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", TestEnvOverrideWins.STAGING)
+    with pytest.raises(AuthError) as exc:
+        public_api_credentials(api_key="fixture-public-key")
+    assert exc.value.code == "nous_custom_endpoint_required"

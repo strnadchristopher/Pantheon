@@ -19,15 +19,23 @@ import httpx
 
 from agent.account_usage import _codex_snapshot_identity, _fetch_codex_account_usage_read_only
 from agent.credential_pool_plugin import external_process_discovery_login
+from agent.credential_sources import adopt_external_logins_enabled
 from agent.memory_provider import spawn_context_thread
+from agent.reasoning_effort import catalog_reasoning_efforts, explicit_route_efforts, codex_supported_efforts
 from hermes_cli.auth_codex import (
     _codex_access_token_is_expiring,
+    _import_codex_cli_tokens,
     resolve_codex_catalog_credentials,
     resolve_codex_runtime_credentials,
 )
-from hermes_cli.codex_models import get_codex_model_ids
+from hermes_cli.auth_constants import AuthError
+from hermes_cli.codex_models import (
+    DEFAULT_CODEX_MODELS, _add_context_variants, _catalog_windows, _ranked_slugs, fetch_account_catalog, load_account_metadata,
+)
+from hermes_cli.models_catalog_static import CuratedFallbackModels
 from hermes_constants import get_hermes_home
 from hermes_platform.resolver import locate_command
+from persistence.core.errors import AuthorityRefusal
 from providers import get_provider_profile
 
 CODEX = "openai"
@@ -76,6 +84,18 @@ class Bindings:
     antigravity: bool
     switchboard: str
     engines: tuple[str, ...]
+
+
+class QuotaSummary(dict):
+    """Quota payload with its owner binding available to the local Auto router."""
+
+    def __init__(self, payload: dict, bound: Bindings) -> None:
+        super().__init__(payload)
+        self.bound = bound
+
+
+class ClaudeBindingUnavailable(ValueError):
+    """The bound CLI could not report its current identity."""
 
 
 @dataclass(frozen=True)
@@ -164,21 +184,68 @@ def identity_hash(value: str) -> str:
 def _codex(binding: Bindings, *, read_only=True):
     # Resolve only the already-authorized Codex route. Check its principal and official endpoint
     # before passing the bearer to the existing account probe or the inference transport.
+    if not binding.openai_sha256:
+        raise ValueError("OpenAI subscription is unbound")
     creds = resolve_codex_runtime_credentials(read_only=True)
-    _verify_codex(binding, creds)
-    if not read_only:
-        creds = resolve_codex_runtime_credentials()
-        _verify_codex(binding, creds)
+    _verify_codex(binding.openai_sha256, creds)
+    if _codex_access_token_is_expiring(creds["api_key"], 0):
+        key = _fresh_cli_codex_access(binding.openai_sha256, creds["base_url"], creds["api_key"])
+        if key:
+            return {**creds, "api_key": key}
+        if not read_only:
+            raise ValueError("Refresh the bound OpenAI login using the official Codex client")
     return creds
 
 
-def _verify_codex(binding, creds):
-    url = urlsplit(creds.get("base_url") or "")
+def _fresh_cli_codex_access(expected_identity: str, base_url: str, current_key: str) -> str | None:
+    if not _official_codex_endpoint(base_url) or not adopt_external_logins_enabled():
+        return None
+    key = (_import_codex_cli_tokens() or {}).get("access_token")
+    if not isinstance(key, str) or key == current_key or _codex_access_token_is_expiring(key, 0):
+        return None
+    try:
+        _verify_codex(expected_identity, {"auth_mode": "chatgpt", "base_url": base_url, "api_key": key})
+    except ValueError:
+        return None
+    return key
+
+
+def read_rotated_codex_access(current_key: str, base_url: str) -> str | None:
+    """Pick up a renewed token from the bound account without redeeming an OAuth grant."""
+    principal = _codex_snapshot_identity(current_key)
+    if not principal or not _official_codex_endpoint(base_url):
+        return None
+    expected_identity = identity_hash(principal)
+    try:
+        creds = resolve_codex_runtime_credentials(read_only=True)
+        _verify_codex(expected_identity, creds)
+    except AuthError:
+        creds = {}
+    except ValueError:
+        return None
+    key = creds.get("api_key")
+    if not (key and key != current_key and creds["base_url"].rstrip("/") == base_url.rstrip("/")
+            and not _codex_access_token_is_expiring(key, 0)):
+        key = _fresh_cli_codex_access(expected_identity, base_url, current_key)
+    if key:
+        load_account_metadata(key, base_url)
+        return key
+    return None
+
+
+def _official_codex_endpoint(base_url: str) -> bool:
+    try:
+        url = urlsplit(base_url)
+    except ValueError:
+        return False
+    return (url.scheme == "https" and url.netloc == "chatgpt.com" and url.path.rstrip("/") == "/backend-api/codex"
+            and not (url.query or url.fragment))
+
+
+def _verify_codex(expected_identity, creds):
     principal = _codex_snapshot_identity(creds.get("api_key"))
     if (creds.get("auth_mode") != "chatgpt" or not principal or
-            identity_hash(principal) != binding.openai_sha256 or url.scheme != "https"
-            or url.netloc != "chatgpt.com" or url.path.rstrip("/") != "/backend-api/codex"
-            or url.query or url.fragment):
+            identity_hash(principal) != expected_identity or not _official_codex_endpoint(creds.get("base_url") or "")):
         raise ValueError("OpenAI subscription binding could not be verified")
 
 
@@ -191,16 +258,16 @@ def _claude_env(seat: Seat):
 def _claude_profile(seat: Seat):
     profile = get_provider_profile(DIRECTSDK)
     if profile is None or not profile.process_command or not seat.directory.is_dir():
-        raise ValueError("Claude subscription binding is unavailable")
+        raise ClaudeBindingUnavailable("Claude subscription binding is unavailable")
     command = locate_command(profile.process_command).command
     if not command:
-        raise ValueError("Claude CLI is unavailable")
+        raise ClaudeBindingUnavailable("Claude CLI is unavailable")
     try:
         result = subprocess.run([*command, *(profile.process_args or ()), "auth", "status"],
                                 env=_claude_env(seat), capture_output=True, text=True, timeout=5, check=True)
         account = _mapping(json.loads(result.stdout))
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise ValueError("Claude subscription identity could not be verified") from None
+        raise ClaudeBindingUnavailable("Claude subscription identity could not be verified") from None
     identity = account.get("email")
     if (account.get("loggedIn") is not True or account.get("authMethod") != "claude.ai"
             or account.get("apiProvider") != "firstParty" or not account.get("subscriptionType")
@@ -225,9 +292,10 @@ def pinned_runtime(provider: str, config: dict, model: str) -> dict | None:
                 "args": list(profile.process_args or ())}
     if provider == OPENAI_ROUTE:
         creds = _codex(bound, read_only=False)
+        load_account_metadata(creds["api_key"], creds["base_url"])
         return {"provider": "openai-codex", "requested_provider": provider, "api_mode": "codex_responses",
                 "api_key": creds["api_key"], "base_url": creds["base_url"]}
-    controls = _local_models(bound).get(model)
+    controls = (_local_models(bound) or {}).get(model)
     if controls is None:
         raise ValueError("Select a registered Archie model through Switchboard")
     return {"provider": "custom", "requested_provider": provider, "api_mode": "chat_completions",
@@ -376,16 +444,16 @@ def _cached(bound, home, now, *, wait):
     return cached[2] if cached and cached[0] == bound else None
 
 
-def summary(config: dict, *, refresh=False, wait=False) -> dict:
+def summary(config: dict, *, refresh=False, wait=False) -> QuotaSummary:
     bound, home, now = bindings(config), Path(get_hermes_home()).resolve(), time.time()
     if not bound.enabled:
-        return {"enabled": False, "ttl_s": TTL, "accounts": []}
+        return QuotaSummary({"enabled": False, "ttl_s": TTL, "accounts": []}, bound)
     data = _collect(bound, now) if refresh else _cached(bound, home, now, wait=wait)
     if data is None:
         data = {"enabled": True, "ttl_s": TTL, "accounts": [
             _agy_row(None) if key == ANTIGRAVITY and bound.antigravity
             else _row(key, None, UNSUPPORTED if key == CODEX else UNKNOWN) for key in LABELS]}
-    return _with_age(data, time.time())
+    return QuotaSummary(_with_age(data, time.time()), bound)
 
 
 def _with_age(data, now):
@@ -415,29 +483,36 @@ def _spent(row: dict, window: str) -> bool:
     return reading.get("status") == "known" and reading["remaining_pct"] <= 0
 
 
-def auto_pick(data: dict) -> tuple[str, str, str]:
-    """Pick Auto's route. Always returns one so a new chat opens even when quota is out.
+def auto_pick(data: QuotaSummary) -> tuple[str, str, str]:
+    snapshot = _cached_catalog(data.bound, refresh=False, non_blocking=True)
+    if snapshot is None:
+        raise AuthorityRefusal("model_resolution_failed", detail="Subscription models are loading. Retry Auto shortly.")
+    return _rank_auto(data, snapshot.verified_models)
 
-    A Claude seat wins only with fresh headroom; Claude Max (the primary seat) wins whenever it
-    has some, otherwise the seat with the most. Otherwise OpenAI, unless its fresh reading
-    says it is spent and a Claude seat is merely unread. The chat then opens on a route that
-    may refuse the first turn, and the owner can switch models in it.
-    """
+
+def _rank_auto(data: dict, models: dict[str, list[str]]) -> tuple[str, str, str]:
+    """Rank verified account inventory by quota, keeping a route available when all quotas are spent."""
     rows = {row["id"]: row for row in data["accounts"]}
-    seats = {key: rows[key] for key in CLAUDE_SEATS if key in rows}
+    seats = {key: rows.get(key, {}) for key in CLAUDE_SEATS if models.get(key)}
     known = {key: row["five_hour"]["remaining_pct"] for key, row in seats.items()
-             if row["five_hour"]["status"] == "known"}
+             if row.get("five_hour", {}).get("status") == "known"}
     eligible = [key for key, pct in known.items() if pct > 5 and not _spent(seats[key], "weekly")]
     if PRIMARY_SEAT in eligible:
-        return PRIMARY_SEAT, OPUS, "medium"
-    if eligible:
-        return max(eligible, key=known.__getitem__), OPUS, "medium"
-    openai = rows.get(CODEX, {})
-    if _spent(openai, "five_hour") or _spent(openai, "weekly"):
+        route = PRIMARY_SEAT
+    elif eligible:
+        route = max(eligible, key=known.__getitem__)
+    else:
+        openai = rows.get(CODEX, {})
         unread = [key for key, row in seats.items() if key not in known and not _spent(row, "weekly")]
-        if unread:
-            return unread[0], OPUS, "medium"
-    return OPENAI_ROUTE, SOL, "high"
+        if models.get(OPENAI_ROUTE):
+            openai_spent = _spent(openai, "five_hour") or _spent(openai, "weekly")
+            route = unread[0] if openai_spent and unread else OPENAI_ROUTE
+        elif seats:
+            route = next(iter(unread or seats))
+        else:
+            raise AuthorityRefusal("model_resolution_failed", detail="No verified subscription models are available for Auto")
+    preferred, effort = (SOL, "high") if route == OPENAI_ROUTE else (OPUS, "medium")
+    return route, preferred if preferred in models[route] else models[route][0], effort
 
 
 def _reviewed_controls(raw) -> SwitchboardControls:
@@ -452,7 +527,7 @@ def _reviewed_controls(raw) -> SwitchboardControls:
     )
 
 
-def _local_models(bound) -> dict[str, SwitchboardControls]:
+def _local_models(bound) -> dict[str, SwitchboardControls] | None:
     if not bound.switchboard or not (ARCHIE_ENGINES & set(bound.engines)):
         return {}
     try:
@@ -460,9 +535,11 @@ def _local_models(bound) -> dict[str, SwitchboardControls]:
         response.raise_for_status()
         rows = response.json()["data"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        return {}
+        return None
+    if not isinstance(rows, list):
+        return None
     models = {}
-    for item in rows if isinstance(rows, list) else ():
+    for item in rows:
         row = _mapping(item)
         model, owner = row.get("id"), row.get("owned_by")
         if (isinstance(model, str) and model and not row.get("hidden")
@@ -471,11 +548,13 @@ def _local_models(bound) -> dict[str, SwitchboardControls]:
     return models
 
 
-def _claude_models(seat: Seat | None) -> list[str]:
+def _claude_models(seat: Seat | None) -> list[str] | None:
     if seat is None:
         return []
     try:
         profile, command, selector = _claude_profile(seat)
+    except ClaudeBindingUnavailable:
+        return None
     except ValueError:
         return []
     try:
@@ -483,38 +562,175 @@ def _claude_models(seat: Seat | None) -> list[str]:
             live = profile.fetch_models(command=[command, *(profile.process_args or ())], env=_claude_env(seat), timeout=8)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         live = None
-    return list(live if live else profile.fallback_models)
+    if live is not None:
+        return list(live)
+    return CuratedFallbackModels(profile.fallback_models)
 
 
-def _codex_models(bound: Bindings) -> list[str]:
+def _codex_catalog(bound: Bindings) -> tuple[list[str] | None, dict]:
     if not bound.openai_sha256:
-        return []
+        return [], {}
     token, base_url = resolve_codex_catalog_credentials()
+    if not token:
+        return None, {}
     try:
-        _verify_codex(bound, {"auth_mode": "chatgpt", "api_key": token, "base_url": base_url})
+        _verify_codex(bound.openai_sha256, {"auth_mode": "chatgpt", "api_key": token, "base_url": base_url})
     except ValueError:
-        return []
+        return [], {}
     if _codex_access_token_is_expiring(token, 0):
-        token = None
-    return get_codex_model_ids(access_token=token, base_url=base_url)
+        token = _fresh_cli_codex_access(bound.openai_sha256, base_url, token)
+        if not token:
+            return None, {}
+    entries = fetch_account_catalog(token, base_url)
+    if not entries:
+        return CuratedFallbackModels(DEFAULT_CODEX_MODELS), {}
+    models = _add_context_variants(_ranked_slugs(entries), _catalog_windows(entries))
+    efforts = {entry["slug"].strip(): levels for entry in entries
+               if (levels := catalog_reasoning_efforts(entry)) is not None}
+    return models, efforts
 
 
-def catalog(config, provider="", model=""):
+def _claude_capability(config: dict, route: str, model: str) -> dict:
+    from agent.models_dev import exact_model_entry
+    from agent.anthropic_adapter import _thinking_kwargs
+    from agent.anthropic_thinking_policy import claude_family_version
+
+    explicit = explicit_route_efforts(route, model, config=config)
+    profile = get_provider_profile(DIRECTSDK)
+    resolve_efforts = getattr(profile, "supported_reasoning_efforts", None)
+    declared = resolve_efforts(model) if resolve_efforts else None
+    bare = model.removesuffix("[1m]")
+    entry = exact_model_entry("anthropic", bare) or {}
+    levels = explicit or declared
+    if levels is None:
+        levels = catalog_reasoning_efforts(entry)
+    reasoning = entry.get("reasoning")
+    if levels is None and (reasoning is True or (reasoning is None and claude_family_version(bare))):
+        # Use the adaptive/manual wire resolver to identify levels that remain distinct.
+        levels = ("none",) if _thinking_kwargs({"enabled": False}, bare, 4096) else ()
+        for level in ("low", "medium", "high", "xhigh", "max"):
+            wire = _thinking_kwargs({"effort": level}, bare, 4096)
+            if wire.get("output_config", {}).get("effort") == level or (
+                level in ("low", "medium", "high", "xhigh") and wire.get("thinking", {}).get("type") == "enabled"
+            ):
+                levels += (level,)
+    return _capability(levels or ())
+
+
+def _capability(levels) -> dict:
+    return {"fast": False, "reasoning": any(level != "none" for level in levels),
+            "reasoning_efforts": list(levels)}
+
+
+def _discover_catalog(bound: Bindings) -> tuple[dict[str, list[str] | None], dict, dict | None]:
+    with ThreadPoolExecutor(max_workers=len(CLAUDE_SEATS) + 2) as pool:
+        claude = [pool.submit(copy_context().run, _claude_models, seat) for seat in bound.claude]
+        codex = pool.submit(copy_context().run, _codex_catalog, bound)
+        local = pool.submit(copy_context().run, _local_models, bound)
+        models = {slug: future.result() for slug, future in zip(CLAUDE_SEATS, claude)}
+        models[OPENAI_ROUTE], efforts = codex.result()
+        return models, efforts, local.result()
+
+
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    models: dict[str, list[str]]
+    efforts: dict[str, tuple[str, ...]]
+    local: dict[str, SwitchboardControls]
+    verified_models: dict[str, list[str]]
+
+
+def _cached_catalog(bound: Bindings, *, refresh: bool, non_blocking: bool) -> CatalogSnapshot | None:
+    from hermes_cli.models import (
+        _cache_entry, _cache_entry_valid, _load_provider_models_cache, _live_result_entry,
+        _spawn_swr_refresh, _store_cache_entry,
+    )
+
+    fingerprint = hashlib.sha256(repr(bound).encode()).hexdigest()
+    cache_key = "fork-subscriptions"
+    snapshot = _load_provider_models_cache().get(cache_key)
+
+    def discover():
+        started = time.time()
+        models, efforts, local = _discover_catalog(bound)
+        previous = _load_provider_models_cache().get(cache_key)
+        if not _cache_entry_valid(previous, fingerprint, allow_empty=True):
+            previous = {}
+        previous_rows = _mapping(previous.get("rows"))
+        rows = {}
+        for slug, ids in models.items():
+            old = previous_rows.get(slug)
+            if ids is not None and (new := _live_result_entry(fingerprint, ids, old)):
+                rows[slug] = new
+            elif _cache_entry_valid(old, fingerprint):
+                rows[slug] = old
+                if slug == OPENAI_ROUTE:
+                    efforts = _mapping(previous.get("efforts"))
+        local_rows = _mapping(previous.get("local")) if local is None else {
+            key: {"effort": list(value.effort), "thinking": list(value.thinking),
+                  "legacy_openai_controls": value.legacy_openai_controls}
+            for key, value in local.items()
+        }
+        return {**_cache_entry(fingerprint, [], started), "rows": rows,
+                "verified": [slug for slug, ids in models.items() if ids],
+                "efforts": {key: list(value) for key, value in efforts.items()}, "local": local_rows}
+
+    if refresh or not non_blocking:
+        snapshot = discover()
+        _store_cache_entry(cache_key, snapshot)
+    else:
+        if not _cache_entry_valid(snapshot, fingerprint, allow_empty=True):
+            _spawn_swr_refresh(cache_key, discover)
+            return None
+        if "verified" not in snapshot or time.time() - snapshot["at"] >= TTL:
+            _spawn_swr_refresh(cache_key, discover)
+
+    rows = {key: entry for key, entry in _mapping(snapshot.get("rows")).items()
+            if key in (*CLAUDE_SEATS, OPENAI_ROUTE) and _cache_entry_valid(entry, fingerprint)}
+    models = {key: entry["models"] for key, entry in rows.items()}
+    verified = snapshot.get("verified")
+    bound_routes = {key for key, seat in zip(CLAUDE_SEATS, bound.claude) if seat is not None}
+    if bound.openai_sha256:
+        bound_routes.add(OPENAI_ROUTE)
+    verified_models = {key: ids for key, ids in models.items()
+                       if key in bound_routes and isinstance(verified, list) and key in verified
+                       and not rows[key].get("fallback")}
+    efforts = {key: tuple(value) for key, value in _mapping(snapshot.get("efforts")).items()
+               if catalog_reasoning_efforts({"reasoning_efforts": value}) is not None}
+    local = {
+        key: _reviewed_controls({"status": "reviewed", **value})
+        for key, value in _mapping(snapshot.get("local")).items()
+        if isinstance(key, str) and isinstance(value, dict)
+    }
+    return CatalogSnapshot(models, efforts, local, verified_models)
+
+
+def catalog(config, provider="", model="", *, refresh=False, non_blocking=False):
     bound = bindings(config)
     if not bound.enabled:
         return {"fork_subscriptions": False, "providers": [], "provider": provider, "model": model}
-    with ThreadPoolExecutor(max_workers=len(CLAUDE_SEATS) + 2) as pool:
-        claude = [pool.submit(copy_context().run, _claude_models, seat) for seat in bound.claude]
-        codex = pool.submit(copy_context().run, _codex_models, bound)
-        local = pool.submit(copy_context().run, _local_models, bound)
-        rows = [{"slug": slug, "name": LABELS[slug], "models": future.result()}
-                for slug, future in zip(CLAUDE_SEATS, claude)]
-        rows.append({"slug": OPENAI_ROUTE, "name": LABELS[CODEX], "models": codex.result()})
-        if models := local.result():
-            rows.append({"slug": SWITCHBOARD, "name": "Local Inference (Archie)", "models": list(models),
-                         "capabilities": {model_id: {
-                             "fast": False, "reasoning": controls.effort != ("auto",) or controls.thinking != ("auto",),
-                             "switchboard_controls": asdict(controls),
-                         } for model_id, controls in models.items()}})
+    snapshot = _cached_catalog(bound, refresh=refresh, non_blocking=non_blocking)
+    if snapshot is None:
+        return None
+    models, efforts, local = snapshot.models, snapshot.efforts, snapshot.local
+    rows = []
+    for slug in (*CLAUDE_SEATS, OPENAI_ROUTE):
+        ids = models.get(slug, [])
+        if slug == OPENAI_ROUTE:
+            caps = {}
+            for model_id in ids:
+                base = model_id.removesuffix("-900k")
+                levels = explicit_route_efforts(slug, model_id, config=config) or efforts.get(base)
+                caps[model_id] = _capability(codex_supported_efforts(base) if levels is None else levels)
+        else:
+            caps = {model_id: _claude_capability(config, slug, model_id) for model_id in ids}
+        rows.append({"slug": slug, "name": LABELS[CODEX if slug == OPENAI_ROUTE else slug],
+                     "models": ids, "capabilities": caps})
+    if local:
+        rows.append({"slug": SWITCHBOARD, "name": "Local Inference (Archie)", "models": list(local),
+                     "capabilities": {model_id: {
+                         "fast": False, "reasoning": controls.effort != ("auto",) or controls.thinking != ("auto",),
+                         "switchboard_controls": asdict(controls),
+                     } for model_id, controls in local.items()}})
     return {"fork_subscriptions": True, "providers": rows,
             "provider": provider or AUTO, "model": model or "Auto"}

@@ -1369,6 +1369,16 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
         yield _local_endpoint_bypass(requested_provider, explicit_api_key, explicit_base_url)
     provider = resolve_provider(requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
     model_cfg = _get_model_config()
+    if provider == "nous":
+        from hermes_cli.auth_nous import public_api_credentials
+
+        if requested_provider != "auto":
+            creds = public_api_credentials(api_key=explicit_api_key, base_url=explicit_base_url
+                                           or _config_base_url_for_provider(model_cfg, provider))
+            yield _runtime("custom", "chat_completions", creds["base_url"], creds["api_key"],
+                           source="nous-public-api", requested_provider=requested_provider)
+        raise AuthError("Select Nous explicitly and supply a Nous public API key.",
+                        provider="nous", code="nous_public_key_required")
     yield _resolve_explicit_runtime(provider=provider, requested_provider=requested_provider, model_cfg=model_cfg,
                                     explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
                                     target_model=target_model)

@@ -60,8 +60,10 @@ def _is_remote_config_backend(home: Optional[Path] = None) -> bool:
 
 
 def _live_catalog_unreachable() -> bool:
-    """True when the live catalog fetch failed (empty/None OR fell back to an expired stale cache)."""
-    from hermes_cli.plugin_catalog import fetch_live_catalog, live_fetch_recently_failed
+    """True when an opted-in live catalog fetch failed, including stale-cache fallback."""
+    from hermes_cli.plugin_catalog import LIVE_CATALOG_URL, fetch_live_catalog, live_fetch_recently_failed
+    if LIVE_CATALOG_URL is None:
+        return False
     return not (fetch_live_catalog() or {}).get("entries") or live_fetch_recently_failed()
 
 
@@ -292,7 +294,7 @@ def _invoke_install(install: Callable, name: str, *, discard: Optional[Path],
 
 
 def fetch_policy(home: Path) -> str:
-    """``"allowed"``, ``"denied"`` (``security.allow_lazy_installs`` off, or the env opt-out) or
+    """``"allowed"``, ``"denied"`` (no explicit opt-in or an environment opt-out) or
     ``"unreadable"`` for *home* (managed overlay applied). Nothing is fetched unless allowed, but an
     unreadable config keeps the home owed, so a repaired file is picked up. Read without binding the
     profile: a whole-profile bind at boot would freeze the launch environment before boot sets it up."""
@@ -304,7 +306,7 @@ def fetch_policy(home: Path) -> str:
     except Exception:  # health: allow BLE001 -- a malformed or unreadable config never grants a fetch
         logger.debug("default plugins: unreadable config for %s", home, exc_info=True)
         return "unreadable"
-    allowed = (security if isinstance(security, dict) else {}).get("allow_lazy_installs", True) is True
+    allowed = (security if isinstance(security, dict) else {}).get("allow_lazy_installs") is True
     return "allowed" if allowed else "denied"
 
 
