@@ -988,6 +988,8 @@ class Fixture:
             return {"messages": messages, "pagination": {
                 "limit": limit, "offset": offset, "order": params["order"], "returned": len(messages),
             }}
+        if route == "/api/routines":
+            return self.routine_snapshot()
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/update/check":
@@ -1002,7 +1004,43 @@ class Fixture:
                     "lines": ["Pulling changes…" if not done else "Update complete."]}
         raise ValueError("unsupported_request")
 
+    def routine_snapshot(self, action=None):
+        # Only the explicit routines journey supplies this synthetic profile.
+        file = self.quota_log_path.with_name("routines.json") if self.quota_log_path else None
+        snapshot = (json.loads(file.read_text(encoding="utf-8-sig")) if file and file.exists()
+                    else {"routines": [], "items": []})
+        for row in self.routines:
+            snapshot["routines"].insert(0, {
+                "id": row["id"], "name": row.get("name") or "Untitled", "schedule": row["schedule"],
+                "source": "cron", "state": "active", "mode": "script" if row.get("no_agent") else "agent",
+                "notify": row.get("routine_notify", "changes"), "lifetime": row.get("routine_lifetime", "review"),
+                "history": [],
+            })
+        if action is None:
+            return snapshot
+        if not file or file.with_suffix(".offline").exists():
+            raise ValueError("Routine service is unavailable")
+        verb, key = action["action"], action["id"]
+        if verb == "dismiss":
+            snapshot["items"] = [item for item in snapshot["items"] if item["id"] != key]
+        else:
+            row = next(r for r in snapshot["routines"] if r["id"] == key)
+            if verb in ("pause", "resume"):
+                row["state"] = "paused" if verb == "pause" else "active"
+            elif verb in ("notify", "lifetime"):
+                row[verb] = action["value"]
+            elif verb == "care":
+                row["care"]["enabled"] = action["value"] == "on"
+            else:
+                raise ValueError("Unknown fixture action")
+        tmp = file.with_suffix(".writing")
+        tmp.write_text(json.dumps(snapshot), encoding="utf-8")
+        tmp.replace(file)
+        return snapshot
+
     def http_post(self, route, params):
+        if route == "/api/routines/action":
+            return self.routine_snapshot(params)
         if route == "/api/audio/transcribe":
             import base64
             audio = base64.b64decode(params["data_url"].split(",", 1)[1], validate=True)
@@ -1019,6 +1057,8 @@ class Fixture:
         routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,
                    "schedule_display": params["schedule"], **params}
         self.routines.append(routine)
+        if self.quota_log_path and self.quota_log_path.with_name("routines.json").exists():
+            self.quota_log_path.with_name("created.json").write_text(json.dumps(params), encoding="utf-8")
         return routine
 
     def config(self, method, params):

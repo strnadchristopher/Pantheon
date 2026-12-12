@@ -883,6 +883,11 @@ def journey(window, out, log):
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get("PARITY_ROUTINES_ONLY"):
+        from routines_acceptance import journey as routines_journey
+        routines_journey(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get('PARITY_EDITOR_BASELINE'):
         from editor_acceptance import editor_baseline
         reset_journey_chat(window)

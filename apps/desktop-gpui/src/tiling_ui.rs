@@ -272,6 +272,31 @@ impl Workspace {
                         })),
                 )
             })
+            .when(active && self.linked_to_home(tile), |header| {
+                header.child(
+                    icon_button("back-to-home".into(), "chevron-left")
+                        .children(probe::region(&self.probe, "back-to-home", None))
+                        .tooltip(tooltip_with("Back to Home", None::<&str>, palette))
+                        .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
+                )
+            })
+            .when(
+                active && self.is_home(tile) && !self.home_has_room(),
+                |header| {
+                    header.child(
+                        button("home-expand", "Catch up", palette)
+                            .relative()
+                            .flex_none()
+                            .h(px(28.))
+                            .text_size(px(12.))
+                            .children(probe::region(&self.probe, "home-expand", None))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.fullscreen_tile(cx);
+                                app.home_mark_seen(cx);
+                            })),
+                    )
+                },
+            )
             .child(
                 crate::ui::pantheon_ui::chat_name(
                     self.tile_project(tile).as_ref(),
@@ -306,7 +331,7 @@ impl Workspace {
                         icon_button("rightbar-toggle".into(), "layout-sidebar-right")
                             .children(probe::region(&self.probe, "rightbar-toggle", None))
                             .tooltip(tooltip_with(
-                                "Artifacts and changes",
+                                "Artifacts, changes and routines",
                                 Some("Ctrl Alt B"),
                                 palette,
                             ))

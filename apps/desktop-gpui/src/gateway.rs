@@ -401,7 +401,23 @@ fn peek_jsonrpc_reply_id(line: &[u8]) -> Option<u64> {
     None
 }
 
+#[cfg(test)]
+#[test]
+fn missing_session_is_distinct_from_a_transient_resume_failure() {
+    let missing = serde_json::json!({"code": 4007, "message": "session not found"});
+    let transient = serde_json::json!({"code": 5001, "message": "session not found"});
+    assert!(
+        matches!(refused_from_error(&missing), Reply::Refused(reason) if reason == "session not found")
+    );
+    assert!(
+        matches!(refused_from_error(&transient), Reply::Refused(reason) if reason == "request failed")
+    );
+}
+
 fn refused_from_error(error: &Value) -> Reply {
+    if error["code"] == 4007 && error["message"] == "session not found" {
+        return Reply::Refused("session not found".into());
+    }
     Reply::Refused(
         reason_code(&error["message"])
             .or_else(|| reason_code(&error["data"]["reason"]))
@@ -492,12 +508,7 @@ fn decode_with_hints(
             };
             let hint = hints.and_then(|m| m.lock().ok().and_then(|mut map| map.remove(&req_id)));
             let reply = if let Some(error) = frame.error {
-                Reply::Refused(
-                    reason_code(&error["message"])
-                        .or_else(|| reason_code(&error["data"]["reason"]))
-                        .unwrap_or("request_failed")
-                        .replace('_', " "),
-                )
+                refused_from_error(&error)
             } else {
                 let result = frame.result.unwrap_or_default();
                 match hint {

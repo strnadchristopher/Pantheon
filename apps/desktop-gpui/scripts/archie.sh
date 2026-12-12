@@ -60,6 +60,12 @@ case "$cmd" in
       XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \
       TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 MVP="$mvp"
     echo "Acceptance artifacts: archie:$out"
+    # Older cached Gamescope helpers predate the GPUI-owned parity fixtures.
+    # Adapt the disposable copy only; parallel worktrees share the original.
+    sed "s|tools/gpui-parity/fixtures/content.json|apps/desktop-gpui/tests/fixtures/parity/content.json|g" \
+      "$runner" > "$out/runner.py"
+    export PYTHONPATH="$r${PYTHONPATH:+:$PYTHONPATH}"
+    runner="$out/runner.py"
     rc=0
     timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \

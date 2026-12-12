@@ -56,24 +56,6 @@ impl Page {
             Self::Agents => "agent",
         }
     }
-
-    pub fn empty(self) -> &'static str {
-        match self {
-            Self::Capabilities => "No plugins installed",
-            Self::Agents => "No agents available",
-            Self::Library => "Nothing here yet",
-            Self::Routines => "No routines yet",
-            Self::Connections | Self::Machines => "No entries",
-        }
-    }
-
-    pub fn read_error(self) -> &'static str {
-        match self {
-            Self::Library => "The library could not load",
-            Self::Routines => "The routines could not load",
-            _ => "The page could not load",
-        }
-    }
 }
 
 pub struct PageContent {
