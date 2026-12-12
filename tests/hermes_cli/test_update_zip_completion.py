@@ -46,7 +46,7 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     root.mkdir()
     (root / "pyproject.toml").write_text('[project]\nversion="1.0"\n', encoding="utf-8")
     (root / "payload.txt").write_text("old", encoding="utf-8")
-    for name in ("tools/code.py", "apps/desktop/source.js", "apps/desktop/release/Hermes.exe",
+    for name in ("tools/code.py", "ui-tui/src/entry.tsx", "ui-tui/dist/entry.js",
                  "venv/keep", "node_modules/keep", ".env"):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +55,7 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     with zipfile.ZipFile(archive, "w") as out:
         out.writestr("hermes-agent-main/pyproject.toml", '[project]\nversion="2.0"\n')
         out.writestr("hermes-agent-main/payload.txt", "new")
-        for name in ("new-entry/data", "tools/code.py", "apps/desktop/source.js",
+        for name in ("new-entry/data", "tools/code.py", "ui-tui/src/entry.tsx",
                      "venv/keep", "node_modules/keep", ".env"):
             out.writestr("hermes-agent-main/" + name, "new")
         out.comment = b"8192da90e0afb20010a1c2f5da83db305d05ac5a"  # git archive's commit identity
@@ -147,9 +147,10 @@ def test_zip_command_migrates_profiles_recovers_snapshot_and_verifies_fleet(
     assert b"EXAMPLE_TOKEN" not in (state.sibling / ".env").read_bytes()
     assert json.loads(state.jobs.read_text()) == state.original_jobs
     assert (state.root / "payload.txt").read_text() == "new"
-    for name in ("tools/code.py", "apps/desktop/source.js", "new-entry/data"):
+    for name in ("tools/code.py", "ui-tui/src/entry.tsx", "new-entry/data"):
         assert (state.root / name).read_text(encoding="utf-8") == "new"
-    for name in ("apps/desktop/release/Hermes.exe", "venv/keep", "node_modules/keep", ".env"):
+    # The TUI bundle is a gitignored build output the source ZIP never ships: the swap keeps it.
+    for name in ("ui-tui/dist/entry.js", "venv/keep", "node_modules/keep", ".env"):
         assert (state.root / name).read_text(encoding="utf-8") == "retained"
     assert state.events == ["prepare", *([("marker", True)] if gateway_mode else []),
                             "restart", "resume", "finalize"]
@@ -418,15 +419,15 @@ def test_venv_layout_explicit_and_native(tmp_path, windows, folder, executable):
         assert venv_python(tmp_path) == tmp_path / folder / executable
 
 
-@pytest.mark.platforms("macos")
-@pytest.mark.parametrize(("mechanism", "rebuilt"), [("self", True), ("electron-updater", False)])
-def test_installed_app_without_a_checkout_build_is_still_rebuilt(zip_update, monkeypatch, tmp_path, mechanism, rebuilt):
-    """#52339: an installed Hermes.app only ``hermes update`` refreshes needs a Desktop build even
-    when release/ is gone, or it never gets newer. A self-updating release is not ours to rebuild."""
+@pytest.mark.platforms("posix")  # POSIX symlink semantics
+def test_installed_app_is_never_rebuilt_from_the_checkout(zip_update, monkeypatch, tmp_path):
+    """Pantheon builds no desktop app from the checkout (#52339's rebuild of an installed Hermes.app
+    left with upstream's Electron client): even an installed app that ``hermes update`` used to
+    refresh gets no Desktop build, only the remaining products."""
     installed = tmp_path / "Applications" / "Hermes.app"
     (installed / "Contents" / "Resources").mkdir(parents=True)
     (installed / "Contents" / "Resources" / "install-stamp.json").write_text(
-        json.dumps({"updateMechanism": mechanism}), encoding="utf-8")
+        json.dumps({"updateMechanism": "self"}), encoding="utf-8")
     monkeypatch.setattr("hermes_cli.gui_uninstall.packaged_gui_app_paths", lambda: [installed])
     # The checkout under the default Hermes home is the one an installed app runs.
     (tmp_path / "default-home").mkdir()
@@ -440,7 +441,7 @@ def test_installed_app_without_a_checkout_build_is_still_rebuilt(zip_update, mon
 
     update_cmd._cmd_update_impl(SimpleNamespace(branch="main", yes=True), False)
 
-    assert built == [rebuilt]
+    assert built == [False]
 
 
 def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, monkeypatch):

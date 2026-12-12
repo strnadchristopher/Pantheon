@@ -1,7 +1,7 @@
 """Frozen main.py imports for updater code still running after a checkout swap.
 
-These are not the live helpers in main_desktop, main_install_repair or
-main_web_build. Returning from an old installer can trigger a retry or report
+These are not the live helpers in main_install_repair or main_web_build (or the
+Electron launcher Pantheon removed). Returning from an old installer can trigger a retry or report
 success, so those call paths stop for relaunch instead.
 """
 
@@ -27,6 +27,17 @@ class ShimQuarantineError(RuntimeError):
 def _desktop_stamp_path() -> NoReturn:
     # Shim to stop the old updater doing work until relaunch, not select a build stamp.
     stop_historical_updater("hermes_cli.old_updater_main._desktop_stamp_path")
+
+
+def _desktop_dist_exists(desktop_dir: Path) -> bool:
+    # Pantheon builds no Electron app from the checkout: an old updater asking whether one is
+    # built gets the true answer, so it never tries to rebuild one.
+    return False
+
+
+def _desktop_packaged_executable(desktop_dir: Path) -> None:
+    # Same: there is no packaged Electron app in a Pantheon checkout.
+    return None
 
 
 def _detect_broken_lazy_refresh_imports(

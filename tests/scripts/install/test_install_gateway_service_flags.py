@@ -106,9 +106,9 @@ def test_install_ps1_gateway_stage_runs_the_service_choice(tmp_path, pinned_git_
     assert powershell
     install = tmp_path / "install"
     (install / ".hermes" / "bin").mkdir(parents=True)
-    helpers = install / "scripts" / "desktop-update"
+    helpers = install / "scripts"
     helpers.mkdir(parents=True)
-    shutil.copy(REPO_ROOT / "scripts" / "desktop-update" / "runtime.ps1", helpers / "runtime.ps1")
+    shutil.copy(REPO_ROOT / "scripts" / "install-runtime.ps1", helpers / "install-runtime.ps1")
     log = tmp_path / "argv.log"
     fake = tmp_path / "fake_hermes.py"
     fake.write_text(

@@ -1,4 +1,4 @@
-name: Fork Desktop release
+name: Fork release (Pantheon GPUI)
 on:
   push:
     branches: [main]
@@ -25,176 +25,6 @@ jobs:
         run: |
           echo "build=$(date -u +%Y%m%d.%H%M)-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
           echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: identity
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Match the upstream Linux x64 ABI floor (GLIBC 2.35).
-          - runner: ubuntu-22.04
-            target: linux-x64
-          - runner: windows-latest
-            target: win32-x64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    env:
-      BUILD_ID: ${{ needs.identity.outputs.build }}
-      BUILT_AT: ${{ needs.identity.outputs.time }}
-      NODE_OPTIONS: --max-old-space-size=6144
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: runner.os == 'Linux'
-        with:
-          python-version: "3.12"
-      # Linux only: pnpm links Windows node_modules with junctions, which actions/cache does not
-      # restore (esbuild then fails with "Access is denied"); Windows always installs.
-      # A hit skips install and native rebuilds; native-deps carries its own receipt, which
-      # build.mjs re-validates (inputs identity + tree digest) before reusing it.
-      - name: Restore node_modules and native build cache
-        id: node-modules-cache
-        if: runner.os == 'Linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            apps/*/node_modules
-            ui-tui/node_modules
-            ui-tui/packages/*/node_modules
-            tests-js/node_modules
-            web/node_modules
-            apps/desktop/build/native-deps
-            apps/desktop/build/native-deps.prepared.json
-          key: fork-node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-      # Windows caches only native-deps: its C# HUD helper is not byte-reproducible, so a
-      # restaged tree would never match the renderer receipt below. (Caching pnpm's store was
-      # measured slower than installing from the registry: 24 s restore vs a 19 s install.)
-      - name: Restore Windows native build cache
-        if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/desktop/build/native-deps
-            apps/desktop/build/native-deps.prepared.json
-          key: fork-native-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json', 'package.json', 'apps/*/package.json', 'ui-tui/package.json', 'ui-tui/packages/*/package.json', 'tests-js/package.json', 'web/package.json', 'apps/desktop/electron/native/**', 'apps/desktop/scripts/stage-native-deps.mjs', 'apps/desktop/scripts/prepared-native-deps.mjs', 'apps/desktop/scripts/build-hud-modifier-monitor.mjs') }}
-      - name: Install dependencies (cache miss)
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: |
-          npm install -g "pnpm@$(node -p "require('./pm/lock.json').packages.pnpm.version")"
-          pnpm install --frozen-lockfile --ignore-scripts
-      - name: Install Linux HUD build dependencies (cache miss)
-        if: runner.os == 'Linux' && steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev
-      - name: Rebuild Linux native dependencies (cache miss)
-        if: runner.os == 'Linux' && steps.node-modules-cache.outputs.cache-hit != 'true'
-        run: |
-          pnpm rebuild esbuild
-          # node-pty's install script removes its npm prebuilds with this flag.
-          # Staging otherwise copies both build/Release and the target prebuild.
-          npm_config_build_from_source=true pnpm rebuild node-pty
-      - name: Verify Linux native node-pty layout
-        if: runner.os == 'Linux'
-        run: |
-          pty=apps/desktop/node_modules/node-pty
-          test -s "$pty/build/Release/pty.node"
-          test ! -e "$pty/prebuilds/linux-x64"
-      - name: Rebuild Windows native dependencies
-        if: runner.os == 'Windows'
-        run: |
-          pnpm rebuild esbuild node-pty
-      # Saved by every run, restored from the newest with the same sources: build.mjs reuses the
-      # renderer only when its receipt (sources, env, native inputs, output bytes) still matches,
-      # and an exact-key hit would never refresh a receipt that stopped matching.
-      - name: Restore desktop renderer build cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/dist
-          key: fork-desktop-dist-v2-${{ runner.os }}-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/public/**', 'apps/desktop/assets/**', 'apps/desktop/index.html', 'apps/desktop/vite.config.ts', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            fork-desktop-dist-v2-${{ runner.os }}-${{ hashFiles('apps/desktop/src/**', 'apps/desktop/public/**', 'apps/desktop/assets/**', 'apps/desktop/index.html', 'apps/desktop/vite.config.ts', 'apps/desktop/package.json', 'apps/shared/**', 'pnpm-lock.yaml') }}-
-            fork-desktop-dist-v2-${{ runner.os }}-
-      - name: Restore packager toolset cache
-        if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/desktop-inputs/packager
-          key: fork-packager-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/package.json') }}
-      - name: Prepare Electron and build identity
-        run: |
-          node scripts/build/electron-runtime.mjs --source "$PWD"
-          mkdir -p apps/desktop/build/fork-release artifacts
-          jq -n --arg buildId "$BUILD_ID" --arg commit "$GITHUB_SHA" --arg builtAt "$BUILT_AT" \
-            '{buildId:$buildId,commit:$commit,builtAt:$builtAt}' > apps/desktop/build/fork-release/fork-build.json
-      - name: Package Linux archive
-        if: runner.os == 'Linux'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          node apps/desktop/scripts/build.mjs
-          node apps/desktop/scripts/run-electron-builder.mjs --dir --publish never
-          unpacked=apps/desktop/release/linux-unpacked
-          test -x "$unpacked/Hermes"
-          test -s "$unpacked/resources/fork-build.json"
-          # Bundle-level SyntaxErrors (e.g. a duplicate banner import) pass tsc but kill the main process.
-          node --check apps/desktop/dist/electron-main.mjs
-          # pigz -9 on the runner's cores: smaller than the old single-threaded gzip -6 and faster.
-          if command -v pigz >/dev/null 2>&1; then
-            tar -I 'pigz -9' -cf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
-          else
-            tar -czf "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz" -C "$unpacked" .
-          fi
-      - name: Verify Linux archive ABI and terminal
-        if: runner.os == 'Linux'
-        run: bash scripts/desktop-fork/verify-linux-archive "artifacts/Hermes-fork-$BUILD_ID-linux-x64.tar.gz"
-      - name: Build Windows junction helper
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $source = Join-Path $env:GITHUB_WORKSPACE 'scripts\desktop-fork\fork-junction.cs'
-          $output = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\build\fork-release\fork-junction.exe'
-          & $compiler /nologo /target:exe "/out:$output" $source
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "Missing junction helper at $output" }
-      - name: Package Windows zip
-        if: runner.os == 'Windows'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          node apps/desktop/scripts/build.mjs
-          # Build unpacked directory so prepare-packaging-tools reuses the host Electron runtime
-          # and skip electron-builder's single-threaded zip pass (96 s on main) for multi-threaded 7z.
-          # -mx=5 is ~25 s and 0.6% larger than electron-builder's zip; -mx=7 matches its size but
-          # costs ~30 s more on this job, the slowest in the run.
-          node apps/desktop/scripts/run-electron-builder.mjs --dir --win --x64 --publish never
-          unpacked=apps/desktop/release/win-unpacked
-          test -f "$unpacked/Hermes.exe"
-          test -s "$unpacked/resources/fork-build.json"
-          test -s "$unpacked/resources/fork-junction.exe"
-          out_zip="$(cygpath -w "$PWD/artifacts/Hermes-fork-$BUILD_ID-win32-x64.zip")"
-          rm -f "artifacts/Hermes-fork-$BUILD_ID-win32-x64.zip"
-          seven_zip="$(command -v 7z || echo '/c/Program Files/7-Zip/7z.exe')"
-          (cd "$unpacked" && "$seven_zip" a -tzip -mx=5 -mmt=on "$out_zip" * >/dev/null)
-          "$(cygpath -u "$WINDIR")/System32/tar.exe" -tf "artifacts/Hermes-fork-$BUILD_ID-win32-x64.zip" |
-            tr -d '\r' | sed 's#^\./##' > artifacts/windows-members.txt
-          grep -Fxq 'Hermes.exe' artifacts/windows-members.txt
-          grep -Fxq 'resources/fork-build.json' artifacts/windows-members.txt
-          grep -Fxq 'resources/fork-junction.exe' artifacts/windows-members.txt
-          rm artifacts/windows-members.txt
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: fork-${{ matrix.target }}
-          path: artifacts/*
-          compression-level: 0
-          if-no-files-found: error
 
   gpui:
     needs: identity
@@ -257,7 +87,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             apps/desktop-gpui/target
-          key: gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**', 'apps/desktop/public/pantheon-ink.png', 'apps/desktop/public/pantheon-light.png', 'apps/desktop/public/hermes-frames/hermes-frame-0.png', 'apps/desktop/src/assets/portal-noise-*.png', 'apps/desktop/src/fonts/*.ttf', 'apps/desktop/assets/tray-ink.png', 'apps/desktop/assets/icon.png') }}
+          key: gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ hashFiles('apps/desktop-gpui/Cargo.toml', 'apps/desktop-gpui/build.rs', 'apps/desktop-gpui/src/**', 'apps/desktop-gpui/plugins/**', 'apps/desktop-gpui/examples/**', 'apps/desktop-gpui/scripts/**', 'apps/desktop-gpui/tests/fixtures/**', 'apps/desktop-gpui/assets/**', 'apps/desktop-gpui/packaging/**') }}
           restore-keys: |
             gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
             gpui-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-
@@ -278,16 +108,7 @@ jobs:
             apps/desktop-gpui/scripts \
             apps/desktop-gpui/tests/fixtures \
             apps/desktop-gpui/assets \
-            apps/desktop-gpui/packaging \
-            apps/desktop/public/pantheon-ink.png \
-            apps/desktop/public/pantheon-light.png \
-            apps/desktop/public/hermes-frames/hermes-frame-0.png \
-            apps/desktop/src/assets/portal-noise-dark.png \
-            apps/desktop/src/assets/portal-noise-light.png \
-            apps/desktop/src/fonts/MonaSans.ttf \
-            apps/desktop/src/fonts/Oswald.ttf \
-            apps/desktop/assets/tray-ink.png \
-            apps/desktop/assets/icon.png
+            apps/desktop-gpui/packaging
       - name: Build native Windows junction helper
         if: runner.os == 'Windows'
         shell: pwsh
@@ -327,16 +148,7 @@ jobs:
             apps/desktop-gpui/scripts \
             apps/desktop-gpui/tests/fixtures \
             apps/desktop-gpui/assets \
-            apps/desktop-gpui/packaging \
-            apps/desktop/public/pantheon-ink.png \
-            apps/desktop/public/pantheon-light.png \
-            apps/desktop/public/hermes-frames/hermes-frame-0.png \
-            apps/desktop/src/assets/portal-noise-dark.png \
-            apps/desktop/src/assets/portal-noise-light.png \
-            apps/desktop/src/fonts/MonaSans.ttf \
-            apps/desktop/src/fonts/Oswald.ttf \
-            apps/desktop/assets/tray-ink.png \
-            apps/desktop/assets/icon.png
+            apps/desktop-gpui/packaging
       - name: Stage native release identity
         run: |
           rm -rf "$RUNNER_TEMP/gpui-package"

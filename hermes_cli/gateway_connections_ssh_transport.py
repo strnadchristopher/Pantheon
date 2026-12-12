@@ -1,6 +1,6 @@
 """OpenSSH ControlMaster transport for gateway SSH connections.
 
-Server-side port of Desktop's ``apps/desktop/electron/ssh-connection.ts`` (POSIX mux path
+Server-side port of Desktop's upstream ``apps/desktop/electron/ssh-connection.ts`` (POSIX mux path
 only). Uses the system ``ssh`` client so ``~/.ssh/config``, the agent, ProxyJump and hardware
 keys work unchanged. Every invocation runs with ``BatchMode=yes`` (a spawned ssh must never hang
 on a passphrase/2FA prompt), ``StrictHostKeyChecking=accept-new`` (TOFU; a changed key fails

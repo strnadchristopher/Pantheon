@@ -1,10 +1,10 @@
-// The update-marker reader a packaged Desktop shipped at be3fd671d70 (apps/desktop/electron/update-marker.ts
+// The update-marker reader a packaged Desktop shipped at be3fd671d70 (upstream apps/desktop/electron/update-marker.ts
 // lines 1-160, verbatim): the old reader new hand-off scripts must keep parked. Never edit it.
 /**
  * In-app update mutual-exclusion marker (#50238).
  *
  * The Tauri updater writes HERMES_HOME/.hermes-update-in-progress for the whole
- * duration of an `--update` run (see apps/bootstrap-installer/src-tauri/src/
+ * duration of an `--update` run (see upstream apps/bootstrap-installer/src-tauri/src/
  * update.rs `UpdateMarkerGuard`). The marker body is two lines: the updater's
  * pid and the unix-seconds it started.
  *

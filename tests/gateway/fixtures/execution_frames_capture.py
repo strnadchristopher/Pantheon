@@ -2,12 +2,12 @@
 
 Two successive owners (runtime epochs 1 and 2) each run one turn on the same
 session, then the second owner applies an idle ``rename`` mutation and cancels
-the head of a paused queue. The Desktop
-fixture ``apps/desktop/src/lib/execution-authority.frames.json`` is this
-module's output; regenerate it with::
+the head of a paused queue. Upstream's Electron fixture
+(upstream ``apps/desktop/src/lib/execution-authority.frames.json``) is this module's output; Pantheon keeps
+the copy its last Electron release shipped in ``tests/fixtures/legacy_desktop/`` and compares against it.
+Print a fresh capture with::
 
-    PYTHONPATH=. .venv/bin/python tests/gateway/fixtures/execution_frames_capture.py \
-        apps/desktop/src/lib/execution-authority.frames.json
+    PYTHONPATH=. .venv/bin/python tests/gateway/fixtures/execution_frames_capture.py OUT.json
 """
 import asyncio
 import json

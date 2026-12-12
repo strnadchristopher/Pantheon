@@ -1,8 +1,8 @@
 """Closed desktop action ids shared by collection and export validation."""
 
 # Button presses per day. Action ids are the Desktop keybinding registry (KEYBIND_ACTIONS in
-# apps/desktop/src/lib/keybinds/actions.ts) plus the typed button table DESKTOP_BUTTON_ACTIONS in
-# apps/desktop/src/store/desktop-metrics.ts; contributed/plugin actions collapse to `other`.
+# upstream apps/desktop/src/lib/keybinds/actions.ts) plus the typed button table DESKTOP_BUTTON_ACTIONS in
+# upstream apps/desktop/src/store/desktop-metrics.ts; contributed/plugin actions collapse to `other`.
 DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
 DESKTOP_KEYBIND_ACTION_IDS = frozenset({
     "appearance.toggleMode", "composer.cancel", "composer.dictate", "composer.focus", "composer.help",
@@ -78,7 +78,7 @@ DESKTOP_IA_ACTION_IDS = frozenset(
 DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | DESKTOP_IA_ACTION_IDS | {"other"}
 DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut", "state"})
 
-# Saved machine connections (Electron's connection registry, apps/desktop/electron/connection-registry.ts)
+# Saved machine connections (Electron's connection registry, upstream apps/desktop/electron/connection-registry.ts)
 # and how connecting to them went, one report per finished Desktop day. Counts only: never a label,
 # host, URL, user, key path or id. The local connection always exists, so only the others are counted.
 DESKTOP_CONNECTIONS_METRIC = "hermes.desktop.connections"

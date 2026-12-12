@@ -24,7 +24,7 @@ on:
         type: string
         default: ''
       release-phase:
-        description: "Stable-release phase: 'test' or 'publish'. Empty keeps the standalone triggers."
+        description: "Release phase: 'test' or 'publish'. Empty keeps the standalone triggers."
         required: false
         type: string
         default: ''
@@ -68,8 +68,9 @@ env:
 
 jobs:
   # Resolve the release phase, then (outside release phases) classify the PR's
-  # changed files. Release modes run only via workflow_call from the parent
-  # stable-release workflow, which passes the candidate commit.
+  # changed files. Release modes run only via workflow_call with release-phase
+  # (upstream's stable-release workflow; Pantheon carries no caller), which
+  # passes the candidate commit.
   #
   # Classification used to be a separate `detect` job that started right after
   # this one on the same runner: a second billed minute for ~10s of work. Its
@@ -537,7 +538,8 @@ jobs:
         run: docker buildx imagetools inspect "${IMAGE_NAME}:main${SUFFIX}"
 
   # ===========================================================================
-  # Staged stable-release path (workflow_call from stable-release.yml).
+  # Staged release path (workflow_call with release-phase; upstream's caller,
+  # stable-release.yml, is not part of Pantheon).
   # The caller is dispatched on the exact stable TAG, so github.sha in every
   # reusable call is the release candidate commit.
   # ===========================================================================

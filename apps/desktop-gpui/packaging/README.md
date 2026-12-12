@@ -1,11 +1,12 @@
 # Native Pantheon releases
 
-Every fork release includes both Electron and native GPUI archives with the same
-build ID. Native assets are `Hermes-gpui-<buildId>-win32-x64.zip` and
-`Hermes-gpui-<buildId>-linux-x64.tar.gz`. `latest.json` adds `win32-x64-gpui` and
-`linux-x64-gpui` beside Electron's existing keys; the release also carries the
+Every fork release ships the native GPUI client only; Pantheon no longer builds
+the Electron client. The assets are `Hermes-gpui-<buildId>-win32-x64.zip` and
+`Hermes-gpui-<buildId>-linux-x64.tar.gz`. `latest.json` carries only the
+`win32-x64-gpui` and `linux-x64-gpui` keys; the release also carries the
 `install-gpui.sh` and `install-gpui.ps1` bootstraps. Each asset includes its size and
-SHA-256. The Electron parser explicitly selects only its own keys.
+SHA-256. Electron builds installed earlier still poll the feed for their own keys,
+find none, and keep running the build they have.
 
 ## First Linux install
 
@@ -56,8 +57,8 @@ gpui/
   previous -> releases/<priorBuildId>
 ```
 
-Electron's sibling `Hermes-Fork\current`, releases and **Hermes** shortcut are
-independent. Native updates never stop or replace a Hermes gateway.
+A previously installed Electron build's sibling `Hermes-Fork\current`, releases and
+**Hermes** shortcut are independent and left untouched. Native updates never stop or replace a Hermes gateway.
 
 ## Update and rollback
 

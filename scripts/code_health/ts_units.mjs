@@ -240,9 +240,7 @@ const statusComparisons = new Set([
   K.EqualsEqualsToken, K.ExclamationEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken
 ])
 const lifecycleRules = [
-  ['HX024', new Set(['state', 'connectionState']), new Set(['idle', 'connecting', 'open', 'closed', 'error'])],
-  ['HX025', new Set(['phase']), new Set(['idle', 'checking', 'available', 'downloading', 'ready_to_restart', 'error'])],
-  ['HX026', new Set(['phase']), new Set(['live', 'text-out', 'overlay-out', 'gone'])]
+  ['HX024', new Set(['state', 'connectionState']), new Set(['idle', 'connecting', 'open', 'closed', 'error'])]
 ]
 
 function rawStatusRuleFor(field, value) {

@@ -2,8 +2,8 @@
 
 The dashboard loads its bundled fonts (the terminal face) from ``/fonts/`` and
 ``/fonts-terminal/``. Those files ship in the dashboard's ``web/public`` tree, which the dashboard
-build copies into its own dist, but the Webapp serves ``apps/desktop/dist-webapp`` and has no
-``fonts/`` dir. A font missing
+build copies into its own dist, but the Webapp serves its own prebuilt bundle
+(``hermes_cli.webapp.webapp_dist_dir``), which has no ``fonts/`` dir. A font missing
 from the served dist is read from the packaged dashboard dist (``HERMES_WEB_DIST`` / ``web_dist``,
 which is all a Nix or wheel install ships, since those exclude ``web/``), then from a source
 checkout's ``web/public``.

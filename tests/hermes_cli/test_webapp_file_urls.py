@@ -1,7 +1,7 @@
 """The gateway resolves the Webapp's requests for a ``file:`` URL to the file the URL names.
 
 The Webapp asks in two forms (the renderer half is pinned in
-``apps/desktop/src/lib/browser-file-urls.test.ts``). Image and preview reads
+upstream ``apps/desktop/src/lib/browser-file-urls.test.ts``). Image and preview reads
 (``/api/fs/read-data-url``, ``/api/fs/read-text``) carry the native path the shared ``file:`` URL
 parser gives: ``C:\\...`` for a drive letter, ``\\\\host\\share\\...`` for a UNC host. Audio and video
 carry the ``file:`` URL itself, ticketed through ``POST /api/files/ticket``, and the gateway decodes it

@@ -31,16 +31,12 @@ function contains(parent, child) {
 
 const productMarker = '.hermes-product'
 const productOwner = 'hermes-frontend-product-v1\n'
-const developerOutputs = ['ui-tui/dist', 'hermes_cli/web_dist', 'apps/desktop/dist', 'apps/desktop/dist-webapp', 'apps/desktop/build/native-deps']
-
-// `pnpm run builder --<platform> --<arch>` stages one native tree per target
-// (apps/desktop/scripts/run-electron-builder.mjs): build/native-deps-<platform>-<arch>.
-const nativeTargetOutput = /^apps[\\/]desktop[\\/]build[\\/]native-deps-(darwin|linux|win32)-(x64|arm64)$/
+const developerOutputs = ['ui-tui/dist', 'hermes_cli/web_dist']
 
 function developerOutput(source, out) {
   if (!source) return false
   const relative = path.relative(path.resolve(source), path.resolve(out))
-  return developerOutputs.some(name => relative === path.join(name)) || nativeTargetOutput.test(relative)
+  return developerOutputs.some(name => relative === path.join(name))
 }
 
 // A destination name alone does not confer ownership of its existing contents.
@@ -71,7 +67,7 @@ export function productOutput(source, out, inputs) {
   // In-tree products have explicit homes; everything else under source is an
   // input, even when this particular compiler does not read it.
   const generated = developerOutput(src, dest)
-    || ['.build', 'apps/desktop/build/products'].some(name => {
+    || ['.build'].some(name => {
       const root = path.join(src, name)
       return dest !== root && contains(root, dest)
     })

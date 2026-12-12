@@ -10,7 +10,7 @@ export const todoTone = (status: TodoItem['status']): TodoTone =>
 
 /** DFS order of a (possibly nested) todo list: [item, depth] pairs, parents
  *  before children. Dangling/cyclic parents degrade to depth 0. Mirrors
- *  apps/desktop/src/lib/todos.ts's todoTree() so both surfaces render the
+ *  upstream's apps/desktop/src/lib/todos.ts todoTree() so both surfaces render the
  *  same hierarchy from the same `parent` field. */
 export function todoTree(todos: readonly TodoItem[]): [TodoItem, number][] {
   const ids = new Set(todos.map(t => t.id))

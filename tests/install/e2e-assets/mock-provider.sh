@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Start/stop the mock inference server and point the app at it as a REAL
+# Start/stop the mock inference server and point the install at it as a REAL
 # configured provider.
 #
-# Why: the desktop app boots to the onboarding overlay when no provider is
-# configured - a fullscreen div that intercepts every click, which killed
-# the app-update legs. Seeding a fake key makes the overlay vanish but
-# leaves a lying app; this makes the app GENUINELY configured (config.yaml
-# provider + key env, exactly what tests-js/scripts/mock-server.ts's
-# dev:mock flow writes) with a real, chat-capable backend.
+# Why: an updating user has a provider configured, and the user-state checks
+# need a real chat turn. Seeding a fake key would leave a lying install; this
+# makes it GENUINELY configured (config.yaml provider + key env, exactly what
+# tests-js/scripts/mock-provider-config.ts writes) with a real,
+# chat-capable backend.
 #
 # Usage (sourced from a driver):
 #   mock_start <workroot>      start, write config into $HERMES_HOME
@@ -34,9 +33,8 @@ mock_start() {
     live_url="$(cat "$MOCK_URLFILE")"
     export HERMES_E2E_MOCK_URL="$live_url"
     ok "mock inference server already live: $live_url"
-    # The config write is NOT optional: this is what re-points the app at a live
-    # endpoint, and callers that only want that (the app-update flow, whose app
-    # reads config.yaml/.env rather than the env var) depend on it.
+    # The config write is NOT optional: this is what re-points the install at a
+    # live endpoint.
     mock_configure_provider "$live_url"
     return 0
   fi

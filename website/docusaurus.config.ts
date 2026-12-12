@@ -80,10 +80,6 @@ const config: Config = {
             to: '/user-guide/skills/optional/software-development/software-development-hermes-agent-skill-authoring',
           },
           {
-            from: '/user-guide/skills/bundled/software-development/software-development-inspecting-hermes-desktop-dom',
-            to: '/user-guide/skills/optional/software-development/software-development-inspecting-hermes-desktop-dom',
-          },
-          {
             from: '/user-guide/skills/bundled/software-development/software-development-node-inspect-debugger',
             to: '/user-guide/skills/optional/software-development/software-development-node-inspect-debugger',
           },
@@ -237,7 +233,7 @@ const config: Config = {
         {
           title: 'More',
           items: [
-            { label: 'Desktop Download', href: 'https://hermesagent.com/' },
+            { label: 'Desktop Download', href: 'https://github.com/strnadchristopher/Pantheon/releases/latest' },
             { label: 'Compare Hermes Agent', href: 'https://hermesagent.com/compare' },
             { label: 'GitHub', href: 'https://github.com/NousResearch/hermes-agent' },
             { label: 'Nous Research', href: 'https://nousresearch.com' },

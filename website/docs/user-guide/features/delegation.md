@@ -283,7 +283,7 @@ delegation:
 
 If omitted, subagents use the same model as the parent.
 
-In Desktop, set the same keys under **Settings → Model → Subagents** (see [Desktop](../desktop.md#subagent-models-and-limits)). The page edits the agent chosen under **Applies to**, affects subagents launched after you click **Apply**, and never changes the main model or a child that is already running.
+In the Electron Hermes Desktop app (installed builds; Pantheon no longer ships it), set the same keys under **Settings → Model → Subagents**. The page edits the agent chosen under **Applies to**, affects subagents launched after you click **Apply**, and never changes the main model or a child that is already running.
 
 ### Cost strategy: frontier planner, inexpensive workers
 
