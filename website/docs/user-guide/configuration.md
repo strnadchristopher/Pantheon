@@ -3369,6 +3369,11 @@ checkpoints:
 
 ## Delegation
 
+`delegation.prewarm` prepares workers in the background to reduce startup time.
+`delegation.prewarm_count` sets the target per profile and configuration (default 2,
+range 0–8). Set `delegation.phase_timing` to `true` to record startup phase timings
+when diagnosing slow delegation. Timing is off by default.
+
 Configure subagent behavior for the delegate tool:
 
 ```yaml
@@ -3469,6 +3474,20 @@ Hermes uses two different context scopes:
 See also:
 - [Personality & SOUL.md](./features/personality.md)
 - [Context Files](./features/context-files.md)
+
+## Pantheon project discovery and older desktop settings
+
+`desktop.repo_scan_enabled` controls repository discovery under `desktop.repo_scan_roots`.
+With no roots configured, the gateway does not scan the filesystem. Use
+`desktop.repo_scan_exclude_paths` to skip directories. Projects discovered through
+sessions remain available when scanning is off.
+
+Profiles from the former Electron client may still contain `display.resume_last_session`
+(reopen the last view), `desktop.electron_flags` (launch arguments),
+`desktop.renderer_max_old_space_mb` (renderer memory limit), `desktop.ozone_platform_hint`
+(Linux display backend), `desktop.manage_launcher_entry` (Linux launcher management),
+`desktop.macos_signing_identity` (local signing), and `desktop.ssh_path` (Windows SSH
+executable). These are compatibility settings, not GPUI launch controls.
 
 ## Pantheon upstream intake
 
