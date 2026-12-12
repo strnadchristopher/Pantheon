@@ -13,9 +13,7 @@ impl Render for Editor {
             .id("editor")
             .w_full()
             .overflow_hidden()
-            .when(!self.single_line, |view| {
-                view.font_family("Geist")
-            })
+            .when(!self.single_line, |view| view.font_family("Geist"))
             .key_context("Editor")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)

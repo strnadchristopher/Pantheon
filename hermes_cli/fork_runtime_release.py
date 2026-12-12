@@ -60,7 +60,7 @@ def channel() -> str:
         try:
             from hermes_constants import get_hermes_home
 
-            saved = json.loads((get_hermes_home() / "desktop" / "ui-settings.json").read_text(encoding="utf-8"))
+            saved = json.loads((get_hermes_home() / "desktop" / "ui-settings.json").read_text(encoding="utf-8-sig"))
             chosen = saved["settings"].get("backendUpdateChannel")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             chosen = None
