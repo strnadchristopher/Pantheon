@@ -3,6 +3,36 @@ use gpui::{Context, Window};
 use hermes_desktop_gpui::{gateway::Reply, wire::*};
 
 impl Workspace {
+    /// A fixed composer budget, independent of queue length and model-facing payload size.
+    pub(crate) fn queued_previews(pending: &[PendingAdmission]) -> Vec<String> {
+        const ROWS: usize = 2;
+        const CHARS: usize = 160;
+        let mut previews = Vec::new();
+        let mut count = 0;
+        for item in pending
+            .iter()
+            .filter(|item| item.status == "queued" && item.is_human_input())
+        {
+            count += 1;
+            if previews.len() < ROWS {
+                let mut chars = item
+                    .text
+                    .split_whitespace()
+                    .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+                    .skip(1);
+                let mut text: String = chars.by_ref().take(CHARS).collect();
+                if chars.next().is_some() {
+                    text.push('…');
+                }
+                previews.push(format!("Queued · {text}"));
+            }
+        }
+        if count > ROWS {
+            previews.push(format!("+{} more queued", count - ROWS));
+        }
+        previews
+    }
+
     pub fn queue_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self
             .tabs
@@ -204,8 +234,72 @@ pub(super) fn retain_busy_inputs(previous: &[Message], next: &mut Vec<Message>) 
 
 #[cfg(test)]
 mod tests {
-    use super::retain_busy_inputs;
-    use hermes_desktop_gpui::wire::Message;
+    use super::{Workspace, retain_busy_inputs};
+    use hermes_desktop_gpui::wire::{Message, PendingAdmission};
+    use serde_json::json;
+
+    fn pending(text: &str, status: &str, automation: Option<bool>) -> PendingAdmission {
+        serde_json::from_value(json!({
+            "input_id": "synthetic-input", "text": text, "status": status,
+            "automation": automation
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn composer_queue_budget_bounds_many_long_multiline_human_entries_without_mutating_them() {
+        let text = format!("first\r\n\tsecond\u{2028}{}\nlast", "🦀".repeat(1000));
+        let items = vec![pending(&text, "queued", Some(false)); 1000];
+        let previews = Workspace::queued_previews(&items);
+        assert_eq!(previews.len(), 3);
+        assert_eq!(previews[2], "+998 more queued");
+        for preview in &previews[..2] {
+            assert!(preview.starts_with("Queued · first second "));
+            assert!(preview.ends_with('…'));
+            assert_eq!(preview.chars().count(), "Queued · ".chars().count() + 161);
+            assert!(
+                !preview
+                    .chars()
+                    .any(|ch| ch == '\n' || ch == '\r' || ch == '\t' || ch == '\u{2028}')
+            );
+        }
+        assert!(items.iter().all(|item| item.text == text
+            && item.input_id == "synthetic-input"
+            && item.status == "queued"));
+    }
+
+    #[test]
+    fn only_queued_humans_take_preview_slots_or_count_toward_the_remainder() {
+        let mut items = vec![pending("raw machine dump", "queued", Some(true)); 10];
+        items.extend([
+            pending("started", "started", Some(false)),
+            pending("unknown", "unknown", Some(false)),
+            pending("finished", "terminal", Some(false)),
+            pending("[IMPORTANT: Background process proc-1 exited (exit code 0).\nCommand: synthetic\nOutput:\ndone]", "queued", None),
+        ]);
+        assert!(Workspace::queued_previews(&items).is_empty());
+        items.push(pending("human one\nsecond line", "queued", None));
+        items.push(pending("human two", "queued", Some(false)));
+        assert_eq!(
+            Workspace::queued_previews(&items),
+            ["Queued · human one second line", "Queued · human two"]
+        );
+        items.push(pending("human three", "queued", Some(false)));
+        assert_eq!(Workspace::queued_previews(&items)[2], "+1 more queued");
+    }
+
+    #[test]
+    fn explicit_human_notices_stay_visible_and_exact_preview_limit_is_not_ellipsized() {
+        let text = "[IMPORTANT: Background process proc-1 exited (exit code 0).\nCommand: synthetic\nOutput:\ndone]";
+        let items = [
+            pending(text, "queued", Some(false)),
+            pending(&"é".repeat(160), "queued", None),
+        ];
+        let previews = Workspace::queued_previews(&items);
+        assert_eq!(previews[0], format!("Queued · {}", text.replace('\n', " ")));
+        assert_eq!(previews[1], format!("Queued · {}", "é".repeat(160)));
+    }
+
     #[test]
     fn refresh_keeps_steers_in_order_and_deduplicates_admitted_queue_messages() {
         let user = Message::plain("user", "start".into());

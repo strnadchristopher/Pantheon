@@ -14,6 +14,7 @@ pub fn is_machine_notice(message: &Message) -> bool {
         message.display_kind.as_deref(),
         Some(
             "model_switch"
+                | "internal_notification"
                 | "async_delegation_complete"
                 | "process_complete"
                 | "auto_continue"
@@ -504,6 +505,7 @@ mod tests {
     fn backend_notices_never_take_the_user_bubble_path() {
         for kind in [
             "model_switch",
+            "internal_notification",
             "async_delegation_complete",
             "process_complete",
             "auto_continue",

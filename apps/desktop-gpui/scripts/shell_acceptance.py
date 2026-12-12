@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from parity_driver import USAGE_OFFER_ANCHORS, X11, Window, apply_rect, require
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
+if os.environ.get("PARITY_PROCESS_SPILL"):
+    VIEWPORTS["wide"] = [1600, 1160]
 SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
@@ -144,6 +146,16 @@ def activity_journey(window, out, log):
                     f"activity toggle {key} did not reach {wanted}")
         time.sleep(0.15)
 
+    def open_praxis_processes():
+        if "rightbar-praxis" not in window.read()["anchors"]:
+            window.click("rightbar-toggle")
+            window.wait(lambda f: "rightbar-praxis" in f["anchors"], "right sidebar did not open")
+            time.sleep(0.35)  # The tab moves past the Close button while the panel slides in.
+        if "praxis-view" not in window.read()["anchors"]:
+            window.click("rightbar-praxis")
+        window.wait(lambda f: "activity-process-watch" in f["anchors"], "Praxis view did not list the process")
+        time.sleep(0.3)
+
     def theme(glass):
         set_appearance(window, "Walglass" if glass else "Dark", glass)
 
@@ -156,7 +168,7 @@ def activity_journey(window, out, log):
     window.ids.key("Return")
     window.wait(lambda f: f["state"].get("activityStack", {}).get("subagents") == 2
                 and "activity-made-changes" in f["anchors"]
-                and "activity-process-watch" in f["anchors"], "two subagents and supporting activity did not hydrate")
+                and f["state"]["activityStack"]["runningProcesses"] == 1, "two subagents and supporting activity did not hydrate")
     time.sleep(0.3)
     capture("activity-two-subagents.png")
     capture("activity-tools-running.png")
@@ -192,10 +204,15 @@ def activity_journey(window, out, log):
     time.sleep(0.2)
     capture("activity-todo-shelf.png")
     stack_toggle("activity-todos", "todos", False)
+    # Background commands live in the Praxis view, not above the composer.
+    require("activity-process-watch" not in window.read()["anchors"], "a process row is loose above the composer")
+    open_praxis_processes()
     stack_toggle("activity-process-watch", "process:watch", True)
     time.sleep(0.2)
     capture("activity-background-process.png")
     stack_toggle("activity-process-watch", "process:watch", False)
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "Praxis view did not close")
     stack_toggle("activity-made-changes", "review", True)
     window.wait(lambda f: "activity-review" in f["anchors"], "review did not expand")
     time.sleep(0.3)
@@ -261,6 +278,7 @@ def activity_journey(window, out, log):
     time.sleep(0.4)  # The sidebar slides shut; let the shelf settle before Stop.
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
+    open_praxis_processes()
     window.click("activity-stop-process-watch")
     window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
     capture("activity-process-stopped.png")
@@ -1068,6 +1086,16 @@ def journey(window, out, log):
         window.png(out / 'shell-quota-refreshed.png')
         return
     require(window.read()["state"]["portalIcons"] is True, "bundled icons are not enabled")
+    if os.environ.get("PARITY_PROCESS_SPILL"):
+        from transcript_details_acceptance import process_spill_journey
+        process_spill_journey(window, out)
+        window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_PRAXIS_ONLY") == "activity":
+        reset_journey_chat(window)
+        activity_journey(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_PRAXIS_ONLY"):
         # Praxis iteration: the transcript and activity journeys it changed.
         from transcript_details_acceptance import transcript_details_journey
