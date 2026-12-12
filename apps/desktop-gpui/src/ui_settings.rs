@@ -50,6 +50,52 @@ impl Appearance {
     }
 }
 
+/// How the sidebar groups chats. `Date` is the original age-based grouping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionGrouping {
+    Project,
+    /// Unknown future values fall back to the default.
+    #[default]
+    #[serde(other)]
+    Date,
+}
+
+impl SessionGrouping {
+    pub const ALL: [SessionGrouping; 2] = [Self::Date, Self::Project];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Project => "Project",
+        }
+    }
+}
+
+/// Sort rank of each chat when grouped by project, for a list already in
+/// activity order: pinned chats first, then projects by their most recent
+/// chat, chats without a project last. Equal ranks keep list order (stable
+/// sort), so each group keeps the list's activity order.
+pub fn project_ranks(chats: &[(bool, Option<&str>)]) -> Vec<u32> {
+    let mut seen: Vec<&str> = Vec::new();
+    for &(pinned, project) in chats {
+        if let Some(id) = project
+            && !pinned
+            && !seen.contains(&id)
+        {
+            seen.push(id);
+        }
+    }
+    chats
+        .iter()
+        .map(|&(pinned, project)| match project {
+            _ if pinned => 0,
+            Some(id) => 1 + seen.iter().position(|known| *known == id).unwrap_or(0) as u32,
+            None => u32::MAX,
+        })
+        .collect()
+}
+
 /// What fills the window behind the UI. `Window` keeps the window look
 /// (glass over the wallpaper, or plain, per Transparent and Blur); the others
 /// are Pantheon's paintings, cover-fitted, softened and veiled.
@@ -146,6 +192,9 @@ pub struct UiSettings {
     /// `prompt.submit { enhance }` when the backend offers it.
     #[serde(default = "yes")]
     pub enhance_prompts: bool,
+    /// Sidebar grouping: by date (the original) or by project.
+    #[serde(default)]
+    pub session_grouping: SessionGrouping,
     /// The release channel this app updates from. Unset follows the installed build's own
     /// channel (`native_update::installed_channel`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +219,7 @@ impl Default for UiSettings {
             backdrop_veil: VEIL_DEFAULT,
             auto_archive_inactive: true,
             enhance_prompts: true,
+            session_grouping: SessionGrouping::Date,
             update_channel: None,
             backend_update_channel: None,
         }
@@ -269,6 +319,34 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["enhancePrompts"], false);
         assert!(!UiSettings::from_value(value).enhance_prompts);
+    }
+
+    #[test]
+    fn session_grouping_defaults_to_date_and_round_trips() {
+        assert_eq!(UiSettings::default().session_grouping, SessionGrouping::Date);
+        // A document saved before the toggle existed keeps the date grouping.
+        let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert_eq!(old.session_grouping, SessionGrouping::Date);
+        let mut settings = UiSettings::default();
+        settings.session_grouping = SessionGrouping::Project;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["sessionGrouping"], "project");
+        assert_eq!(UiSettings::from_value(value), settings);
+        let future = UiSettings::from_value(serde_json::json!({"sessionGrouping": "folder"}));
+        assert_eq!(future.session_grouping, SessionGrouping::Date);
+    }
+
+    #[test]
+    fn project_ranks_put_pinned_first_projects_by_recency_and_none_last() {
+        let chats = [
+            (false, None),
+            (false, Some("b")),
+            (true, Some("a")),
+            (false, Some("a")),
+            (false, Some("b")),
+        ];
+        assert_eq!(project_ranks(&chats), vec![u32::MAX, 1, 0, 2, 1]);
+        assert!(project_ranks(&[]).is_empty());
     }
 
     #[test]
