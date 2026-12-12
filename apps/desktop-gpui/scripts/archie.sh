@@ -45,12 +45,7 @@ case "$cmd" in
     for kv in "$@"; do case "$kv" in PARITY_*=*) export "$kv" ;; esac; done
     r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
     runner="$r/gamescope-shell-runner.py"
-    # The cached Gamescope driver predates the move into desktop-gpui/tests.
-    # Supply its old path only in this worktree's disposable remote mirror.
-    if [[ ! -e tools/gpui-parity/fixtures/content.json ]]; then
-      mkdir -p tools/gpui-parity/fixtures
-      ln -s "$src/apps/desktop-gpui/tests/fixtures/parity/content.json" tools/gpui-parity/fixtures/content.json
-    fi
+
     if [ "$cmd" = perf ]; then
       runner="$HOME/.cache/gpui-mvp/perf-runner.py"
       sed "s/import_module('shell_acceptance')/import_module('perf_bench')/" "$r/gamescope-shell-runner.py" > "$runner"
@@ -68,7 +63,7 @@ case "$cmd" in
     echo "Acceptance artifacts: archie:$out"
     # Older cached Gamescope helpers predate the GPUI-owned parity fixtures.
     # Adapt the disposable copy only; parallel worktrees share the original.
-    sed "s|tools/gpui-parity/fixtures/content.json|apps/desktop-gpui/tests/fixtures/parity/content.json|g" \
+    sed "s|PARITY_CONTENT=str(root / '[^']*')|PARITY_CONTENT=str(root / 'apps/desktop-gpui/tests/fixtures/parity/content.json')|" \
       "$runner" > "$out/runner.py"
     export PYTHONPATH="$r${PYTHONPATH:+:$PYTHONPATH}"
     runner="$out/runner.py"

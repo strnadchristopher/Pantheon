@@ -234,7 +234,7 @@ def calibrate(binary: Path, out: Path, x11, sids: dict) -> dict:
                              compositor=[sys.executable, str(SCRIPTS / "real_pair_acceptance.py"), "--capture",
                                          str(out), str(out / "frame.png")],
                              content=json.loads((Path(os.environ["REAL_PAIR_TREE"]) /
-                                                 "tools/gpui-parity/fixtures/content.json").read_text()))
+                                                 "apps/desktop-gpui/tests/fixtures/parity/content.json").read_text()))
     (out / "private").mkdir(mode=0o700, exist_ok=True)
     points: dict = {}
     for attempt in range(3):  # a loaded host can miss the driver's map deadline
@@ -605,7 +605,7 @@ def main(out: Path, binaries: dict, trees: dict) -> int:
     from real_pair_acceptance import Backend, Gateway
 
     os.environ.update(WAYLAND_DISPLAY=os.environ["GAMESCOPE_WAYLAND_DISPLAY"],
-                      PARITY_CONTENT=str(Path(os.environ["REAL_PAIR_TREE"]) / "tools/gpui-parity/fixtures/content.json"))
+                      PARITY_CONTENT=str(Path(os.environ["REAL_PAIR_TREE"]) / "apps/desktop-gpui/tests/fixtures/parity/content.json"))
     runs_per = int(os.environ.get("KPI_RUNS", "3"))
     backend = Backend(out)
     x11 = X11()
