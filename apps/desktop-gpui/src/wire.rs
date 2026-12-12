@@ -49,6 +49,8 @@ method!(SetModel, "session.mutate", ModelReply, {
 });
 #[derive(Debug, Serialize)]
 pub struct ModelChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Effort>,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
@@ -70,6 +72,8 @@ pub enum ModelReply {
 }
 #[derive(Debug, Deserialize)]
 pub struct ModelReceipt {
+    #[serde(default)]
+    pub provider: Option<String>,
     pub session_id: String,
     pub revision: u64,
     pub execution_generation: u64,
@@ -462,6 +466,7 @@ pub enum ReasoningKey {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    Auto,
     #[serde(alias = "false", alias = "disabled")]
     None,
     Minimal,
@@ -1282,6 +1287,49 @@ mod model_reply_tests {
 
     fn decode(value: serde_json::Value) -> <SetModel as Method>::Reply {
         serde_json::from_value(value).expect("every model mutation reply decodes")
+    }
+
+    #[test]
+    fn concrete_subscription_and_effort_travel_together_on_create_and_switch() {
+        let choice = crate::model_catalog::ModelChoice {
+            provider: "claude-1".into(),
+            model: "claude-opus-5-5".into(),
+        };
+        let create = super::Create {
+            source: "gui",
+            request_id: "create".into(),
+            client: None,
+            model: Some(choice.clone()),
+            reasoning: Some(super::Effort::Xhigh),
+        };
+        let wire = serde_json::to_value(&create).unwrap();
+        assert_eq!(wire["provider"], "claude-1");
+        assert_eq!(wire["model"], "claude-opus-5-5");
+        assert_eq!(wire["reasoning"], "xhigh");
+        let switch = SetModel {
+            session_id: "session".into(),
+            request_id: "switch".into(),
+            operation: "model",
+            expected_revision: 3,
+            expected_generation: 2,
+            payload: super::ModelChange {
+                model: choice.model,
+                provider: Some(choice.provider),
+                reasoning: create.reasoning,
+                confirm: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(switch).unwrap()["payload"],
+            json!({"provider":"claude-1","model":"claude-opus-5-5","reasoning":"xhigh"})
+        );
+        let auto = serde_json::to_value(super::Create {
+            model: None,
+            reasoning: None,
+            ..create
+        })
+        .unwrap();
+        assert!(auto.get("provider").is_none() && auto.get("model").is_none());
     }
 
     #[test]

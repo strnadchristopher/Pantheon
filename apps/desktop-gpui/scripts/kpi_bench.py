@@ -421,10 +421,10 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
             anim = [us / 1000 for _, us in marks.frames_between(t0, t0 + int(6e8))]
             return {"latency_ms": ms(ns - t0), "animation_frame_cpu_ms": dist(anim)}
 
-        r["sidebar_close"] = toggle("b", ("Control_L",), "sidebar", "sidebar")
-        r["sidebar_open"] = toggle("b", ("Control_L",), "sidebar", "sidebar")
-        r["right_sidebar_open"] = toggle("b", ("Control_L", "Alt_L"), "right", "right sidebar")
-        r["right_sidebar_close"] = toggle("b", ("Control_L", "Alt_L"), "right", "right sidebar")
+        r["sidebar_close"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
+        r["sidebar_open"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
+        r["right_sidebar_open"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
+        r["right_sidebar_close"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
         r["palette_open"] = toggle("k", ("Control_L",), "overlay", "palette")
         r["palette_close"] = toggle("Escape", (), "overlay", "palette")
         r["ok"] = True
@@ -476,9 +476,9 @@ def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) ->
         drive.wheel(points["transcript"], 25, 4, 0.02)
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
         shot("03-transcript-scrolled", settle=2.5)
-        drive.key("b", "Control_L", "Alt_L")
+        drive.key("d", "Control_L", "Shift_L")
         shot("04-right-sidebar")
-        drive.key("b", "Control_L", "Alt_L")
+        drive.key("d", "Control_L", "Shift_L")
         drive.click(points["draft"])
         x11.type_ascii("A draft typed for the capture")
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
@@ -488,7 +488,7 @@ def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) ->
         drive.key("k", "Control_L")
         shot("06-palette")
         drive.key("Escape")
-        drive.key("b", "Control_L")
+        drive.key("d", "Control_L")
         shot("07-sidebar-closed")
     except Exception as exc:  # health: allow BLE001 -- the captures taken so far still compare
         print(f"SHOTS {label} stopped: {type(exc).__name__}: {exc}", flush=True)
