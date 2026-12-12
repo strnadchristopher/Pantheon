@@ -1,4 +1,5 @@
 """Fork subscriptions freeze their identity at the canonical session boundary."""
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -47,6 +49,13 @@ def quota_snapshot(a, b, *, now=1000, read=1000, weekly=(None, None), openai=Non
     return subscriptions._with_age({"accounts": rows}, now)
 
 
+def rank_quota(snapshot):
+    models = {row["id"]: [subscriptions.OPUS] for row in snapshot["accounts"]
+              if row["id"] in subscriptions.CLAUDE_SEATS}
+    models[subscriptions.OPENAI_ROUTE] = [subscriptions.SOL]
+    return subscriptions._rank_auto(snapshot, models)
+
+
 @pytest.mark.parametrize(("a", "b", "winner"), [
     (95, 95, subscriptions.OPENAI_ROUTE),
     (95, 94.9, "claude-2"),
@@ -56,7 +65,7 @@ def quota_snapshot(a, b, *, now=1000, read=1000, weekly=(None, None), openai=Non
     (None, 97, subscriptions.OPENAI_ROUTE),
 ])
 def test_auto_threshold_and_unknown(a, b, winner):
-    pick = subscriptions.auto_pick(quota_snapshot(a, b))
+    pick = rank_quota(quota_snapshot(a, b))
     assert pick[0] == winner
     if winner == subscriptions.OPENAI_ROUTE:
         assert pick[1:] == ("gpt-6.2-sol", "high")
@@ -66,20 +75,19 @@ def test_auto_threshold_and_unknown(a, b, winner):
 
 def test_claude_max_is_the_default_whenever_it_has_headroom():
     # Max wins even when another seat has more 5h room.
-    assert subscriptions.auto_pick(quota_snapshot(0, 0, max_used=90))[:1] == ("claude-max",)
-    assert subscriptions.auto_pick(quota_snapshot(0, 0, max_used=90)) == ("claude-max", subscriptions.OPUS, "medium")
+    assert rank_quota(quota_snapshot(0, 0, max_used=90)) == ("claude-max", subscriptions.OPUS, "medium")
 
 
 @pytest.mark.parametrize(("max_used", "max_weekly"), [(96, None), (10, 100), (None, None)])
 def test_claude_max_without_headroom_falls_back_to_the_other_seats(max_used, max_weekly):
     snapshot = quota_snapshot(30, 10, max_used=max_used, max_weekly=max_weekly)
-    assert subscriptions.auto_pick(snapshot)[0] == "claude-2"
+    assert rank_quota(snapshot)[0] == "claude-2"
 
 
 def test_spent_openai_prefers_unread_claude_max_first():
     rows = [subscriptions._row(key, 1000) for key in subscriptions.CLAUDE_SEATS]
     rows.append(subscriptions._row(subscriptions.CODEX, 1000, subscriptions.UNSUPPORTED, subscriptions._window(100)))
-    assert subscriptions.auto_pick(subscriptions._with_age({"accounts": rows}, 1000))[0] == "claude-max"
+    assert rank_quota(subscriptions._with_age({"accounts": rows}, 1000))[0] == "claude-max"
 
 
 def test_seats_sharing_a_login_are_unbound_without_touching_the_others(fork_config, tmp_path):
@@ -93,45 +101,55 @@ def test_seats_sharing_a_login_are_unbound_without_touching_the_others(fork_conf
 
 def test_both_claude_seats_out_for_the_week_fall_back_to_openai():
     # The live failure: 5-hour windows have room but both weekly allowances are spent.
-    pick = subscriptions.auto_pick(quota_snapshot(42, 0, weekly=(100, 100), openai=45))
+    pick = rank_quota(quota_snapshot(42, 0, weekly=(100, 100), openai=45))
     assert pick == (subscriptions.OPENAI_ROUTE, "gpt-6.2-sol", "high")
 
 
 def test_one_seat_out_for_the_week_uses_the_other():
-    assert subscriptions.auto_pick(quota_snapshot(0, 60, weekly=(100, 20)))[0] == "claude-2"
+    assert rank_quota(quota_snapshot(0, 60, weekly=(100, 20)))[0] == "claude-2"
 
 
 def test_spent_openai_prefers_an_unread_claude_seat():
-    pick = subscriptions.auto_pick(quota_snapshot(None, 97, openai=100))
+    pick = rank_quota(quota_snapshot(None, 97, openai=100))
     assert pick == ("claude-1", "claude-opus-5-5", "medium")
 
 
 def test_everything_spent_still_opens_on_openai():
-    pick = subscriptions.auto_pick(quota_snapshot(100, 100, weekly=(100, 100), openai=100))
+    pick = rank_quota(quota_snapshot(100, 100, weekly=(100, 100), openai=100))
     assert pick[0] == subscriptions.OPENAI_ROUTE
 
 
 def test_expired_or_stale_quota_never_picks_claude():
-    assert subscriptions.auto_pick(quota_snapshot(2, 3, now=1000 + subscriptions.TTL))[0] == subscriptions.OPENAI_ROUTE
+    assert rank_quota(quota_snapshot(2, 3, now=1000 + subscriptions.TTL))[0] == subscriptions.OPENAI_ROUTE
     data = {"accounts": [subscriptions._row("claude-1", 1000, subscriptions._window(2, reset=999))]}
-    assert subscriptions.auto_pick(subscriptions._with_age(data, 1000))[0] == subscriptions.OPENAI_ROUTE
+    assert rank_quota(subscriptions._with_age(data, 1000))[0] == subscriptions.OPENAI_ROUTE
 
 
-def test_desktop_auto_create_opens_when_claude_is_out(fork_config, tmp_path):
+def test_desktop_auto_create_uses_an_advertised_codex_model_when_claude_is_out(fork_config, tmp_path, monkeypatch):
     fresh = {"source": "gui", "cwd": str(tmp_path)}
-    spent = quota_snapshot(30, 30, weekly=(100, 100))
-    with patch.object(subscriptions, "summary", return_value=spent):
-        policy = stage_desktop_route(build_policy(fresh, fork_config), fork_config, fresh)
+    fork_config["fork_subscriptions"]["accounts"][subscriptions.CODEX] = {"identity_sha256": "fixture"}
+    monkeypatch.setattr(subscriptions, "_claude_models", lambda seat: [subscriptions.OPUS])
+    monkeypatch.setattr(subscriptions, "_codex_catalog", lambda bound: (["gpt-fixture"], {}))
+    monkeypatch.setattr(subscriptions, "_local_models", lambda bound: {})
+    subscriptions.catalog(fork_config, refresh=True)
+    now = subscriptions.time.time()
+    spent = quota_snapshot(30, 30, now=now, read=now, weekly=(100, 100), max_used=30, max_weekly=100)
+    monkeypatch.setattr(subscriptions, "_cached", lambda *args, **kwargs: spent)
+    policy = stage_desktop_route(build_policy(fresh, fork_config), fork_config, fresh)
     model = policy.config()["model"]
-    assert (model["provider"], model["default"]) == (subscriptions.OPENAI_ROUTE, subscriptions.SOL)
+    assert (model["provider"], model["default"]) == (subscriptions.OPENAI_ROUTE, "gpt-fixture")
 
 
-def test_canonical_create_and_worker_share_independent_pins(fork_config, tmp_path):
+def test_canonical_create_and_worker_share_independent_pins(fork_config, tmp_path, monkeypatch):
     fresh = {"source": "gui", "cwd": str(tmp_path)}
     manual = {**fresh, "model": subscriptions.OPUS, "provider": "claude-2", "reasoning": "high"}
     auto_policy = build_policy(fresh, fork_config)
     manual_policy = build_policy(manual, fork_config)
-    with patch.object(subscriptions, "summary", return_value=quota_snapshot(20, 40)):
+    monkeypatch.setattr(subscriptions, "_claude_models", lambda seat: [subscriptions.OPUS])
+    monkeypatch.setattr(subscriptions, "_local_models", lambda bound: {})
+    subscriptions.catalog(fork_config, refresh=True)
+    quota = subscriptions.QuotaSummary(quota_snapshot(20, 40), subscriptions.bindings(fork_config))
+    with patch.object(subscriptions, "summary", return_value=quota):
         auto_policy = stage_desktop_route(auto_policy, fork_config, fresh)
         manual_policy = stage_desktop_route(manual_policy, fork_config, manual)
     assert auto_policy.config()["agent"]["reasoning_effort"] == "medium"
@@ -213,8 +231,37 @@ def test_manual_catalog_uses_verified_seat_and_oauth_discovery(fork_config, monk
 
     accounts["openai"]["identity_sha256"] = subscriptions.identity_hash("different account")
     accounts["claude-2"]["identity_sha256"] = subscriptions.identity_hash("different seat")
+    accounts.pop("claude-max")
     rows = {row["slug"]: row["models"] for row in subscriptions.catalog(fork_config)["providers"]}
-    assert rows[subscriptions.OPENAI_ROUTE] == rows["claude-2"] == []
+    assert rows[subscriptions.OPENAI_ROUTE] == rows["claude-2"] == rows["claude-max"] == []
+    now = subscriptions.time.time()
+    quota = quota_snapshot(80, 0, now=now, read=now, max_used=0)
+    monkeypatch.setattr(subscriptions, "_cached", lambda *args, **kwargs: quota)
+    params = {"source": "gui", "cwd": accounts["claude-1"]["directory"]}
+    policy = stage_desktop_route(build_policy(params, fork_config), fork_config, params)
+    assert policy.config()["model"]["provider"] == "claude-1"
+    assert policy.model == "claude-sonnet-5"
+
+
+def test_catalog_retains_last_good_inventory_and_effort_during_discovery_failure(fork_config, monkeypatch):
+    controls = subscriptions.SwitchboardControls(thinking=("auto", "off"))
+    models = {"claude-max": [subscriptions.OPUS], subscriptions.OPENAI_ROUTE: ["gpt-fixture"]}
+    efforts = {"gpt-fixture": ("low", "xhigh")}
+    local = {"local": controls}
+    current = models, efforts, local
+    monkeypatch.setattr(subscriptions, "_discover_catalog", lambda bound: current)
+
+    def rows():
+        return {row["slug"]: row for row in subscriptions.catalog(fork_config, refresh=True)["providers"]}
+
+    good = rows()
+    current = dict.fromkeys(models), {}, None
+    assert rows() == good
+
+    current = {name: [] for name in models}, {}, {}
+    cleared = rows()
+    assert cleared["claude-max"]["models"] == cleared[subscriptions.OPENAI_ROUTE]["models"] == []
+    assert subscriptions.SWITCHBOARD not in cleared
 
 
 @pytest.fixture
@@ -365,8 +412,6 @@ def test_agy_missing_or_unavailable_is_unknown(monkeypatch, command):
 def test_fork_quota_rpc_reads_the_socket_bound_profile(
     tmp_path, monkeypatch, fork_config, switchboard_inventory,
 ):
-    import asyncio
-
     from tests.gateway.test_session_create_tier_cwd import _owner
 
     fork_config["fork_subscriptions"]["accounts"]["antigravity-cli"] = {}
@@ -415,3 +460,178 @@ def test_fork_quota_rpc_reads_the_socket_bound_profile(
 
     loop = asyncio.get_event_loop()
     loop.run_until_complete(asyncio.wait_for(exercise(), timeout=30))
+
+
+@pytest.mark.asyncio
+async def test_gateway_options_effort_selects_the_concrete_seat(fork_config, tmp_path, monkeypatch):
+    from gateway import run
+    from gateway import session_config
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_policy import restore_policy
+    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(json.dumps(fork_config), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    monkeypatch.setattr("agent.models_dev.warm_models_dev", lambda: None)
+    monkeypatch.setattr(subscriptions, "_local_models", lambda bound: {})
+    discovery_started, release_discovery = Event(), Event()
+    catalog_reads = []
+    original_catalog = subscriptions.catalog
+
+    def discover_codex(bound):
+        discovery_started.set()
+        assert release_discovery.wait(10)
+        return ["fixture-reasoner"], {"fixture-reasoner": ("low", "xhigh")}
+
+    def read_catalog(*args, **kwargs):
+        catalog_reads.append(kwargs["refresh"])
+        return original_catalog(*args, **kwargs)
+
+    monkeypatch.setattr(subscriptions, "_codex_catalog", discover_codex)
+    monkeypatch.setattr(subscriptions, "catalog", read_catalog)
+    profile = SimpleNamespace(
+        process_command=sys.executable, process_args=(), base_url="process://claude",
+        fallback_models=(), fetch_models=lambda **kwargs: [subscriptions.OPUS],
+        supported_reasoning_efforts=lambda model: ("low", "medium", "high", "xhigh", "max"),
+    )
+    monkeypatch.setattr(subscriptions, "get_provider_profile", lambda slug: profile)
+
+    original_run = subprocess.run
+
+    def auth(argv, *args, **kwargs):
+        if argv[-2:] != ["auth", "status"]:
+            return original_run(argv, *args, **kwargs)
+        env = kwargs["env"]
+        return SimpleNamespace(stdout=json.dumps({
+            "loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+            "subscriptionType": "team", "email": Path(env["CLAUDE_CONFIG_DIR"]).name,
+        }))
+
+    monkeypatch.setattr(subscriptions.subprocess, "run", auth)
+    store = SessionStore(home / "sessions", GatewayConfig())
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _cached_agent_for=lambda route: None, _adapter_for_source=lambda source: None)
+    authority = await initialize_session_authority(runner, profile_id=str(home), instance_id="first")
+    connection = AuthorityConnection(authority, object(), {"user_id": "human"})
+
+    async def rpc(method, **params):
+        return await connection.dispatch({"id": 1, "method": method, "params": params})
+
+    async def call(method, **params):
+        envelope = await rpc(method, **params)
+        assert "result" in envelope, envelope
+        return envelope["result"]
+
+    try:
+        with monkeypatch.context() as waiting:
+            waiting.setattr(session_config, "_FORK_CATALOG_WAIT_SECONDS", 0)
+            pending = await rpc("model.options", explicit_only=True, if_none_match="old")
+        assert pending["error"]["data"]["reason"] == "model_catalog_pending"
+        assert await asyncio.to_thread(discovery_started.wait, 3)
+    finally:
+        release_discovery.set()
+
+    options = await call("model.options", explicit_only=True)
+    ModelOptionsResult.model_validate(options)
+    rows = {row["slug"]: row for row in options["providers"]}
+    assert set(rows) == {*subscriptions.CLAUDE_SEATS, subscriptions.OPENAI_ROUTE}
+    assert rows[subscriptions.OPENAI_ROUTE]["capabilities"]["fixture-reasoner"]["reasoning_efforts"] == ["low", "xhigh"]
+    selected = rows["claude-2"]
+    assert selected["capabilities"][subscriptions.OPUS]["reasoning_efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    await call("model.options", explicit_only=True, refresh=True)
+    assert catalog_reads[-1] is True
+
+    def unexpected_auto(*args, **kwargs):
+        pytest.fail("concrete seat selection must not consult the quota router")
+
+    monkeypatch.setattr(subscriptions, "auto_pick", unexpected_auto)
+    created = await call("session.create", request_id="catalog-seat", source="gui", cwd=str(tmp_path),
+                         provider=selected["slug"], model=subscriptions.OPUS, reasoning="xhigh", toolsets=[])
+    receipt = authority.persistence.bindings.receipt(created["session_id"])
+    policy = restore_policy(receipt.policy)
+    route = worker_route(policy, {"api_key": None})
+    assert route["requested_provider"] == "claude-2"
+    assert route["api_key"] == f"claude-config-dir:{tmp_path / 'claude-2'}"
+    assert route["fallback_model"] is None
+    assert policy.reasoning_config["effort"] == "xhigh"
+    await connection.close()
+
+
+CODEX_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def codex_token(account, suffix, *, expiration=4_000_000_000):
+    claims = {"sub": "fixture-member", "https://api.openai.com/auth": {"chatgpt_account_id": account},
+              "exp": expiration}
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return f"eyJhbGciOiJSUzI1NiJ9.{encoded}.{suffix}"
+
+
+def test_pinned_codex_recovery_only_adopts_a_read_only_rotation(monkeypatch):
+    current = codex_token("fixture-account", "current")
+    next_key = codex_token("fixture-account", "rotated")
+
+    def resolve(*, read_only):
+        assert read_only
+        return {"auth_mode": "chatgpt", "api_key": next_key, "base_url": CODEX_URL}
+
+    monkeypatch.setattr(subscriptions, "resolve_codex_runtime_credentials", resolve)
+    monkeypatch.setattr(subscriptions, "adopt_external_logins_enabled", lambda: False)
+    hydrated = []
+    monkeypatch.setattr(subscriptions, "load_account_metadata", lambda *args: hydrated.append(args))
+    assert subscriptions.read_rotated_codex_access(current, CODEX_URL) == next_key
+    assert hydrated == [(next_key, CODEX_URL)]
+    next_key = codex_token("other-account", "rotated")
+    assert subscriptions.read_rotated_codex_access(current, CODEX_URL) is None
+
+
+def test_bound_codex_cli_renewal_hydrates_metadata_for_new_and_existing_sessions(fork_config, monkeypatch):
+    account = "fixture-account"
+    current = codex_token(account, "current", expiration=1)
+    renewed = codex_token(account, "cli-renewed")
+    cli_key = renewed
+    base_url = CODEX_URL
+    hydrated = []
+    fork_config["fork_subscriptions"]["accounts"][subscriptions.CODEX] = {
+        "identity_sha256": subscriptions.identity_hash(f"codex:{account}:fixture-member")}
+
+    def resolve(*, read_only):
+        assert read_only
+        return {"auth_mode": "chatgpt", "api_key": current, "base_url": base_url}
+
+    def pin():
+        return subscriptions.pinned_runtime(subscriptions.OPENAI_ROUTE, fork_config, subscriptions.SOL)
+
+    monkeypatch.setattr(subscriptions, "resolve_codex_runtime_credentials", resolve)
+    monkeypatch.setattr(subscriptions, "adopt_external_logins_enabled", lambda: True)
+    cli_reads = []
+
+    def read_cli():
+        cli_reads.append(True)
+        return {"access_token": cli_key}
+
+    monkeypatch.setattr(subscriptions, "_import_codex_cli_tokens", read_cli)
+    monkeypatch.setattr(subscriptions, "load_account_metadata", lambda *args: hydrated.append(args))
+
+    assert pin()["api_key"] == renewed
+    assert subscriptions.read_rotated_codex_access(current, CODEX_URL) == renewed
+    assert hydrated == [(renewed, CODEX_URL)] * 2
+
+    cli_key = codex_token("wrong-account", "cli-renewed")
+    with pytest.raises(ValueError, match="official Codex client"):
+        pin()
+    assert subscriptions.read_rotated_codex_access(current, CODEX_URL) is None
+
+    base_url = "https://chatgpt.com.example.invalid/backend-api/codex"
+    reads_before = len(cli_reads)
+    with pytest.raises(ValueError, match="binding could not be verified"):
+        pin()
+    assert subscriptions.read_rotated_codex_access(current, base_url) is None
+    assert len(cli_reads) == reads_before
+    assert len(hydrated) == 2

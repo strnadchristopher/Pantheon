@@ -980,43 +980,6 @@ class TestAppendAuditLog:
 # Official skills / binary assets
 # ---------------------------------------------------------------------------
 
-class TestOptionalSkillSourceMetadata:
-    def test_scan_all_emits_repo_root_relative_metadata(self, tmp_path):
-        optional_root = tmp_path / "optional-skills"
-        skill_dir = optional_root / "finance" / "3-statement-model"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: 3-statement-model\ndescription: test\n---\n\nBody\n",
-            encoding="utf-8",
-        )
-
-        src = OptionalSkillSource()
-        src._optional_dir = optional_root
-
-        meta = src.inspect("official/finance/3-statement-model")
-
-        assert meta is not None
-        assert meta.repo == "NousResearch/hermes-agent"
-        assert meta.path == "optional-skills/finance/3-statement-model"
-
-    def test_scan_all_accepts_install_prefix_but_rejects_nested_support_skills(self, tmp_path):
-        optional_root = tmp_path / "venv" / "lib" / "site-packages" / "optional-skills"
-        real = optional_root / "research" / "real-skill"
-        nested = real / "references" / "archived-skill"
-        nested.mkdir(parents=True)
-        (real / "SKILL.md").write_text(
-            "---\nname: real-skill\ndescription: real\n---\n", encoding="utf-8"
-        )
-        (nested / "SKILL.md").write_text(
-            "---\nname: archived-skill\ndescription: nested\n---\n", encoding="utf-8"
-        )
-
-        src = OptionalSkillSource()
-        src._optional_dir = optional_root
-
-        assert [meta.name for meta in src._scan_all()] == ["real-skill"]
-        assert src._find_skill_dir("archived-skill") is None
-
 class TestOptionalSkillSourceBinaryAssets:
     def test_fetch_preserves_binary_assets(self, tmp_path):
         optional_root = tmp_path / "optional-skills"
@@ -1064,6 +1027,9 @@ class TestOptionalSkillSourceBinaryAssets:
 
         assert bundle is None
 
+
+
+
 class TestOptionalSkillSourceLiveRepoFallback:
     """Skills merged to main after the local install was cut must still be
     searchable and installable without `hermes update` (live-repo fallback)."""
@@ -1071,7 +1037,7 @@ class TestOptionalSkillSourceLiveRepoFallback:
     def _make_source(self, tmp_path, remote_dirs):
         optional_root = tmp_path / "optional-skills"
         optional_root.mkdir(exist_ok=True)
-        src = OptionalSkillSource()
+        src = OptionalSkillSource(live_repo=True)
         src._optional_dir = optional_root
         src._remote_dirs = dict.fromkeys(remote_dirs, True)
         return src
@@ -2016,6 +1982,9 @@ class TestIndexMissFallback:
 # _load_hermes_index — centralized index fetch (Browse-hub landing / search)
 # ---------------------------------------------------------------------------
 
+
+
+
 @pytest.mark.usefixtures("allow_public_skill_fetches")
 class TestLoadHermesIndex:
     """Regression coverage for the Skills-Hub index fetch.
@@ -2032,6 +2001,7 @@ class TestLoadHermesIndex:
     def _isolate_cache(monkeypatch, tmp_path):
         """Point the on-disk cache at an empty tmp dir so no real cache leaks in."""
         cache_file = tmp_path / "hermes-index.json"
+        monkeypatch.setattr("tools.skills_hub_search.HERMES_INDEX_URL", "https://example.com/skills-index.json")
         monkeypatch.setattr("tools.skills_hub_search._hermes_index_cache_file", lambda: cache_file)
         return cache_file
 

@@ -225,6 +225,9 @@ def build_model_options_payload(
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
     keeps the current custom endpoint on its full 5s discovery budget in the background."""
     refresh = bool(refresh)
+    from agent.models_dev import warm_models_dev
+
+    warm_models_dev()
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
         picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
@@ -909,24 +912,13 @@ def _plan_usage_window(g) -> dict:
     }
 
 
-# health: allow CC -- usage-window plans: one branch attaches plan usage to the Nous row (built in _attach_nous_plan_usage); over target on main
 def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cached_only: bool = False) -> None:
-    """Set ``row["pricing"] = {model_id: {input, output, cache | None, free}}``; for Nous also
-    ``free_tier`` (account is free-tier) and ``unavailable_models`` (paid models a free user can't pick).
-    ``cached_only`` never hits the network: unknown Nous entitlement fails closed (``free_tier_pending``,
-    all models locked) and missing pricing is marked ``pricing_pending``."""
+    """Attach available per-token prices without consulting subscription entitlements."""
     from hermes_cli.models_pricing import (
         _format_price_per_mtok,
         compute_sale_discount,
         get_pricing_for_provider,
     )
-    from hermes_cli.models import (
-        check_nous_free_tier,
-        get_cached_nous_free_tier,
-        partition_nous_models_by_tier,
-    )
-
-    nous_free_tier: Optional[bool] = None  # resolved once (cached in models.py for the TTL window)
 
     for row in rows:
         slug = str(row.get("slug", "")).lower()
@@ -944,24 +936,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}
         except Exception:
             raw_pricing = {}
-        cached_nous_tier: Optional[bool] = None
-        plan_usage = _attach_nous_plan_usage(row, warm=not cached_only) if slug == "nous" else None
-        if slug == "nous" and cached_only:
-            cached_nous_tier = get_cached_nous_free_tier()
-            if cached_nous_tier is None:
-                # Entitlement unknown: stay nonblocking but fail closed until the prewarm has populated
-                # both caches, else a free account could briefly select paid models on first open.
-                row["free_tier_pending"] = True
-                row["unavailable_models"] = list(models)
-                if not row.get("warning"):  # say why every model renders locked
-                    row["warning"] = ("Checking Nous plan entitlement… models unlock on the "
-                                      "next picker open or refresh.")
-                continue
         if not raw_pricing:
-            if slug == "nous":
-                row["free_tier"] = bool(cached_nous_tier)
-                row["pricing_pending"] = True
-                row["unavailable_models"] = list(models) if cached_nous_tier else []
             continue
 
         formatted: dict[str, dict] = {}
@@ -993,31 +968,6 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
         if formatted:
             row["pricing"] = formatted
 
-        if slug == "nous":
-            try:
-                if nous_free_tier is None:
-                    nous_free_tier = (cached_nous_tier if cached_only
-                                      else check_nous_free_tier(force_fresh=force_fresh_nous_tier))
-                row["free_tier"] = bool(nous_free_tier)
-                row["unavailable_models"] = (
-                    partition_nous_models_by_tier(list(models), raw_pricing, free_tier=True)[1]
-                    if nous_free_tier else [])
-            except Exception:  # tier detection failed — fail open (no gating)
-                row["free_tier"] = False
-                row["unavailable_models"] = []
-            if plan_usage is not None:
-                from hermes_cli.model_picker_usage import usage_basis, usage_free_models, usage_multiplier
-                # Window plans: the gateway's cost multiplier per priced model (as sent, already rounded) and
-                # the base model they are against, with its name; the client never derives either from prices.
-                row["usage_multipliers"] = {m: v for m in models if (v := usage_multiplier(raw_pricing.get(m))) is not None}
-                basis = usage_basis() if row["usage_multipliers"] else None
-                row["usage_basis"] = basis["model_id"] if basis else None
-                row["usage_basis_name"] = basis["name"] if basis else None
-                # Rows that draw nothing from the window (never dimmed; "Free" unless subscription-billed).
-                row["usage_free_models"] = usage_free_models(list(models), raw_pricing)
-                row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
-                # Window plans: the picker shows the multiplier, not per-token prices.
-                row.pop("pricing", None)
 
 
 def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list[dict], dict | None]:

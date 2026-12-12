@@ -180,6 +180,8 @@ Upstream docs explain the shared core; Pantheon-specific behavior is described a
 
 **Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
 
+Pantheon uses direct provider and account model inventories, with profile-scoped offline caches. See the [runtime independence and migration notes](INDEPENDENCE.md) and [third-party notices](NOTICES).
+
 Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/Pantheon/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
 
 **Google OAuth:** Forks and redistributions need their own Google Cloud OAuth client; they must not reuse Nous Research's Client ID. Connect with Gemini also requires Google's approval for that client.

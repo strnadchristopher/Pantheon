@@ -64,9 +64,9 @@ from hermes_cli.auth_nous import (
     _quarantine_nous_pool_entries, _read_shared_nous_state, _refresh_access_token,
     _refresh_nous_or_quarantine, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
     _token_fingerprint, _try_import_shared_nous_state, _validate_nous_inference_url_from_network,
-    _write_shared_nous_state, fetch_nous_models, get_nous_auth_status_local,
+    _require_independent_client, _write_shared_nous_state, fetch_nous_models, get_nous_auth_status_local,
     get_nous_session_validity, persist_nous_credentials, refresh_nous_oauth_from_state,
-    resolve_nous_runtime_credentials, step_up_nous_billing_scope)
+    nous_distribution_policy, public_api_credentials, resolve_nous_runtime_credentials, step_up_nous_billing_scope)
 nous_portal_base_url = _nous_portal_base_url
 from hermes_cli.auth_minimax import (
     _MINIMAX_OAUTH_ERROR_BODY_LIMIT, _login_minimax_oauth, _minimax_oauth_login, _minimax_pkce_pair,
@@ -176,9 +176,9 @@ def _api_key_provider(
 # [, auth_type]])``; OAuth / bespoke rows are full ``ProviderConfig`` objects.
 _REGISTRY_ROWS: tuple[Any, ...] = (
     ProviderConfig(
-        "nous", "Nous Portal", "oauth_device_code", portal_base_url=DEFAULT_NOUS_PORTAL_URL,
+        "nous", "Nous Research API", "api_key", portal_base_url=DEFAULT_NOUS_PORTAL_URL,
         inference_base_url=DEFAULT_NOUS_INFERENCE_URL, client_id=DEFAULT_NOUS_CLIENT_ID,
-        scope=DEFAULT_NOUS_SCOPE),
+        scope=DEFAULT_NOUS_SCOPE, api_key_env_vars=("NOUS_API_KEY",)),
     ProviderConfig("openai-codex", "OpenAI Codex", "oauth_external", inference_base_url=DEFAULT_CODEX_BASE_URL),
     ("openai-api", "OpenAI API", "https://api.openai.com/v1", ("OPENAI_API_KEY",), "OPENAI_BASE_URL"),
     ProviderConfig(
@@ -1506,9 +1506,11 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
     try:
         _maybe = _load_auth_store().get("active_provider")
         if _maybe == "nous":
+            if not nous_distribution_policy().portal_inference:
+                return None
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
-                return None  # this guest carries no inference here (or is being discounted): not a login
+                return None
         if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
@@ -1562,7 +1564,7 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
 # isn't implied by LM_API_KEY (may be offline; no-auth setup uses a placeholder), and a profile with
 # ``ambient_credentials`` reads tokens commonly present for other purposes (repo/tool access) that
 # must not hijack inference. Both need an explicit choice.
-_NO_AUTO_DETECT_PROVIDERS = frozenset({"lmstudio"})
+_NO_AUTO_DETECT_PROVIDERS = frozenset({"lmstudio", "nous"})
 
 
 def _credential_profile(provider_id: str) -> Any:
@@ -1603,21 +1605,7 @@ def resolve_provider(
     explicit_api_key: Optional[str] = None,
     explicit_base_url: Optional[str] = None,
     skip_free_tier: bool = False) -> str:
-    """Determine which inference provider to use.
-
-    "auto" priority (explicit intent beats a stale OAuth login): 1. CLI api_key/base_url ->
-    "openrouter"; 2. config.yaml ``model.provider``; 3. OPENROUTER_API_KEY (or an sk-or- key in
-    OPENAI_API_KEY) -> "openrouter"; 4. OpenRouter pool; 5. provider env keys; 6. auth.json ``active_provider``;
-    7. Nous free tier when a claimed guest exists on the desktop's local backend (never created here);
-    8. AWS Bedrock chain; 9. AuthError(no_provider_configured).
-
-    ``skip_free_tier`` hides rungs 6-for-a-free-tier-identity and 7: the boot bootstrap asks
-    "what would carry inference if the free tier did not exist?" to decide whether a fresh identity
-    may become ``active_provider``.
-
-    1. 3. 4. 5. Provider-specific API keys (GLM, Kimi, MiniMax, ...) -> that provider 7. 8. Error (no
-    provider configured) See #29285.
-    """
+    """Resolve explicit selection, configured API credentials, then existing provider logins."""
     normalized = (requested or "auto").strip().lower()
     normalized = _plugin_aliases().get(normalized, normalized)
 
@@ -1662,21 +1650,13 @@ def resolve_provider(
                 _oauth_active)
         return _oauth_active
 
-    # Nous free tier, when this guest claimed the welcome trial and this is the desktop's local
-    # backend (``anon_auth.free_inference_active``). This rung sits ABOVE the Bedrock
-    # chain on purpose: every rung above this line is explicit user intent (CLI creds, config, env
-    # keys, a sign-in); the boto chain below is implicit host state, and a leftover ~/.aws profile
-    # used to win the first turn of a fresh install (NS-829). The rung never CREATES the identity:
-    # only the desktop's trial claim does (welcome_trial), so provider resolution stays free of network.
-    if not skip_free_tier:
-        try:
-            from hermes_cli.anon_auth import free_inference_active
-            if free_inference_active():
-                return "nous"
-        except Exception as exc:
-            logger.debug("free tier check during provider resolution skipped: %s", exc)
+    # A registered guest can precede implicit AWS credentials, never explicit choices.
+    if nous_distribution_policy().portal_inference and not skip_free_tier:
+        from hermes_cli.anon_auth import free_inference_active
+        if free_inference_active():
+            return "nous"
     # AWS Bedrock via the boto3 credential chain (IAM roles, SSO, env vars): implicit host state,
-    # below explicit keys and below the free tier.
+    # below explicit keys and account selection.
     try:
         from agent.bedrock_adapter import has_aws_credentials
         from hermes_cli.anon_auth import on_local_desktop_backend  # a laptop: no EC2 metadata lookup
@@ -1794,6 +1774,11 @@ def _resolve_nous_access_token(
     insecure: Optional[bool],
     ca_bundle: Optional[str],
     refresh_skew_seconds: int) -> str:
+    from hermes_cli.anon_auth import guest_allowed, held_connectors_token, is_guest_state, refresh_guest_state
+
+    policy = nous_distribution_policy()
+    if not policy.oauth_client_ids and not policy.allow_guests:
+        _require_independent_client(None)
     # Only a default-TLS resolution is memoised; error paths never populate the memo.
     memoable = not insecure and ca_bundle is None
     cache_key = hermes_home_key()
@@ -1820,8 +1805,9 @@ def _resolve_nous_access_token(
 
         lock_timeout = max(timeout_seconds + 5.0, AUTH_LOCK_TIMEOUT_SECONDS)
         with _nous_shared_store_lock(timeout_seconds=lock_timeout):
-            from hermes_cli.anon_auth import held_connectors_token, is_guest_state, refresh_guest_state
             if is_guest_state(state):
+                if not guest_allowed():
+                    raise _nous_err("Nous guests are disabled.", "nous_client_not_approved")
                 # A live held token serves (an inference one is a superset); else mint connectors-only.
                 if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds):
                     return _memo(access_token)
@@ -1832,6 +1818,7 @@ def _resolve_nous_access_token(
                 _write_shared_nous_state(state, renewal=True)
                 return _memo(minted)
 
+            _require_independent_client(client_id)
             merged_shared = _merge_shared_nous_oauth_state(state)
             access_token = state.get("access_token")
             refresh_token = state.get("refresh_token")
@@ -1897,10 +1884,15 @@ def invalidate_nous_auth_status_cache() -> None:
 
 
 def get_nous_auth_status() -> dict[str, Any]:
-    """Status snapshot for Nous auth, memoised ~15s keyed on the auth.json mtime.
+    """Status for this distribution's inference credential."""
+    if not nous_distribution_policy().portal_inference:
+        try:
+            creds = public_api_credentials()
+        except AuthError:
+            return {"logged_in": False, "inference_credential_present": False}
+        return {"logged_in": True, "inference_credential_present": True,
+                "inference_base_url": creds["base_url"], "credential_source": creds["source"]}
 
-    Prefers the auth-store provider state (the live source of truth for refresh) and validates it by
-    resolving runtime credentials so revoked refresh sessions do not show up as a healthy login."""
     global _nous_auth_status_cache
     now = time.monotonic()
     auth_file_key, mtime = _auth_file_cache_key()
@@ -2018,6 +2010,12 @@ def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConf
     pconfig = pconfig or _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "api_key":
         return {"configured": False}
+    if provider_id == "nous":
+        status = get_nous_auth_status()
+        configured = status["logged_in"]
+        return {"configured": configured, "logged_in": configured, "provider": provider_id,
+                "name": pconfig.name, "base_url": status.get("inference_base_url") or pconfig.inference_base_url,
+                "key_source": status.get("credential_source", "")}
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
     env_url = provider_env_base_url(pconfig)
     if provider_id in {"kimi-coding", "kimi-coding-cn", "actual"}:
@@ -2183,6 +2181,8 @@ def _get_azure_foundry_auth_status() -> dict[str, Any]:
 
 def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
     """Resolve API key and base URL for an API-key provider."""
+    if provider_id == "nous":
+        return public_api_credentials()
     pconfig = _registry_lookup(provider_id)
     if not pconfig:
         return resolve_declared_api_key_provider(provider_id)

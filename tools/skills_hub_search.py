@@ -8,12 +8,14 @@ cache reads) is still read from there at call time.
 
 from __future__ import annotations
 
-import logging
-import httpx
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
+
 from tools.skills_hub_clawhub import ClawHubSource
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
@@ -24,7 +26,7 @@ from tools.skills_hub_sources import BrowseShSource, LobeHubSource, UrlSource, W
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.skills_hub")
 
-HERMES_INDEX_URL = "https://hermes-agent.nousresearch.com/docs/api/skills-index.json"
+HERMES_INDEX_URL: Optional[str] = None
 HERMES_INDEX_TTL = 6 * 3600  # 6 hours
 
 
@@ -34,7 +36,7 @@ def _hermes_index_cache_file() -> Path:
 
 
 def _load_hermes_index() -> Optional[dict]:
-    """Fetch the centralized skills index (docs site, rebuilt daily), cached
+    """Fetch the opted-in centralized skills index, cached
     locally for HERMES_INDEX_TTL; on any failure serve the stale cache.
 
     Brotli is deliberately NOT negotiated: the index is tens of MB and httpx's
@@ -43,7 +45,11 @@ def _load_hermes_index() -> Optional[dict]:
     Skills Hub. gzip/deflate first; the identity retry covers proxies that
     ignore the header and return Brotli anyway.
     """
+    url = HERMES_INDEX_URL
+    if url is None:
+        return None
     from tools.skills_hub import _read_json_if_fresh
+
     cache_file = _hermes_index_cache_file()
     cached = _read_json_if_fresh(cache_file, HERMES_INDEX_TTL)
     if cached is not None:
@@ -52,7 +58,7 @@ def _load_hermes_index() -> Optional[dict]:
     for accept_encoding in ("gzip, deflate", "identity"):
         try:
             resp = hub()._skills_hub_http_get(
-                HERMES_INDEX_URL, timeout=15,
+                url, timeout=15,
                 headers={"Accept-Encoding": accept_encoding},
             )
             if resp.status_code != 200:

@@ -37,10 +37,9 @@ def _plugins(home: Path) -> dict:
 def world(plugin_world, tmp_path, monkeypatch):
     """``(homes, entries, clones)``: five homes, catalog entries ``alpha``/``beta`` served from local repos
     and ``gamma`` whose remote is unreachable; *clones* lists every clone that reached a remote."""
-    from hermes_cli import default_plugins, plugins_cmd, plugins_cmd_catalog
+    from hermes_cli import plugins_cmd, plugins_cmd_catalog
     from hermes_cli.plugin_catalog import PluginCatalogEntry
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    monkeypatch.setattr(default_plugins, "_live_catalog_unreachable", lambda: False)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "systmp"))
     (tmp_path / "systmp").mkdir()
     repos, entries = {}, []
@@ -71,8 +70,12 @@ def world(plugin_world, tmp_path, monkeypatch):
     for index in range(4):
         profile = plugin_world.home / "profiles" / f"p{index}"
         profile.mkdir(parents=True)
-        (profile / "config.yaml").write_text("plugins:\n  enabled: []\n  disabled: []\n", encoding="utf-8")
+        (profile / "config.yaml").write_text("security:\n  allow_lazy_installs: true\nplugins:\n  enabled: []\n  disabled: []\n", encoding="utf-8")
         homes.append(profile)
+    root_config = plugin_world.home / "config.yaml"
+    config = (yaml.safe_load(root_config.read_text(encoding="utf-8")) or {}) if root_config.exists() else {}
+    config.setdefault("security", {})["allow_lazy_installs"] = True
+    root_config.write_text(yaml.safe_dump(config), encoding="utf-8")
     return homes, entries, clones
 
 

@@ -36,9 +36,19 @@ def _entry(name: str, *, tier: str = "official", sha: str = "a" * 40, default: b
     return entry_from_mapping(_entry_dict(name, tier=tier, sha=sha, default=default), name)
 
 
+def _opt_in(home: Path) -> None:
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
+
+
+def _opt_in_live_catalog(monkeypatch) -> None:
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://catalog.example.invalid/plugins.json")
+    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+
+
 def _setup_env(tmp_path: Path, monkeypatch, entries_ref: list, live_ref: list):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    _opt_in(home)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-ensure-1")
@@ -179,6 +189,22 @@ def test_ensure_deadline_returns_3_and_leaves_the_child_running(tmp_path, monkey
     assert payload["pending_before"] == ["langfuse"]
     assert payload["owed"] == ["langfuse"]
     assert len(launched) == 1 and launched[0][1] is None
+
+
+def test_boot_and_ensure_skip_lazy_installs_without_opt_in(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(default_plugins, "default_entries", lambda: pytest.fail("unexpected catalog lookup"))
+    monkeypatch.setattr(default_plugins, "spawn_install", lambda: pytest.fail("unexpected background install"))
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child", lambda *_: pytest.fail("unexpected install child"))
+
+    assert default_plugins.step_install_default_plugins() == {"ok": True, "skipped": "lazy-installs-disabled"}
+    code, payload = default_plugins.ensure_defaults()
+    assert code == default_plugins.ENSURE_EXIT_SKIPPED
+    assert payload["state"] == "skipped"
 
 
 def test_ensure_policy_denied_returns_4(tmp_path, monkeypatch, capsys):
@@ -329,6 +355,10 @@ def test_profile_provision_runs_foreground_ensure_for_new_home(tmp_path, monkeyp
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    _opt_in(managed)
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     (home / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
     monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
     monkeypatch.setattr(default_plugins, "default_entries", lambda: [_entry("hermes-security")])
@@ -355,6 +385,10 @@ def test_profile_provision_timeout_warns_and_leaves_the_child_running(tmp_path, 
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "PROFILE_CREATE_ENSURE_TIMEOUT", 0.05)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    _opt_in(managed)
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     (home / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
     monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
     monkeypatch.setattr(default_plugins, "default_entries", lambda: [_entry("langfuse")])
@@ -381,10 +415,11 @@ def test_profile_provision_timeout_warns_and_leaves_the_child_running(tmp_path, 
 
 
 def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
-    """Real subprocess check: `python -m hermes_cli.default_plugins ensure --json` end to end."""
+    """Exercise the CLI module entry point end to end with an opted-in local cache."""
     home = tmp_path / "hermes_home"
     cache = home / "cache"
     cache.mkdir(parents=True)
+    _opt_in(home)
     (cache / "plugin-catalog.json").write_text(
         json.dumps({
             "generated_at": "2099-01-01T00:00:00+00:00",
@@ -398,9 +433,16 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     # The ensure must run (and settle), not skip under the suite's no-fetch rule.
     env.update(HERMES_HOME=str(home), HOME=str(tmp_path), PYTHONPATH=str(repo), HERMES_DISABLE_LAZY_INSTALLS="0")
 
+    bootstrap = (
+        "import runpy; from hermes_cli import plugin_catalog; "
+        "plugin_catalog.LIVE_CATALOG_URL = 'https://catalog.example.invalid/plugins.json'; "
+        "runpy.run_module('hermes_cli.default_plugins', run_name='__main__', alter_sys=True)"
+    )
+    argv = [sys.executable, "-c", bootstrap, "ensure", "--json", "--timeout", "30"]
+
     # First run reads fresh local cache and writes settled marker.
     p1 = subprocess.run(
-        [sys.executable, "-m", "hermes_cli.default_plugins", "ensure", "--json", "--timeout", "30"],
+        argv,
         cwd=repo, env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert p1.returncode == 0, p1.stderr
@@ -410,7 +452,7 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
 
     # Second run takes the fast path.
     p2 = subprocess.run(
-        [sys.executable, "-m", "hermes_cli.default_plugins", "ensure", "--json", "--timeout", "30"],
+        argv,
         cwd=repo, env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert p2.returncode == 0, p2.stderr
@@ -423,7 +465,7 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     # Policy opt-out returns exit 4.
     env_denied = {**env, "HERMES_DISABLE_LAZY_INSTALLS": "1"}
     p3 = subprocess.run(
-        [sys.executable, "-m", "hermes_cli.default_plugins", "ensure", "--json", "--timeout", "30"],
+        argv,
         cwd=repo, env=env_denied, capture_output=True, text=True, timeout=30, check=False,
     )
     assert p3.returncode == 4, p3.stderr
@@ -435,10 +477,12 @@ def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, mon
     home = tmp_path / "home"
     cache = home / "cache"
     cache.mkdir(parents=True)
+    _opt_in(home)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-fast-1")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    _opt_in_live_catalog(monkeypatch)
     monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
     monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
 
@@ -470,6 +514,7 @@ def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, mon
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-fast-1")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    _opt_in_live_catalog(monkeypatch)
     monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
     monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
     monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
@@ -499,6 +544,7 @@ def test_ensure_offline_fails_open_without_attempting_installs(tmp_path, monkeyp
     entries = [_entry("hermes-security"), _entry("langfuse")]
     live = [None]  # the live catalog read failed
     _setup_env(tmp_path, monkeypatch, entries, live)
+    _opt_in_live_catalog(monkeypatch)
     calls: list[tuple[Path, str]] = []
     monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
@@ -520,13 +566,14 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
     home = tmp_path / "home"
     cache = home / "cache"
     cache.mkdir(parents=True)
+    _opt_in(home)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-stale-offline")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    _opt_in_live_catalog(monkeypatch)
     monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
     monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
-    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
 
     cache_file = cache / "plugin-catalog.json"
     cache_file.write_text(
@@ -568,13 +615,14 @@ def _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys) -> tuple[Path, Pa
     home = tmp_path / "home"
     cache = home / "cache"
     cache.mkdir(parents=True)
+    _opt_in(home)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-stale-settled")
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    _opt_in_live_catalog(monkeypatch)
     monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
     monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
-    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
     cache_file = cache / "plugin-catalog.json"
     cache_file.write_text(json.dumps({"generated_at": "2099-01-01T00:00:00+00:00",
                                       "entries": [_entry_dict("hermes-security", default=True)], "removed": []}),
@@ -706,7 +754,7 @@ def test_disabled_plugin_with_stale_installing_marker_is_not_reinstalled(tmp_pat
     plugin_dir = home / "plugins" / "langfuse"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "keep.txt").write_text("user tree", encoding="utf-8")
-    (home / "config.yaml").write_text("plugins:\n  disabled:\n    - langfuse\n", encoding="utf-8")
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\nplugins:\n  disabled:\n    - langfuse\n", encoding="utf-8")
     marker = default_plugins._installing(home, entries[0])
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
@@ -735,6 +783,7 @@ def test_record_only_pass_never_installs_in_process_when_new_home_appears_mid_lo
 
     new_profile = tmp_path / "new-profile"
     new_profile.mkdir()
+    _opt_in(new_profile)
     homes_list = [home]
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: list(homes_list))
 
