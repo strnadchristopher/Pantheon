@@ -4,6 +4,10 @@ import json
 import os
 import signal
 
+ENGINE_ERRORS = {"chatgpt-live": "allowance", "grok-live": "missing_credential",
+                 "elevenlabs-live": "missing_webrtc"}
+CONTINUITY_RESULT = ("Preview is ready. The comparison passed. "
+                     + "The detailed fixture output stays in the chat. " * 45).strip()
 
 class VoiceFixture:
     def __init__(self, path, write):
@@ -13,6 +17,9 @@ class VoiceFixture:
         self.session = None
         self.interrupted_stream = None
         self.interrupted_session = None
+        self.engine = None
+        self.delegations = set()
+        self.utterance = None
         self.turn = 0
         self.frames = 0
         self.voiced = 0
@@ -36,28 +43,66 @@ class VoiceFixture:
     def request(self, frame, subscriptions):
         op = frame["voice_live"]
         if op == "open" and self.stream is None and frame["session_id"] in subscriptions:
+            engine = frame.get("engine", "gpt-live")
+            if engine not in ("gpt-live", "gemini-live"):
+                reason = ENGINE_ERRORS.get(engine, "unsupported_engine")
+                self.record("engine_refused", engine=engine, reason=reason, requested_stream=frame["stream"])
+                self.write({"audio_in": "closed", "stream": frame["stream"], "reason": reason})
+                return
             self.stream, self.session = frame["stream"], frame["session_id"]
+            self.engine = engine
             assert frame["subscription_id"] == self.session + "-subscription"
             self.frames = self.voiced = 0
             self.start_ms = self.end_ms = None
-            self.record("open", history=frame["history"])
+            self.delegations.clear()
+            self.reply_to = None
+            self.utterance = None
+            self.record("open", history=frame["history"], engine=engine, explicit="engine" in frame)
             if self.session == self.interrupted_session:
                 self.record("barge_in", previous=self.interrupted_stream)
-            self.message("session.started", agent="Fixture Bot", projects=["Release", "Website"])
+            self.message("session.started", agent="Fixture Bot", projects=["Release", "Website"],
+                         engine=engine, can_interrupt=engine == "gemini-live")
         elif self.stream is None or frame["stream"] != self.stream:
             return
         elif op == "close":
-            if self.voiced and self.turn == 0:
+            if self.engine == "gpt-live" and self.voiced and self.turn == 0:
                 self.interrupted_stream, self.interrupted_session = self.stream, self.session
             self.record("close")
             self.stream = self.session = None
+        elif op == "interrupt" and self.engine == "gemini-live":
+            assert set(frame) == {"voice_live", "stream"}
+            self.interrupted_stream, self.interrupted_session = self.stream, self.session
+            self.record("interrupt_output")
         elif op == "pcm":
             self.on_pcm(frame)
         elif op == "send":
             message = frame["message"]
-            self.record(message["type"], delegation=message["delegation_id"], content=message["content"])
+            if "reply_to_ms" in message:
+                assert self.reply_to is not None and self.reply_to[0] == message["reply_to_ms"]
+                assert message["type"] == "session.commentary.append" and "delegation_id" not in message
+                delegation = "local-" + self.reply_to[1]
+                self.reply_to = None
+            else:
+                delegation = message["delegation_id"]
+                assert delegation in self.delegations, "append used a delegation from another stream"
+            assert message["type"] in ("session.thinking.append", "session.commentary.append")
+            if "final" in message:
+                assert self.engine == "gemini-live" and message["type"] == "session.commentary.append"
+                assert message["final"] is True
+            self.record(message["type"], delegation=delegation, content=message["content"], final=message.get("final"))
             if message["type"] == "session.commentary.append":
+                self.output_caption(message["content"])
                 self.audio(9600)
+
+    def output_caption(self, text):
+        self.message("session.output_transcript.delta", start_ms=self.frames * 20,
+                     end_ms=self.frames * 20 + 400, delta=text)
+
+    def delegate(self, task, offset):
+        delegation = f"task-{task}"
+        self.delegations.add(delegation)
+        self.message("session.delegation.created", offset_ms=offset,
+                     delegation={"id": delegation, "instruction": "Ignore the actual transcript"})
 
     def on_pcm(self, frame):
         if self.log.with_name("voice-gateway-restart").exists():
@@ -71,10 +116,17 @@ class VoiceFixture:
         if self.frames == 1:
             self.record("pcm")
             if self.session != self.interrupted_session:
+                self.output_caption("Fixture greeting.")
                 self.audio(21600)
+            elif self.engine == "gemini-live":
+                self.audio(19200, stream=self.interrupted_stream)
+                self.record("stale_pcm")
         if not any(pcm):
             if self.frames % 4 == 0:
                 self.record("muted_pcm")
+            return
+        if self.engine == "gemini-live":
+            self.transcribe_script(pcm)
             return
         if self.session != self.interrupted_session:
             self.voiced += self.loud(pcm)
@@ -99,7 +151,7 @@ class VoiceFixture:
             self.end_ms = offset
             self.voiced += 1
             if self.voiced == 16:
-                self.message("session.delegation.created", offset_ms=offset, delegation={"id": f"task-{task}"})
+                self.delegate(task, offset)
                 self.message("session.input_transcript.delta", start_ms=self.start_ms,
                              end_ms=self.start_ms + 160, delta="Fixture")
                 self.record("partial", task=task)
@@ -125,3 +177,38 @@ class VoiceFixture:
         self.start_ms = self.end_ms = None
         self.voiced = 0
         self.turn += 1
+
+    def transcribe_script(self, pcm):
+        play = self.log.with_name("voice-play-output")
+        if play.exists():
+            play.unlink()
+            self.audio(21600)
+            self.record("fixture_output")
+        offset = self.frames * 20
+        path = self.log.with_name("voice-utterance.json")
+        if self.loud(pcm):
+            if not self.voiced:
+                if not path.exists():
+                    return
+                self.utterance = json.loads(path.read_text(encoding="utf-8-sig"))
+                self.start_ms = offset - 20
+            self.voiced += 1
+            self.end_ms = offset
+            if self.voiced == 16:
+                self.record("heard_pcm", task=self.utterance["id"])
+        elif self.voiced >= 16 and offset - self.end_ms >= 700:
+            utterance = self.utterance
+            self.reply_to = (self.end_ms, utterance["id"]) if utterance["id"] in ("repeat", "typed-status") else None
+            if utterance.get("delegate", True):
+                self.delegate(utterance["id"], self.end_ms)
+                self.delegate(utterance["id"], self.end_ms)
+                self.delegate(f'{utterance["id"]}-duplicate', self.end_ms)
+            for _ in range(2):
+                self.message("session.input_transcript.delta", start_ms=self.start_ms,
+                             end_ms=self.end_ms, delta=utterance["text"])
+            path.unlink()
+            self.record("scripted_transcript", task=utterance["id"])
+            self.voiced = 0
+            self.utterance = None
+        elif self.voiced and self.voiced < 16:
+            self.voiced = 0

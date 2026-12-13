@@ -8,9 +8,11 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::{Mode, Reply},
-    voice::{self, Conversation, Delegation, Duplex, Incoming, Speech},
+    voice::{
+        self, Conversation, Duplex, EngineChoice, Incoming, Intent, Replies, Route, Speech, Update,
+    },
     voice_io::Devices,
-    wire::{Event, Submit, SubmitReply, VoiceTurn},
+    wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceTurn},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,11 +26,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BUFFERED_FRAMES: usize = 600;
 const CAPABILITY: &str = "native-live-voice-v1";
+const ENGINE_CAPABILITY: &str = "native-live-voice-engines-v1";
 
 #[derive(Default)]
 pub(super) struct Voice {
     next_stream: u64,
     consent_for: Option<u64>,
+    choice: EngineChoice,
     call: Option<Call>,
 }
 
@@ -42,31 +46,78 @@ struct Call {
     started: bool,
     muted: bool,
     speaking: bool,
+    engine: Option<EngineChoice>,
+    can_interrupt: bool,
+    first_audio: bool,
+    commentary_at: Option<Instant>,
     agent: String,
     projects: Vec<String>,
     conversation: Conversation,
     duplex: Duplex,
     speech: Speech,
-    preroll: VecDeque<Vec<i16>>,
-    upload: VecDeque<Vec<i16>>,
+    preroll: VecDeque<(Instant, Vec<i16>)>,
+    upload: VecDeque<(Instant, Vec<i16>)>,
     task: Option<AgentTask>,
+    replies: Replies,
+    steering: Option<Steering>,
 }
 
 struct AgentTask {
-    delegation: Delegation,
+    route: Route,
     input: String,
     text: String,
     after_row: u64,
+    started_at: Instant,
     admission: Option<String>,
     generation: Option<u64>,
     terminal: Option<Terminal>,
-    told_to_answer: bool,
+    progress: &'static str,
+    prompt: Option<PromptOffer>,
 }
 
 enum Terminal {
     Completed,
+    Result(String),
     Stopped,
     Failed,
+}
+
+struct PromptOffer {
+    id: String,
+    opened_at: Instant,
+}
+
+struct Steering {
+    generation: u64,
+    text: String,
+    route: Option<Route>,
+}
+
+impl Call {
+    fn update(&self, route: &Route, content: &str, kind: Update) -> Option<Value> {
+        if !self.started || route.stream != self.stream {
+            return None;
+        }
+        match &route.target {
+            voice::ReplyTarget::Delegation(id) => Some(voice::update_frame(
+                self.stream,
+                id,
+                content,
+                kind,
+                self.engine.unwrap_or_default(),
+            )),
+            voice::ReplyTarget::Transcript(end) if kind != Update::Thinking => Some(
+                serde_json::json!({"voice_live": "send", "stream": self.stream,
+                    "message": {"type": "session.commentary.append", "reply_to_ms": end, "content": content}}),
+            ),
+            _ => None,
+        }
+    }
+    fn commentary(&mut self, route: &Route, content: &str) -> Option<Value> {
+        let frame = self.update(route, content, Update::Commentary)?;
+        self.commentary_at = Some(Instant::now());
+        Some(frame)
+    }
 }
 
 impl Voice {
@@ -105,11 +156,15 @@ impl Workspace {
     }
 
     fn voice_supported(&self) -> bool {
+        self.has_voice_capability(CAPABILITY)
+    }
+
+    fn has_voice_capability(&self, capability: &str) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| {
             runtime
                 .capabilities
                 .iter()
-                .any(|capability| capability == CAPABILITY)
+                .any(|advertised| advertised == capability)
         })
     }
 
@@ -123,6 +178,7 @@ impl Workspace {
             self.end_voice(None);
         } else if key == self.active && self.boot == Boot::Ready {
             self.voice.consent_for = (self.voice.consent_for != Some(key)).then_some(key);
+            self.voice.choice = EngineChoice::default();
         }
         cx.notify();
     }
@@ -132,6 +188,8 @@ impl Workspace {
             || self.boot != Boot::Ready
             || self.voice.consent_for != Some(key)
             || !self.voice_supported()
+            || self.voice.choice != EngineChoice::Gpt
+                && !self.has_voice_capability(ENGINE_CAPABILITY)
         {
             return;
         }
@@ -163,6 +221,10 @@ impl Workspace {
             started: false,
             muted: false,
             speaking: false,
+            engine: (self.voice.choice != EngineChoice::Gpt).then_some(self.voice.choice),
+            can_interrupt: false,
+            first_audio: false,
+            commentary_at: None,
             agent,
             projects: Vec::new(),
             conversation: Conversation::default(),
@@ -171,6 +233,8 @@ impl Workspace {
             preroll: VecDeque::new(),
             upload: VecDeque::new(),
             task: None,
+            replies: Replies::default(),
+            steering: None,
         });
         if let Some(tile) = self.tile_mut(key) {
             tile.notice = None;
@@ -223,6 +287,7 @@ impl Workspace {
             &identity.0,
             &identity.2,
             &history,
+            call.engine,
         )) {
             self.end_voice(Some("Could not connect voice to the gateway."));
             return;
@@ -245,7 +310,7 @@ impl Workspace {
             })
             .filter_map(|row| {
                 let text = row.text();
-                (!text.trim().is_empty())
+                (!text.trim().is_empty() && !voice::private_text(&text))
                     .then(|| (row.role.clone(), text.chars().take(750).collect()))
             })
             .take(8)
@@ -255,18 +320,27 @@ impl Workspace {
     }
 
     fn restart_voice_stream(&mut self, now: Instant) -> bool {
-        let history = Self::voice_history(self.tile());
         let call = self.voice.call.as_mut().expect("active voice call");
         let Some((session, _, subscription)) = &call.session else {
             return false;
         };
         let old = call.stream;
+        let interrupt = call.can_interrupt.then(|| voice::interrupt_frame(old));
+        call.replies.interrupt(old);
         self.voice.next_stream += 1;
         call.stream = self.voice.next_stream;
         call.created = now;
+        call.first_audio = false;
+        call.commentary_at = None;
+        call.can_interrupt = false;
         call.conversation = Conversation::default();
         call.speech = Speech::default();
-        let open = voice::open_frame(call.stream, session, subscription, &history);
+        // The wire does not identify which output a PCM chunk belongs to. Even after
+        // best-effort provider interruption, only a new stream fences queued old audio.
+        let open = voice::open_frame(call.stream, session, subscription, &[], call.engine);
+        if let Some(interrupt) = interrupt {
+            self.send_voice(interrupt);
+        }
         self.send_voice(voice::close_frame(old)) && self.send_voice(open)
     }
 
@@ -322,20 +396,37 @@ impl Workspace {
         };
         match frame {
             Incoming::Closed { reason, .. } => self.end_voice(Some(voice::failure_label(&reason))),
-            Incoming::Pcm { data, .. } if call.started && !data.is_empty() => {
+            Incoming::Pcm { data, .. }
+                if call.started && data.len() >= 2 && !call.speech.active() =>
+            {
                 if let Some(devices) = &call.devices {
                     let samples = voice::pcm_samples(&data);
                     let seconds =
                         devices.queued_seconds() + samples.len() as f32 / voice::UPLOAD_RATE as f32;
-                    if call.duplex.play(Instant::now(), seconds) {
+                    let now = Instant::now();
+                    if call.duplex.play(now, seconds) {
                         devices.play(&samples, voice::UPLOAD_RATE);
+                        call.replies.audio(now);
+                        if !call.first_audio {
+                            call.first_audio = true;
+                            hermes_desktop_gpui::kpi::mark("voice_first_audio", stream);
+                        }
                     }
                 }
             }
             Incoming::Message { message, .. } => match message["type"].as_str() {
                 Some("session.started") if !call.started => {
+                    if voice::started_engine(call.engine, &message).is_none() {
+                        self.end_voice(Some(
+                            "The gateway did not confirm the selected voice provider.",
+                        ));
+                        cx.notify();
+                        return;
+                    }
                     call.started = true;
+                    call.can_interrupt = message["can_interrupt"].as_bool() == Some(true);
                     call.duplex.stream_started();
+                    hermes_desktop_gpui::kpi::mark("voice_started", stream);
                     if let Some(agent) = message["agent"].as_str() {
                         call.agent = agent.chars().take(120).collect();
                     }
@@ -351,33 +442,22 @@ impl Workspace {
                         self.open_voice_devices(stream, cx);
                     }
                 }
-                Some("session.input_transcript.delta") => {
-                    call.conversation.transcript(&message, true, Instant::now())
+                Some(
+                    kind @ ("session.input_transcript.delta" | "session.output_transcript.delta"),
+                ) if call.started => {
+                    call.conversation.transcript(
+                        &message,
+                        kind == "session.input_transcript.delta",
+                        Instant::now(),
+                    );
+                    cx.notify();
                 }
-                Some("session.output_transcript.delta") => {
-                    call.conversation
-                        .transcript(&message, false, Instant::now())
-                }
-                Some("session.delegation.created") if call.devices.is_some() => {
+                Some("session.delegation.created") if call.started && call.devices.is_some() => {
                     if let (Some(id), Some(offset)) = (
                         message["delegation"]["id"].as_str(),
                         message["offset_ms"].as_u64(),
                     ) {
-                        if call.conversation.pending.len() >= 4 {
-                            self.send_voice(voice::update_frame(
-                                stream,
-                                id,
-                                "The chat is busy. Ask the user to try again in a moment.",
-                                true,
-                            ));
-                        } else {
-                            call.conversation.pending.push_back(Delegation {
-                                id: id.into(),
-                                offset,
-                                heard_at: Instant::now(),
-                                revision: call.duplex.revision,
-                            });
-                        }
+                        call.conversation.delegate(id, offset, Instant::now());
                     }
                 }
                 _ => {}
@@ -421,20 +501,19 @@ impl Workspace {
             return false;
         }
         let mut restart = false;
-        let mut interrupt_generation = None;
         if call.muted {
             while devices.frames.try_recv().is_ok() {}
-            call.upload.push_back(vec![0; voice::FRAME_SAMPLES]);
+            call.upload.push_back((now, vec![0; voice::FRAME_SAMPLES]));
         } else {
             while let Ok(mut frame) = devices.frames.try_recv() {
                 if call.duplex.speaking(now) {
                     devices.subtract_echo(&mut frame);
                 }
                 if !call.started {
-                    call.upload.push_back(frame);
+                    call.upload.push_back((now, frame));
                     continue;
                 }
-                call.preroll.push_back(frame.clone());
+                call.preroll.push_back((now, frame.clone()));
                 if call.preroll.len() > voice::BARGE_PREROLL_FRAMES {
                     call.preroll.pop_front();
                 }
@@ -443,9 +522,9 @@ impl Workspace {
                     call.started = false;
                     call.upload = std::mem::take(&mut call.preroll);
                     restart = true;
-                    interrupt_generation = call.task.as_ref().and_then(|task| task.generation);
+                    hermes_desktop_gpui::kpi::mark("voice_barge_flush", call.stream);
                 } else {
-                    call.upload.push_back(frame);
+                    call.upload.push_back((now, frame));
                 }
             }
         }
@@ -458,8 +537,8 @@ impl Workspace {
             let stream = call.stream;
             (0..4)
                 .filter_map(|_| call.upload.pop_front())
-                .map(|frame| {
-                    call.speech.upload(&frame, speaking);
+                .map(|(observed, frame)| {
+                    call.speech.upload_at(&frame, speaking, observed);
                     voice::pcm_frame(stream, &frame)
                 })
                 .collect()
@@ -470,11 +549,6 @@ impl Workspace {
             self.end_voice(Some("Could not reconnect voice to the gateway."));
             cx.notify();
             return false;
-        }
-        if interrupt_generation.is_some_and(|generation| self.tile().generation == generation)
-            && self.tile().prompts.is_empty()
-        {
-            self.interrupt(cx);
         }
         if frames.into_iter().any(|frame| !self.send_voice(frame)) {
             self.end_voice(Some(
@@ -488,6 +562,7 @@ impl Workspace {
             self.finish_voice_task(self.active, false);
         }
         self.dispatch_voice(now, cx);
+        self.drive_voice_output(now, cx);
         true
     }
 
@@ -501,24 +576,193 @@ impl Workspace {
         let Some(snapshot) = tile.session.as_ref() else {
             return;
         };
-        let Some(delegation) = call.conversation.pending.front() else {
+        let Some((session, epoch, subscription)) = &call.session else {
             return;
         };
-        // Capture can be ahead of the uploaded timeline after a slow frame or socket restart.
-        // Drain it before treating the previous quiet range as the end of the user's request.
+        if *session != snapshot.session_id
+            || *epoch != snapshot.authority_epoch
+            || *subscription != snapshot.subscription_id
+        {
+            self.end_voice(Some("The chat changed. Start voice again."));
+            return;
+        }
+        // Capture can be ahead of the uploaded timeline after a slow frame or restart.
         if !call.started
+            || call.muted
             || !call.upload.is_empty()
             || call
                 .devices
                 .as_ref()
-                .is_some_and(|devices| !devices.frames.is_empty())
+                .is_none_or(|devices| !devices.frames.is_empty())
         {
             return;
         }
-        let elapsed = now.duration_since(delegation.heard_at);
+        while call.conversation.pending.front().is_some_and(|delegation| {
+            call.conversation
+                .superseded(delegation.offset, &call.speech)
+        }) {
+            call.conversation.pending.pop_front();
+        }
+        let delegation = call.conversation.pending.front();
+        let Some(text) =
+            call.conversation
+                .utterance(delegation.map(|item| item.offset), &call.speech, now)
+        else {
+            if delegation
+                .is_some_and(|item| now.duration_since(item.heard_at) >= TRANSCRIPT_TIMEOUT)
+            {
+                let item = call
+                    .conversation
+                    .pending
+                    .pop_front()
+                    .expect("pending delegation");
+                let route = Route::new(call.stream, &item.id);
+                if let Some(frame) = call.commentary(&route, "Please repeat the request.") {
+                    self.send_voice(frame);
+                }
+            }
+            return;
+        };
+        let intent = voice::intent(&text);
+        let onset = call.speech.started_at.expect("finalized speech onset");
+        let owned = call.task.as_ref().is_some_and(|task| {
+            tile.running
+                && !tile.refreshing
+                && !tile.interrupting
+                && task.terminal.is_none()
+                && task.generation == Some(tile.generation)
+                && onset >= task.started_at
+        });
+        let local_reply = call
+            .conversation
+            .question_route(call.stream, intent, &call.speech);
+        if delegation.is_none()
+            && local_reply.is_none()
+            && !matches!(
+                intent,
+                Intent::Cancel | Intent::Choice(_) | Intent::Aside | Intent::Private
+            )
+            && !(intent == Intent::Steer && owned)
+        {
+            return;
+        }
+        call.conversation.consume(&call.speech);
+        let route = call
+            .conversation
+            .pending
+            .pop_front()
+            .map(|item| Route::new(call.stream, &item.id));
+        hermes_desktop_gpui::kpi::mark("voice_utterance_routed", call.stream);
+        let key = call.tile;
+        let id = call.id;
+
+        if intent == Intent::Cancel {
+            if owned && call.steering.is_none() {
+                if let Some(route) = route {
+                    call.task.as_mut().expect("owned voice task").route = route;
+                }
+                self.interrupt(cx);
+            }
+            return;
+        }
+        if let Intent::Choice(index) = intent {
+            if owned
+                && call.steering.is_none()
+                && tile.answering.is_none()
+                && tile.clarify.read(cx).text.trim().is_empty()
+                && let [prompt] = tile.prompts.as_slice()
+                && prompt.kind == PromptKind::Clarify
+                && prompt.execution_generation == tile.generation
+                && prompt.multi_select != Some(true)
+                && prompt.edit.is_none()
+                && call
+                    .task
+                    .as_ref()
+                    .and_then(|task| task.prompt.as_ref())
+                    .is_some_and(|offer| offer.id == prompt.prompt_id && offer.opened_at <= onset)
+                && let Some(choice) = prompt
+                    .choices
+                    .get(index)
+                    .filter(|choice| !voice::private_text(choice))
+            {
+                let prompt_id = prompt.prompt_id.clone();
+                let choice = choice.clone();
+                if let Some(route) = route {
+                    call.task.as_mut().expect("owned voice task").route = route;
+                }
+                self.answer(prompt_id, choice, cx);
+            }
+            return;
+        }
+        if matches!(intent, Intent::Private | Intent::Aside) {
+            return;
+        }
+        if matches!(intent, Intent::Status | Intent::Replay) {
+            let Some(route) = route.or(local_reply) else {
+                return;
+            };
+            if (!owned || intent == Intent::Replay) && call.replies.bind_unheard(route.clone()) {
+                cx.notify();
+                return;
+            }
+            let progress = if owned {
+                let task = call.task.as_mut().expect("owned voice task");
+                // A transcript reply is single-use, not a replacement task route.
+                if matches!(route.target, voice::ReplyTarget::Delegation(_)) {
+                    task.route = route.clone();
+                }
+                if tile.prompts.is_empty() {
+                    task.progress
+                } else {
+                    "The task is waiting for a response in the chat."
+                }
+            } else if tile.running {
+                "A chat task is running."
+            } else if call.replies.waiting() || call.replies.airing() {
+                // An already-routed result can play when the conversation is quiet.
+                return;
+            } else {
+                "The latest result is in the chat."
+            };
+            if let Some(frame) = call.commentary(&route, progress) {
+                self.send_voice(frame);
+            }
+            return;
+        }
+        if !tile.prompts.is_empty() {
+            return;
+        }
+        if intent == Intent::Steer && owned && !tile.busy_input && call.steering.is_none() {
+            let generation = tile.generation;
+            let request = Steer {
+                session_id: session.clone(),
+                execution_generation: generation,
+                text: text.clone(),
+            };
+            call.steering = Some(Steering {
+                generation,
+                text,
+                route,
+            });
+            if !self.call(Operation::VoiceSteer(key, id), request, cx) {
+                self.voice_steered(
+                    key,
+                    id,
+                    Reply::Refused("Could not send the correction.".into()),
+                    cx,
+                );
+            }
+            return;
+        }
+        let Some(route) = route else { return };
+        if intent == Intent::Steer {
+            if let Some(frame) = call.commentary(&route, "That task no longer accepts a correction. Say the full request to start a new task.") {
+                self.send_voice(frame);
+            }
+            return;
+        }
         if call.task.is_some()
             || tile.running
-            || !tile.prompts.is_empty()
             || tile.refreshing
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
@@ -526,61 +770,12 @@ impl Workspace {
             || !tile.outbox.is_empty()
             || tile.optimistic.as_ref().is_some_and(|send| send.visible())
         {
-            if elapsed > Duration::from_secs(30) {
-                let item = call
-                    .conversation
-                    .pending
-                    .pop_front()
-                    .expect("pending delegation");
-                let stream = call.stream;
-                self.send_voice(voice::update_frame(
-                    stream,
-                    &item.id,
-                    "The chat is still busy. Ask the user to repeat the request when it is ready.",
-                    true,
-                ));
+            if let Some(frame) = call.commentary(&route, "The chat is busy. You can ask for status or repeat the request when the task finishes.") {
+                self.send_voice(frame);
             }
             return;
         }
-        if call
-            .session
-            .as_ref()
-            .is_none_or(|(sid, epoch, subscription)| {
-                *sid != snapshot.session_id
-                    || *epoch != snapshot.authority_epoch
-                    || *subscription != snapshot.subscription_id
-            })
-        {
-            self.end_voice(Some("The chat changed. Start voice again."));
-            return;
-        }
-        let Some(text) = call
-            .conversation
-            .take_utterance(delegation.offset, &call.speech, now)
-        else {
-            if elapsed >= TRANSCRIPT_TIMEOUT {
-                let item = call
-                    .conversation
-                    .pending
-                    .pop_front()
-                    .expect("pending delegation");
-                let stream = call.stream;
-                self.send_voice(voice::update_frame(
-                    stream,
-                    &item.id,
-                    "Ask the user to repeat their request.",
-                    true,
-                ));
-            }
-            return;
-        };
-        let delegation = call
-            .conversation
-            .pending
-            .pop_front()
-            .expect("pending delegation");
         let input = Uuid::new_v4().to_string();
-        let key = call.tile;
         let call_id = call.id;
         let sequence = tile.sequence;
         let after_row = tile
@@ -607,22 +802,23 @@ impl Workspace {
                         .session_project
                         .as_ref()
                         .map(|project| project.name.as_str()),
-                    delegation.offset,
                 ),
-                interrupted: delegation.revision != 0,
+                interrupted: call.duplex.revision != 0,
             }),
         };
         if self.call(Operation::VoiceSubmit(key, call_id), turn, cx) {
             if let Some(call) = &mut self.voice.call {
                 call.task = Some(AgentTask {
-                    delegation,
+                    route,
                     input: input.clone(),
                     text: text.clone(),
                     after_row,
+                    started_at: now,
                     admission: None,
                     generation: None,
                     terminal: None,
-                    told_to_answer: false,
+                    progress: "The agent is working on your request.",
+                    prompt: None,
                 });
             }
             if let Some(tile) = self.tile_mut(key) {
@@ -665,7 +861,7 @@ impl Workspace {
         {
             task.admission = receipt.admission_id;
             task.generation = receipt.execution_generation.or(task.generation);
-            if receipt.status == "terminal" {
+            if receipt.status == "terminal" && task.terminal.is_none() {
                 task.terminal = Some(match receipt.outcome.as_deref() {
                     Some("completed") => Terminal::Completed,
                     Some("interrupted" | "cancelled") => Terminal::Stopped,
@@ -674,36 +870,117 @@ impl Workspace {
             }
         } else {
             let task = call.task.take().expect("active voice task");
-            if task.delegation.revision != call.duplex.revision {
-                return;
-            }
-            let stream = call.stream;
-            self.send_voice(voice::update_frame(
-                stream,
-                &task.delegation.id,
-                "The chat could not confirm the request. Ask the user to check the chat.",
-                true,
-            ));
+            call.replies.push(
+                task.route,
+                "The chat could not confirm the request. Check the chat.",
+            );
         }
+    }
+
+    pub(super) fn voice_steered(
+        &mut self,
+        key: u64,
+        call_id: u64,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(call) = self
+            .voice
+            .call
+            .as_mut()
+            .filter(|call| call.tile == key && call.id == call_id)
+        else {
+            return;
+        };
+        let Some(steer) = call.steering.take() else {
+            return;
+        };
+        let accepted = reply.decode::<Steer>().is_ok_and(|ack| {
+            ack.status == "queued"
+                && ack.execution_generation == steer.generation
+                && call
+                    .session
+                    .as_ref()
+                    .is_some_and(|(_, epoch, _)| *epoch == ack.authority_epoch)
+        });
+        let frame = if accepted {
+            if let Some(task) = call
+                .task
+                .as_mut()
+                .filter(|task| task.generation == Some(steer.generation))
+            {
+                if let Some(route) = steer.route {
+                    task.route = route;
+                }
+                task.progress = "The correction was sent to the running task.";
+                if matches!(
+                    task.terminal,
+                    Some(Terminal::Completed | Terminal::Result(_))
+                ) {
+                    task.terminal = Some(Terminal::Result(
+                        "The task finished while the correction was being sent. The result is in the chat.".into(),
+                    ));
+                }
+            }
+            None
+        } else {
+            steer.route.as_ref().and_then(|route| {
+                call.commentary(
+                    route,
+                    "The chat could not confirm the correction. Check the chat.",
+                )
+            })
+        };
+        if let Some(tile) = self.tile_mut(key) {
+            if accepted {
+                let mut message = Message::plain("user", steer.text);
+                message.display_kind = Some("composer_steered".into());
+                tile.push_message(message);
+                tile.scroll_to_bottom();
+            } else {
+                tile.notice = Some("The chat could not confirm the spoken correction.".into());
+            }
+        }
+        if let Some(frame) = frame {
+            self.send_voice(frame);
+        }
+        cx.notify();
     }
 
     pub(super) fn finish_voice_task(&mut self, key: u64, refreshed: bool) {
         let Some(call) = self.voice.call.as_mut().filter(|call| call.tile == key) else {
             return;
         };
-        if call
-            .task
-            .as_ref()
-            .is_none_or(|task| task.terminal.is_none())
+        if call.steering.is_some() {
+            return;
+        }
+        let Some(task) = &mut call.task else { return };
+        if task.terminal.is_none()
+            && refreshed
+            && let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
+            && let Some(snapshot) = &tile.session
+            && let Some(generation) = task.generation
         {
+            if snapshot.execution_generation > generation {
+                call.task = None;
+                return;
+            }
+            if let Some(text) = voice::settled_reply(
+                snapshot,
+                &tile.messages,
+                Some(generation),
+                task.after_row,
+                &task.text,
+            ) {
+                task.terminal = Some(Terminal::Result(text));
+            }
+        }
+        if task.terminal.is_none() {
             return;
         }
         let task = call.task.take().expect("terminal voice task");
-        if task.delegation.revision != call.duplex.revision {
-            return;
-        }
-        let stream = call.stream;
         let result = match task.terminal.expect("terminal receipt") {
+            Terminal::Result(text) => text,
             Terminal::Completed => refreshed
                 .then(|| {
                     let tile = self.tabs.iter().find(|tile| tile.key == key)?;
@@ -722,21 +999,53 @@ impl Workspace {
                 "The chat could not complete this request. Details are in the chat.".into()
             }
         };
-        self.send_voice(voice::update_frame(
-            stream,
-            &task.delegation.id,
-            &result,
-            true,
-        ));
+        hermes_desktop_gpui::kpi::mark("voice_task_settled", call.stream);
+        call.replies.push(task.route, &result);
+    }
+
+    fn drive_voice_output(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(call) = self.voice.call.as_mut() else {
+            return;
+        };
+        if !call.started
+            || call.duplex.speaking(now)
+            || call.speech.active()
+            || call.conversation.settling(now)
+            || !call.conversation.pending.is_empty()
+            || !call.upload.is_empty()
+            || call.commentary_at.is_some_and(|sent| {
+                now.saturating_duration_since(sent) < Duration::from_millis(800)
+            })
+        {
+            return;
+        }
+        if call.replies.quiet(now) {
+            cx.notify();
+        }
+        let Some(frame) = call
+            .replies
+            .next(call.stream)
+            .and_then(|(route, text)| call.update(route, text, Update::Result))
+        else {
+            return;
+        };
+        let stream = call.stream;
+        call.replies.sent(stream, now);
+        if self.send_voice(frame) {
+            hermes_desktop_gpui::kpi::mark("voice_result_sent", stream);
+        } else {
+            self.end_voice(Some("Voice lost its connection to the gateway."));
+        }
+        cx.notify();
     }
 
     pub(super) fn voice_event(&mut self, key: u64, event: &Event, stream_text: Option<String>) {
         let Some(call) = self.voice.call.as_mut().filter(|call| {
             call.tile == key
-                && call
-                    .session
-                    .as_ref()
-                    .is_some_and(|(sid, _, _)| event.session_id.as_deref() == Some(sid.as_str()))
+                && call.session.as_ref().is_some_and(|(sid, epoch, _)| {
+                    event.session_id.as_deref() == Some(sid.as_str())
+                        && event.authority_epoch.is_none_or(|actual| actual == *epoch)
+                })
         }) else {
             return;
         };
@@ -746,64 +1055,94 @@ impl Workspace {
         let generation = event.generation();
         if event.kind == "message.start" && event.text("submission_id") == Some(task.input.as_str())
         {
-            task.generation = generation;
+            task.generation = generation.or(task.generation);
         }
-        let matches = generation.is_some() && generation == task.generation
-            || task
-                .admission
-                .as_deref()
-                .is_some_and(|id| event.text("admission_id") == Some(id))
-            || event.payload["persisted_turn"]["submission_id"].as_str()
-                == Some(task.input.as_str());
-        if !matches
-            || task.delegation.revision != call.duplex.revision && event.kind != "message.complete"
+        let persisted_input = event.payload["persisted_turn"]["submission_id"].as_str();
+        if task.terminal.is_some()
+            || generation
+                .zip(task.generation)
+                .is_some_and(|(actual, owned)| actual != owned)
+            || persisted_input.is_some_and(|input| input != task.input)
+            || !(generation.is_some() && generation == task.generation
+                || task
+                    .admission
+                    .as_deref()
+                    .is_some_and(|id| event.text("admission_id") == Some(id))
+                || persisted_input == Some(task.input.as_str()))
         {
             return;
         }
-        let stream = call.stream;
-        let (id, content, spoken) = match event.kind.as_str() {
+        let route = task.route.clone();
+        let (content, kind) = match event.kind.as_str() {
             "message.complete" => {
-                let task = call.task.take().expect("active voice task");
-                if task.delegation.revision != call.duplex.revision {
+                task.terminal = Some(match event.text("status") {
+                    Some("complete") if event.payload["paused"].as_bool() != Some(true) => {
+                        let text = event
+                            .text("text")
+                            .filter(|text| !text.trim().is_empty())
+                            .map(str::to_owned)
+                            .or(stream_text);
+                        text.filter(|text| !text.trim().is_empty())
+                            .map_or(Terminal::Completed, Terminal::Result)
+                    }
+                    Some("interrupted") => Terminal::Stopped,
+                    _ => Terminal::Failed,
+                });
+                return;
+            }
+            "tool.start" | "tool.complete" => {
+                let progress = if event.kind == "tool.start" {
+                    "The agent is using a tool for your request."
+                } else {
+                    "A tool step finished. The agent is continuing."
+                };
+                if task.progress == progress {
                     return;
                 }
-                let result = match event.text("status") {
-                    Some("complete") if event.payload.get("text").is_none() => {
-                        stream_text.unwrap_or_default()
-                    }
-                    Some("complete") => event.text("text").unwrap_or_default().to_owned(),
-                    Some("interrupted") => "The chat stopped the request.".into(),
-                    _ => {
-                        "The chat could not complete this request. Details are in the chat.".into()
-                    }
+                task.progress = progress;
+                (progress, Update::Thinking)
+            }
+            "approval.request" | "clarify.request" => {
+                let Some(prompt_id) = event.text("prompt_id") else {
+                    return;
                 };
-                (task.delegation.id, result, true)
-            }
-            "tool.start" => {
-                let name = event
-                    .text("name")
-                    .or_else(|| event.text("tool"))
-                    .unwrap_or_default();
-                let label = hermes_desktop_gpui::praxis::tool_label(name);
-                (
-                    task.delegation.id.clone(),
-                    format!("The agent is using {label}."),
-                    false,
-                )
-            }
-            "approval.request" | "clarify.request" if !task.told_to_answer => {
-                task.told_to_answer = true;
-                let label = if event.kind == "approval.request" {
-                    "Approval is waiting in the chat. Ask the user to review it using the chat controls."
+                if task
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|offer| offer.id == prompt_id)
+                {
+                    return;
+                }
+                task.prompt = Some(PromptOffer {
+                    id: prompt_id.into(),
+                    opened_at: Instant::now(),
+                });
+                let hint = if event.kind == "approval.request" {
+                    "Approval is waiting in the chat. Review it using the chat controls."
                 } else {
-                    "The chat needs an answer. Ask the user to use the clarification controls."
+                    "The chat needs clarification. Read the choices in the chat."
                 };
-                (task.delegation.id.clone(), label.into(), true)
+                (hint, Update::Commentary)
+            }
+            "approval.settled" | "clarify.settled" => {
+                if task
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|offer| Some(offer.id.as_str()) == event.text("prompt_id"))
+                {
+                    task.prompt = None;
+                }
+                return;
             }
             _ => return,
         };
-        if !content.trim().is_empty() {
-            self.send_voice(voice::update_frame(stream, &id, &content, spoken));
+        let frame = if kind == Update::Commentary {
+            call.commentary(&route, content)
+        } else {
+            call.update(&route, content, kind)
+        };
+        if let Some(frame) = frame {
+            self.send_voice(frame);
         }
     }
 
@@ -880,11 +1219,30 @@ impl Workspace {
             .bg(palette.ink.opacity(0.05))
             .text_size(px(12.));
         if self.voice.consent_for == Some(key) {
+            let selected = self.voice.choice;
+            let choices_supported = self.has_voice_capability(ENGINE_CAPABILITY);
             return Some(panel
-                .child("Start GPT-Live voice?")
+                .child("Live voice provider")
+                .child(row().gap(px(6.)).flex_wrap().children(EngineChoice::ALL.into_iter().filter(|choice| {
+                    choices_supported || *choice == EngineChoice::Gpt
+                }).map(|choice| {
+                    let anchor = format!("voice-provider/{}", choice.wire());
+                    button(SharedString::from(anchor.clone()), choice.label(), palette)
+                        .relative()
+                        .when(selected == choice, |item| item.bg(palette.selected)
+                            .children(probe::region(&self.probe, "voice-provider-selected", None)))
+                        .children(probe::region(&self.probe, anchor, None))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.voice.consent_for == Some(key) {
+                                app.voice.choice = choice;
+                                cx.notify();
+                            }
+                        }))
+                })))
                 .child(div().text_color(palette.muted).child(
-                    "OpenAI receives your microphone audio, recent chat messages, and the agent’s replies to spoken requests. Those replies can include fresh tool results. You can mute or end voice anytime.",
+                    "Voice shares microphone audio, recent chat messages, and agent replies that can include fresh tool results. Keep approvals and secrets in the chat. You can mute or end voice anytime.",
                 ))
+                .child(div().text_color(palette.muted).child(selected.disclosure()))
                 .child(row().gap(px(6.))
                     .child(button("voice-confirm", "Start voice", palette).relative()
                         .children(probe::region(&self.probe, "voice-confirm", None))
@@ -906,6 +1264,8 @@ impl Workspace {
         } else {
             ("Listening", "voice-listening")
         };
+        let user_caption = call.conversation.caption(true);
+        let voice_caption = call.conversation.caption(false);
         Some(
             panel
                 .children(probe::region(&self.probe, anchor, None))
@@ -918,7 +1278,7 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(palette.muted)
-                                .child(format!("{} · {status}", call.agent)),
+                                .child(format!("{} · {} · {status}", call.agent, call.engine.unwrap_or_default().label())),
                         )
                         .when(call.devices.is_some(), |line| {
                             line.child(
@@ -958,6 +1318,21 @@ impl Workspace {
                                 ),
                         ),
                 )
+                .when(!user_caption.is_empty(), |panel| panel.child(div().relative()
+                    .children(probe::region(&self.probe, "voice-user-caption", None))
+                    .child(format!("You · {user_caption}"))))
+                .when(!voice_caption.is_empty(), |panel| panel.child(div().relative()
+                    .children(probe::region(&self.probe, "voice-output-caption", None))
+                    .child(format!("Voice · {voice_caption}"))))
+                .when(call.replies.waiting_for_route(call.stream), |panel| panel.child(div().relative()
+                    .children(probe::region(&self.probe, "voice-unheard-result", None))
+                    .text_color(palette.muted).child("Result in chat. Say “repeat the result” to hear it.")))
+                .when(call.task.as_ref().and_then(|task| task.prompt.as_ref()).is_some_and(|offer| {
+                    matches!(tile.prompts.as_slice(), [prompt] if prompt.prompt_id == offer.id && prompt.kind == PromptKind::Clarify
+                        && prompt.multi_select != Some(true) && prompt.edit.is_none() && !prompt.choices.is_empty())
+                }), |panel| panel.child(div().relative()
+                    .children(probe::region(&self.probe, "voice-clarify-choice", None))
+                    .text_color(palette.muted).child("Read the choices in chat and say “answer option two” to select the second.")))
                 .into_any_element(),
         )
     }

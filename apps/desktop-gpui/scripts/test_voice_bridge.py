@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gateway_bridge import AUDIO_STREAMS, AudioStreams, audio_frame
+from gateway_bridge import AUDIO_STREAMS, AudioStreams, _DeflateCodec, audio_frame, receive_gateway, send_gateway_frame
 from voice_fixture import VoiceFixture
 
 
@@ -144,6 +144,102 @@ class AudioRelayTests(unittest.TestCase):
 
 
 class NativeLiveFixtureTests(unittest.TestCase):
+    def test_native_live_fields_cross_the_local_bridge_unchanged(self):
+        async def scenario():
+            outgoing = [
+                {"voice_live": "open", "stream": 7, "session_id": "chat",
+                 "subscription_id": "subscription", "history": [], "engine": "gemini-live"},
+                {"voice_live": "pcm", "stream": 7, "data": base64.b64encode(bytes(960)).decode()},
+                {"voice_live": "interrupt", "stream": 7},
+                {"voice_live": "send", "stream": 7, "message": {"type": "session.commentary.append",
+                                                                 "delegation_id": "work", "content": "Ready.", "final": True}},
+            ]
+            incoming = [
+                {"audio_in": "message", "stream": 7, "message": {"type": "session.started",
+                                                                    "engine": "gemini-live", "can_interrupt": True}},
+                {"audio_in": "closed", "stream": 7, "reason": "missing_credential"},
+            ]
+            encoder, decoder = _DeflateCodec(), _DeflateCodec()
+            socket = FakeSocket([encoder.encode(json.dumps(frame)) for frame in incoming])
+            codec = _DeflateCodec()
+            for frame in outgoing:
+                await send_gateway_frame(socket, (json.dumps(frame) + "\n").encode(), codec)
+            self.assertEqual([json.loads(decoder.decode(frame)) for frame in socket.sent], outgoing)
+
+            class WireOutput:
+                frames = []
+
+                def send_text(self, line):
+                    self.frames.append(json.loads(line))
+
+            class Stats:
+                def observe(self, _frame):
+                    pass
+
+            output = WireOutput()
+            await receive_gateway(socket, output, Stats(), codec)
+            self.assertEqual(output.frames, incoming)
+
+        run(scenario())
+
+    def test_explicit_engine_refusals_never_start_a_default_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = []
+            fixture = VoiceFixture(Path(directory) / "voice-events.jsonl", output.append)
+            frame = {"voice_live": "open", "session_id": "chat",
+                     "subscription_id": "chat-subscription", "history": []}
+            for stream, engine, reason in (
+                (1, "chatgpt-live", "allowance"),
+                (2, "grok-live", "missing_credential"),
+                (3, "elevenlabs-live", "missing_webrtc"),
+                (4, "other", "unsupported_engine"),
+            ):
+                fixture.request(dict(frame, stream=stream, engine=engine), {"chat"})
+                self.assertEqual(output, [{"audio_in": "closed", "stream": stream, "reason": reason}])
+                self.assertIsNone(fixture.stream)
+                output.clear()
+            fixture.request(dict(frame, stream=5), {"chat"})
+            self.assertEqual(output[-1]["message"]["engine"], "gpt-live")
+            self.assertFalse(output[-1]["message"]["can_interrupt"])
+            fixture.request({"voice_live": "close", "stream": 5}, {"chat"})
+            fixture.request(dict(frame, stream=6, engine="gemini-live"), {"chat"})
+            self.assertEqual(output[-1]["message"]["engine"], "gemini-live")
+            self.assertTrue(output[-1]["message"]["can_interrupt"])
+            fixture.request({"voice_live": "interrupt", "stream": 6}, {"chat"})
+            self.assertEqual(fixture.stream, 6)
+            self.assertIn('"kind": "interrupt_output"', fixture.log.read_text())
+
+    def test_selected_fixture_routes_normalized_pcm_events_on_the_current_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "voice-events.jsonl"
+            output = []
+            fixture = VoiceFixture(log, output.append)
+            attached = {"chat"}
+            frame = {"voice_live": "open", "session_id": "chat", "engine": "gemini-live",
+                     "subscription_id": "chat-subscription", "history": []}
+            fixture.request(dict(frame, stream=1), attached)
+            fixture.request({"voice_live": "interrupt", "stream": 1}, attached)
+            fixture.request({"voice_live": "close", "stream": 1}, attached)
+            fixture.request(dict(frame, stream=2), attached)
+            log.with_name("voice-utterance.json").write_text(
+                json.dumps({"id": "repeat", "text": "Repeat the result."}), encoding="utf-8")
+            for sample in [b"\x00\x20"] * 20 + [b"\x0a\x00"] * 35:
+                fixture.request({"voice_live": "pcm", "stream": 2,
+                                 "data": base64.b64encode(sample * 480).decode()}, attached)
+            events = [entry["message"] for entry in output if entry["audio_in"] == "message" and entry["stream"] == 2]
+            tasks = [event for event in events if event["type"] == "session.delegation.created"]
+            self.assertEqual([task["delegation"]["id"] for task in tasks],
+                             ["task-repeat", "task-repeat", "task-repeat-duplicate"])
+            self.assertEqual([event["delta"] for event in events if event["type"] == "session.input_transcript.delta"],
+                             ["Repeat the result."] * 2)
+            self.assertTrue(any(entry["stream"] == 1 and entry["audio_in"] == "pcm" for entry in output))
+            fixture.request({"voice_live": "send", "stream": 2, "message": {
+                "type": "session.commentary.append", "delegation_id": "task-repeat",
+                "content": "The result is ready.", "final": True,
+            }}, attached)
+            self.assertEqual(output[-2]["message"]["delta"], "The result is ready.")
+            self.assertEqual(output[-1]["stream"], 2)
+
     def test_socket_restart_late_audio_and_delayed_correction_keep_their_timelines(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "voice-events.jsonl"

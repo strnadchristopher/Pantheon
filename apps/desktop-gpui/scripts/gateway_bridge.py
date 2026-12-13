@@ -293,6 +293,11 @@ def read():
     return line
 
 
+async def send_gateway_frame(ws, line, codec):
+    text = line.rstrip(b"\n").decode("utf-8")
+    await ws.send(codec.encode(text) if codec is not None else text)
+
+
 async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
@@ -324,8 +329,12 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
             if audio is not None and (voice := audio_frame(line)) is not None:
                 await audio.handle(voice)
                 continue
+            if b'"voice_live"' in line and b'"jsonrpc"' not in line:
+                # The native Live lane shares the authenticated, optionally compressed socket.
+                await send_gateway_frame(ws, line, codec)
+                continue
             if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
-                # A plain JSON-RPC request (all but the bridge's own routes) goes through unparsed.
+                # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
             frame = json.loads(line)
@@ -348,8 +357,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                         "error": {"code": -32603, "message": "gateway_busy"},
                     })
             else:
-                text = line.rstrip(b"\n").decode("utf-8")
-                await ws.send(codec.encode(text) if codec is not None else text)
+                await send_gateway_frame(ws, line, codec)
 
 
 def endpoint_profile(endpoint):

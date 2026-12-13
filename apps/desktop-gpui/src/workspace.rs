@@ -925,6 +925,7 @@ enum Operation {
     Resume(u64),
     Submit(u64),
     VoiceSubmit(u64, u64),
+    VoiceSteer(u64, u64),
     Transcribe(u64),
     BusyInput {
         tile: u64,
@@ -2073,6 +2074,7 @@ The quick brown fox jumps over the lazy dog.
                 self.voice_submitted(key, call_id, &reply);
                 self.submitted(key, reply, cx);
             }
+            Operation::VoiceSteer(key, call_id) => self.voice_steered(key, call_id, reply, cx),
             Operation::StageImage(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, false, reply, cx)
             }

@@ -28,6 +28,30 @@ class NativeFixture(unittest.TestCase):
         self.assertTrue(state.snapshot("navigation-running")["running"])
         self.assertEqual(state.snapshot("navigation-history")["messages"][0]["content"], "Keep my existing history")
 
+    def test_voice_fixture_can_keep_an_owned_turn_running_through_stream_replacement(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(fixture, "write"):
+            log = Path(directory) / "quota.json"
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log), PARITY_PRAXIS_VOICE="1", PARITY_SESSION_ROWS="96")
+            self.assertIn("native-live-voice-engines-v1", state.request("runtime.describe", {})["capabilities"])
+            sid = "synthetic-096"
+            state.snapshot(sid)
+            voice = state.voice
+            frame = {"voice_live": "open", "session_id": sid, "subscription_id": sid + "-subscription",
+                     "engine": "gemini-live", "history": []}
+            voice.request(dict(frame, stream=1), state.subscriptions)
+            state.submit(sid, {"input_id": "fixture-owned", "text": "Fixture continuity", "surface": "voice-live"})
+            generation = state.sessions[sid]["generation"]
+            for op in ("interrupt", "close"):
+                voice.request({"voice_live": op, "stream": 1}, state.subscriptions)
+            voice.request(dict(frame, stream=2), state.subscriptions)
+            self.assertTrue(state.sessions[sid]["running"])
+            steer = {"session_id": sid, "execution_generation": generation, "text": "Actually, use the preview."}
+            self.assertEqual(state.composer_request("session.steer", steer)["status"], "queued")
+            log.with_name("voice-finish-task").touch()
+            state.release_voice_task()
+            self.assertFalse(state.sessions[sid]["running"])
+            self.assertEqual(state.sessions[sid]["messages"][-1]["text"], fixture.CONTINUITY_RESULT)
+
     def test_inventory_rows_use_the_live_plugins_manage_shape(self):
         rows = {row["install_dir"].rsplit("/", 1)[-1]: row
                 for row in self.make().plugin_inventory({"action": "list"})["plugins"]}

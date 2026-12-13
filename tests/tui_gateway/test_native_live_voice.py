@@ -177,6 +177,21 @@ def test_live_audio_and_delegation_share_a_scoped_gateway_connection(monkeypatch
             await peer.inbound.put({"voice_live": "pcm", "stream": 2, "data": pcm})
             assert (await provider.command())["type"] == "session.input_audio.append"
 
+            # A transcript-only replay gets a single commentary reply, never a
+            # delegation. Reject stale streams, wrong offsets, thinking and reuse.
+            replay = {"type": "session.input_transcript.delta", "start_ms": 800, "end_ms": 1300,
+                      "delta": "Repeat the result."}
+            await provider.inbound.put(replay)
+            assert (await peer.frame())["message"] == replay
+            reply = {"type": "session.commentary.append", "reply_to_ms": 1300, "content": "Done."}
+            for stream, update in [(1, {}), (2, {"reply_to_ms": 40}), (2, {"type": "session.thinking.append"}),
+                                   (2, {"delegation_id": "other"}), (2, {}), (2, {})]:
+                await peer.inbound.put({"voice_live": "send", "stream": stream, "message": {**reply, **update}})
+            await peer.inbound.put({"voice_live": "pcm", "stream": 2, "data": pcm})
+            assert await provider.command() == {"type": "session.commentary.append", "delegation_id": None,
+                                                "content": "Done.", "event_id": "append_2"}
+            assert (await provider.command())["type"] == "session.input_audio.append"
+
             # Disconnect tears down only this call, and closes it through the Live API.
             await peer.inbound.put(None)
             await asyncio.wait_for(serving, 3)
