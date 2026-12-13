@@ -41,6 +41,36 @@ CANVAS_HISTORY_TEXT = ["First history message", *[
     "\n\n".join(f"History message {i:02} paragraph {j}" for j in range(1, 7))
     for i in range(1, 55)
 ], "Last history message"]
+# Pane-paste lane: three side-by-side chats; the middle reply quotes above two boards.
+PANE_LEFT = "pane-left"
+PANE_MIDDLE = "pane-middle"
+PANE_RIGHT = "pane-right"
+PANE_QUOTE = ("Design the board around one decision at a time, then let each later step "
+              "refine that decision instead of reopening it.")
+PANE_TAIL = "The plan continues below both boards."
+PANE_FLOW = ["Design the interaction before building it", "Build the smallest slice", "Ship"]
+PANE_NOTE = "Each board keeps its checks inside its own sheet."
+PANE_BOARDS = {
+    "fa57e001": {"version": 2, "blocks": [
+        {"type": "heading", "text": "Review flow"},
+        {"type": "flow", "id": "review", "nodes": [
+            {"id": "design", "label": PANE_FLOW[0], "note": "Sketch every state a person will see.",
+             "holds": ["Brief", "Sketches"]},
+            {"id": "build", "label": PANE_FLOW[1], "note": "Implement one path end to end."},
+            {"id": "ship", "label": PANE_FLOW[2], "note": "Release behind a check."},
+        ]},
+        {"type": "steps", "for": "review", "items": [
+            {"title": "Design", "text": "Agree on the states.", "node": "design"},
+            {"title": "Build", "text": "Make the path work.", "node": "build"},
+        ]},
+    ]},
+    "fa57e002": {"version": 2, "blocks": [
+        {"type": "heading", "text": "Release checks"},
+        {"type": "text", "text": PANE_NOTE},
+        {"type": "divider"},
+        {"type": "checklist", "items": ["Narrow panes stay readable", "Boards keep their order"]},
+    ]},
+}
 
 def composer_before_request(fixture, method, params):
     if not fixture.quota_log_path:
@@ -123,6 +153,10 @@ class Fixture:
         self.canvas_media_delivered = False
         if self.session_canvas:
             self.seed_session_canvas()
+        self.pane_paste = bool(self.native_fixtures and self.quota_log_path
+                               and os.environ.get("PARITY_PANE_PASTE") == "1")
+        if self.pane_paste:
+            self.seed_pane_paste()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -584,6 +618,23 @@ class Fixture:
             for ix, text in enumerate(CANVAS_HISTORY_TEXT)
         ]
 
+    def seed_pane_paste(self):
+        reply = ("Here is the plan.\n\n"
+                 "- Keep the transcript readable in narrow panes.\n"
+                 "- Keep every board inside its own sheet.\n\n"
+                 "## Design notes\n\n"
+                 f"> {PANE_QUOTE}\n\n"
+                 + "".join(f"::blocks{{id={board}}}\n\n" for board in PANE_BOARDS)
+                 + PANE_TAIL)
+        for row, (sid, title, assistant) in enumerate([
+                (PANE_LEFT, "Pane paste left", "The left chat is ready."),
+                (PANE_MIDDLE, "Pane paste boards", reply),
+                (PANE_RIGHT, "Pane paste right", "The right chat is ready.")]):
+            self.sessions[sid] = {"title": title, "running": False, "seq": 0, "generation": 0,
+                                  "prompts": [], "messages": [
+                                      {"role": "user", "text": f"Open {title.lower()}.", "row_id": 920001 + 2 * row},
+                                      {"role": "assistant", "text": assistant, "row_id": 920002 + 2 * row}]}
+
     def session_canvas_board(self, path):
         if path.endswith("/state"):
             return {"state": {}}
@@ -744,6 +795,9 @@ class Fixture:
         if plugin == "hermes-genui":
             if self.session_canvas and path in {f"/blocks/{CANVAS_BOARD_ID}", f"/blocks/{CANVAS_BOARD_ID}/state"}:
                 return self.session_canvas_board(path)
+            board = path.removeprefix("/blocks/").removesuffix("/state")
+            if self.pane_paste and board in PANE_BOARDS:
+                return {"state": {}} if path.endswith("/state") else PANE_BOARDS[board]
             staged = self.genui_acceptance_reply(route)
             if staged is not None:
                 return staged

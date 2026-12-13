@@ -30,6 +30,19 @@ window blur where available. A dense tint keeps in-app content behind it quiet.
 Disable transparency and verify an opaque card. Check long project names and
 that the title and tabs stay fixed while the form scrolls.
 
+## Pane paste
+
+`apps/desktop-gpui/scripts/archie.sh accept PARITY_PANE_PASTE=1` opens three
+synthetic chats side by side at 1600×1200. The middle reply has bullets, a heading,
+a blockquote and two GenUI boards (flow and steps, then checks). The journey checks
+that quote lines stay inside their box, that flow nodes and steps fit, that no flow node is
+narrower than 96 px and that the later board and prose sit below the flow. It runs
+with the sidebar shown, then hidden. It pastes a generated four-colour PNG through
+a private X11 clipboard owner and reads back the thumbnail pixels. It pastes again,
+adds a text file (a named chip, not a thumbnail) and switches panes to check that
+the other draft has no attachments. It removes one image with its own control and
+sends. The `pane-paste-*.png` frames pair with their observations.
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,

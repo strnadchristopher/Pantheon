@@ -141,6 +141,21 @@ pub struct PastedImage {
     pub error: Option<String>,
     pub uploading: bool,
     pub source: Option<std::path::PathBuf>,
+    /// The draft thumbnail, from the same local bytes that will be uploaded.
+    pub preview: Option<Arc<gpui::Image>>,
+}
+
+impl PastedImage {
+    pub(crate) fn preview_of(ext: &str, bytes: &[u8]) -> Option<Arc<gpui::Image>> {
+        let format = match ext {
+            "png" => gpui::ImageFormat::Png,
+            "jpg" => gpui::ImageFormat::Jpeg,
+            "webp" => gpui::ImageFormat::Webp,
+            "gif" => gpui::ImageFormat::Gif,
+            _ => return None,
+        };
+        (!bytes.is_empty()).then(|| Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

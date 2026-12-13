@@ -391,6 +391,7 @@ fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wi
             error: None,
             uploading: false,
             source: None,
+            preview: None,
         });
     }
 }

@@ -1158,6 +1158,11 @@ def journey(window, out, log):
         session_canvas(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return
+    if os.environ.get("PARITY_PANE_PASTE") == "1":
+        from pane_paste_acceptance import journey as pane_paste
+        pane_paste(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
         from praxis_voice_acceptance import journey as praxis_voice
         praxis_voice(window, out, log)
@@ -1550,7 +1555,8 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
-    for flag in ("PARITY_SESSION_CANVAS", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE"):
+    for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
+                 "PARITY_PRAXIS_VOICE"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     os.environ.clear()

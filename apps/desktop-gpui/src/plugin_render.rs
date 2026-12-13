@@ -529,12 +529,17 @@ impl Workspace {
                 | Kind::Note { .. }
         ) {
             if let Some(icon) = icon {
-                root = column().gap(px(4.)).min_w_0().child(
-                    row()
-                        .gap(px(8.))
-                        .child(crate::icons::icon(icon, palette.muted, 15.))
-                        .child(root),
-                );
+                let flow = node.kind == Kind::Callout;
+                root = column()
+                    .when(flow, |c| c.w_full())
+                    .gap(px(4.))
+                    .min_w_0()
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(crate::icons::icon(icon, palette.muted, 15.))
+                            .child(root.when(flow, |label| label.flex_1())),
+                    );
             }
         }
         let table = matches!(node.kind, Kind::TableRow | Kind::TableHead);
@@ -551,6 +556,8 @@ impl Workspace {
                     && matches!(
                         n.kind,
                         Kind::Column
+                            | Kind::Callout
+                            | Kind::Check(_)
                             | Kind::Metric
                             | Kind::Stat { .. }
                             | Kind::Chart { .. }

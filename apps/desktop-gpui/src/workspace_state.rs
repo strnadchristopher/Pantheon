@@ -407,6 +407,7 @@ impl Workspace {
             tile.images.push(crate::workspace::PastedImage {
                 id: tile.next_image,
                 ext,
+                preview: crate::workspace::PastedImage::preview_of(ext, &bytes),
                 bytes,
                 staged: None,
                 name: format!("Pasted image.{}", ext),
