@@ -16,7 +16,7 @@ from gateway.session_persistence import authority_persistence
 from hermes_cli import fork_subscriptions as subscriptions
 from hermes_cli import projects_db as pdb
 from hermes_cli import session_assist_db as assist
-from tests.gateway.test_fork_subscriptions import quota_snapshot
+from tests.gateway.test_fork_subscriptions import quota_snapshot, rank_quota
 from tests.gateway.test_session_create_tier_cwd import _owner
 from tests.waiting import async_wait_until
 
@@ -56,6 +56,7 @@ def env(tmp_path, monkeypatch):
         key: {'directory': str(tmp_path / key), 'identity_sha256': subscriptions.identity_hash(key)}
         for key in subscriptions.CLAUDE_SEATS}}, 'model': {'default': 'profile-model', 'provider': 'openai'}}
     monkeypatch.setattr(subscriptions, 'summary', lambda *a, **k: quota_snapshot(20, 40, max_used=10))
+    monkeypatch.setattr(subscriptions, 'auto_pick', rank_quota)
     monkeypatch.setattr(subscriptions, 'pinned_runtime', lambda provider, cfg, model: {
         'provider': subscriptions.DIRECTSDK, 'requested_provider': provider, 'api_mode': 'chat_completions',
         'base_url': 'process://claude', 'api_key': 'selector'})
@@ -201,6 +202,35 @@ def test_project_created_once_from_repo_evidence_and_reused(env):
         # The block reaches the agent once; the next prompt in the same chat goes as typed.
         assert await submit(env, a, 'also add a share button next to it', 'i3') == 'also add a share button next to it'
     run(go(), env)
+
+
+def test_direct_project_request_after_helper_budget_and_reuse(env):
+    async def go():
+        sid = await create(env)
+        persist_turn(env, sid, 'Earlier topic', 'Done.')
+        assist.update(env['home'], sid, project_checks=assist.PROJECT_CHECK_LIMIT)
+        sent = await submit(env, sid, "Hey, let’s work on Silver River!", 'new')
+        assert sent.startswith('<project>') and 'Silver River project' in sent
+        first = (await info(env, sid))['session_project']
+        env['fake'].fail = True
+        other = await create(env, 'other')
+        await submit(env, other, 'lets work on silver river today', 'reuse')
+        assert (await info(env, other))['session_project']['id'] == first['id']
+        with pdb.connect_closing(env['home'] / 'projects.db') as db:
+            assert len(pdb.list_projects(db)) == 1
+    run(go(), env)
+
+
+def test_project_intent_is_scoped_to_named_work():
+    from gateway.project_intent import explicit_name
+    facts = dict(repos=['chriscord', 'Gimme'], projects=[dict(name='HouseCall', primary_path='/code/chriscord')])
+    assert explicit_name('hey lets work on chriscord today', facts) == 'HouseCall'
+    assert explicit_name('can we work on gimme?', facts) == 'Gimme'
+    assert explicit_name('create a project named night market', facts) == 'night market'
+    assert explicit_name('make a new project called “night market”', facts) == 'night market'
+    for text in ['not working on Gimme', 'lets work on this thing', 'work on Gimme and HouseCall',
+                 'Can you compare Gimme?', 'work on gimmeSomething', 'work on ../../notes']:
+        assert explicit_name(text, facts) is None
 
 
 def test_a_guessed_project_the_message_never_names_is_not_created(env):

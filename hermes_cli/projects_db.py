@@ -279,6 +279,12 @@ def create_project(
             "switch to it instead of creating a duplicate"
         )
     with write_txn(conn):
+        # Concurrent first prompts can reach detection before either has a badge.
+        # Recheck under the write lock; manual projects retain the normal slug rules.
+        if auto_created:
+            duplicate = find_by_name(conn, name)
+            if duplicate is not None:
+                return duplicate.id
         conn.execute(
             "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, "
             "archived, instructions, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
