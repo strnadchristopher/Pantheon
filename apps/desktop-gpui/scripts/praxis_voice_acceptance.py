@@ -126,9 +126,10 @@ def voice(window, out, log):
     eventually(active.exists, lambda present: not present, "End voice did not release the microphone")
 
     # Open a seeded stored chat so reconnect has real fixture history to resume.
-    window.click("stored:fixture-seed")
-    stored = window.wait(lambda f: f["state"]["session"] not in (None, opened["session"]),
-                         "did not reach the stored chat")["state"]["session"]
+    stored = "synthetic-096"
+    require(stored != opened["session"], "stored chat must differ from Bot Chat")
+    window.click("stored:" + stored, from_edge=(18, 18))
+    window.state(session=stored, refreshing=False)
     window.click("voice-toggle")
     window.click("voice-confirm")
     anchors(window, "voice-speaking")
@@ -159,6 +160,7 @@ def journey(window, out, log):
     reset_journey_chat(window)
     wrapped_up(window)
     praxis(window, out, log)
-    reset_journey_chat(window)
+    # Switch directly from the completed activity to Bot Chat via the sidebar.
+    window.wait(lambda f: not f["state"]["refreshing"], "activity history did not settle")
     voice(window, out, log)
     print("Praxis and duplex voice exercised by XTest", flush=True)
