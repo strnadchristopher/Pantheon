@@ -1,258 +1,385 @@
-//! The composer's primary keys: a chamfered, cut-metal rim around a glass
-//! face. The rim catches light along its top bevel, the face carries a soft
-//! sheen and depth, and hover or keyboard focus gathers a glow and sends one
-//! glint across. Pressing seats the face; disabled keys go matte.
-//!
-//! Everything is painted from theme tokens, so both themes (and Walglass)
-//! keep their validated label/face pairs.
-use crate::theme::Palette;
-use gpui::*;
+//! Pantheon action seals. All measurements are logical pixels; the lettering is
+//! drawn from the same tapered strokes as the eye, independent of system fonts.
+use gpui::{prelude::*, *};
 
-/// Which key this is, and its state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Tone {
-    /// Send or Steer: the brand key.
     Primary,
-    /// Stop: a quieter key with a warm rim.
     Stop,
-    /// Nothing to send yet.
     Disabled,
 }
-
 #[derive(Clone, Copy)]
 pub(crate) struct Finish {
     pub tone: Tone,
-    pub palette: Palette,
-    /// 0 at rest, 1 fully gathered (hover or keyboard focus), tweened.
     pub charged: f32,
     pub pressed: bool,
-    /// Keyboard focus: a visible ring, independent of hover.
     pub focused: bool,
-    /// Draw the passing glint (off under reduced motion).
-    pub motion: bool,
+    pub release: Option<f32>,
 }
-
-/// Corner cut of the rim, in px.
-pub(crate) const CHAMFER: f32 = 7.;
-
-fn tone(color: Hsla, l: f32) -> Hsla {
-    Hsla {
-        l: l.clamp(0., 1.),
-        ..color
-    }
+fn color(hex: u32) -> Hsla {
+    rgb(hex).into()
 }
-
-fn octagon(bounds: Bounds<Pixels>, cut: f32) -> PathBuilder {
-    let (x0, y0) = (bounds.left(), bounds.top());
-    let (x1, y1) = (bounds.right(), bounds.bottom());
-    let c = px(cut.min(f32::from(bounds.size.height) / 2.));
+fn wash(a: Hsla, b: Hsla) -> Background {
+    linear_gradient(180., linear_color_stop(a, 0.), linear_color_stop(b, 1.))
+}
+fn shape(
+    w: &mut Window,
+    origin: Point<Pixels>,
+    points: &[(f32, f32)],
+    paint: impl Into<Background>,
+) {
     let mut path = PathBuilder::fill();
-    path.move_to(point(x0 + c, y0));
-    path.line_to(point(x1 - c, y0));
-    path.line_to(point(x1, y0 + c));
-    path.line_to(point(x1, y1 - c));
-    path.line_to(point(x1 - c, y1));
-    path.line_to(point(x0 + c, y1));
-    path.line_to(point(x0, y1 - c));
-    path.line_to(point(x0, y0 + c));
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let p = origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(p)
+        } else {
+            path.line_to(p)
+        }
+    }
     path.close();
-    path
-}
-
-fn outline(bounds: Bounds<Pixels>, cut: f32, width: f32) -> PathBuilder {
-    let (x0, y0) = (bounds.left(), bounds.top());
-    let (x1, y1) = (bounds.right(), bounds.bottom());
-    let c = px(cut);
-    let mut path = PathBuilder::stroke(px(width));
-    path.move_to(point(x0 + c, y0));
-    path.line_to(point(x1 - c, y0));
-    path.line_to(point(x1, y0 + c));
-    path.line_to(point(x1, y1 - c));
-    path.line_to(point(x1 - c, y1));
-    path.line_to(point(x0 + c, y1));
-    path.line_to(point(x0, y1 - c));
-    path.line_to(point(x0, y0 + c));
-    path.close();
-    path
-}
-
-/// A chamfer stays parallel to the outer one when inset by `d` (45° cut).
-fn inset(bounds: Bounds<Pixels>, d: f32) -> (Bounds<Pixels>, f32) {
-    (bounds.inset(px(d)), (CHAMFER - d * 0.414).max(1.))
-}
-
-fn fill(window: &mut Window, path: PathBuilder, background: impl Into<Background>) {
-    if let Ok(path) = path.build() {
-        window.paint_path(path, background);
+    if let Ok(p) = path.build() {
+        w.paint_path(p, paint);
     }
 }
-
-fn down(top: Hsla, bottom: Hsla) -> Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(top, 0.),
-        linear_color_stop(bottom, 1.),
+fn spark(w: &mut Window, o: Point<Pixels>, r: f32, c: Hsla) {
+    shape(
+        w,
+        o,
+        &[
+            (-r, 0.),
+            (-r * 0.2, -r * 0.2),
+            (0., -r * 1.45),
+            (r * 0.2, -r * 0.2),
+            (r, 0.),
+            (r * 0.2, r * 0.2),
+            (0., r * 1.45),
+            (-r * 0.2, r * 0.2),
+        ],
+        c,
+    );
+}
+fn eye(w: &mut Window, o: Point<Pixels>, r: f32, ink: Hsla, iris: Hsla) {
+    for s in [-1., 1.] {
+        shape(
+            w,
+            o,
+            &[
+                (-r * 1.18, s * r * 0.29),
+                (-r * 0.55, -s * r * 0.4),
+                (0., -s * r * 0.61),
+                (r * 0.52, -s * r * 0.41),
+                (r, 0.),
+                (r * 0.42, -s * r * 0.25),
+                (0., -s * r * 0.36),
+                (-r * 0.4, -s * r * 0.26),
+            ],
+            ink,
+        );
+    }
+    spark(w, o, r * 0.28, iris);
+    for s in [-1., 1.] {
+        shape(
+            w,
+            o,
+            &[
+                (-r * 0.12, s * r * 0.68),
+                (0., s * r),
+                (r * 0.12, s * r * 0.68),
+            ],
+            ink,
+        );
+    }
+}
+pub(crate) fn emblem(size: f32, ink: Hsla, iris: Hsla) -> Div {
+    div().flex_none().size(px(size)).child(
+        canvas(
+            |_, _, _| (),
+            move |b, _, w, _| eye(w, b.center(), size * 0.42, ink, iris),
+        )
+        .size_full(),
     )
 }
-
-/// The label color that pairs with this finish's face.
-pub(crate) fn ink(finish: &Finish) -> Hsla {
-    let p = finish.palette;
-    match finish.tone {
-        Tone::Primary => p.on_brand,
-        Tone::Stop => p.ink.opacity(0.92),
-        Tone::Disabled => p.ink.opacity(0.5),
+// Blade capitals, 8 by 12. Separate strokes keep every counter transparent.
+fn letter(w: &mut Window, o: Point<Pixels>, ch: char, c: Hsla) {
+    let mut path = |v: &[(f32, f32)]| shape(w, o, v, c);
+    let stem = &[
+        (0., 0.),
+        (2.6, 0.),
+        (2.2, 1.3),
+        (2.2, 10.6),
+        (2.9, 12.),
+        (0., 12.),
+        (0.5, 10.5),
+        (0.5, 1.),
+    ];
+    if matches!(ch, 'E' | 'N' | 'D' | 'P' | 'H' | 'R' | 'M') {
+        path(stem);
     }
-}
-
-/// The soft light the key throws on the composer (behind the rim).
-pub(crate) fn glow(finish: &Finish) -> Vec<BoxShadow> {
-    let p = finish.palette;
-    let (color, strength) = match finish.tone {
-        Tone::Primary => (p.brand_ink, 0.10 + 0.32 * finish.charged),
-        Tone::Stop => (p.error, 0.06 + 0.18 * finish.charged),
-        Tone::Disabled => return Vec::new(),
-    };
-    let strength = if finish.pressed {
-        strength * 0.55
-    } else {
-        strength
-    };
-    vec![
-        BoxShadow {
-            color: color.opacity(strength),
-            offset: point(px(0.), px(if finish.pressed { 1. } else { 3. })),
-            blur_radius: px(if finish.pressed {
-                8.
-            } else {
-                10. + 8. * finish.charged
-            }),
-            spread_radius: px(0.),
-        },
-        // A tight contact shadow gives the key its weight on the surface.
-        BoxShadow {
-            color: black().opacity(if p.dark { 0.45 } else { 0.18 }),
-            offset: point(px(0.), px(if finish.pressed { 0.5 } else { 1.5 })),
-            blur_radius: px(if finish.pressed { 1. } else { 3. }),
-            spread_radius: px(0.),
-        },
-    ]
-}
-
-/// Paints the rim, face, sheen, glint and focus ring inside `bounds`.
-pub(crate) fn paint(bounds: Bounds<Pixels>, finish: &Finish, window: &mut Window) {
-    let p = finish.palette;
-    let charged = finish.charged.clamp(0., 1.);
-    let lift = if finish.pressed { 0.6 } else { 1. };
-    // Rim metal: a bright bevel at the top falling to a deep lower edge.
-    let (rim_top, rim_bottom, face_top, face_bottom, bevel) = match finish.tone {
-        Tone::Primary => {
-            let base = p.brand;
-            (
-                tone(base, 0.90 + 0.06 * charged * lift).opacity(0.95),
-                tone(base, if p.dark { 0.20 } else { 0.24 }),
-                base,
-                base,
-                white().opacity((0.38 + 0.30 * charged) * lift),
-            )
+    match ch {
+        'S' => {
+            path(&[
+                (7.6, 0.),
+                (7., 3.),
+                (5.9, 1.3),
+                (2.1, 1.3),
+                (2.1, 4.2),
+                (7.5, 6.9),
+                (7.5, 10.1),
+                (5.5, 12.),
+                (0., 12.),
+                (0.5, 8.9),
+                (1.8, 10.7),
+                (5.7, 10.7),
+                (5.7, 8.),
+                (0.4, 5.4),
+                (0.4, 1.9),
+                (2.3, 0.),
+            ]);
         }
-        Tone::Stop => {
-            let warm = p.error;
-            let glass = if p.dark { 0.13 } else { 0.97 };
-            (
-                tone(warm, if p.dark { 0.80 } else { 0.62 }).opacity(0.9),
-                tone(warm, if p.dark { 0.30 } else { 0.38 }).opacity(0.9),
-                tone(p.elevated, glass + if p.dark { 0.05 } else { 0. }),
-                tone(p.elevated, if p.dark { glass - 0.03 } else { glass - 0.06 }),
-                white().opacity(if p.dark { 0.16 } else { 0.7 } * lift),
-            )
+        'E' => {
+            path(&[(1., 0.), (7.5, 0.), (7.9, 2.8), (6.1, 1.3), (1., 1.3)]);
+            path(&[(1., 5.3), (6., 5.), (5.5, 6.7), (1., 6.5)]);
+            path(&[(1., 10.7), (6., 10.7), (8., 9.), (7.4, 12.), (1., 12.)]);
         }
-        Tone::Disabled => (
-            p.ink.opacity(0.22),
-            p.ink.opacity(0.10),
-            p.elevated,
-            p.elevated,
-            white().opacity(if p.dark { 0.04 } else { 0.4 }),
-        ),
-    };
-    fill(window, octagon(bounds, CHAMFER), down(rim_top, rim_bottom));
-    // The glass face sits 1.5 px inside the rim.
-    let (face, cut) = inset(bounds, 1.5);
-    fill(window, octagon(face, cut), down(face_top, face_bottom));
-    if finish.tone != Tone::Disabled {
-        // Keep the reflection above the label's contrast-checked brand glass.
-        let sheen = Bounds::new(face.origin, size(face.size.width, face.size.height * 0.24));
-        let mut path = PathBuilder::fill();
-        let c = px(cut);
-        path.move_to(point(sheen.left() + c, sheen.top()));
-        path.line_to(point(sheen.right() - c, sheen.top()));
-        path.line_to(point(sheen.right(), sheen.top() + c));
-        path.line_to(point(sheen.right(), sheen.bottom()));
-        path.line_to(point(sheen.left(), sheen.bottom()));
-        path.line_to(point(sheen.left(), sheen.top() + c));
-        path.close();
-        let sheen_alpha = match finish.tone {
-            Tone::Primary => 0.20 + 0.08 * charged,
-            _ => {
-                if p.dark {
-                    0.07
-                } else {
-                    0.5
-                }
+        'N' | 'H' | 'M' => {
+            path(&[
+                (5.7, 0.),
+                (8.4, 0.),
+                (7.9, 1.4),
+                (7.9, 12.7),
+                (6.2, 11.5),
+                (6.2, 1.),
+            ]);
+            match ch {
+                'N' => path(&[
+                    (1., 0.),
+                    (2.4, 0.),
+                    (7.3, 9.4),
+                    (7.3, 12.),
+                    (6., 11.),
+                    (1., 2.),
+                ]),
+                'H' => path(&[(1., 5.5), (7., 5.), (7., 6.6), (1., 6.8)]),
+                _ => path(&[
+                    (1., 0.),
+                    (2.6, 0.),
+                    (4.2, 5.1),
+                    (6., 0.),
+                    (7., 0.),
+                    (4.1, 9.),
+                ]),
             }
-        } * lift;
-        fill(
-            window,
-            path,
-            down(white().opacity(sheen_alpha), white().opacity(0.)),
-        );
-        // The cut edge: one hairline of light along the top bevel.
-        let mut edge = PathBuilder::stroke(px(1.));
-        edge.move_to(point(face.left() + px(cut) + px(1.), face.top() + px(0.5)));
-        edge.line_to(point(face.right() - px(cut) - px(1.), face.top() + px(0.5)));
-        if let Ok(edge) = edge.build() {
-            window.paint_path(edge, bevel);
         }
-        // A single glint crosses as the key gathers (never under reduced motion).
-        if finish.motion && charged > 0.02 && charged < 0.98 && !finish.pressed {
-            let lane = Bounds::new(
-                point(face.left() + px(cut), face.top()),
-                size(face.size.width - px(2. * cut), face.size.height),
-            );
-            let travel = f32::from(lane.size.width) + 24.;
-            let x = lane.left() + px(-12. + travel * charged);
-            let h = lane.size.height;
-            let mut band = PathBuilder::fill();
-            band.move_to(point(x, lane.top()));
-            band.line_to(point(x + px(9.), lane.top()));
-            band.line_to(point(x + px(3.), lane.top() + h));
-            band.line_to(point(x - px(6.), lane.top() + h));
-            band.close();
-            let alpha = 0.30 * (1. - (2. * charged - 1.).abs());
-            window.with_content_mask(Some(ContentMask { bounds: lane }), |window| {
-                fill(window, band, white().opacity(alpha));
-            });
+        'D' => {
+            path(&[
+                (1., 0.),
+                (5., 0.),
+                (8., 2.8),
+                (8., 9.2),
+                (5., 12.),
+                (1., 12.),
+                (1., 10.7),
+                (4.4, 10.7),
+                (6.1, 9.),
+                (6.1, 3.),
+                (4.3, 1.3),
+                (1., 1.3),
+            ]);
         }
-    }
-    if finish.focused {
-        // A visible keyboard ring that follows the cut, outside the rim.
-        if let Ok(ring) = outline(bounds.dilate(px(3.)), CHAMFER + 1.2, 1.5).build() {
-            window.paint_path(ring, p.brand_ink.opacity(0.95));
+        'T' => {
+            path(&[
+                (-0.3, 0.),
+                (8.3, 0.),
+                (8.6, 2.8),
+                (6.9, 1.3),
+                (5., 1.3),
+                (5., 10.6),
+                (5.6, 12.),
+                (2.4, 12.),
+                (3., 10.6),
+                (3., 1.3),
+                (1., 1.3),
+                (-0.6, 2.8),
+            ]);
         }
+        'R' | 'P' => {
+            path(&[
+                (1., 0.),
+                (6., 0.),
+                (8., 2.),
+                (8., 5.),
+                (5.6, 7.),
+                (1., 7.),
+                (1., 5.7),
+                (5., 5.7),
+                (6.1, 4.6),
+                (6.1, 2.5),
+                (5., 1.3),
+                (1., 1.3),
+            ]);
+            if ch == 'R' {
+                path(&[(3., 6.), (5., 6.), (8.6, 12.8), (6., 11.8)]);
+            }
+        }
+        'O' => eye(w, o + point(px(4.), px(6.)), 4.7, c, c),
+        _ => {}
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{CHAMFER, inset};
-    use gpui::{Bounds, point, px, size};
-
-    #[test]
-    fn insets_keep_the_cut_parallel_and_positive() {
-        let b = Bounds::new(point(px(0.), px(0.)), size(px(92.), px(32.)));
-        let (face, cut) = inset(b, 1.5);
-        assert_eq!(face.size.width, px(89.));
-        assert!((cut - (CHAMFER - 0.621)).abs() < 0.01);
-        assert!(inset(b, 40.).1 >= 1.);
+pub(crate) fn title(word: &'static str, c: Hsla) -> Div {
+    let width = word.len() as f32 * 10. - 2.;
+    div().relative().flex_none().w(px(width)).h(px(14.)).child(
+        canvas(
+            |_, _, _| (),
+            move |b, _, w, _| {
+                for (i, ch) in word.chars().enumerate() {
+                    letter(w, b.origin + point(px(i as f32 * 10.), px(1.)), ch, c);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+fn accent(f: &Finish) -> Hsla {
+    color(if f.tone == Tone::Stop {
+        0xff8267
+    } else {
+        0x37e4ef
+    })
+}
+fn pulse(f: &Finish) -> f32 {
+    f.release
+        .map_or(0., |t| (t * std::f32::consts::PI).sin().powi(2))
+}
+pub(crate) fn ink(f: &Finish) -> Hsla {
+    match f.tone {
+        Tone::Stop => color(0xffdfcb),
+        Tone::Disabled if f.release.is_none() => color(0xa0a7ac),
+        _ => color(0xfff2cd),
+    }
+}
+pub(crate) fn glow(f: &Finish) -> Vec<BoxShadow> {
+    if f.tone == Tone::Disabled && f.release.is_none() {
+        return vec![];
+    }
+    let power = if f.pressed {
+        0.1
+    } else {
+        0.22 + f.charged * 0.32 + pulse(f) * 0.35
+    };
+    vec![BoxShadow {
+        color: accent(f).opacity(power),
+        offset: point(px(0.), px(2.)),
+        blur_radius: px(12. + f.charged * 7.),
+        spread_radius: px(-2.),
+    }]
+}
+pub(crate) fn paint(b: Bounds<Pixels>, f: &Finish, w: &mut Window) {
+    let (x, y) = (f32::from(b.size.width), f32::from(b.size.height));
+    let o = b.origin;
+    let cold = f.tone == Tone::Disabled && f.release.is_none();
+    let stop = f.tone == Tone::Stop;
+    let a = if cold { color(0x75818a) } else { accent(f) };
+    let gold = if cold {
+        color(0x59626a)
+    } else if stop {
+        color(0xc77e64)
+    } else {
+        color(0xe5bd77)
+    };
+    let light = if f.pressed {
+        0.06
+    } else {
+        0.24 + 0.34 * f.charged + 0.4 * pulse(f)
+    };
+    let mut plate = |d: f32, paint: Background| {
+        let k = 6. + d * 0.45;
+        shape(
+            w,
+            o,
+            &[
+                (k, d),
+                (x - k, d),
+                (x - d, k),
+                (x - d, y - k),
+                (x - k, y - d),
+                (k, y - d),
+                (d, y - k),
+                (d, k),
+            ],
+            paint,
+        )
+    };
+    plate(
+        0.,
+        wash(if f.focused { white() } else { gold }, gold.opacity(0.64)),
+    );
+    plate(1., wash(color(0x090f19), color(0x111721)));
+    plate(2.5, wash(a.opacity(light * 0.78), a.opacity(light * 0.22)));
+    plate(
+        3.5,
+        wash(
+            color(if cold {
+                0x232932
+            } else if stop {
+                0x482322
+            } else {
+                0x103b49
+            }),
+            color(0x090f19),
+        ),
+    );
+    let mid = x * 0.5;
+    shape(
+        w,
+        o,
+        &[
+            (4., y * 0.46),
+            (x - 4., y * 0.46),
+            (x - 4., y - 7.),
+            (x - 7., y - 3.5),
+            (7., y - 3.5),
+            (4., y - 7.),
+        ],
+        wash(
+            a.opacity(0.),
+            a.opacity(if cold { 0.06 } else { light * 0.64 }),
+        ),
+    );
+    for s in [-1., 1.] {
+        let edge = mid + s * (mid - 3.);
+        shape(
+            w,
+            o,
+            &[
+                (edge, y * 0.5 - 6.),
+                (edge - s * 3., y * 0.5),
+                (edge, y * 0.5 + 6.),
+                (edge + s * 2., y * 0.5),
+            ],
+            gold,
+        );
+    }
+    for (yy, sign) in [(0., 1.), (y, -1.)] {
+        shape(
+            w,
+            o,
+            &[(mid - 16., yy), (mid + 16., yy), (mid, yy + sign * 2.)],
+            gold,
+        );
+    }
+    if !cold {
+        spark(w, o + point(px(mid), px(y - 2.)), 2.1 + light, a);
+    }
+    if let Some(t) = f.release {
+        let xx = 6. + (x - 12.) * t;
+        let c = o + point(px(xx), px(y / 2.));
+        shape(
+            w,
+            c,
+            &[(-12., 11.), (0., -11.), (10., -11.), (-3., 11.)],
+            wash(white().opacity(pulse(f) * 0.42), a.opacity(0.)),
+        );
+        spark(w, o + point(px(xx), px(1.)), pulse(f) * 4., white());
     }
 }

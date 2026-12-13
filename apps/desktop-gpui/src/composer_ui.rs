@@ -410,13 +410,13 @@ impl Workspace {
                                     };
                                     let finish = crate::cut_metal::Finish {
                                         tone: crate::cut_metal::Tone::Stop,
-                                        palette,
                                         charged: 0.,
                                         pressed: false,
                                         focused: false,
-                                        motion: false,
+                                        release: None,
                                     };
                                     let ink = crate::cut_metal::ink(&finish);
+                                    let stop_focus = tile.stop_focus.clone();
                                     footer.child(
                                         div()
                                             .id("interrupt")
@@ -441,25 +441,35 @@ impl Workspace {
                                                     |_, _, _| (),
                                                     move |bounds, _, window, _| {
                                                         crate::cut_metal::paint(
-                                                            bounds, &finish, window,
+                                                            bounds,
+                                                            &crate::cut_metal::Finish {
+                                                                focused: stop_focus
+                                                                    .is_focused(window),
+                                                                ..finish
+                                                            },
+                                                            window,
                                                         )
                                                     },
                                                 )
                                                 .absolute()
                                                 .inset_0(),
                                             )
-                                            .when(!compact, |key| {
-                                                key.child(div().relative().child(label))
+                                            .when(!compact && !tile.interrupting, |key| {
+                                                key.child(crate::cut_metal::title("STOP", ink))
                                             })
-                                            .child(div().relative().child(crate::icons::icon(
-                                                if compact && tile.interrupting {
-                                                    "clock"
-                                                } else {
-                                                    "stop"
-                                                },
-                                                palette.error,
-                                                12.,
-                                            )))
+                                            .when(compact || tile.interrupting, |key| {
+                                                key.child(div().relative().child(
+                                                    crate::icons::icon(
+                                                        if tile.interrupting {
+                                                            "clock"
+                                                        } else {
+                                                            "stop"
+                                                        },
+                                                        ink,
+                                                        14.,
+                                                    ),
+                                                ))
+                                            })
                                             .tooltip(move |_, cx| hint(label, palette, cx))
                                             .relative()
                                             .track_focus(&tile.stop_focus)

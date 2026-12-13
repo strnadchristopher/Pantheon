@@ -83,7 +83,7 @@ impl Probe {
             .trim()
             .parse::<u16>()
             .ok()?;
-        (ms < 260).then_some(ms as f32 / 260.)
+        (ms < 400).then_some(ms as f32 / 400.)
     }
 
     pub fn reply_target(&self, text: &str) -> bool {

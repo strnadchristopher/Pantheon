@@ -5,7 +5,7 @@ use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 struct Face {
-    palette: Palette,
+    _palette: Palette,
     disabled: bool,
     steer: bool,
     accepted: Option<Instant>,
@@ -32,7 +32,7 @@ impl Strike {
     pub(super) fn configure(
         &mut self,
         t: &Tile,
-        palette: Palette,
+        _palette: Palette,
         disabled: bool,
         inset: f32,
         probe: Option<crate::probe::Probe>,
@@ -41,7 +41,7 @@ impl Strike {
             self.pressed = false
         }
         self.face = Some(Face {
-            palette,
+            _palette,
             disabled,
             steer: t.running,
             accepted: t.send_accepted,
@@ -62,7 +62,7 @@ impl Strike {
 impl Render for Strike {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let f = self.face.as_ref().expect("configured before layout");
-        let p = f.palette;
+
         let active = !f.disabled;
         let gather = active && (self.hover || f.focus.is_focused(w));
         let motion = !reduced_motion();
@@ -76,7 +76,7 @@ impl Render for Strike {
         let held = f.accepted.and_then(|_| f.probe.as_ref()?.release_frame());
         let age = held.unwrap_or_else(|| {
             f.accepted
-                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.26)
+                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.40)
         });
         let releasing = motion && age < 1.;
         if (releasing && held.is_none())
@@ -87,19 +87,17 @@ impl Render for Strike {
         {
             w.request_animation_frame();
         }
-        // The label sits on the brand glass whose pair Walglass validates
-        // (on_brand over brand); the metal and sheen stay at the edges.
         let finish = crate::cut_metal::Finish {
             tone: if active {
                 crate::cut_metal::Tone::Primary
             } else {
                 crate::cut_metal::Tone::Disabled
             },
-            palette: p,
+
             charged,
             pressed,
             focused: active && f.focus.is_focused(w),
-            motion,
+            release: releasing.then_some(age),
         };
         let ink = crate::cut_metal::ink(&finish);
         // Pressing seats the face by a pixel (always: it is feedback, not motion).
@@ -129,17 +127,11 @@ impl Render for Strike {
                 .absolute()
                 .inset_0(),
             )
-            .child(
-                div()
-                    .relative()
-                    .child(if f.steer { "Steer" } else { "Send" }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(crate::icons::icon("enter", ink, 14.)),
-            );
-        let light = p.brand_ink;
+            .child(crate::cut_metal::title(
+                if f.steer { "STEER" } else { "SEND" },
+                ink,
+            ));
+        let light: Hsla = rgb(0x55e5ed).into();
         div()
             .relative()
             .size_full()
