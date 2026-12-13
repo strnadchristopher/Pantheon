@@ -4,6 +4,8 @@ mod palette_ui;
 pub(crate) use palette_ui::step_cursor;
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
+#[path = "settings_errors.rs"]
+mod settings_errors;
 #[path = "settings_projects.rs"]
 mod settings_projects;
 #[path = "settings_ui.rs"]
@@ -196,6 +198,13 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// Settings takes about three quarters of the window on each axis.
+fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
+    (f32::from(window) * 0.75).clamp(min, max)
+}
+
+/// Settings' Errors tab: after the five fixed tabs, shown while the tray holds any.
+pub(crate) const ERRORS_TAB: usize = 5;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
@@ -715,6 +724,18 @@ impl Workspace {
                     false,
                 )
                 .children(probe::region(&self.probe, "rail-settings", None))
+                .when(self.errors.has_unread(), |gear| {
+                    gear.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(palette.error)
+                            .children(probe::region(&self.probe, "settings-error-dot", None)),
+                    )
+                })
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -972,14 +993,6 @@ impl Workspace {
             )
             .when(!tiled || self.classic, |stage| {
                 stage.child(self.band(palette, cx))
-            })
-            .when_some(self.banner.clone(), |stage, banner| {
-                stage.child(
-                    muted(banner, palette)
-                        .px(px(CONTENT_PAD))
-                        .py(px(6.))
-                        .text_color(palette.error),
-                )
             })
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
@@ -2187,6 +2200,21 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["errors"] = self.errors.len().into();
+        state["errorsUnread"] = self.errors.has_unread().into();
+        state["errorLatest"] = self
+            .errors
+            .newest_first()
+            .next()
+            .map(|entry| entry.message.as_str())
+            .into();
+        state["errorRepeats"] = self
+            .errors
+            .newest_first()
+            .map(|entry| entry.count)
+            .max()
+            .unwrap_or(0)
+            .into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
@@ -2347,7 +2375,8 @@ impl Workspace {
             .min_h_0()
             .w(px(match mode {
                 Overlay::NativePlugin => 920.,
-                Overlay::Palette | Overlay::Appearance => 544.,
+                Overlay::Appearance => settings_extent(size.width, 640., 1240.),
+                Overlay::Palette => 544.,
                 Overlay::Tray => 344.,
                 _ => 520.,
             }))
@@ -2358,12 +2387,13 @@ impl Workspace {
             })
             .bg(palette.elevated)
             .when(mode == Overlay::Appearance, |card| {
-                card.h(px(556.))
-                    .bg(if self.ui_settings.look().transparent && palette.glass {
+                card.h(px(settings_extent(size.height, 480., 940.))).bg(
+                    if self.ui_settings.look().transparent && palette.glass {
                         palette.elevated.opacity(0.965)
                     } else {
                         palette.elevated.opacity(1.)
-                    })
+                    },
+                )
             })
             .border_1()
             .border_color(palette.line)
@@ -2424,7 +2454,7 @@ impl Workspace {
                 },
             )
             .when(mode == Overlay::Appearance, |card| {
-                card.child(self.settings_tabs(palette, cx))
+                card.child(self.settings_body(palette, cx))
             })
             .when(mode == Overlay::Palette, |card| {
                 card.child(search_strip(self.palette_input.clone(), palette))
@@ -2447,50 +2477,44 @@ impl Workspace {
                         ),
                 )
             })
-            .child(
-                column()
-                    .id((
-                        "overlay-content",
-                        if mode == Overlay::Appearance {
-                            1 + self.settings_tab
-                        } else {
-                            0
-                        },
-                    ))
-                    .when(mode == Overlay::Appearance, |list| list.flex_1())
-                    .min_h_0()
-                    .when(mode == Overlay::NativePlugin, |list| list.flex_1())
-                    .when(mode != Overlay::NativePlugin, |list| {
-                        list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
-                    })
-                    .when(mode == Overlay::Tray, |list| {
-                        list.px(px(12.)).pt(px(12.)).pb(px(12.))
-                    })
-                    .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
-                    .when(mode == Overlay::Palette, |list| {
-                        list.max_h(px(360.))
-                            .px(px(6.))
-                            .pt(px(2.))
-                            .pb(px(6.))
-                            .track_scroll(&self.palette_scroll)
-                    })
-                    .children(match mode {
-                        Overlay::NativePlugin => vec![self.native_page(palette, cx)],
-                        Overlay::Palette => self.palette_rows(palette, cx),
-                        Overlay::History => self.session_rows(true, palette, cx),
-                        Overlay::Appearance => self.appearance_rows(palette, cx),
-                        Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                        Overlay::Updates => self.update_rows(palette, cx),
-                        Overlay::Tray => self.tray_rows(palette, cx),
-                        Overlay::Workspaces => self.workspace_rows(palette, cx),
-                        Overlay::Approval
-                        | Overlay::FooterApproval
-                        | Overlay::Reasoning
-                        | Overlay::TilingMenu
-                        | Overlay::ModelPicker
-                        | Overlay::Page(_) => Vec::new(),
-                    }),
-            )
+            .when(mode != Overlay::Appearance, |card| {
+                card.child(
+                    column()
+                        .id(("overlay-content", 0usize))
+                        .min_h_0()
+                        .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                        .when(mode != Overlay::NativePlugin, |list| {
+                            list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
+                        })
+                        .when(mode == Overlay::Tray, |list| {
+                            list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                        })
+                        .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
+                        .when(mode == Overlay::Palette, |list| {
+                            list.max_h(px(360.))
+                                .px(px(6.))
+                                .pt(px(2.))
+                                .pb(px(6.))
+                                .track_scroll(&self.palette_scroll)
+                        })
+                        .children(match mode {
+                            Overlay::NativePlugin => vec![self.native_page(palette, cx)],
+                            Overlay::Palette => self.palette_rows(palette, cx),
+                            Overlay::History => self.session_rows(true, palette, cx),
+                            Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                            Overlay::Updates => self.update_rows(palette, cx),
+                            Overlay::Tray => self.tray_rows(palette, cx),
+                            Overlay::Workspaces => self.workspace_rows(palette, cx),
+                            Overlay::Approval
+                            | Overlay::FooterApproval
+                            | Overlay::Reasoning
+                            | Overlay::TilingMenu
+                            | Overlay::ModelPicker
+                            | Overlay::Appearance
+                            | Overlay::Page(_) => Vec::new(),
+                        }),
+                )
+            })
             // A long sheet cut by the card's edge read as clipped. A soft
             // fade says "more below"; at the end it only covers padding.
             .when(
@@ -2547,10 +2571,6 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
             )
             .child(card)
-    }
-
-    fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.settings_rows(palette, cx)
     }
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -3360,6 +3380,9 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
+        // A status line set directly (`banner = Some(..)`) still reaches the tray.
+        self.errors
+            .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);

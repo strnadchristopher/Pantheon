@@ -47,7 +47,7 @@ impl Workspace {
         let state = match store.load() {
             Ok(state) => state,
             Err(_) => {
-                self.banner = Some("Saved native workspace could not be read".into());
+                self.report_error("Saved native workspace could not be read".into());
                 return;
             }
         };
@@ -209,7 +209,7 @@ impl Workspace {
             parked: self.parked_drafts.clone(),
         };
         if store.save(state).is_err() {
-            self.banner = Some("Native workspace could not be saved".into());
+            self.report_error("Native workspace could not be saved".into());
             cx.notify();
             return false;
         }

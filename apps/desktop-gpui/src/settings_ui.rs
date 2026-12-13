@@ -1,6 +1,6 @@
 //! Settings → General: appearance, chats, status bar, connection, about.
 //! Every boolean is a `Switch`; the color scheme is one segmented choice.
-use super::{button, column, muted, row};
+use super::{ERRORS_TAB, button, column, muted, row};
 use crate::{
     probe,
     shell_widgets::{section, segmented, switch},
@@ -12,6 +12,9 @@ use hermes_desktop_gpui::{
     native_update::Channel,
     ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
 };
+
+/// The widest a settings tab's column grows; past it rows stop stretching.
+const SETTINGS_COLUMN: f32 = 720.;
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -26,24 +29,79 @@ impl Workspace {
         }
     }
 
+    /// Settings at its full size: a tab rail on the left and the chosen tab
+    /// in a readable column that scrolls on its own.
+    pub(super) fn settings_body(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.settings_tabs(p, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(probe::region(&self.probe, "settings-content", None))
+                    .child(
+                        column()
+                            .id(("overlay-content", 1 + self.settings_tab))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .child(
+                                column()
+                                    .w_full()
+                                    .max_w(px(SETTINGS_COLUMN))
+                                    .px(px(28.))
+                                    .pt(px(14.))
+                                    .pb(px(28.))
+                                    .gap(px(4.))
+                                    .children(self.settings_rows(p, cx)),
+                            ),
+                    ),
+            )
+    }
+
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let labels = ["Appearance", "Chats", "Status bar", "System", "About"];
-        row()
+        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "About"];
+        if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
+            labels.push("Errors");
+        }
+        let count = labels.len();
+        column()
             .flex_none()
-            .px(px(16.))
-            .justify_between()
-            .border_b_1()
+            .w(px(184.))
+            .p(px(10.))
+            .gap(px(2.))
+            .border_r_1()
             .border_color(p.hairline)
             .children(labels.into_iter().enumerate().map(|(index, label)| {
                 let selected = index == self.settings_tab;
-                button(("settings-tab", index), label, p)
+                let errors = index == ERRORS_TAB;
+                button(("settings-tab", index), "", p)
                     .relative()
-                    .h(px(38.))
-                    .px(px(4.))
+                    .flex_none()
+                    .h(px(34.))
+                    .px(px(12.))
+                    .rounded(px(7.))
                     .text_size(px(13.))
+                    .justify_between()
+                    .when(errors, |tab| tab.mt(px(10.)))
                     .track_focus(&self.settings_focus[index])
                     .tab_stop(selected)
+                    .when(selected, |tab| tab.bg(p.selected))
                     .text_color(if selected { p.ink } else { p.muted })
+                    .child(label)
+                    .when(errors, |tab| {
+                        tab.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(self.errors.len().to_string()),
+                        )
+                    })
                     .children(probe::region(
                         &self.probe,
                         format!("settings-tab-{index}"),
@@ -54,27 +112,15 @@ impl Workspace {
                             disabled: false,
                         }),
                     ))
-                    .when(selected, |b| {
-                        b.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(4.))
-                                .right(px(4.))
-                                .h(px(2.))
-                                .bg(p.brand_ink),
-                        )
-                    })
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.settings_tab = index;
                         app.settings_focus[index].focus(w);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
-                        let count = app.settings_focus.len();
                         let next = match event.keystroke.key.as_str() {
-                            "left" => super::step_cursor(index, -1, count),
-                            "right" => super::step_cursor(index, 1, count),
+                            "up" | "left" => super::step_cursor(index, -1, count),
+                            "down" | "right" => super::step_cursor(index, 1, count),
                             "home" => 0,
                             "end" => count - 1,
                             _ => return,
@@ -94,6 +140,7 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         match self.settings_tab {
+            ERRORS_TAB => rows.push(self.error_rows(palette, cx)),
             0 => {
                 let look = self.ui_settings.look();
                 let this = cx.entity().downgrade();

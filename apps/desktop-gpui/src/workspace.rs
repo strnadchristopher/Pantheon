@@ -935,7 +935,10 @@ pub struct Workspace {
     pub opened_chat: bool,
     reconnect_attempts: u8,
     pub outage_since: Option<Instant>,
+    /// The current status line (boot recovery shows it as the reason). It is
+    /// never painted on the stage: every value lands in `errors`.
     pub banner: Option<String>,
+    pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
     pub active: u64,
@@ -947,7 +950,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 5],
+    pub(crate) settings_focus: [FocusHandle; 6],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -1084,6 +1087,7 @@ impl Workspace {
             reconnect_attempts: 0,
             outage_since: None,
             banner: None,
+            errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
             active: 1,
@@ -1352,6 +1356,14 @@ The quick brown fox jumps over the lazy dog.
         cx.notify();
     }
 
+    /// Logs an error for the Settings tray. It also becomes the status line
+    /// the boot-recovery screen shows as its reason; the chat stage never
+    /// paints it, so an error cannot push the composer out of the window.
+    pub fn report_error(&mut self, message: String) {
+        self.errors.push(message.as_str(), Instant::now());
+        self.banner = Some(message);
+    }
+
     fn disconnected(&mut self, reason: String, cx: &mut Context<Self>) {
         self.end_voice(Some(hermes_desktop_gpui::voice::failure_label(
             "disconnected",
@@ -1377,7 +1389,7 @@ The quick brown fox jumps over the lazy dog.
         self.listing = false;
         self.history_loading = false;
         self.transition_boot(Boot::Offline);
-        self.banner = Some(reason);
+        self.report_error(reason);
         self.activity.clear();
         self.activity_rows.clear();
         self.active_list_etag = None;
@@ -1616,7 +1628,7 @@ The quick brown fox jumps over the lazy dog.
                             }
                             Some(Operation::OpenUpdates(_)) => {
                                 this.updates.opening = false;
-                                this.banner = Some("Opening Updates timed out".into());
+                                this.report_error("Opening Updates timed out".into());
                             }
                             Some(Operation::ReadWritingStyle) => {
                                 this.chrome.writing_style_request =
@@ -1665,7 +1677,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
                 ) {
-                    self.banner = Some(reason);
+                    self.report_error(reason);
                 }
                 false
             }
@@ -1711,7 +1723,7 @@ The quick brown fox jumps over the lazy dog.
                     let _ = gateway.unsupported_request(&id);
                 }
                 if matches!(method.as_str(), "sudo" | "secret" | "clarify") {
-                    self.banner = Some(
+                    self.report_error(
                         "This request needs a supported Hermes client for the same session.".into(),
                     );
                 }
@@ -1779,7 +1791,7 @@ The quick brown fox jumps over the lazy dog.
                             cx,
                         );
                     }
-                    Err(e) => self.banner = Some(e),
+                    Err(e) => self.report_error(e),
                 }
             }
             Operation::Native(pending) => self.finish_native(pending, reply, cx),
@@ -1856,7 +1868,7 @@ The quick brown fox jumps over the lazy dog.
                 self.chrome.saving_approval = false;
                 match reply.decode::<SetApprovalMode>() {
                     Ok(setting) => self.chrome.approval = Some(setting.value),
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::ReadEffort => {
@@ -1879,7 +1891,7 @@ The quick brown fox jumps over the lazy dog.
                 self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
                 match reply.decode::<SetWritingStyle>() {
                     Ok(setting) => self.chrome.writing_style = Some(Ok(setting)),
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::WriteModel {
@@ -1962,7 +1974,7 @@ The quick brown fox jumps over the lazy dog.
                             self.read_auto_archive(cx);
                         }
                     }
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::History { append, revision } => {
@@ -3127,7 +3139,7 @@ The quick brown fox jumps over the lazy dog.
                 .iter()
                 .any(|tile| tile.stored.as_deref() == Some(&id))
         {
-            self.banner = Some("Close a tile to open another session.".into());
+            self.report_error("Close a tile to open another session.".into());
             cx.notify();
             return;
         }
@@ -3779,8 +3791,13 @@ The quick brown fox jumps over the lazy dog.
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
             Overlay::Appearance => {
-                self.settings_tab = 0;
-                self.settings_focus[0].focus(window);
+                self.settings_tab = if self.errors.has_unread() {
+                    crate::ui::ERRORS_TAB
+                } else {
+                    0
+                };
+                self.errors.mark_read();
+                self.settings_focus[self.settings_tab].focus(window);
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
             }

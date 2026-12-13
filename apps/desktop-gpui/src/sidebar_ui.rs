@@ -363,7 +363,22 @@ impl Workspace {
                     palette.ink.opacity(0.75),
                     palette,
                 )
-                .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
+                .when(self.errors.has_unread(), |gear| {
+                    gear.child(error_dot(palette).children(probe::region(
+                        &self.probe,
+                        "settings-error-dot",
+                        None,
+                    )))
+                })
+                .tooltip(tooltip_with(
+                    if self.errors.has_unread() {
+                        "Settings · new errors"
+                    } else {
+                        "Settings"
+                    },
+                    Some(shortcut(",")),
+                    palette,
+                ))
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -770,4 +785,17 @@ fn update_key(palette: Palette) -> Div {
                 .border_2()
                 .border_color(palette.backdrop.opacity(1.)),
         )
+}
+
+/// Unread errors: the update key's corner dot, on the gear, in the error ink.
+fn error_dot(palette: Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(3.))
+        .right(px(3.))
+        .size(px(8.))
+        .rounded_full()
+        .bg(palette.error)
+        .border_2()
+        .border_color(palette.backdrop.opacity(1.))
 }

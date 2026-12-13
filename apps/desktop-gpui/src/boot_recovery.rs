@@ -125,11 +125,11 @@ with path.open("rb") as stream:
                     }
                 }
                 Ok(path) => {
-                    app.banner = Some(format!("{} does not exist yet", path.display()));
+                    app.report_error(format!("{} does not exist yet", path.display()));
                     cx.notify();
                 }
                 Err(error) => {
-                    app.banner = Some(error);
+                    app.report_error(error);
                     cx.notify();
                 }
             });
