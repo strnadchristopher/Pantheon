@@ -231,9 +231,22 @@ impl Workspace {
         caption_edge: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let key = tile.key;
         let title = self.tile_title(tile);
+        // The header carries the chat into any composer as `@session:`.
+        let drag = tile
+            .session
+            .as_ref()
+            .map(|session| session.stored_session_id.as_str())
+            .or(tile.stored.as_deref())
+            .and_then(|sid| {
+                let profile = tile
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.info.profile_name.as_deref());
+                self.session_drag(sid, &title, profile, palette)
+            });
         let bot = tile.canonical_bot_chat || self.is_home(tile);
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
@@ -256,9 +269,20 @@ impl Workspace {
                 ))
         };
         row()
+            .id(("chat-header", key as usize))
+            .when_some(drag, |header, drag| {
+                header
+                    .cursor(CursorStyle::OpenHand)
+                    .on_drag(drag, crate::composer_ui::session_drag_preview)
+            })
             .flex_none()
             .h(px(height))
             .relative()
+            .children(probe::region(
+                &self.probe,
+                format!("chat-header/{key}"),
+                None,
+            ))
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
             .pr(px(8.))

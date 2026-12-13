@@ -24,6 +24,7 @@ pub mod quota_view;
 pub mod reveal;
 pub mod right_sidebar;
 pub mod routines;
+pub mod session_ref;
 pub mod sidebar_motion;
 
 pub mod transcript;

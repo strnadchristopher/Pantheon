@@ -1043,6 +1043,8 @@ pub struct Workspace {
     pub focus_on_landing: bool,
     pub landing_model: Option<String>,
     pub agent_name: Option<SharedString>,
+    /// The attached profile's name, for `@session:<profile>/<id>` references.
+    pub profile_name: Option<String>,
     pub stage_height: Pixels,
     pub status_open: bool,
     pub status_menu: Option<Point<Pixels>>,
@@ -1198,6 +1200,7 @@ impl Workspace {
             focus_on_landing: false,
             landing_model: None,
             agent_name: None,
+            profile_name: None,
             voice: Default::default(),
             stage_height: px(0.),
             status_open: true,
@@ -1900,6 +1903,7 @@ The quick brown fox jumps over the lazy dog.
                         .find(|row| profile.is_some() && row.path.as_deref() == profile);
                     self.landing_model = matched.as_ref().and_then(|row| row.model.clone());
                     self.agent_name = matched.as_ref().and_then(profile_agent_name);
+                    self.profile_name = matched.map(|row| row.name);
                 }
             }
             Operation::ReadApproval => {
