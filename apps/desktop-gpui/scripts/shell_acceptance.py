@@ -1157,36 +1157,42 @@ def ready_for_journey(window):
     window.ready()
 
 
-def journey(window, out, log):
-    ready_for_journey(window)
+def focused_chat_journey(window, out, log):
     if os.environ.get("PARITY_SESSION_CANVAS") == "1":
         from session_canvas_acceptance import journey as session_canvas
         session_canvas(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
         from praxis_voice_acceptance import journey as praxis_voice
         praxis_voice(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         from error_tray_acceptance import journey as error_tray_journey
         error_tray_journey(window, out, os.environ["PARITY_ERROR_TRAY_ONLY"])
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_PLUGINS_INVENTORY_ONLY") == "1":
         from plugins_inventory_acceptance import journey as inventory_journey
         inventory_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_ROUTINES_ONLY"):
         from routines_acceptance import journey as routines_journey
         routines_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
+        return True
+    return False
+
+
+def journey(window, out, log):
+    ready_for_journey(window)
+    if focused_chat_journey(window, out, log):
         return
     if os.environ.get("PARITY_STUDIO_ONLY") == "1":
         from studio_acceptance import journey as studio

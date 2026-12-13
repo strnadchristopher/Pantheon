@@ -68,8 +68,8 @@ def held_move(window, hold, ms, key, start_key, reason):
     origin = wait_settled(window, f'{reason}: start did not settle', before)
     hold.write_text(str(ms))
     window.ids.key(key)
-    frame = window.wait(lambda f: state(f)['caret'] != origin['caret']
-                        and state(f)['caretXY'] != origin['caretXY'], f'{reason}: {key} did not move the caret')
+    window.wait(lambda f: state(f)['caret'] != origin['caret']
+                and state(f)['caretXY'] != origin['caretXY'], f'{reason}: {key} did not move the caret')
     time.sleep(0.15)  # past an unheld glide: anything still between is the hold
     s = editor(window)
     return origin['caretXY'], s['caretXY'], s['caretPainted']
@@ -92,8 +92,9 @@ def journey(window, out):
     window.state(draft='')
     first = wait_settled(window, 'focused empty composer did not settle')
     require(first['caretPainted'] == first['caretXY'], 'first focus glided instead of landing')
-    report['idleBeforeWindows'] = [idle_paints(window) for _ in range(3)]
-    report['idleBefore'] = report['idleBeforeWindows'][-1]
+    before = [idle_paints(window) for _ in range(3)]
+    report['idleBeforeWindows'] = before
+    report['idleBefore'] = before[-1]
 
     text = 'The quick brown fox jumps'
     window.ids.type_ascii(text)
@@ -156,9 +157,10 @@ def journey(window, out):
     window.wait(lambda f: ' and more' in f['state']['draft'], 'typing did not land')
     wait_settled(window, 'typing did not settle')
     time.sleep(0.2)
-    report['idleAfterWindows'] = [idle_paints(window) for _ in range(3)]
-    report['idleAfter'] = report['idleAfterWindows'][-1]
-    require(report['idleAfter'] <= report['idleBefore'],
+    after = [idle_paints(window) for _ in range(3)]
+    report['idleAfterWindows'] = after
+    report['idleAfter'] = after[-1]
+    require(after[-1] <= before[-1],
             f'settled caret keeps painting: {report["idleAfter"]} vs {report["idleBefore"]} idle frames')
     window.png(out / 'smooth-caret-settled.png')
     (out / 'smooth-caret.json').write_text(json.dumps(report, indent=2))

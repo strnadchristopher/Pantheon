@@ -82,7 +82,13 @@ def tray_journey(window, out):
     check_stage(window, frame, "before errors")
 
     rows = shell_visible_rows(frame)
-    require(len(rows) >= 3, f"need three visible chats, have {len(rows)}")
+    if len(rows) < 3:
+        # The Projects section can push the third chat below the fold.
+        from shell_acceptance import scroll_rows
+        left, top, right, bottom = apply_rect(frame["anchors"][rows[0]])
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 4)
+        frame = window.wait(lambda f: len(shell_visible_rows(f)) >= 3, "need three visible chats after scrolling")
+        rows = shell_visible_rows(frame)
     # The fixture refuses with eight reasons, then repeats the last: eight
     # rows, the newest folded to ×3.
     for index in range(10):
