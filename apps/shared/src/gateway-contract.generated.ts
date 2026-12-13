@@ -5148,6 +5148,71 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface BoardProjectParams {
+  profile?: string | null
+  project_id: string
+}
+export interface BoardListResult {
+  cards: ProjectCard[]
+}
+export interface ProjectCard {
+  id: string
+  project_id: string
+  session_id: string | null
+  title: string
+  body: string
+  status: 'todo' | 'triage' | 'running' | 'needs_you' | 'pr_open' | 'done'
+  revision: number
+  detail?: string | null
+  model?: string | null
+  pr?: BoardPullRequest | null
+}
+export interface BoardPullRequest {
+  number: number
+  url: string
+  repo: string
+  base: string
+  head_sha: string
+  mergeable: boolean
+  detail: string
+}
+export interface BoardSaveParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  body: string
+  revision?: number
+}
+export interface BoardCardResult {
+  card: ProjectCard
+}
+export interface BoardActParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  revision: number
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
+  expected_head_sha?: string
+  expected_base?: string
+}
+export interface BoardSettingsParams {
+  profile?: string | null
+  project_id?: string
+}
+export interface BoardSettings {
+  open_prs: boolean
+  repo: string
+  base_branch: string
+  pr_mode: 'inherit' | 'on' | 'off'
+}
+export interface BoardConfigureParams {
+  profile?: string | null
+  project_id?: string
+  repo?: string
+  base_branch?: string
+  pr_mode?: 'inherit' | 'on' | 'off'
+  open_prs?: boolean
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -7894,6 +7959,11 @@ export interface CanonicalRpcMethods {
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
+  'projects.board.act': { params: BoardActParams; result: BoardCardResult }
+  'projects.board.configure': { params: BoardConfigureParams; result: BoardSettings }
+  'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
+  'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
+  'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Current receipt of one admission the caller submitted (or controls). */
@@ -7992,6 +8062,11 @@ export const CANONICAL_RPC_METHODS = [
   'inbox.read',
   'kanban.run',
   'profiles.list',
+  'projects.board.act',
+  'projects.board.configure',
+  'projects.board.list',
+  'projects.board.save',
+  'projects.board.settings',
   'prompt.cancel',
   'prompt.receipt',
   'prompt.replace_queued',

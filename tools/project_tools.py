@@ -12,6 +12,8 @@ import logging
 import os
 from typing import Callable, Optional
 
+from gateway.local_desktop_ui import project_session
+from hermes_cli import project_board as board, projects_db as pdb
 from tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -65,7 +67,6 @@ def _apply_workspace(task_id: Optional[str], path: Optional[str], name: str) -> 
 
 
 def _resolve(conn, token: str):
-    from hermes_cli import projects_db as pdb
     token = (token or "").strip()
     if not token:
         return None
@@ -86,7 +87,6 @@ def _activated(proj, task_id: Optional[str]) -> str:
     no session found) switches the profile-global pointer instead. A live session that moves owns
     its workspace, so it leaves the pointer alone (a background chat would otherwise redirect the
     sidebar)."""
-    from hermes_cli import projects_db as pdb
     primary = _primary_path(proj)
     moved, reason = _apply_workspace(task_id, primary, proj.name)
     if not moved:
@@ -107,7 +107,6 @@ def _calling_session_project_id(conn, task_id: Optional[str]) -> tuple[bool, Opt
     workspace (``cwd_source``) in the terminal override table, and a Desktop or TUI chat the gateway
     owns runs its turn with its frozen policy bound (its ``cwd`` is the workspace); any other caller
     (CLI, scripts, kanban) is unscoped and falls back to the profile-global pointer."""
-    from hermes_cli import projects_db as pdb
     from tools.terminal_tool import resolve_task_overrides
     overrides = resolve_task_overrides(task_id) if task_id else {}
     if "cwd_source" in overrides:
@@ -126,7 +125,6 @@ def _calling_session_project_id(conn, task_id: Optional[str]) -> tuple[bool, Opt
 
 
 def project_list(task_id: Optional[str] = None) -> str:
-    from hermes_cli import projects_db as pdb
     with pdb.connect_closing() as conn:
         # Another tab's switch moves the profile-global pointer; this chat's project is its own cwd.
         scoped, active = _calling_session_project_id(conn, task_id)
@@ -146,7 +144,6 @@ def project_create(name: str, path: Optional[str] = None, task_id: Optional[str]
     name = (name or "").strip()
     if not name:
         return json.dumps({"success": False, "error": "name is required"})
-    from hermes_cli import projects_db as pdb
     folder = (path or "").strip()
     if folder:
         folder = os.path.abspath(os.path.expanduser(folder))
@@ -170,7 +167,6 @@ def project_create(name: str, path: Optional[str] = None, task_id: Optional[str]
 
 
 def project_switch(project: str, task_id: Optional[str] = None) -> str:
-    from hermes_cli import projects_db as pdb
     with pdb.connect_closing() as conn:
         proj = _resolve(conn, project)
         if proj is None:
@@ -178,7 +174,32 @@ def project_switch(project: str, task_id: Optional[str] = None) -> str:
     return _activated(proj, task_id)
 
 
+def _repository_action(args, task_id):
+    sid = project_session(task_id)
+    try:
+        with pdb.connect_closing() as db:
+            # Only routing metadata is read on the agent path. A draft's text stays user-only.
+            row = db.execute("SELECT project_id FROM project_cards WHERE session_id=? AND status!='todo'",
+                             (sid,)).fetchone()
+            if args['action'] == 'configure':
+                project = _resolve(db, args['name']) if args.get('name') else None
+                pid = project.id if project else (row[0] if row and not args.get('name') else None)
+                if pid is None:
+                    raise ValueError('Specify an existing project')
+                fields = {key: args[key] for key in ('repo', 'base_branch') if key in args}
+                return json.dumps(board.configure(db, pid, fields))
+            if row is None or type(args.get('number')) is not int:
+                raise ValueError('A running project chat and pull request number are required')
+            pid = row[0]
+            link = board.link_pull_request(db, pid, sid, args['number'])
+            return json.dumps({'success': True, 'pr': link})
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': getattr(exc, 'detail', None) or str(exc)})
+
+
 _ACTIONS = {
+    "configure": _repository_action,
+    "link_pr": _repository_action,
     "list": lambda args, tid: project_list(task_id=tid),
     "create": lambda args, tid: project_create(
         name=args.get("name", ""), path=args.get("path"), task_id=tid),
@@ -188,7 +209,7 @@ _ACTIONS = {
 def _handle_project(args, **kw):
     action = _ACTIONS.get((args.get("action") or "").strip())
     if action is None:
-        return json.dumps({"success": False, "error": "action must be one of: create, switch, list."})
+        return json.dumps({"success": False, "error": "Unknown desktop project action"})
     return action(args, kw.get("task_id"))
 
 
@@ -205,13 +226,17 @@ registry.register(
             "anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. "
             "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
             "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
-            "list: all projects + which one this chat is in."
+            "list: all projects + which one this chat is in. configure: set repo/base_branch. "
+            "link_pr: bind an opened pull request number to this chat."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["create", "switch", "list"]},
+                "action": {"type": "string", "enum": ["create", "switch", "list", "configure", "link_pr"]},
                 "name": {"type": "string", "description": "create: human name. switch: name, slug, or id."},
+                "repo": {"type": "string", "description": "GitHub owner/repository"},
+                "base_branch": {"type": "string"},
+                "number": {"type": "integer"},
                 "path": {"type": "string", "description": "create: repo/folder to anchor to."},
             },
             "required": ["action"],

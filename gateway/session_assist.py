@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.project_board_sessions import shelved_sessions, visible_rows
 from gateway.session_persistence import authority_persistence
 from hermes_cli import session_assist_db as assist
 from persistence.core.errors import AuthorityRefusal
@@ -115,6 +116,7 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     if not rows:
         return rows
     store, home = authority_persistence(authority), _home(authority)
+    rows = visible_rows(home, rows)
     batch_fn = getattr(store.sessions, 'project_and_unread_batch', None)
     facts: dict[str, tuple[Optional[str], bool]] = {}
     if callable(batch_fn):
@@ -368,7 +370,8 @@ def _gather(authority, session_id: str, config: dict) -> dict:
         entries = store.sessions.list_sessions(
             SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False),
             SessionWindow(limit=_TITLE_WINDOW), compact_rows=True, include_preview=False)
-        titles = [e.session.title for e in entries if e.session.title and e.session.session_id != session_id]
+        excluded = shelved_sessions(home) | {session_id}
+        titles = [e.session.title for e in entries if e.session.title and e.session.session_id not in excluded]
     history = []
     with contextlib.suppress(Exception):
         rows = store.messages.read_transcript(session_id, TranscriptRead(limit=12, latest=True, include_lineage=True))
@@ -497,7 +500,7 @@ def _with_text(params: dict, original: str, sent: str) -> dict:
     return out
 
 
-async def _prepare(connection, ref, params, text, input_id, enhance):
+async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=False):
     from agent import auto_route, prompt_enhancer
     from gateway.session_policy import profile_config
     authority, home = connection.authority, _home(connection.authority)
@@ -508,7 +511,7 @@ async def _prepare(connection, ref, params, text, input_id, enhance):
         return params
     first = not (record.message_count or 0)
     state = facts['assist'].get('auto_state')
-    route_now = first and state == 'pending'
+    route_now = triage or (first and state == 'pending')
     stored_pid = record.project_id  # None: never set; "": detached by hand; else assigned
     detect_now = stored_pid is None and (facts['assist'].get('project_checks') or 0) < assist.PROJECT_CHECK_LIMIT
     # A prompt sent while a turn runs is a follow-up to it (it queues or steers): sent as typed.
@@ -600,7 +603,9 @@ def _recheck_done(task) -> None:
         logger.info('project re-check failed', exc_info=task.exception())
 
 
-def after_admission(connection, ref) -> None:
+def after_admission(connection, ref, text='') -> None:
     """The submitter is looking at the chat: its watermark moves to now."""
     with contextlib.suppress(Exception):
         authority_persistence(connection.authority).sessions.set_read(ref.session_id, True)
+    from gateway.project_board_sessions import sync_membership
+    sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')

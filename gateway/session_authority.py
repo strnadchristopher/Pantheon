@@ -997,6 +997,10 @@ class SessionAuthority:
                 'principal_id': actor.subject}
         def admit():
             try:
+                if source is not None and source.platform == Platform.LOCAL:
+                    from gateway.project_board_sessions import paused
+                    if paused(self, request.ref.session_id):
+                        raise AuthorityRefusal('session_busy', detail='Move the To Do item to Triage first')
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
@@ -1455,6 +1459,9 @@ class SessionAuthority:
                 await apply_pending_workspace(self, ref, live)
                 await apply_deferred_pick(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
+                from gateway.project_board_sessions import paused
+                if await asyncio.to_thread(paused, self, ref.session_id, pending=pending):
+                    return 'board_paused', first  # durable Stop, including a restart with queued input
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)
                 if first['request_id'].startswith('hosted:'):
@@ -1664,6 +1671,11 @@ class SessionAuthority:
                 await asyncio.sleep(backoff)
                 continue
             backoff = 0.0
+            if row == 'board_paused':
+                if live.rescan:
+                    live.rescan = False
+                    continue
+                return None
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
@@ -1885,6 +1897,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
     authority._loop = asyncio.get_running_loop()
+    from gateway.project_board_sessions import recover_routing
+    await asyncio.to_thread(recover_routing, authority)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

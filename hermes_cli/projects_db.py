@@ -56,6 +56,26 @@ CREATE TABLE IF NOT EXISTS project_meta (
     value  TEXT
 );
 
+CREATE TABLE IF NOT EXISTS project_cards (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    session_id TEXT UNIQUE,
+    create_key TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    body TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    detail TEXT,
+    model TEXT,
+    attempt TEXT,
+    prior_seq INTEGER NOT NULL DEFAULT 0,
+    pr TEXT,
+    PRIMARY KEY(project_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.
@@ -129,7 +149,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             return
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-        for col in _OPTIONAL_PROJECT_COLUMNS:
+        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "auto_created" not in cols:
