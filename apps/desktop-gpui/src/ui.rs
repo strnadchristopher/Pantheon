@@ -2196,6 +2196,8 @@ impl Workspace {
         state["draftFocused"] = editor.focus.is_focused(window).into();
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
+        state["banner"] = self.banner.as_deref().into();
+        state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
             let routed = tile.draft_model.is_none()

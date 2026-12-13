@@ -1664,6 +1664,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
+                        | Operation::NativeInventory
                 ) {
                     self.banner = Some(reason);
                 }
@@ -1772,13 +1773,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
-                    Ok(_) => {
-                        self.call(
-                            Operation::NativeInventory,
-                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
-                            cx,
-                        );
-                    }
+                    Ok(_) => self.reload_native_inventory(cx),
                     Err(e) => self.banner = Some(e),
                 }
             }
