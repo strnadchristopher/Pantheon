@@ -3253,7 +3253,6 @@ The quick brown fox jumps over the lazy dog.
                 || tile.answering.is_some()
                 || !tile.clarify.read(cx).text.is_empty()
                 || self.voice.has_call(tile.key)
-                || self.home_creating(tile.key)
                 || self.is_home(tile)
                 || tile.canonical_bot_chat
                 || tile.is_updates(),

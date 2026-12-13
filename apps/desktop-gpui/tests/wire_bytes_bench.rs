@@ -680,7 +680,6 @@ fn benchmark_gpui_wire_bytes_workflow() {
             queued: None,
             attachments: Vec::new(),
             enhance: None,
-            voice: None,
         },
         &mut meter,
     );
