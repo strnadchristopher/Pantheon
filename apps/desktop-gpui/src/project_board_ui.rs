@@ -117,12 +117,25 @@ impl Workspace {
             .text_size(px(13.))
             .text_color(palette.ink.opacity(0.85))
             .children(probe::region(&self.probe, "projects-menu", None))
-            .child(crate::icons::icon(
-                "layout-columns",
-                palette.ink.opacity(0.75),
-                ICON,
-            ))
-            .child(div().ml(px(10.)).child("Projects"))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(ICON))
+                    .children(probe::region(&self.probe, "projects-row-icon", None))
+                    .child(crate::icons::icon(
+                        "layout-columns",
+                        palette.ink.opacity(0.75),
+                        ICON,
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .ml(px(10.))
+                    .children(probe::region(&self.probe, "projects-row-label", None))
+                    .child("Projects"),
+            )
             .child(div().ml_auto().child(crate::icons::icon(
                 if open {
                     "chevron-down"

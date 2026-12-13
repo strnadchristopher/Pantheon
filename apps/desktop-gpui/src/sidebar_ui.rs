@@ -197,7 +197,14 @@ impl Workspace {
                         // never reached this button's children.
                         .relative()
                         .children(probe::region(&self.probe, "new-chat", None))
-                        .child(crate::icons::icon("message", palette.ink, ICON))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .size(px(ICON))
+                                .children(probe::region(&self.probe, "new-chat-icon", None))
+                                .child(crate::icons::icon("message", palette.ink, ICON)),
+                        )
                         .child(
                             div()
                                 .relative()

@@ -52,12 +52,18 @@ impl Workspace {
                 .relative()
                 .w_full()
                 .h(px(32.))
-                .gap(px(12.))
                 .px(px(10.))
                 .when(current, |entry| entry.bg(palette.selected))
-                .child(crate::brand::eye(palette.ink, 20.))
+                .child(
+                    crate::brand::eye(palette.ink, 20.)
+                        .relative()
+                        .children(probe::region(&self.probe, "home-row-icon", None)),
+                )
                 .child(
                     div()
+                        .relative()
+                        .ml(px(10.))
+                        .children(probe::region(&self.probe, "home-row-label", None))
                         .min_w_0()
                         .line_clamp(1)
                         .child(self.home_name().to_owned()),

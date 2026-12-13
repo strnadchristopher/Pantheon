@@ -676,6 +676,7 @@ fn benchmark_gpui_wire_bytes_workflow() {
             input_id: "bench-turn-1".into(),
             text: "Read sample_gateway.py and summarize the wire protocol optimizations.".into(),
             typed_style: None,
+            voice: None,
             queued: None,
             attachments: Vec::new(),
             enhance: None,

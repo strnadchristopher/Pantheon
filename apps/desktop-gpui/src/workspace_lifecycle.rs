@@ -256,3 +256,124 @@ mod tests {
         }
     }
 }
+
+/// Navigation may consume only a single empty placeholder, never user work.
+/// `history_empty` requires a hydrated empty snapshot for stored sessions.
+pub struct EmptyNavigationTab<'a> {
+    pub draft: &'a str,
+    pub messages: usize,
+    pub history_empty: bool,
+    pub attachments: bool,
+    pub submission: &'a Submission,
+    pub outbox: bool,
+    pub running: bool,
+    pub loading: bool,
+    pub other_work: bool,
+}
+
+impl EmptyNavigationTab<'_> {
+    pub fn replaceable(&self, tabs: usize) -> bool {
+        tabs == 1
+            && self.draft.is_empty()
+            && self.messages == 0
+            && self.history_empty
+            && !self.attachments
+            && matches!(self.submission, Submission::Idle)
+            && !self.outbox
+            && !self.running
+            && !self.loading
+            && !self.other_work
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    fn empty() -> EmptyNavigationTab<'static> {
+        EmptyNavigationTab {
+            draft: "",
+            messages: 0,
+            history_empty: true,
+            attachments: false,
+            submission: &Submission::Idle,
+            outbox: false,
+            running: false,
+            loading: false,
+            other_work: false,
+        }
+    }
+
+    #[test]
+    fn replaces_only_the_sole_empty_tab() {
+        assert!(empty().replaceable(1));
+        for tabs in [0, 2, 3, 16] {
+            assert!(!empty().replaceable(tabs));
+        }
+        for draft in ["unfinished", " ", "\n\t"] {
+            assert!(!EmptyNavigationTab { draft, ..empty() }.replaceable(1));
+        }
+        assert!(
+            !EmptyNavigationTab {
+                messages: 1,
+                ..empty()
+            }
+            .replaceable(1)
+        );
+    }
+
+    #[test]
+    fn preserves_unknown_history_and_each_work_guard_independently() {
+        let protected = [
+            EmptyNavigationTab {
+                history_empty: false,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                attachments: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                outbox: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                running: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                loading: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                other_work: true,
+                ..empty()
+            },
+        ];
+        for state in protected {
+            assert!(!state.replaceable(1));
+        }
+        let sent = Sent {
+            text: String::new(),
+            sequence: 1,
+            voice_input: None,
+            voice_generation: None,
+        };
+        for submission in [
+            Submission::AwaitingReceipt(sent.clone()),
+            Submission::CompletedBeforeReceipt(sent),
+            Submission::Recovery(Recovery {
+                text: String::new(),
+                uncertain: true,
+            }),
+        ] {
+            assert!(
+                !EmptyNavigationTab {
+                    submission: &submission,
+                    ..empty()
+                }
+                .replaceable(1)
+            );
+        }
+    }
+}

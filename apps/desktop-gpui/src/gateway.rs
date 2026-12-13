@@ -91,6 +91,15 @@ impl HydratedSnapshot {
         // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
         let artifacts = collect_artifacts(&snapshot.messages);
+        // Preserve evidence of stored history before dropping its rows. An empty
+        // display projection must not make a meaningful session replaceable.
+        snapshot.message_count = Some(
+            snapshot
+                .message_count
+                .unwrap_or(0)
+                .max(snapshot.messages.len())
+                .max(snapshot.display_messages.as_ref().map_or(0, Vec::len)),
+        );
         let messages = snapshot
             .display_messages
             .take()
@@ -566,6 +575,26 @@ fn decode_with_hints(
 mod tests {
     use super::*;
     use crate::wire::*;
+
+    #[test]
+    fn hydration_preserves_history_count_when_display_projection_is_empty() {
+        for (stored, reported, expected) in
+            [(0, None, 0), (1, None, 1), (1, Some(0), 1), (0, Some(7), 7)]
+        {
+            let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+                "session_id": "history", "stored_session_id": "history",
+                "subscription_id": "sub", "authority_epoch": 1,
+                "replay_epoch": "epoch", "last_sequence": 0, "execution_generation": 0,
+                "running": false, "info": {}, "message_count": reported,
+                "messages": (0..stored).map(|_| serde_json::json!({"role": "user", "content": "Keep this"})).collect::<Vec<_>>(),
+                "display_messages": [],
+            })).unwrap();
+            let hydrated = HydratedSnapshot::from_snapshot(snapshot);
+            assert!(hydrated.messages.is_empty());
+            assert!(hydrated.snapshot.messages.is_empty());
+            assert_eq!(hydrated.snapshot.message_count, Some(expected));
+        }
+    }
 
     fn launch(first_run: bool) -> (Gateway, Receiver<Incoming>) {
         let python = if cfg!(windows) { "python" } else { "python3" };
