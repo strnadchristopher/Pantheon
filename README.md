@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/pantheon/oracle.png" width="208" alt="Pantheon’s oracle, a black-and-white manga portrait with an eclipse crown and curling tentacles">
-</p>
-
-# Pantheon
+<h1 align="center">
+  <img src="assets/pantheon/masthead.png" width="100%" alt="Pantheon">
+</h1>
 
 **A desktop for what happens after you hit Send.**
 

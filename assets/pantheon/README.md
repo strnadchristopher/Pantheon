@@ -2,6 +2,8 @@
 
 ## Provenance
 
+- `masthead.png`: the Oracle portrait beside the native desktop’s `pantheon-wordmark-on-light-master.png`, composited on white for both GitHub themes.
+
 - `oracle.png`: three-quarter portrait redrawn with GPT Image 2 from the first Oracle illustration, which used `mascot.png` as the monochrome reference. The eclipse, slit-pupil circlet and curling hair are a new illustration. Converted to grayscale and resized to 768 × 768. The original mascot is retained below.
 
 - `mascot.png`: supplied Pantheon mascot, resized to 640 × 640 and optimized as PNG. The source is the user's `Pantheon_Mascot_Pure_Black_and_White` input. No mascot identity was redrawn for this file.
