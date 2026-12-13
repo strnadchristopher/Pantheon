@@ -79,6 +79,7 @@ impl Workspace {
         if !self.home_enabled() {
             return;
         }
+        let replacement = self.navigation_replacement(cx);
         let key = if let Some(tile) = self.tabs.iter().find(|tile| {
             self.is_home(tile)
                 || tile
@@ -112,7 +113,7 @@ impl Workspace {
             self.blank_tile(cx)
         };
         self.home.saved.key = Some(key);
-        self.select(key, window, cx);
+        self.select_navigation(key, replacement, window, cx);
         self.focus_draft(window, cx);
         self.refresh_routines(false, cx);
     }

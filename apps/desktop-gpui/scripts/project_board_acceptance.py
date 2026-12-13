@@ -139,6 +139,51 @@ def type_into_board_body(window, text):
     window.ids.type_ascii(text)
 
 
+def check_navigation_with_board_tile(window):
+    from shell_acceptance import reset_journey_chat
+
+    reset_journey_chat(window)
+    initial = window.state(tabs=1, session=None, draft="", home=False)
+    original = initial["state"]["navigationTabs"][0]["key"]
+    window.click(f"projects-menu-item:{BOARD_TITLE}")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"], "the board did not reopen")
+    bring_into_view(window, "board-card:Set up CI")
+    window.click("board-card:Set up CI")
+    frame = window.wait(lambda f: board(f)["panelProgress"] == 1
+                        and (board(f)["panel"] or {}).get("ownTile")
+                        and f["state"]["session"] == "board-ci", "the board chat did not open in its own tile")
+    owner = board(frame)["boardTile"]
+    # Attachments keep the board's working tile live after the panel closes.
+    attachment = window.observe.parent / "board-navigation.txt"
+    attachment.write_text("Keep this board attachment", encoding="utf-8")
+    manifest = attachment.with_name("composer-files.json")
+    manifest.write_text(json.dumps([str(attachment)]), encoding="utf-8")
+    window.click("composer-attach")
+    window.wait(lambda f: len(f["state"]["composerAttachments"]) == 1, "the board attachment did not appear")
+    window.click("board-close")
+    window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0, "the board did not close")
+    # Recreate the placeholder so the retained board tile precedes it in tabs.
+    window.ids.key("w", "Control_L", "Alt_L")
+    frame = window.wait(lambda f: len(f["state"]["navigationTabs"]) == 2
+                        and f["state"]["navigationTabs"][0]["key"] == owner
+                        and f["state"]["navigationTabs"][1]["key"] != original,
+                        "the board tile did not precede the new placeholder")
+    placeholder = frame["state"]["navigationTabs"][1]["key"]
+    _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
+    visible = [name for name, anchor in frame["anchors"].items()
+               if name.startswith("stored:") and not name.startswith("stored:board-")
+               and apply_rect(anchor)[1] >= top + 150
+               and apply_rect(anchor)[3] <= bottom - 4]
+    require(visible, "no ordinary stored session is visible in the sidebar")
+    destination = visible[0]
+    window.click(destination, from_edge=(18, 18))
+    after = window.state(session=destination.removeprefix("stored:"), refreshing=False)
+    tabs = {tab["key"]: tab for tab in after["state"]["navigationTabs"]}
+    require(placeholder not in tabs and board(after)["layoutTiles"] == 1,
+            "the board's retained tile blocked replacement of the empty workspace tab")
+    require(owner in tabs and tabs[owner]["attachments"] == 1, "navigation lost the board's working tile")
+
+
 def journey(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
@@ -407,4 +452,7 @@ def journey(window, out, log):
         again.ids.key("Escape")
         again.wait(lambda f: not board(f)["open"], "Escape did not close the board")
         again.png(out / "shell-quota-refreshed.png")
+        again.resize("wide")
+        check_navigation_with_board_tile(again)
+        again.png(out / "board-empty-navigation.png")
     print("Project board journey passed", flush=True)

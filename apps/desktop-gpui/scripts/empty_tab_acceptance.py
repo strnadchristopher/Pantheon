@@ -1,0 +1,142 @@
+"""Real native input journey: sidebar/Home consume only a sole empty session tab."""
+import json
+
+from parity_driver import apply_rect, require
+
+
+HISTORY = "navigation-history"
+EMPTY = "navigation-empty"
+RUNNING = "navigation-running"
+LOADING = "navigation-loading"
+
+
+def journey(window, out, log):
+    from shell_acceptance import reset_journey_chat
+
+    def shot(name):
+        window.ids.move(0, 0)
+        window.png(out / f"empty-tab-{name}.png")
+        frame = window.read()
+        (out / f"empty-tab-{name}.json").write_text(json.dumps(frame), encoding="utf-8")
+        return frame
+
+    def reset():
+        reset_journey_chat(window)
+        return window.state(tabs=1, session=None, messages=[], draft="", running=False,
+                            refreshing=False, home=False)
+
+    def open_stored(sid):
+        window.click(f"stored:{sid}")
+        return window.state(session=sid, refreshing=False)
+
+    def navigate(destination, count):
+        window.click("noah-home" if destination == "home" else f"stored:{HISTORY}")
+        return window.wait(
+            lambda f: f["state"]["tabs"] == count
+            and (f["state"]["home"] if destination == "home"
+                 else f["state"]["session"] == HISTORY),
+            f"{destination}: expected {count} tabs after real navigation",
+        )
+
+    # Actual GPUI layout boxes, including the existing 20px eye and 16px folder.
+    reset()
+    frame = window.wait(lambda f: all(n in f["anchors"] for n in (
+        "home-row-icon", "home-row-label", "projects-row-icon", "projects-row-label",
+        "new-chat-icon", "new-chat-label")), "sidebar icon/label anchors did not paint")
+    gaps = {}
+    for name, icon, label in (
+        ("Home", "home-row-icon", "home-row-label"),
+        ("Projects", "projects-row-icon", "projects-row-label"),
+        ("New chat", "new-chat-icon", "new-chat-label"),
+    ):
+        i = apply_rect(frame["anchors"][icon])
+        text = apply_rect(frame["anchors"][label])
+        gaps[name] = text[0] - i[2]
+        require(abs(gaps[name] - 10) <= 1 / 64, f"{name}: rendered gap is {gaps[name]}, expected 10px")
+    require(abs(gaps["Home"] - gaps["Projects"]) <= 1 / 64, "Home/Projects gaps differ")
+    (out / "empty-tab-gap-measurements.json").write_text(json.dumps(gaps), encoding="utf-8")
+    shot("gaps")
+
+    for destination in ("sidebar", "home"):
+        # Both a brand-new local tab and a confirmed empty stored chat qualify.
+        for source in ("local", "stored"):
+            initial = reset()
+            if source == "stored":
+                initial = open_stored(EMPTY)
+                require(initial["state"]["tabs"] == 1, "opening empty stored chat left the placeholder")
+                require(not initial["state"]["messages"], "empty fixture unexpectedly has history")
+            old = initial["state"]["navigationTabs"][0]["key"]
+            frame = navigate(destination, 1)
+            require(all(t["key"] != old for t in frame["state"]["navigationTabs"]),
+                    "empty tab survived replacement")
+            shot(f"{destination}-replace-{source}")
+
+        for guard in ("text", "whitespace", "messages", "multiple", "attachments",
+                      "running", "loading", "submission"):
+            reset()
+            gate = None
+            try:
+                if guard in ("text", "whitespace"):
+                    text = "Keep this draft" if guard == "text" else "   "
+                    window.click("draft")
+                    window.ids.type_ascii(text)
+                    window.state(draft=text)
+                elif guard == "messages":
+                    open_stored(HISTORY)
+                    # A different sidebar row is needed when protecting HISTORY.
+                elif guard == "multiple":
+                    window.click("new-chat")
+                    window.state(tabs=2, draft="")
+                elif guard == "attachments":
+                    path = window.observe.parent / "navigation-notes.txt"
+                    path.write_text("Keep this attachment", encoding="utf-8")
+                    (window.observe.parent / "composer-files.json").write_text(json.dumps([str(path)]))
+                    window.click("composer-attach")
+                    window.wait(lambda f: len(f["state"]["composerAttachments"]) == 1,
+                                "attachment chooser did not add the file")
+                elif guard == "running":
+                    open_stored(RUNNING)
+                    window.state(running=True, messages=[])
+                elif guard == "loading":
+                    gate = log.with_name("navigation-resume.hold")
+                    gate.touch()
+                    window.click(f"stored:{LOADING}")
+                    window.state(session=LOADING, refreshing=True, tabs=1, messages=[])
+                elif guard == "submission":
+                    gate = log.with_name("composer-create-hold")
+                    gate.touch()
+                    window.click("draft")
+                    window.ids.type_ascii("Keep this pending send")
+                    window.ids.key("Return")
+                    window.wait(lambda f: f["state"]["refreshing"] and not f["state"]["draft"]
+                                and f["state"].get("optimisticSend"), "creation gate did not hold the send")
+                before = window.read()["state"]["navigationTabs"]
+                if guard == "messages" and destination == "sidebar":
+                    window.click(f"stored:{EMPTY}")
+                    frame = window.state(session=EMPTY, tabs=2)
+                else:
+                    frame = navigate(destination, len(before) + 1)
+                after = {tab["key"]: tab for tab in frame["state"]["navigationTabs"]}
+                for tab in before:
+                    require(tab["key"] in after, f"{destination}/{guard}: original tab was discarded")
+                    for field in ("draft", "messages", "attachments", "outbox", "running"):
+                        require(after[tab["key"]][field] == tab[field],
+                                f"{destination}/{guard}: original {field} changed")
+                shot(f"{destination}-preserve-{guard}")
+            finally:
+                if gate:
+                    gate.unlink(missing_ok=True)
+            window.wait(lambda f: all(not t["refreshing"] for t in f["state"]["navigationTabs"]),
+                        "background request did not finish after the fixture gate released")
+
+    # Reopening an already open destination selects it without dropping any tabs.
+    reset()
+    open_stored(HISTORY)
+    window.click("new-chat")
+    window.state(tabs=2)
+    before = window.read()["state"]["navigationTabs"]
+    navigate("sidebar", 2)
+    require({t["key"] for t in before} == {t["key"] for t in window.read()["state"]["navigationTabs"]},
+            "selecting an open session changed the tab set")
+    shot("select-existing")
+    print("Empty-tab sidebar/Home replacement, preservation and live gaps passed", flush=True)

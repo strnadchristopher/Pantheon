@@ -189,6 +189,14 @@ class Fixture:
             self.seed_realistic()
         if self.long_mode:
             self.seed_long()
+        if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
+            for name in ("empty", "history", "running", "loading"):
+                self.sessions[f"navigation-{name}"] = {
+                    "navigation_fixture": True, "title": f"Navigation {name}", "messages": ([
+                        {"role": "user", "content": "Keep my existing history"}
+                    ] if name == "history" else []),
+                    "running": name == "running", "seq": 0, "generation": 0, "prompts": [],
+                }
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -1130,6 +1138,13 @@ class Fixture:
         if method == "session.mutate" and self.desktop and sid in self.sessions:
             return self.mutate_fixture_session(sid, p)
         if method == "session.resume" and sid in self.sessions:
+            if sid == "navigation-loading" and self.quota_log_path and os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
+                gate = self.quota_log_path.with_name("navigation-resume.hold")
+                deadline = time.monotonic() + 20
+                while gate.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                if gate.exists():
+                    raise ValueError("navigation resume gate timed out")
             return self.snapshot(sid)
         if method == "session.detach":
             self.subscriptions.discard(sid)
@@ -1158,7 +1173,7 @@ class Fixture:
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if row["messages"] and not row.get("archived") and not row.get("board_shelved")
+                if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
                 and (query in key.casefold() or query in row["title"].casefold())]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1

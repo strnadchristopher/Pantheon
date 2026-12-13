@@ -3190,6 +3190,80 @@ The quick brown fox jumps over the lazy dog.
         }
     }
 
+    /// Only discard a sole, fully known empty layout session. A stored id without
+    /// a hydrated snapshot is unknown history, even when its current view is empty.
+    pub(super) fn navigation_replacement(&self, cx: &App) -> Option<u64> {
+        let tile = self
+            .tabs
+            .iter()
+            .find(|tile| !self.is_board_tile(tile.key))?;
+        let state = hermes_desktop_gpui::workspace_lifecycle::EmptyNavigationTab {
+            draft: &tile.draft.read(cx).text,
+            messages: tile.messages.len(),
+            history_empty: tile
+                .session
+                .as_ref()
+                .map_or(tile.stored.is_none(), |snapshot| {
+                    snapshot.messages.is_empty()
+                        && snapshot.display_messages.as_ref().is_none_or(Vec::is_empty)
+                        && snapshot.message_count.is_none_or(|count| count == 0)
+                        && !snapshot.running
+                        && snapshot.stream_text.as_ref().is_none_or(String::is_empty)
+                        && snapshot.pending.is_empty()
+                        && snapshot.prompts.is_empty()
+                }),
+            attachments: !tile.images.is_empty() || tile.staging || tile.picking_attachments,
+            submission: &tile.submission,
+            outbox: !tile.outbox.is_empty(),
+            running: tile.running,
+            loading: tile.refreshing || tile.preview,
+            other_work: tile.create_pending
+                || tile.creating.is_some()
+                || tile.routing
+                || tile.routing_outbox.is_some()
+                || tile.optimistic.is_some()
+                || !tile.pending.is_empty()
+                || !tile.prompts.is_empty()
+                || !tile.stream.is_empty()
+                || tile.completing.is_some()
+                || tile.resume_after_reveal
+                || tile.busy_input
+                || tile.recorder.is_some()
+                || tile.transcribing
+                || tile.interrupting
+                || tile.answering.is_some()
+                || !tile.clarify.read(cx).text.is_empty()
+                || self.voice.has_call(tile.key)
+                || self.home_creating(tile.key)
+                || self.is_home(tile)
+                || tile.canonical_bot_chat
+                || tile.is_updates(),
+        };
+        state.replaceable(self.layout_count()).then_some(tile.key)
+    }
+
+    pub(super) fn select_navigation(
+        &mut self,
+        key: u64,
+        replacement: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Build/restore the destination before closing the placeholder: close's
+        // normal detach, Home bookkeeping and route cleanup then stay authoritative.
+        if let Some(old) = replacement.filter(|old| *old != key) {
+            // A panel can be showing the workspace placeholder. Close that view
+            // before close_tile, otherwise it closes only the panel, not the tab.
+            self.close_board(window, cx);
+            let fullscreen = self.fullscreen == Some(old);
+            self.close_tile(old, window, cx);
+            if fullscreen {
+                self.fullscreen = Some(key);
+            }
+        }
+        self.select(key, window, cx);
+    }
+
     pub fn open_stored(
         &mut self,
         id: String,
@@ -3213,8 +3287,9 @@ The quick brown fox jumps over the lazy dog.
             cx.notify();
             return;
         }
+        let replacement = self.navigation_replacement(cx);
         let key = self.stored_tile(id, title, cx);
-        self.select(key, window, cx);
+        self.select_navigation(key, replacement, window, cx);
     }
 
     fn stored_tile(&mut self, id: String, title: String, cx: &mut Context<Self>) -> u64 {

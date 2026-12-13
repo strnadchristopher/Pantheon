@@ -17,6 +17,17 @@ class NativeFixture(unittest.TestCase):
         with mock.patch.dict(os.environ, {**base, **env}, clear=True):
             return fixture.Fixture(first_run=False)
 
+    def test_empty_navigation_sessions_are_opt_in_visible_and_hydrate_real_guards(self):
+        self.assertNotIn("navigation-empty", self.make().sessions)
+        state = self.make(PARITY_EMPTY_TAB_ONLY="1", PARITY_SESSION_ROWS="96")
+        visible = {row["session_id"] for row in state.stored_list({"limit": 20})["sessions"]}
+        self.assertTrue({"navigation-empty", "navigation-history", "navigation-running", "navigation-loading"} <= visible)
+        for sid in ("navigation-empty", "navigation-loading", "navigation-running"):
+            self.assertEqual(state.snapshot(sid)["messages"], [])
+        self.assertFalse(state.snapshot("navigation-empty")["running"])
+        self.assertTrue(state.snapshot("navigation-running")["running"])
+        self.assertEqual(state.snapshot("navigation-history")["messages"][0]["content"], "Keep my existing history")
+
     def test_inventory_rows_use_the_live_plugins_manage_shape(self):
         rows = {row["install_dir"].rsplit("/", 1)[-1]: row
                 for row in self.make().plugin_inventory({"action": "list"})["plugins"]}

@@ -2274,6 +2274,17 @@ impl Workspace {
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
+        state["navigationTabs"] = json!(
+            self.tabs
+                .iter()
+                .map(|tab| json!({
+                    "key": tab.key, "session": tab.stored, "draft": tab.draft.read(cx).text,
+                    "messages": tab.messages.len(), "running": tab.running,
+                    "refreshing": tab.refreshing, "attachments": tab.images.len(),
+                    "outbox": tab.outbox.len(), "submission": format!("{:?}", tab.submission),
+                }))
+                .collect::<Vec<_>>()
+        );
         state["shell"] = self.shell_observation();
         state["activityStack"] = json!({
             "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),

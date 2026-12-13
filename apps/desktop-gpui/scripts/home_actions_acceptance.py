@@ -8,9 +8,7 @@ def exercise_home(window, out):
                         'Home did not get a distinct header')
     identities = [n for n in frame['anchors'] if n.startswith('bot-chat-identity/')]
     require(len(identities) == 1, 'Home decoration leaked onto a regular chat')
-    key = identities[0].split('/')[-1]
-    blank = next(n for n in frame['anchors'] if n.startswith('tile-close-') and n != 'tile-close-' + key)
-    window.click(blank)
+    # Home consumes the reset journey's sole empty session tab.
     window.state(home=True, tabs=1)
     set_appearance(window, 'Dark', False)
     window.click('draft')
