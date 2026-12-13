@@ -103,7 +103,6 @@ impl AssetSource for DesktopAssets {
         let bytes: &'static [u8] = match path {
             "pantheon-ink.png" => include_bytes!("../assets/brand/pantheon-ink.png"),
             "pantheon-light.png" => include_bytes!("../assets/brand/pantheon-light.png"),
-            brand::MARK_ASSET => brand::MARK_BYTES,
             brand::WORDMARK_ON_LIGHT => brand::WORDMARK_ON_LIGHT_BYTES,
             brand::WORDMARK_ON_DARK => brand::WORDMARK_ON_DARK_BYTES,
             "hermes.png" => include_bytes!("../assets/brand/hermes-frame-0.png"),
@@ -134,7 +133,6 @@ impl AssetSource for DesktopAssets {
         Ok([
             "pantheon-ink.png",
             "pantheon-light.png",
-            brand::MARK_ASSET,
             brand::WORDMARK_ON_LIGHT,
             brand::WORDMARK_ON_DARK,
             "hermes.png",

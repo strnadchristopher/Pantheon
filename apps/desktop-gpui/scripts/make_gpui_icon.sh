@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# Draws a small GPU chip badge on the Pantheon icon, so the GPUI build is
-# distinguishable from the stock Hermes icon in the taskbar.
+# Run scripts/generate_icons.py first to refresh the shared Home eye.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-src=assets/brand/icon.png
-out=assets/brand; mkdir -p "$out"
-magick "$src" -resize 512x512 \
-  \( -size 512x512 xc:none -fill '#0c0f10' -draw 'roundrectangle 292,292 500,500 28,28' \
-     -fill '#f4f2ec' -draw 'roundrectangle 330,330 462,462 14,14' \
-     -fill '#0c0f10' -draw 'rectangle 362,362 430,430' \
-     -stroke '#f4f2ec' -strokewidth 10 \
-     -draw 'line 352,300 352,322' -draw 'line 396,300 396,322' -draw 'line 440,300 440,322' \
-     -draw 'line 352,470 352,492' -draw 'line 396,470 396,492' -draw 'line 440,470 440,492' \
-     -draw 'line 300,352 322,352' -draw 'line 300,396 322,396' -draw 'line 300,440 322,440' \
-     -draw 'line 470,352 492,352' -draw 'line 470,396 492,396' -draw 'line 470,440 492,440' \) \
-  -composite "$out/pantheon-gpui.png"
-magick "$out/pantheon-gpui.png" -define icon:auto-resize=256,64,48,32,16 "$out/pantheon-gpui.ico"
+cd "$(dirname "$0")/../assets/brand"
+magick icon.png -resize 512x512 -strip PNG32:pantheon-gpui.png
+magick pantheon-gpui.png -define icon:auto-resize=256,64,48,32,16 pantheon-gpui.ico
+magick ../../../../website/static/img/logo.png -gravity center -extent 1799x1799 -resize 64x64 -strip PNG32:pantheon-ink.png
+magick pantheon-ink.png -channel RGB -negate +channel -strip PNG32:pantheon-light.png
+magick pantheon-ink.png -resize 24x24 -strip PNG32:tray-ink.png
+magick icon.png -resize 64x64 -strip PNG32:pantheon-mark.png
+for tone in light dark; do
+  magick "pantheon-wordmark-on-$tone-master.png" -resize x56 -strip "pantheon-wordmark-on-$tone.png"
+done

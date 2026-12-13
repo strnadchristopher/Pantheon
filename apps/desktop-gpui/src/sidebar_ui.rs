@@ -159,11 +159,7 @@ impl Workspace {
                 .pl(px(16.))
                 .pr(px(12.))
                 .gap(px(10.))
-                .child(crate::brand::mark(palette.dark, 28.))
-                .child(crate::brand::wordmark(
-                    palette.dark,
-                    crate::brand::WORDMARK_HEIGHT,
-                ))
+                .child(crate::brand::wordmark(palette.dark, 28.))
                 .child(div().flex_1())
                 .child(
                     row().gap(px(2.)).flex_none().child(
