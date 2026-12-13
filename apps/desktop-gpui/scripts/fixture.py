@@ -1080,6 +1080,17 @@ class Fixture:
             self.home_migration = False
         return None
 
+    def hold_navigation_resume(self, sid):
+        """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
+        if sid != "navigation-loading" or not self.quota_log_path or os.environ.get("PARITY_EMPTY_TAB_ONLY") != "1":
+            return
+        gate = self.quota_log_path.with_name("navigation-resume.hold")
+        deadline = time.monotonic() + 20
+        while gate.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        if gate.exists():
+            raise ValueError("navigation resume gate timed out")
+
     def request(self, method, p):
         self.composer_log(method, p)
         for handler in (self.composer_request, self.shell_request, self.r5_request, self.home_request,
@@ -1170,13 +1181,7 @@ class Fixture:
         if method == "session.mutate" and self.desktop and sid in self.sessions:
             return self.mutate_fixture_session(sid, p)
         if method == "session.resume" and sid in self.sessions:
-            if sid == "navigation-loading" and self.quota_log_path and os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
-                gate = self.quota_log_path.with_name("navigation-resume.hold")
-                deadline = time.monotonic() + 20
-                while gate.exists() and time.monotonic() < deadline:
-                    time.sleep(.02)
-                if gate.exists():
-                    raise ValueError("navigation resume gate timed out")
+            self.hold_navigation_resume(sid)
             return self.snapshot(sid)
         if method == "session.detach":
             self.subscriptions.discard(sid)

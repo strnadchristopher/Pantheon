@@ -76,6 +76,7 @@ def journey(window, out, log):
             reset()
             gate = None
             try:
+                # health: allow HX011 -- each guard is a distinct UI setup step in one scripted journey; a handler table would only scatter it
                 if guard in ("text", "whitespace"):
                     text = "Keep this draft" if guard == "text" else "   "
                     window.click("draft")
