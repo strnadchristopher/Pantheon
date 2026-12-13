@@ -2,6 +2,7 @@
 paste previews in the draft, and the full-window image viewer for a draft thumbnail
 and a delivered transcript image. Synthetic fixture data, a private clipboard and a
 private Save As manifest only."""
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -114,7 +115,7 @@ def check_boards(frame, label):
                 f"{label}: flow node {text!r} was squeezed to {rect(frame, node)}")
         require(pane[0] <= box[0] and box[2] <= pane[2], f"{label}: flow node {text!r} leaves its pane")
         flow.append(rect(frame, node))
-    for a, b in zip(flow, flow[1:]):
+    for a, b in itertools.pairwise(flow):
         require(a[2] <= b[0] + 1 or a[3] <= b[1] + 1, f"{label}: flow nodes overlap: {a} {b}")
     require(quote_box[3] <= min(box[1] for box in flow), f"{label}: the quote overlaps the board")
     flow_bottom = max(box[3] for box in flow)
@@ -320,7 +321,7 @@ def transcript_viewer(window, out, manifest):
     require(target.read_bytes() == quadrant_png(*PANE_MEDIA_SIZE),
             "the saved transcript image is not the delivered bytes")
     # The press lands over the left pane; it must close the viewer and nothing else.
-    width, height = frame["viewport"]
+    _, height = frame["viewport"]
     require(pic[0] > 120, f"no scrim beside the portrait picture {pic}")
     click_at(window, pic[0] / 2, height / 2)
     window.wait(lambda f: viewer(f) is None, "a press on the scrim did not close the viewer")
