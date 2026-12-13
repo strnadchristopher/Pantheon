@@ -311,23 +311,6 @@ impl Workspace {
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
-            .when(
-                active && self.is_home(tile) && !self.home_has_room(),
-                |header| {
-                    header.child(
-                        button("home-expand", "Catch up", palette)
-                            .relative()
-                            .flex_none()
-                            .h(px(28.))
-                            .text_size(px(12.))
-                            .children(probe::region(&self.probe, "home-expand", None))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.fullscreen_tile(cx);
-                                app.home_mark_seen(cx);
-                            })),
-                    )
-                },
-            )
             .when(bot, |header| {
                 header.child(
                     row()
