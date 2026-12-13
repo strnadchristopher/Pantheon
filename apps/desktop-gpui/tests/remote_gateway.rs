@@ -200,6 +200,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         queued: None,
         attachments: Vec::new(),
         enhance: None,
+        voice: None,
     };
     rpc(&mut gateway, &inbox, submit());
     loop {
