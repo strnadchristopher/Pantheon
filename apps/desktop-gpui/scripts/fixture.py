@@ -16,6 +16,8 @@ from typing import Any, cast
 # import the same helper module through their scripts directory.
 if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
+if "VoiceFixture" not in globals():
+    from voice_fixture import VoiceFixture
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -39,7 +41,6 @@ CANVAS_HISTORY_TEXT = ["First history message", *[
     "\n\n".join(f"History message {i:02} paragraph {j}" for j in range(1, 7))
     for i in range(1, 55)
 ], "Last history message"]
-
 
 def composer_before_request(fixture, method, params):
     if not fixture.quota_log_path:
@@ -88,6 +89,8 @@ class Fixture:
         self.quota_calls = []
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
+        self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
+                      if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -933,7 +936,8 @@ class Fixture:
             self.r5_on = not self.r5_flag("r5-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
-                    + (["pantheon-r5-v1"] if self.r5_on else []),
+                    + (["pantheon-r5-v1"] if self.r5_on else [])
+                    + (["native-live-voice-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -1287,7 +1291,11 @@ class Fixture:
                    "execution_generation": row["generation"],
                    "ref": {"profile_id": PROFILE, "session_id": sid}}
         self.inputs[key] = receipt
-        self.event(sid, "message.start", {"text": text})
+        if self.voice and p.get("surface") == "voice-live":
+            assert sid == self.voice.session
+            self.voice.record("submit", text=text, context=p.get("voice_context"),
+                              interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
+        self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
         if self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
             self.canvas_pending = sid, part
@@ -1501,6 +1509,10 @@ def connected(instance=INSTANCE):
 
 
 def dispatch(fixture, request):
+    if "voice_live" in request:
+        if fixture.voice is not None:
+            fixture.voice.request(request, fixture.subscriptions)
+        return
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}

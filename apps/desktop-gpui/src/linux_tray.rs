@@ -63,7 +63,10 @@ pub fn install(path: &Path, window: WindowHandle<Workspace>, cx: &mut App) -> st
         .update(cx, move |_, native, cx| {
             native.on_window_should_close(cx, move |window, cx| {
                 if let Some(Some(app)) = window.root::<Workspace>() {
-                    app.update(cx, |app, cx| app.flush_workspace(cx));
+                    app.update(cx, |app, cx| {
+                        app.end_voice(None);
+                        app.flush_workspace(cx);
+                    });
                 }
                 !ready.load(Ordering::Acquire) || send.try_send("HIDE").is_err()
             });

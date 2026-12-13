@@ -370,26 +370,46 @@ impl Layout {
         if self.empty || position.y < px(0.) {
             return 0;
         }
-        self.lines
-            .iter()
-            .rev()
-            .find(|line| line.top <= position.y)
-            .map_or(0, |line| {
-                let mut local = position - point(line.inset, line.top);
-                // Below the row's last wrap row gpui answers "index 0", which
-                // put a click under the text at the start of the last line.
-                let rows = line
-                    .shaped
-                    .size(line.line_height)
-                    .height
-                    .max(line.line_height);
-                local.y = local.y.clamp(px(0.), rows - px(1.));
-                let display = line
-                    .shaped
-                    .closest_index_for_position(local, line.line_height)
-                    .unwrap_or_else(|i| i);
-                line.start + line.projection.raw_index(display)
-            })
+        let Some(row) = self.lines.iter().rposition(|line| line.top <= position.y) else {
+            return 0;
+        };
+        let index = self.index_in(row, position);
+        // A soft-wrapped row's end *is* the next row's start, and a caret there
+        // paints (and moves) on the next row. Aiming past the end of a wrapped
+        // row must stay on it: land before its last character instead, or Up
+        // from a long row could never climb above a shorter wrapped one.
+        let line = &self.lines[row];
+        let wraps_on = self
+            .lines
+            .get(row + 1)
+            .is_some_and(|next| next.start == index);
+        if wraps_on && index > line.start {
+            let last = line
+                .projection
+                .text
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            return line.start + line.projection.raw_index(last);
+        }
+        index
+    }
+
+    fn index_in(&self, row: usize, position: Point<Pixels>) -> usize {
+        let line = &self.lines[row];
+        let mut local = position - point(line.inset, line.top);
+        // GPUI reports index zero below the last shaped row.
+        let height = line
+            .shaped
+            .size(line.line_height)
+            .height
+            .max(line.line_height);
+        local.y = local.y.clamp(px(0.), height - px(1.));
+        let display = line
+            .shaped
+            .closest_index_for_position(local, line.line_height)
+            .unwrap_or_else(|i| i);
+        line.start + line.projection.raw_index(display)
     }
 }
 

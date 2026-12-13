@@ -98,6 +98,7 @@ impl Workspace {
             .px(px(0.))
             .gap(px(8.))
             .child(self.status_stack(tile, palette, cx))
+            .children(self.voice_panel(tile, palette, cx))
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(muted(notice, palette).text_color(palette.error))
             })
@@ -257,6 +258,12 @@ impl Workspace {
                                     label,
                                     palette,
                                 )
+                                .relative()
+                                .children(probe::region(
+                                    &probe,
+                                    format!("composer-prompt/{choice}"),
+                                    None,
+                                ))
                                 .on_click(cx.listener(
                                     move |app, _, _, cx| app.answer(id.clone(), choice.clone(), cx),
                                 ))
@@ -285,227 +292,259 @@ impl Workspace {
             .child(
                 // The live Praxis run docks flush on the input's top edge.
                 column().w_full().children(dock).child(
-                column()
-                    .w_full()
-                    .relative()
-                    .child(
-                        canvas(
-                            move |bounds, window, _| {
-                                let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
-                                width.set(bounds.size.width);
-                                if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
-                                    let workspace = workspace.clone();
-                                    window.on_next_frame(move |_, cx| {
-                                        let _ = workspace.update(cx, |_, cx| cx.notify());
-                                    });
-                                }
-                            },
-                            |_, _, _, _| {},
+                    column()
+                        .w_full()
+                        .relative()
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
+                                    width.set(bounds.size.width);
+                                    if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
+                                        let workspace = workspace.clone();
+                                        window.on_next_frame(move |_, cx| {
+                                            let _ = workspace.update(cx, |_, cx| cx.notify());
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
                         )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
-                        app.attach_paths(key, paths.paths().to_vec(), cx);
-                        cx.stop_propagation();
-                    }))
-                    .border_t_1()
-                    .border_color(palette.line.opacity(0.55))
-                    .when(palette.glass, |card| {
-                        card.bg(palette.elevated.opacity(0.28))
-                    })
-                    .children(progress.map(|progress| {
-                        crate::workspace::praxis_ui::progress_meter(key, progress, palette)
-                    }))
-                    .children(probe::region(&probe, "composer-input-surface", None))
-                    .px(px(if !landing && self.tight_composer {
-                        12.
-                    } else {
-                        CONTENT_PAD
-                    }))
-                    .py(px(12.))
-                    .gap(px(10.))
-                    .when(!tile.images.is_empty(), |card| {
-                        card.child(self.attachment_chips(tile, palette, cx))
-                    })
-                    .when(cfg!(windows) && palette.dark && palette.glass, |card| {
-                        // Keep the text opaque. A small optical correction for
-                        // bright body copy only, leaving secondary ink alone.
-                        card.text_color(Hsla {
-                            l: palette.ink.l.min(0.915),
-                            ..palette.ink
+                        .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
+                            app.attach_paths(key, paths.paths().to_vec(), cx);
+                            cx.stop_propagation();
+                        }))
+                        .border_t_1()
+                        .border_color(palette.line.opacity(0.55))
+                        .when(palette.glass, |card| {
+                            card.bg(palette.elevated.opacity(0.28))
                         })
-                    })
-                    .when(
-                        cfg!(windows)
-                            && probe.is_some()
-                            && std::env::var_os("PARITY_TYPE_FACE").is_some(),
-                        |card| {
-                            let family = match std::env::var("PARITY_TYPE_FACE").as_deref() {
-                                Ok("variable") => "Segoe UI Variable Text",
-                                Ok("segoe") => "Segoe UI",
-                                _ => "Geist",
-                            };
-                            card.child(
-                                column()
-                                    .font_family(family)
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
-                                    .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
-                                    .child(
-                                        div()
-                                            .text_color(palette.ink)
-                                            .child("Bright letters on glass. Il1 O0 Wm 0123456789"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(palette.muted)
-                                            .child("Bright letters on glass. Il1 O0 Wm 0123456789"),
-                                    ),
+                        .children(progress.map(|progress| {
+                            crate::workspace::praxis_ui::progress_meter(
+                                key, progress, palette, &probe,
                             )
-                        },
-                    )
-                    .child(tile.draft.clone())
-                    .when(compact, |card| card.children(instruments.take()))
-                    .child(
-                        row()
-                            .min_w_0()
-                            .gap(px(if compact { 4. } else { 6. }))
-                            .child(
-                                button("attach-files", "", palette)
-                                    .size(px(28.))
-                                    .flex_none()
-                                    .px(px(0.))
-                                    .justify_center()
-                                    .child(crate::theme::icon(
-                                        "plus",
-                                        "+",
-                                        palette.muted,
-                                        18.,
-                                        self.portal_icons,
-                                    ))
-                                    .tooltip(move |_, cx| hint("Attach files", palette, cx))
-                                    .relative()
-                                    .children(probe::region(&probe, "composer-attach", None))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.pick_attachments(key, cx)
-                                    })),
-                            )
-                            .child(self.dictation_button(tile, palette, cx).flex_none())
-                            .child(div().flex_auto().min_w_0())
-                            .children(instruments.take())
-                            .when(tile.running, |footer| {
-                                let label = if tile.interrupting {
-                                    "Stopping…"
-                                } else {
-                                    "Stop"
+                        }))
+                        .children(probe::region(&probe, "composer-input-surface", None))
+                        .px(px(if !landing && self.tight_composer {
+                            12.
+                        } else {
+                            CONTENT_PAD
+                        }))
+                        .py(px(12.))
+                        .gap(px(10.))
+                        .when(!tile.images.is_empty(), |card| {
+                            card.child(self.attachment_chips(tile, palette, cx))
+                        })
+                        .when(cfg!(windows) && palette.dark && palette.glass, |card| {
+                            // Keep the text opaque. A small optical correction for
+                            // bright body copy only, leaving secondary ink alone.
+                            card.text_color(Hsla {
+                                l: palette.ink.l.min(0.915),
+                                ..palette.ink
+                            })
+                        })
+                        .when(
+                            cfg!(windows)
+                                && probe.is_some()
+                                && std::env::var_os("PARITY_TYPE_FACE").is_some(),
+                            |card| {
+                                let family = match std::env::var("PARITY_TYPE_FACE").as_deref() {
+                                    Ok("variable") => "Segoe UI Variable Text",
+                                    Ok("segoe") => "Segoe UI",
+                                    _ => "Geist",
                                 };
-                                footer.child(
-                                    button("interrupt", if compact { "" } else { label }, palette)
-                                        .rounded(px(9.))
-                                        .bg(palette.elevated)
-                                        .border_color(palette.ink.opacity(0.16))
-                                        .active(move |style| style.bg(palette.selected))
-                                        .h(px(28.))
-                                        .w(px(if compact { 28. } else { 90. }))
+                                card.child(
+                                    column()
+                                        .font_family(family)
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
+                                        .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
+                                        .child(
+                                            div().text_color(palette.ink).child(
+                                                "Bright letters on glass. Il1 O0 Wm 0123456789",
+                                            ),
+                                        )
+                                        .child(div().text_color(palette.muted).child(
+                                            "Bright letters on glass. Il1 O0 Wm 0123456789",
+                                        )),
+                                )
+                            },
+                        )
+                        .child(tile.draft.clone())
+                        .when(compact, |card| card.children(instruments.take()))
+                        .child(
+                            row()
+                                .min_w_0()
+                                .gap(px(if compact { 4. } else { 6. }))
+                                .child(
+                                    button("attach-files", "", palette)
+                                        .size(px(28.))
                                         .flex_none()
-                                        .px_0()
+                                        .px(px(0.))
                                         .justify_center()
-                                        .gap(px(6.))
-                                        .text_size(px(12.))
-                                        .child(crate::icons::icon(
-                                            if compact && tile.interrupting {
-                                                "clock"
-                                            } else {
-                                                "stop"
-                                            },
-                                            palette.ink,
-                                            12.,
+                                        .child(crate::theme::icon(
+                                            "plus",
+                                            "+",
+                                            palette.muted,
+                                            18.,
+                                            self.portal_icons,
                                         ))
-                                        .tooltip(move |_, cx| hint(label, palette, cx))
+                                        .tooltip(move |_, cx| hint("Attach files", palette, cx))
                                         .relative()
-                                        .track_focus(&tile.stop_focus)
-                                        .children(probe::region(
-                                            &probe,
-                                            "stop",
-                                            Some(Control {
-                                                role: "button",
-                                                name: label.into(),
-                                                focus: tile.stop_focus.clone(),
-                                                disabled: tile.interrupting,
-                                            }),
-                                        ))
+                                        .children(probe::region(&probe, "composer-attach", None))
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.activate_tile(key, cx);
-                                            app.interrupt(cx);
+                                            app.pick_attachments(key, cx)
                                         })),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .id(("send", key))
-                                    .tab_index(0)
-                                    .tab_stop(!disabled)
-                                    .w(px(90.))
-                                    .h(px(32.))
-                                    .flex_none()
-                                    .relative()
-                                    .child(strike.clone())
-                                    .on_hover(move |over, _, cx| {
-                                        strike.update(cx, |s, cx| {
-                                            s.hover = *over;
-                                            cx.notify();
-                                        })
-                                    })
-                                    .tooltip(move |_, cx| {
-                                        hint(
-                                            "Enter to send or steer · Alt+Enter to queue",
-                                            palette,
-                                            cx,
-                                        )
-                                    })
-                                    .relative()
-                                    .track_focus(&tile.send_focus)
-                                    .children(probe::region(
-                                        &probe,
-                                        "send",
-                                        Some(Control {
-                                            role: "button",
-                                            name: "Send".into(),
-                                            focus: tile.send_focus.clone(),
-                                            disabled,
-                                        }),
-                                    ))
-                                    .when(disabled, |button| button.cursor_default())
-                                    .when(!disabled, |button| {
-                                        button
+                                .child(self.dictation_button(tile, palette, cx).flex_none())
+                                .child(self.voice_button(tile, palette, cx).flex_none())
+                                .child(div().flex_auto().min_w_0())
+                                .children(instruments.take())
+                                .when(tile.running, |footer| {
+                                    let label = if tile.interrupting {
+                                        "Stopping…"
+                                    } else {
+                                        "Stop"
+                                    };
+                                    let finish = crate::cut_metal::Finish {
+                                        tone: crate::cut_metal::Tone::Stop,
+                                        palette,
+                                        charged: 0.,
+                                        pressed: false,
+                                        focused: false,
+                                        motion: false,
+                                    };
+                                    let ink = crate::cut_metal::ink(&finish);
+                                    footer.child(
+                                        div()
+                                            .id("interrupt")
+                                            .flex()
+                                            .items_center()
                                             .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |app, _, _, cx| {
-                                                    app.press_key(key, true, cx)
-                                                }),
+                                            .rounded(px(8.))
+                                            .shadow(crate::cut_metal::glow(&finish))
+                                            .hover(|style| style.opacity(0.9))
+                                            .active(|style| style.opacity(0.78))
+                                            .h(px(32.))
+                                            .w(px(if compact { 32. } else { 90. }))
+                                            .flex_none()
+                                            .px_0()
+                                            .justify_center()
+                                            .gap(px(6.))
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ink)
+                                            .child(
+                                                canvas(
+                                                    |_, _, _| (),
+                                                    move |bounds, _, window, _| {
+                                                        crate::cut_metal::paint(
+                                                            bounds, &finish, window,
+                                                        )
+                                                    },
+                                                )
+                                                .absolute()
+                                                .inset_0(),
                                             )
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(move |app, _, _, cx| {
-                                                    app.press_key(key, false, cx)
+                                            .when(!compact, |key| {
+                                                key.child(div().relative().child(label))
+                                            })
+                                            .child(div().relative().child(crate::icons::icon(
+                                                if compact && tile.interrupting {
+                                                    "clock"
+                                                } else {
+                                                    "stop"
+                                                },
+                                                palette.error,
+                                                12.,
+                                            )))
+                                            .tooltip(move |_, cx| hint(label, palette, cx))
+                                            .relative()
+                                            .track_focus(&tile.stop_focus)
+                                            .children(probe::region(
+                                                &probe,
+                                                "stop",
+                                                Some(Control {
+                                                    role: "button",
+                                                    name: label.into(),
+                                                    focus: tile.stop_focus.clone(),
+                                                    disabled: tile.interrupting,
                                                 }),
-                                            )
-                                            .on_mouse_up_out(
-                                                MouseButton::Left,
-                                                cx.listener(move |app, _, _, cx| {
-                                                    app.press_key(key, false, cx)
-                                                }),
-                                            )
+                                            ))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 app.activate_tile(key, cx);
-                                                app.click_send(cx);
-                                            }))
-                                    }),
-                            ),
-                    ),
-            ))
+                                                app.interrupt(cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(("send", key))
+                                        .tab_index(0)
+                                        .tab_stop(!disabled)
+                                        .w(px(90.))
+                                        .h(px(32.))
+                                        .flex_none()
+                                        .relative()
+                                        .child(strike.clone())
+                                        .on_hover(move |over, _, cx| {
+                                            strike.update(cx, |s, cx| {
+                                                s.hover = *over;
+                                                cx.notify();
+                                            })
+                                        })
+                                        .tooltip(move |_, cx| {
+                                            hint(
+                                                "Enter to send or steer · Alt+Enter to queue",
+                                                palette,
+                                                cx,
+                                            )
+                                        })
+                                        .relative()
+                                        .track_focus(&tile.send_focus)
+                                        .children(probe::region(
+                                            &probe,
+                                            "send",
+                                            Some(Control {
+                                                role: "button",
+                                                name: "Send".into(),
+                                                focus: tile.send_focus.clone(),
+                                                disabled,
+                                            }),
+                                        ))
+                                        .when(disabled, |button| button.cursor_default())
+                                        .when(!disabled, |button| {
+                                            button
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |app, _, _, cx| {
+                                                        app.press_key(key, true, cx)
+                                                    }),
+                                                )
+                                                .on_mouse_up(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |app, _, _, cx| {
+                                                        app.press_key(key, false, cx)
+                                                    }),
+                                                )
+                                                .on_mouse_up_out(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |app, _, _, cx| {
+                                                        app.press_key(key, false, cx)
+                                                    }),
+                                                )
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.activate_tile(key, cx);
+                                                    app.click_send(cx);
+                                                }))
+                                        }),
+                                ),
+                        ),
+                ),
+            )
             .children(self.subscription_menu(tile, palette, compact, cx))
     }
 

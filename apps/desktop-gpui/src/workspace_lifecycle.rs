@@ -87,6 +87,8 @@ impl<T: Copy> OverlaySurface<T> {
 pub struct Sent {
     pub text: String,
     pub sequence: u64,
+    pub voice_input: Option<String>,
+    pub voice_generation: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +202,8 @@ mod tests {
 
     fn submission(index: usize) -> Submission {
         let sent = Sent {
+            voice_input: None,
+            voice_generation: None,
             text: "synthetic".into(),
             sequence: 42,
         };

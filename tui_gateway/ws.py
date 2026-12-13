@@ -23,6 +23,7 @@ from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import ClientPresence
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import serialize_frame
+from tui_gateway.native_voice import NativeVoice
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -638,6 +639,10 @@ async def _settle(tasks: set[asyncio.Task], *, cancel: bool, bounded: bool) -> N
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _voice_frame(frame: Any) -> bool:
+    return isinstance(frame, dict) and "voice_live" in frame and "jsonrpc" not in frame
+
+
 class _WSDispatchLanes:
     """One connection's dispatch lanes and their teardown.
 
@@ -659,6 +664,7 @@ class _WSDispatchLanes:
         self.peer = peer
         self.transport: WSTransport | None = None
         self.authority_connection: Any = None
+        self.voice: NativeVoice | None = None
         self.disconnect_reason = "not_connected"
         self.lane_stalled = False
         self.dispatch_crashes = self.send_failures = 0
@@ -861,6 +867,9 @@ class _WSDispatchLanes:
 
     async def queue_request(self, req: Any) -> None:
         """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
+        if self.voice is not None and _voice_frame(req):
+            await self.voice.handle(req)
+            return
         if _answers_open_request(req):
             await self.dispatch_one(req)
             return
@@ -946,6 +955,8 @@ class _WSDispatchLanes:
         verb the client already sent still gets its answer); server shutdown cancels at once; a stalled
         lane cancels everything with bounded waits so teardown never deadlocks on the wedged handler."""
         self._client_left()
+        if self.voice is not None:
+            await self.voice.close()
         stalled = self.lane_stalled
         shutting_down = stalled or _cancelling()
         await self._end_dispatcher(stalled)
@@ -1061,6 +1072,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                                 deflate_stream=deflate_stream)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection
+        lanes.voice = NativeVoice(authority_connection, transport.write_async)
         transport.has_session_authority = authority_connection is not None
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
         # Published onto server by change_watcher's bind_module at import, which ty cannot see.

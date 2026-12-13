@@ -57,6 +57,8 @@ mod subscriptions;
 mod update_panel;
 #[path = "updates_ui.rs"]
 mod updates;
+#[path = "workspace_voice.rs"]
+mod voice;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
@@ -891,6 +893,7 @@ enum Operation {
     Create(u64),
     Resume(u64),
     Submit(u64),
+    VoiceSubmit(u64, u64),
     Transcribe(u64),
     BusyInput {
         tile: u64,
@@ -914,6 +917,7 @@ enum Operation {
 }
 
 pub struct Workspace {
+    voice: voice::Voice,
     pub right_sidebar: right_sidebar::State,
     pub(super) native: plugin_ui::Native,
     pub launch: Launch,
@@ -1153,6 +1157,7 @@ impl Workspace {
             focus_on_landing: false,
             landing_model: None,
             agent_name: None,
+            voice: Default::default(),
             stage_height: px(0.),
             status_open: true,
             status_menu: None,
@@ -1263,6 +1268,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn dial(&mut self, cx: &mut Context<Self>) {
+        self.end_voice(None);
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
@@ -1347,6 +1353,9 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn disconnected(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.end_voice(Some(hermes_desktop_gpui::voice::failure_label(
+            "disconnected",
+        )));
         if !self.opened_chat {
             self.boot_recovery.open();
         }
@@ -1696,6 +1705,7 @@ The quick brown fox jumps over the lazy dog.
                 }
             }
             Incoming::Event(event, received_at) => self.event(event, Some(received_at), cx),
+            Incoming::Audio(frame) => self.voice_frame(frame, cx),
             Incoming::ServerRequest { id, method } => {
                 if let Some(gateway) = &self.gateway {
                     let _ = gateway.unsupported_request(&id);
@@ -1997,6 +2007,10 @@ The quick brown fox jumps over the lazy dog.
                 self.message_rewound(key, text, typed, reply, cx)
             }
             Operation::Submit(key) => self.submitted(key, reply, cx),
+            Operation::VoiceSubmit(key, stream) => {
+                self.voice_submitted(key, stream, &reply);
+                self.submitted(key, reply, cx);
+            }
             Operation::StageImage(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, false, reply, cx)
             }
@@ -2147,6 +2161,9 @@ The quick brown fox jumps over the lazy dog.
         let hydrated = match result {
             Ok(hydrated) => hydrated,
             Err(reason) => {
+                if self.voice.creating(key) {
+                    self.end_voice(Some("Could not open this chat for voice."));
+                }
                 let recovered = self.home_resume_failed(key, created, &reason, cx);
                 if let Some(tile) = self.tile_mut(key) {
                     tile.drop_preview();
@@ -2318,6 +2335,7 @@ The quick brown fox jumps over the lazy dog.
             return;
         }
         self.home_snapshot(key, &stored_session_id, prior.as_deref(), created, cx);
+        self.voice_attached(key, cx);
         self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
@@ -2383,12 +2401,15 @@ The quick brown fox jumps over the lazy dog.
                 if let Some(send) = &mut tile.optimistic {
                     send.acknowledge();
                 }
-                // Only an admitted send earns Send's release cue; a refusal never does.
-                if ack.status != "unknown" {
-                    tile.send_count += 1;
-                    tile.send_accepted = Some(Instant::now());
+                let spoken = sent.voice_input.is_some();
+                if !spoken {
+                    // Only an admitted typed send earns the Send key's release cue.
+                    if ack.status != "unknown" {
+                        tile.send_count += 1;
+                        tile.send_accepted = Some(Instant::now());
+                    }
+                    tile.images.clear();
                 }
-                tile.images.clear();
                 if !completed && !already_reconciled {
                     tile.push_message(Message::plain("user", sent.text));
                     tile.animated_from = tile.messages.len();
@@ -2400,7 +2421,7 @@ The quick brown fox jumps over the lazy dog.
                         tile.generation = generation;
                     }
                 }
-                if completed {
+                if completed || spoken && ack.status == "terminal" {
                     self.resume(key, cx);
                 }
             }
@@ -2456,6 +2477,7 @@ The quick brown fox jumps over the lazy dog.
             return;
         };
         let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
+        let voice_active = self.voice.has_call(key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -2524,6 +2546,10 @@ The quick brown fox jumps over the lazy dog.
                 tile.tool = None;
             }
         }
+        let voice_text =
+            (event.kind == "message.complete" && voice_active).then(|| tile.stream.clone());
+        self.voice_event(key, &event, voice_text);
+        let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
         if matches!(event.kind.as_str(), "tool.start" | "tool.generating") {
@@ -2544,6 +2570,14 @@ The quick brown fox jumps over the lazy dog.
         }
         match event.kind.as_str() {
             "message.start" => {
+                if let Submission::AwaitingReceipt(sent) = &mut tile.submission
+                    && sent
+                        .voice_input
+                        .as_deref()
+                        .is_some_and(|id| event.text("submission_id") == Some(id))
+                {
+                    sent.voice_generation = event_generation;
+                }
                 tile.flush_completing();
                 tile.reveal.reset();
                 if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
@@ -2623,14 +2657,24 @@ The quick brown fox jumps over the lazy dog.
                 tile.prompts.clear();
                 tile.interrupting = false;
                 // Keep the user row ahead of a completion that arrived before admission receipt.
-                if let Submission::AwaitingReceipt(sent) = &tile.submission {
+                if let Submission::AwaitingReceipt(sent) = &tile.submission
+                    && sent.voice_input.as_deref().is_none_or(|id| {
+                        sent.voice_generation
+                            .zip(event_generation)
+                            .is_some_and(|(expected, actual)| expected == actual)
+                            || event.payload["persisted_turn"]["submission_id"].as_str() == Some(id)
+                    })
+                {
                     let sent = sent.clone();
                     tile.push_message(Message::plain("user", sent.text.clone()));
+                    let spoken = sent.voice_input.is_some();
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                     if let Some(send) = &mut tile.optimistic {
                         send.acknowledge();
                     }
-                    tile.images.clear();
+                    if !spoken {
+                        tile.images.clear();
+                    }
                     tile.animated_from = tile.messages.len();
                     tile.flush_transcript_activity();
                 }
@@ -3014,6 +3058,7 @@ The quick brown fox jumps over the lazy dog.
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            self.end_voice(None);
             let mut to_resume = Vec::new();
             for tile in &mut self.tabs {
                 if tile.key != key && self.fullscreen.is_some() {
@@ -3054,6 +3099,7 @@ The quick brown fox jumps over the lazy dog.
         };
         if let Some(key) = from.pop() {
             to.push(self.active);
+            self.end_voice(None);
             self.active = key;
             self.schedule_save(cx);
             self.focus.focus(window);
@@ -3147,6 +3193,9 @@ The quick brown fox jumps over the lazy dog.
             tile.notice = Some("Wait for the chat request before closing this tile".into());
             cx.notify();
             return;
+        }
+        if self.voice.has_call(key) {
+            self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
         if tile.submission.recovery().is_some()
@@ -3445,6 +3494,7 @@ The quick brown fox jumps over the lazy dog.
                 attachments,
                 queued: None,
                 enhance: self.enhance_flag(),
+                voice: None,
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
@@ -3459,6 +3509,8 @@ The quick brown fox jumps over the lazy dog.
             tile.transition_submission(Submission::AwaitingReceipt(Sent {
                 text: submitted_text,
                 sequence,
+                voice_input: None,
+                voice_generation: None,
             }));
             tile.notice = None;
             tile.scroll_to_bottom();
@@ -3618,7 +3670,11 @@ The quick brown fox jumps over the lazy dog.
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
-        if text.is_none() && tile.outbox.is_empty() && !self.home_creating(key) {
+        if text.is_none()
+            && tile.outbox.is_empty()
+            && !self.home_creating(key)
+            && !self.voice.creating(key)
+        {
             return;
         }
         let request_id = tile.create_id.clone();
@@ -3656,6 +3712,9 @@ The quick brown fox jumps over the lazy dog.
             tile.create_pending = true;
             self.schedule_save(cx);
         } else {
+            if self.voice.creating(key) {
+                self.end_voice(Some("Could not open this chat for voice."));
+            }
             self.home_resume_failed(key, true, "Could not open the linked chat.", cx);
             self.fail_optimistic_send(key, true, cx);
         }
@@ -3663,6 +3722,7 @@ The quick brown fox jumps over the lazy dog.
 
     pub fn activate_tile(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key {
+            self.end_voice(None);
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;

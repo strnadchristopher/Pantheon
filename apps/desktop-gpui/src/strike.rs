@@ -87,54 +87,58 @@ impl Render for Strike {
         {
             w.request_animation_frame();
         }
-        // Walglass validates these pairs together. A hue-derived gradient
-        // under body ink loses that guarantee, especially over wallpaper.
-        let (fill, ink) = if active {
-            (p.brand, p.on_brand)
-        } else {
-            (p.elevated, p.ink.opacity(0.58))
+        // The label sits on the brand glass whose pair Walglass validates
+        // (on_brand over brand); the metal and sheen stay at the edges.
+        let finish = crate::cut_metal::Finish {
+            tone: if active {
+                crate::cut_metal::Tone::Primary
+            } else {
+                crate::cut_metal::Tone::Disabled
+            },
+            palette: p,
+            charged,
+            pressed,
+            focused: active && f.focus.is_focused(w),
+            motion,
         };
-        let drop = if motion && (pressed || age < 0.105) {
+        let ink = crate::cut_metal::ink(&finish);
+        // Pressing seats the face by a pixel (always: it is feedback, not motion).
+        let drop = if pressed || (motion && age < 0.105) {
             1.
         } else {
             0.
         };
-        let rim = if pressed { 0.12 } else { 0.28 + 0.42 * charged };
         let face = row()
             .absolute()
             .left_0()
             .right_0()
             .top(px(drop))
             .h(px(31.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if active {
-                ink.opacity(rim)
-            } else {
-                p.ink.opacity(0.12)
-            })
-            .bg(fill)
+            .rounded(px(8.))
+            .shadow(crate::cut_metal::glow(&finish))
             .justify_center()
             .gap(px(8.))
             .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink)
-            .child(if f.steer { "Steer" } else { "Send" })
-            .child(crate::icons::icon("enter", ink, 14.))
-            .when(active && !pressed, |face| {
-                // A single inset reflection widens on hover or keyboard focus.
-                let inset = 24. - 12. * charged;
-                face.child(
-                    div()
-                        .absolute()
-                        .left(px(inset))
-                        .right(px(inset))
-                        .bottom(px(1.))
-                        .h(px(1.))
-                        .rounded_full()
-                        .bg(ink.opacity(rim)),
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| crate::cut_metal::paint(bounds, &finish, window),
                 )
-            });
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(if f.steer { "Steer" } else { "Send" }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(crate::icons::icon("enter", ink, 14.)),
+            );
         let light = p.brand_ink;
         div()
             .relative()

@@ -309,7 +309,26 @@ method!(Submit, "prompt.submit", SubmitReply, {
     /// Round 5: let the backend's helper model sharpen the prompt. Absent = off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enhance: Option<bool>,
+    /// A spoken delegation to the attached agent and its normal approval flow.
+    #[serde(flatten)]
+    pub voice: Option<VoiceTurn>,
 });
+
+/// The voice fields of a `prompt.submit` (all absent for typed turns).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct VoiceTurn {
+    /// Requests the optional auxiliary route. Live delegation leaves it off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub voice_turn: bool,
+    /// `voice-live`: the turn note asks for short, speakable answers and
+    /// carries `voice_context` (model input only, never a transcript row).
+    pub surface: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_context: String,
+    /// The user barged in on the previous reply.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
     pub path: String,
@@ -612,6 +631,7 @@ mod attachment_tests {
             queued: None,
             attachments: Vec::new(),
             enhance: None,
+            voice: None,
         };
         assert!(
             serde_json::to_value(&submit)
@@ -684,6 +704,7 @@ mod pantheon_wire_tests {
             queued: None,
             attachments: Vec::new(),
             enhance: None,
+            voice: None,
         };
         assert!(
             serde_json::to_value(&submit)

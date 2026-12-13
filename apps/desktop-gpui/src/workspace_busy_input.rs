@@ -89,6 +89,7 @@ impl Workspace {
                     queued: Some(true),
                     attachments: Vec::new(),
                     enhance: self.enhance_flag(),
+                    voice: None,
                 },
                 cx,
             )
