@@ -28,9 +28,7 @@ impl Workspace {
     }
 
     pub(crate) fn is_home(&self, tile: &Tile) -> bool {
-        self.home_enabled()
-            && self.home.saved.key == Some(tile.key)
-            && self.home.saved.session.as_deref() == tile.stored.as_deref()
+        self.home.saved.owns(tile.key)
     }
 
     pub(crate) fn home_session(&self, id: &str) -> bool {

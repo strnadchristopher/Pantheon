@@ -135,6 +135,14 @@ pub struct Home {
     pub seen: Vec<String>,
 }
 
+impl Home {
+    /// Home is the tab holding its key. `session` is only a cache of the
+    /// server's answer, so a tab still resolving Home is already Home.
+    pub fn owns(&self, key: u64) -> bool {
+        self.enabled && self.key == Some(key)
+    }
+}
+
 impl Default for Home {
     fn default() -> Self {
         Self {
@@ -300,6 +308,26 @@ pub fn app_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_tab_is_identified_by_key_before_the_server_resolves_it() {
+        let home = Home {
+            key: Some(7),
+            session: Some("cached-home".into()),
+            ..Home::default()
+        };
+        // A freshly opened Home tab has no stored id until session.resume(home) answers.
+        assert!(home.owns(7));
+        assert!(!home.owns(8));
+        assert!(
+            !Home {
+                enabled: false,
+                ..home.clone()
+            }
+            .owns(7)
+        );
+        assert!(!Home::default().owns(7));
+    }
 
     #[test]
     fn sidebar_open_round_trips_and_old_files_open_it() {
