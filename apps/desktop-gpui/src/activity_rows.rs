@@ -275,24 +275,7 @@ fn tool_row(
                             &call.result,
                         )),
                 )
-                .child(if running && !reduced_motion() {
-                    div()
-                        .text_size(px(13.))
-                        .text_color(status_ink)
-                        .child(crate::icons::icon(status, status_ink, 13.))
-                        .with_animation(
-                            SharedString::from(format!("{id}-running")),
-                            Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                            |view, t| view.opacity(0.5 + 0.5 * (1. - (2. * t - 1.).abs())),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(13.))
-                        .text_color(status_ink)
-                        .child(crate::icons::icon(status, status_ink, 13.))
-                        .into_any_element()
-                })
+                .child(crate::icons::icon(status, status_ink, 13.))
                 .when_some(stopped, |view, label| {
                     view.child(muted(label, palette).text_size(px(11.)))
                 })

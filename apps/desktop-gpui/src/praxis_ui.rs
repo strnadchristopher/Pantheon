@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::praxis::{self, Kind, Run, State};
-use std::{cell::Cell, rc::Rc};
+use std::cell::Cell;
 
 /// Right sidebar state for the Praxis view.
 #[derive(Default)]
@@ -21,8 +21,6 @@ pub(crate) struct View {
     pub scroll: ScrollHandle,
     /// Scroll to the focused step on the next paint.
     pub reveal: Cell<bool>,
-    /// The pill track's last laid-out width, for wrapping.
-    pub width: Rc<Cell<f32>>,
     /// The composer dock folded to one thin line (expanded by default).
     pub collapsed: bool,
 }
@@ -39,7 +37,7 @@ fn pill_color(kind: Kind, state: State, palette: Palette) -> Hsla {
     }
 }
 
-fn breathing<E: IntoElement + Styled + 'static>(
+fn step_arrival<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     element: E,
 ) -> AnyElement {
@@ -49,8 +47,8 @@ fn breathing<E: IntoElement + Styled + 'static>(
         element
             .with_animation(
                 id,
-                Animation::new(std::time::Duration::from_millis(1100)).repeat(),
-                |el, t| el.opacity(0.35 + 0.65 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos())),
+                Animation::new(std::time::Duration::from_millis(240)),
+                |el, t| el.opacity(0.45 + 0.55 * t),
             )
             .into_any_element()
     }
@@ -58,7 +56,7 @@ fn breathing<E: IntoElement + Styled + 'static>(
 
 /// The live turn's meter, drawn over the composer's top border: an estimate
 /// fills from the left (never to the end while live); without one, a soft
-/// segment sweeps (static under reduced motion).
+/// segment settles in the center. A waiting tool must not drive the frame clock.
 pub(crate) fn progress_meter(
     key: u64,
     progress: praxis::Progress,
@@ -116,10 +114,9 @@ pub(crate) fn progress_meter(
                         ))
                         .with_animation(
                             ("praxis-sweep", key as usize),
-                            Animation::new(std::time::Duration::from_millis(1600))
-                                .repeat()
+                            Animation::new(std::time::Duration::from_millis(360))
                                 .with_easing(ease_in_out),
-                            |bar, t| bar.left(relative(-0.28 + 1.28 * t)),
+                            |bar, t| bar.left(relative(-0.28 + 0.64 * t)),
                         ),
                 )
                 .into_any_element()
@@ -182,7 +179,7 @@ impl Workspace {
             palette.muted.opacity(0.7)
         });
         let glyph = if active {
-            breathing(("praxis-line-dot", message), glyph)
+            step_arrival(("praxis-line-dot", message), glyph)
         } else {
             glyph.into_any_element()
         };
@@ -272,7 +269,10 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let run = praxis::current(&tile.messages, tile.running).filter(|run| run.live)?;
+        if !tile.running {
+            return None;
+        }
+        let run = praxis::current(&tile.messages, true)?;
         let key = tile.key;
         let collapsed = self.right_sidebar.praxis.collapsed;
         let toggle = div()
@@ -312,7 +312,7 @@ impl Workspace {
             .into_any_element();
         let body = if collapsed {
             let anchor = run.anchor;
-            let dot = breathing(
+            let dot = step_arrival(
                 ("praxis-thin-dot", anchor),
                 div()
                     .size(px(6.))
@@ -356,7 +356,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
-            self.praxis_widget(key, &run, palette, Some(toggle), cx)
+            self.praxis_widget(tile, &run, palette, Some(toggle), cx)
         };
         Some(
             div()
@@ -369,11 +369,7 @@ impl Workspace {
     }
 
     /// The live turn's progress for the composer's top-border meter.
-    pub(crate) fn praxis_progress(
-        &self,
-        tile: &crate::workspace::Tile,
-    ) -> Option<praxis::Progress> {
-        praxis::current(&tile.messages, tile.running).filter(|run| run.live)?;
+    pub(crate) fn praxis_progress(&self, tile: &crate::workspace::Tile) -> praxis::Progress {
         let todos = &tile.live_activity.todos;
         let done = todos
             .iter()
@@ -384,18 +380,19 @@ impl Workspace {
                 )
             })
             .count();
-        Some(praxis::progress(true, done, todos.len()))
+        praxis::progress(true, done, todos.len())
     }
 
     /// The live run's full widget (status line and a pill per step).
-    pub(crate) fn praxis_widget(
+    fn praxis_widget(
         &self,
-        key: u64,
+        tile: &crate::workspace::Tile,
         run: &Run,
         palette: Palette,
         trailing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let key = tile.key;
         let anchor = run.anchor;
         let failures = praxis::failures(run);
         let dot = if run.live {
@@ -407,11 +404,11 @@ impl Workspace {
         };
         let dot = div().size(px(7.)).flex_none().rounded_full().bg(dot);
         let dot = if run.live {
-            breathing(("praxis-dot", anchor), dot)
+            step_arrival(("praxis-dot", anchor), dot)
         } else {
             dot.into_any_element()
         };
-        let width = self.right_sidebar.praxis.width.clone();
+        let width = tile.praxis_width.clone();
         let per_line = praxis::pills_per_line(
             match width.get() {
                 w if w > 0. => w,
@@ -431,7 +428,7 @@ impl Workspace {
                 let color = pill_color(step.kind, step.state, palette);
                 let pill = div().h(px(PILL_HEIGHT)).w_full().rounded_full().bg(color);
                 let pill = if step.state == State::Active {
-                    breathing(("praxis-pill-live", message), pill)
+                    step_arrival(("praxis-pill-live", message), pill)
                 } else {
                     pill.into_any_element()
                 };
@@ -467,7 +464,7 @@ impl Workspace {
                     .h(px(PILL_SLOT))
                     .flex()
                     .items_center()
-                    .child(breathing(
+                    .child(step_arrival(
                         ("praxis-ghost", anchor),
                         div()
                             .h(px(PILL_HEIGHT))

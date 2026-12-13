@@ -73,7 +73,12 @@ case "$cmd" in
     export PYTHONPATH="$r${PYTHONPATH:+:$PYTHONPATH}"
     runner="$out/runner.py"
     rc=0
-    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
+    # Optional high-refresh perf run: archie.sh perf PARITY_REFRESH=144
+    refresh=()
+    if [[ $cmd = perf && ${PARITY_REFRESH:-} =~ ^[1-9][0-9]{1,2}$ ]]; then
+      refresh=(-r "$PARITY_REFRESH")
+    fi
+    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"

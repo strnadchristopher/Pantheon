@@ -261,6 +261,8 @@ pub struct Tile {
     pub(crate) recorder: Option<hermes_desktop_gpui::dictation::Recorder>,
     pub(crate) transcribing: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
+    // Different-width live tiles must not continually invalidate each other.
+    pub(crate) praxis_width: Rc<Cell<f32>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -421,6 +423,7 @@ impl Tile {
             recorder: None,
             transcribing: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
+            praxis_width: Rc::new(Cell::new(0.)),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
@@ -841,7 +844,9 @@ impl Tile {
             self.flush_completing();
             return false;
         }
-        more || self.running
+        // The next delta wakes the view. A tool may run for minutes after
+        // the last visible character; don't redraw that same text at vsync.
+        more
     }
 
     fn clear_stream(&mut self) {
