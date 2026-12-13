@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from parity_driver import require
+from parity_driver import apply_rect, require
 from shell_acceptance import set_appearance
 
 
@@ -100,9 +100,19 @@ def journey(window, out, log):
         window.wait(lambda f: "retry fix" in f["state"]["draft"], "returning to Home lost a draft")
         shot("return")
         window.resize("wide")
+        if "rightbar-panel" not in window.read()["anchors"]:
+            window.click("rightbar-toggle")
+        window.wait(lambda f: "home-expand" in f["anchors"], "Catch up missing")
+        time.sleep(.3)
+        anchors = window.read()["anchors"]
+        x, y, r, b = apply_rect(anchors["home-expand"])
+        left, top, right, bottom = apply_rect(anchors["rightbar-panel"])
+        require(left <= x < r <= right and top <= y < b <= bottom, "Catch up outside sidebar")
+        shot("catch-up")
         window.click("home-expand")
         window.wait(lambda f: "noah-separate" in f["anchors"], "Home did not expand")
         time.sleep(.3)
+        require("home-expand" not in window.read()["anchors"], "Catch up stayed after expand")
         window.click("noah-separate")
         window.wait(lambda f: "back-to-home" in f["anchors"] and "afternoon" in f["state"]["draft"],
                     "linked chat did not retain the requested briefing")

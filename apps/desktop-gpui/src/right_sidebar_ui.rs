@@ -740,6 +740,23 @@ impl Workspace {
         } else {
             state.panels.get(&self.active)
         };
+        if self.is_home(self.tile()) && !self.home_has_room() {
+            panel = panel.child(
+                div().flex_none().px(px(12.)).pb(px(8.)).child(
+                    button("home-expand", "Catch up", palette)
+                        .relative()
+                        .w_full()
+                        .justify_center()
+                        .border_color(palette.line)
+                        .text_color(palette.ink)
+                        .children(probe::region(&self.probe, "home-expand", None))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.fullscreen_tile(cx);
+                            app.home_mark_seen(cx);
+                        })),
+                ),
+            );
+        }
         panel = panel.when(tab != RightTab::Routines, |panel| {
             panel.child(
                 muted(self.tile().title.clone(), palette)
