@@ -52,8 +52,8 @@ impl Workspace {
                 let mut label = activity.summary.label();
                 if let Some(age) = activity.seconds_since_activity {
                     label.push_str(&format!(
-                        " · last activity {}s ago",
-                        (age + observed.elapsed().as_secs_f64()) as u64
+                        " · last activity {}",
+                        activity_age(age + observed.elapsed().as_secs_f64())
                     ));
                 }
                 (activity.summary.state, label)
@@ -189,7 +189,19 @@ fn local_time(at: f64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(at, |value| value.as_secs_f64());
-    format!("{}s ago", (now - at).max(0.0) as u64)
+    activity_age(now - at)
+}
+
+fn activity_age(seconds: f64) -> String {
+    let minutes = seconds as u64 / 60;
+    let (count, unit) = match minutes {
+        0 => return "just now".into(),
+        1..=59 => (minutes, "minute"),
+        60..=1_439 => (minutes / 60, "hour"),
+        _ => (minutes / 1_440, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
 }
 
 fn event_lines(event: &ActivityEvent) -> Vec<String> {
@@ -216,4 +228,26 @@ fn event_lines(event: &ActivityEvent) -> Vec<String> {
         lines.push(format!("Commits · {}", event.commits.join(", ")));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::activity_age;
+
+    #[test]
+    fn activity_age_uses_one_whole_unit_and_stops_at_days() {
+        for (seconds, expected) in [
+            (-1.0, "just now"),
+            (59.9, "just now"),
+            (60.0, "1 minute ago"),
+            (3_599.9, "59 minutes ago"),
+            (3_600.0, "1 hour ago"),
+            (54_345.0, "15 hours ago"),
+            (86_399.0, "23 hours ago"),
+            (86_400.0, "1 day ago"),
+            (1_296_123.0, "15 days ago"),
+        ] {
+            assert_eq!(activity_age(seconds), expected, "{seconds}");
+        }
+    }
 }
