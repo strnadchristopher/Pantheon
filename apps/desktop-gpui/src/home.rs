@@ -64,7 +64,7 @@ impl Workspace {
     pub(super) fn default_home(&mut self, cx: &mut Context<Self>) {
         if self.home_enabled()
             && !self.home.restored
-            && self.tabs.len() == 1
+            && self.layout_count() == 1
             && self.tile().stored.is_none()
             && self.tile().draft.read(cx).text.is_empty()
             && self.tile().outbox.is_empty()
@@ -93,7 +93,7 @@ impl Workspace {
             || !matches!(self.boot, Boot::Ready | Boot::Offline | Boot::Reconnecting)
         {
             return;
-        } else if self.tabs.len() >= 8 {
+        } else if self.layout_count() >= 8 {
             if let Some(tile) = self.tile_mut(self.active) {
                 tile.notice = Some("Close a tile to open Home.".into());
             }
@@ -257,7 +257,7 @@ impl Workspace {
             .find(|tile| thread.matches(tile.key, tile.stored.as_deref()))
         {
             self.select(tile.key, window, cx);
-        } else if self.tabs.len() >= 8 {
+        } else if self.layout_count() >= 8 {
             if let Some(tile) = self.tile_mut(self.active) {
                 tile.notice = Some("Close a tile to open this thread.".into());
             }
@@ -274,7 +274,7 @@ impl Workspace {
     }
 
     pub(crate) fn home_has_room(&self) -> bool {
-        self.tabs.len() == 1 || self.fullscreen.is_some() || self.classic
+        self.layout_count() == 1 || self.fullscreen.is_some() || self.classic
     }
 
     pub(crate) fn home_mark_seen(&mut self, cx: &mut Context<Self>) {
@@ -333,7 +333,7 @@ impl Workspace {
         self.boot == Boot::Ready
             && self.runtime.is_some()
             && self.home.pending.is_none()
-            && self.tabs.len() < 8
+            && self.layout_count() < 8
     }
 
     pub(super) fn open_linked(

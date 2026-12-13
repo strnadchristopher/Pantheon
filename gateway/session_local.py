@@ -312,7 +312,7 @@ def _authorize_local_create(authority, actor, params):
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False, hidden=False):
+                        client_local=False, desktop_local=False, hidden=False, project_chat=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
@@ -344,7 +344,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
             # `-m` alias against its own home, so resume and an exact retry compare a repeat against the
             # name, and ``route_derived`` names the fields the route (not the client) filled.
-            import json
             derived = sorted(key for key in ('provider', 'base_url') if key in params and key not in sent)
             policy = replace(policy, request_json=json.dumps(
                 {**json.loads(policy.request_json), 'model_requested': raw_model, 'route_derived': derived},
@@ -359,7 +358,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
                 # Follows its profile, so the provider the user connects later replaces the trial model.
                 marks[FOLLOW_ADOPTED] = True
         if marks:
-            import json
             policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), **marks}))
     request_id = params.get('request_id', uuid.uuid4().hex)
     if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
@@ -382,7 +380,6 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             raise AuthorityRefusal('invalid_params', field='request_id',
                                    detail='a resumed request_id must carry the same frozen request')
         import hmac
-        import json
         if 'model_requested' in json.loads(original.request_json):
             # An owner-resolved alias: its key came from the profile (a `.env` rotation is not a changed
             # request) and the client sent none, so one it sends now is a different request.
@@ -397,6 +394,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         from gateway.session_subscriptions import stage_desktop_route
         with profile_env_scope():
             policy = stage_desktop_route(policy, config, params)
+    from gateway.project_board_sessions import creation_policy
+    policy = creation_policy(policy, project_chat and not hidden)
     if params.get('project_id'):
         from hermes_cli.projects_db import is_active_project_id
         if not is_active_project_id(store.scope.profile_dir, params['project_id']):

@@ -30,6 +30,24 @@ window blur where available. A dense tint keeps in-app content behind it quiet.
 Disable transparency and verify an opaque card. Check long project names and
 that the title and tabs stay fixed while the form scrolls.
 
+## Project boards
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`
+after the native build, or pass the same variable to `scripts/shell_acceptance.py`.
+The synthetic `projects.board.*` fixture (`scripts/project_board_fixture.py`)
+seeds one card per column in the synthetic Gimme project. Its routing agent moves
+a card one step per board read. Flag files beside the private quota log hold or
+refuse a save, push new commits to an open PR, or merge it elsewhere.
+
+The journey uses XTest for the Projects menu, Tab and Enter onto a card, a new
+To Do item edited while its save is held, fast switching, drag to Triage and back
+to To Do, the panel's real chat and its kept draft, answering Needs You, a merge
+refused after the head moved and then confirmed, an outside merge, Settings, the
+narrow panel, a held mid-slide close and a relaunch that keeps unsent To Do text.
+It asserts the workspace's tiles, active chat and draft are unchanged by the board.
+Inspect `board-*.png` with their observations. Repeat the open/close and panel
+slides with `PANTHEON_REDUCE_MOTION=1`, and check Light and Walglass by hand.
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,

@@ -108,7 +108,7 @@ impl Workspace {
         )
     }
     pub(crate) fn fork_message(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
-        if self.tabs.len() >= 8 {
+        if self.layout_count() >= 8 {
             return;
         }
         let Some(row) = self

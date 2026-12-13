@@ -33,6 +33,9 @@ pub struct TileDraft {
     pub optimistic: Option<crate::optimistic_send::OptimisticSend>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outbox: Vec<OutboxPrompt>,
+    /// Parked by a project board's panel: kept for that chat, never listed in the sidebar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub board: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +179,12 @@ pub struct State {
     pub welcome_seen: bool,
     #[serde(default)]
     pub usage_offer: UsageOffer,
+    /// Project boards: the sidebar menu, the last project, unsent To Do text.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::project_board::Memory::is_empty"
+    )]
+    pub board: crate::project_board::Memory,
 }
 
 fn ratio() -> f32 {
@@ -364,6 +373,7 @@ mod tests {
             favorite_models: vec!["claude-opus-5-5".into(), "fork-openai:gpt-6.2-sol".into()],
             parked: vec![TileDraft {
                 key: 3,
+                board: true,
                 text: "closed draft".into(),
                 reasoning: Some(crate::wire::Effort::High),
                 model: Some(crate::model_catalog::ModelChoice {
@@ -395,6 +405,16 @@ mod tests {
             workspaces: vec![],
             welcome_seen: true,
             usage_offer: UsageOffer::Tray,
+            board: crate::project_board::Memory {
+                menu_open: true,
+                project: Some("project-a".into()),
+                drafts: vec![crate::project_board::SavedDraft {
+                    project_id: "project-a".into(),
+                    id: "todo-a".into(),
+                    body: "unsent task".into(),
+                    revision: Some(2),
+                }],
+            },
         };
         store.save(state.clone()).unwrap();
         assert_eq!(

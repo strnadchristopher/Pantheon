@@ -7753,6 +7753,312 @@
         "title": "BillingStepUpVerificationPayload",
         "type": "object"
       },
+      "BoardActParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "triage",
+              "shelve",
+              "retry",
+              "reopen",
+              "merge"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_head_sha": {
+            "default": "",
+            "title": "Expected Head Sha",
+            "type": "string"
+          },
+          "expected_base": {
+            "default": "",
+            "title": "Expected Base",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "revision",
+          "action"
+        ],
+        "title": "BoardActParams",
+        "type": "object"
+      },
+      "BoardCardResult": {
+        "additionalProperties": false,
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/ProjectCard"
+          }
+        },
+        "required": [
+          "card"
+        ],
+        "title": "BoardCardResult",
+        "type": "object"
+      },
+      "BoardConfigureParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "default": "",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "repo": {
+            "default": "",
+            "title": "Repo",
+            "type": "string"
+          },
+          "base_branch": {
+            "default": "",
+            "title": "Base Branch",
+            "type": "string"
+          },
+          "pr_mode": {
+            "default": "inherit",
+            "enum": [
+              "inherit",
+              "on",
+              "off"
+            ],
+            "title": "Pr Mode",
+            "type": "string"
+          },
+          "open_prs": {
+            "default": true,
+            "title": "Open Prs",
+            "type": "boolean"
+          }
+        },
+        "title": "BoardConfigureParams",
+        "type": "object"
+      },
+      "BoardListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectCard"
+            },
+            "title": "Cards",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cards"
+        ],
+        "title": "BoardListResult",
+        "type": "object"
+      },
+      "BoardProjectParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "BoardProjectParams",
+        "type": "object"
+      },
+      "BoardPullRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "mergeable": {
+            "title": "Mergeable",
+            "type": "boolean"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "url",
+          "repo",
+          "base",
+          "head_sha",
+          "mergeable",
+          "detail"
+        ],
+        "title": "BoardPullRequest",
+        "type": "object"
+      },
+      "BoardSaveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "revision": {
+            "default": 0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "body"
+        ],
+        "title": "BoardSaveParams",
+        "type": "object"
+      },
+      "BoardSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "open_prs": {
+            "title": "Open Prs",
+            "type": "boolean"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "base_branch": {
+            "title": "Base Branch",
+            "type": "string"
+          },
+          "pr_mode": {
+            "enum": [
+              "inherit",
+              "on",
+              "off"
+            ],
+            "title": "Pr Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "open_prs",
+          "repo",
+          "base_branch",
+          "pr_mode"
+        ],
+        "title": "BoardSettings",
+        "type": "object"
+      },
+      "BoardSettingsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "default": "",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "title": "BoardSettingsParams",
+        "type": "object"
+      },
       "BotDeliveryListParams": {
         "additionalProperties": false,
         "description": "``profile`` is the SENDER bot; it routes the call to that profile's connection.",
@@ -33679,6 +33985,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -35141,6 +35448,100 @@
           "asset"
         ],
         "title": "ProfilesSetAssetResult",
+        "type": "object"
+      },
+      "ProjectCard": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "todo",
+              "triage",
+              "running",
+              "needs_you",
+              "pr_open",
+              "done"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardPullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "session_id",
+          "title",
+          "body",
+          "status",
+          "revision"
+        ],
+        "title": "ProjectCard",
         "type": "object"
       },
       "ProjectFacts": {
@@ -55794,6 +56195,96 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalProfilesResult"
+        }
+      }
+    },
+    {
+      "name": "projects.board.act",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardActParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardCardResult"
+        }
+      }
+    },
+    {
+      "name": "projects.board.configure",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardConfigureParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.board.list",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardProjectParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardListResult"
+        }
+      }
+    },
+    {
+      "name": "projects.board.save",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardSaveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardCardResult"
+        }
+      }
+    },
+    {
+      "name": "projects.board.settings",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardSettingsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardSettings"
         }
       }
     },

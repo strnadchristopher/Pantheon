@@ -335,13 +335,15 @@ impl Workspace {
         if self.current_overlay().is_some() {
             return;
         }
-        let index = self
-            .tabs
+        let keys = self.layout_keys();
+        let index = keys
             .iter()
-            .position(|tile| tile.key == self.active)
+            .position(|key| *key == self.stage_key())
             .unwrap_or(0);
-        let next = (index as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
-        self.select(self.tabs[next].key, window, cx);
+        let next = (index as isize + direction).rem_euclid(keys.len().max(1) as isize) as usize;
+        if let Some(key) = keys.get(next) {
+            self.select(*key, window, cx);
+        }
     }
 
     fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
@@ -401,9 +403,25 @@ impl Workspace {
                             })
                     })
                     .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
-                    .child(self.stage(palette, size, cx))
+                    // Under a settled board the sessions are not drawn (nothing
+                    // about them changes); while it slides they fade beneath it.
+                    .child(if self.board_covers() {
+                        div().flex_1().min_w_0().into_any_element()
+                    } else if self.boards.open || self.boards.moving {
+                        self.stage(palette, size, cx)
+                            .opacity(1. - self.boards.progress)
+                            .into_any_element()
+                    } else {
+                        self.stage(palette, size, cx).into_any_element()
+                    })
                     .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
+                    .children(self.board_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        right_available,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -550,7 +568,7 @@ impl Workspace {
                         if let Some(key) = app
                             .tabs
                             .iter()
-                            .find(|tile| !tile.is_updates())
+                            .find(|tile| !app.is_board_tile(tile.key) && !tile.is_updates())
                             .map(|tile| tile.key)
                         {
                             app.select(key, window, cx);
@@ -742,6 +760,8 @@ impl Workspace {
                 self.parked_drafts
                     .iter()
                     .rev()
+                    // A board chat's words wait for that chat, not in the list.
+                    .filter(|draft| !draft.board)
                     .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
                     .filter(|draft| {
                         draft
@@ -779,11 +799,21 @@ impl Workspace {
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
         let open = self.open_chats();
+        let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
+            })
+            // A chat parked in a board's To Do is the person's own list item.
+            .filter(|session| {
+                history
+                    || !board_supported
+                    || !(self
+                        .boards
+                        .shelved(&crate::workspace::shell_state::session_id(session))
+                        || self.boards.shelved(&session.session_id))
             })
             .map(|session| (session, self.row_view(session)))
             .collect();
@@ -952,8 +982,10 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tile = self.tile();
-        let tiled = self.tabs.len() > 1;
+        // While the board's panel holds the keys, the sessions keep showing
+        // the chat the board set aside.
+        let tile = self.stage_tile();
+        let tiled = self.layout_keys().len() > 1;
         column()
             .relative()
             .min_w_0()
@@ -1009,9 +1041,10 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .when(has_thread, |body| body.bg(palette.stage))
-            .when(!has_thread && self.tabs.len() > 1, |body| {
-                body.bg(palette.landing)
-            })
+            .when(
+                !has_thread && self.layout_keys().len() > 1 && !self.is_board_tile(key),
+                |body| body.bg(palette.landing),
+            )
             .when(
                 self.outage_since
                     .is_some_and(|at| at.elapsed().as_secs() >= 15),
@@ -1078,7 +1111,7 @@ impl Workspace {
     }
 
     fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let tile = self.tile();
+        let tile = self.stage_tile();
         if self.classic {
             return self.classic_band(tile, palette, cx);
         }
@@ -2196,6 +2229,7 @@ impl Workspace {
         state["draftFocused"] = editor.focus.is_focused(window).into();
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
+        state["board"] = self.board_observation(window, cx);
         state["modelPillLabel"] = {
             let tile = self.tile();
             let routed = tile.draft_model.is_none()
@@ -3381,6 +3415,7 @@ impl Render for Workspace {
             }
         }
         self.advance_sidebar(size, window);
+        self.advance_board(window, cx);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -3463,6 +3498,9 @@ impl Render for Workspace {
         if self.current_overlay() == Some(Overlay::Page(Page::Machines)) {
             tint_editor(&self.machines.url.clone(), palette, cx);
         }
+        for editor in self.board_editors() {
+            tint_editor(&editor, palette, cx);
+        }
         if self.current_overlay() == Some(Overlay::Palette) {
             tint_editor(&self.palette_input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
@@ -3501,6 +3539,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
                 if a.current_overlay().is_some() {
                     a.dismiss(w, cx);
+                } else if a.board_open() {
+                    // Never a workspace tile from under the board: its panel, then the board.
+                    a.board_escape(w, cx);
                 } else {
                     a.close_tile(a.active, w, cx);
                 }
@@ -3521,6 +3562,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 if a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
+                {
+                    return;
+                }
+                if a.current_overlay().is_none()
+                    && a.pantheon.menu.is_none()
+                    && a.pantheon.renaming.is_none()
+                    && a.board_escape(w, cx)
                 {
                     return;
                 }
@@ -3549,7 +3597,11 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.pantheon.renaming.is_some() {
+                // To Do text is never sent from its editor (Start is explicit), and
+                // Enter in a project field saves that field.
+                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                    cx.notify();
+                } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
                 } else if a
                     .pantheon
@@ -3604,6 +3656,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_next();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3616,6 +3669,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_prev();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3671,6 +3725,9 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_cancel_drag(cx);
+                } else {
+                    app.board_pointer(event.position, cx);
                 }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
@@ -3693,6 +3750,7 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_release(cx);
                 }),
             )
             .when(!self.classic, |root| {
@@ -3853,6 +3911,7 @@ impl Render for Workspace {
                     }
                 },
             )
+            .children(self.board_ghost(palette))
             .when_some(observation, |view, (probe, state)| {
                 view.child(
                     canvas(

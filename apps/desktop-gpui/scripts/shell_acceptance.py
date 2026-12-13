@@ -1148,11 +1148,15 @@ def send_journey(window, out):
         window.state(draft="")
 
 
-def journey(window, out, log):
+def ready_for_journey(window):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+
+
+def journey(window, out, log):
+    ready_for_journey(window)
     if os.environ.get("PARITY_SESSION_CANVAS") == "1":
         from session_canvas_acceptance import journey as session_canvas
         session_canvas(window, out, log)
@@ -1209,6 +1213,12 @@ def journey(window, out, log):
             reset_journey_chat(window)
             activity_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
+        # Project boards: its own journey ends on a relaunched window it closes itself.
+        from project_board_acceptance import journey as project_board_journey
+        reset_journey_chat(window)
+        project_board_journey(window, out, log)
         return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
@@ -1550,7 +1560,8 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
-    for flag in ("PARITY_SESSION_CANVAS", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE"):
+    for flag in ("PARITY_SESSION_CANVAS", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE",
+                         "PARITY_PROJECT_BOARD_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     os.environ.clear()
