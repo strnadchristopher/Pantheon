@@ -31,10 +31,15 @@ impl EventEmitter<CopySelection> for Selection {}
 pub struct FetchMedia(pub String);
 impl EventEmitter<FetchMedia> for Selection {}
 
+/// Show a delivered image in the full-window viewer: (file name, delivered bytes, decoded frame).
+pub struct ViewImage(pub String, pub Arc<Image>, pub Arc<RenderImage>);
+impl EventEmitter<ViewImage> for Selection {}
+
 #[derive(Clone)]
 pub enum Media {
     Loading,
-    Ready(Arc<RenderImage>),
+    /// The decoded frame, and the bytes the gateway delivered for saving.
+    Ready(Arc<RenderImage>, Arc<Image>),
     Failed(SharedString),
 }
 

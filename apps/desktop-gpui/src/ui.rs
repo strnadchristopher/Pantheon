@@ -2161,7 +2161,7 @@ impl Workspace {
                     MdBlock::Media { path, .. }
                         if !matches!(
                             selection.media.get(path),
-                            Some(Media::Ready(_) | Media::Loading)
+                            Some(Media::Ready(..) | Media::Loading)
                         ) =>
                     {
                         push(0, path)
@@ -2203,7 +2203,7 @@ impl Workspace {
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
@@ -2255,6 +2255,7 @@ impl Workspace {
             .position(|other| other.key == self.active)
             .into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
+        state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
@@ -3108,7 +3109,7 @@ pub(crate) fn render_md_block(
         crate::markdown::MdBlock::Image { url, alt } => {
             let link = url.clone();
             let bind = selection.clone();
-            let image = img(SharedString::from(url.clone()))
+            let image = img(crate::plugin_images::source(url.clone().into()))
                 .w_full()
                 .h(px(220.))
                 .object_fit(ObjectFit::Contain)
@@ -3124,15 +3125,16 @@ pub(crate) fn render_md_block(
                         .id(SharedString::from(format!("image-{url}")))
                         .w_full()
                         .cursor_pointer()
-                        .tooltip(crate::shell_widgets::tooltip(
-                            "View image in Artifacts",
-                            palette,
-                        ))
+                        .relative()
+                        .children(probe::region(&probe.cloned(), "chat-web-image", None))
+                        .tooltip(crate::shell_widgets::tooltip("View image", palette))
                         .child(image)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             if let Some(binding) = &bind {
-                                binding.state.update(cx, |_, cx| {
-                                    cx.emit(crate::transcript_selection::OpenArtifacts)
+                                let picture = crate::plugin_images::loaded(&link, window, cx);
+                                binding.state.update(cx, |_, cx| match picture {
+                                    Some(picture) => cx.emit(picture),
+                                    None => cx.emit(crate::transcript_selection::OpenArtifacts),
                                 });
                             } else if link.starts_with("https://") {
                                 cx.open_url(&link);
@@ -3585,7 +3587,8 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.cancel_routine_input(w, cx)
+                if a.close_image_viewer(w, cx)
+                    || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
                 {
                     return;
@@ -3937,16 +3940,6 @@ impl Render for Workspace {
                 },
             )
             .children(self.board_ghost(palette))
-            .when_some(observation, |view, (probe, state)| {
-                view.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| probe.publish(state, window),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            })
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(
@@ -3970,28 +3963,34 @@ impl Render for Workspace {
         let artwork = (!self.classic)
             .then(|| crate::portal_background::artwork(self.ui_settings.backdrop, palette))
             .flatten();
-        if let Some(artwork) = artwork {
-            div()
-                .size_full()
-                .relative()
-                .child(artwork)
-                .child(view)
-                .into_any_element()
-        } else if palette.glass
-            && matches!(
-                self.launch.mode,
-                hermes_desktop_gpui::gateway::Mode::Fixture { .. }
-            )
-        {
-            div()
-                .size_full()
-                .relative()
-                .child(crate::shell_widgets::fixture_wallpaper())
-                .child(view)
-                .into_any_element()
-        } else {
-            view
-        }
+        let backdrop = artwork.map(IntoElement::into_any_element).or_else(|| {
+            (palette.glass
+                && matches!(
+                    self.launch.mode,
+                    hermes_desktop_gpui::gateway::Mode::Fixture { .. }
+                ))
+            .then(|| crate::shell_widgets::fixture_wallpaper().into_any_element())
+        });
+        // The image viewer sits above everything, outside the Workspace key context;
+        // the probe publishes last so it sees the viewer's regions too.
+        let viewer = self.image_viewer_layer(palette, window, cx);
+        div()
+            .size_full()
+            .relative()
+            .children(backdrop)
+            .child(view)
+            .children(viewer)
+            .when_some(observation, |root, (probe, state)| {
+                root.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .into_any_element()
     }
 }
 

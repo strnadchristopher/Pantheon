@@ -30,6 +30,31 @@ window blur where available. A dense tint keeps in-app content behind it quiet.
 Disable transparency and verify an opaque card. Check long project names and
 that the title and tabs stay fixed while the form scrolls.
 
+## Pane paste
+
+`apps/desktop-gpui/scripts/archie.sh accept PARITY_PANE_PASTE=1` opens three
+synthetic chats side by side at 1600×1200. The middle reply has bullets, a heading,
+a blockquote and two GenUI boards (flow and steps, then checks). The journey checks
+that quote lines stay inside their box, that flow nodes and steps fit, that no flow node is
+narrower than 96 px and that the later board and prose sit below the flow. It runs
+with the sidebar shown, then hidden. It pastes a generated four-colour PNG through
+a private X11 clipboard owner and reads back the thumbnail pixels. It pastes again,
+adds a text file (a named chip, not a thumbnail) and switches panes to check that
+the other draft has no attachments. It removes one image with its own control and
+sends. The `pane-paste-*.png` frames pair with their observations.
+
+Clicking a draft thumbnail or a delivered `MEDIA:` image opens one full-window viewer:
+a dark scrim over every pane, the picture aspect-fit and centred, and Download and
+Close at the top right. The journey checks the fit, centring, quadrant pixels and
+scrim darkness. It checks that a press on the picture, typing, Tab, Ctrl+D and
+Ctrl+Alt+Right reach nothing behind. Save As reads its choice from the private
+`image-save.json` (`null` cancels): cancel writes nothing, Save writes the original
+bytes byte-for-byte, and a missing folder shows its error in the viewer. Escape closes
+with the draft and attachments intact. In the right pane the delivered portrait opens
+the same way and saves its delivered bytes. A press on the scrim over the left pane
+closes the viewer without activating that pane. The image caption still opens Artifacts.
+The real dialog is the platform's Save As, which confirms replacing an existing file.
+Saves write a sibling temporary file and rename it over the target.
 ## Project boards
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`

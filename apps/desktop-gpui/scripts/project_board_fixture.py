@@ -6,6 +6,7 @@ private quota log steer it: `board-save-hold` (hold saves), `board-save-fail`
 (refuse the next save), `board-pr-push` (new commits on open PRs) and
 `board-external-merge` (PRs merged elsewhere). Board state persists beside the
 quota log so a relaunch with the same private directory keeps it.
+`board-session-title` contains a JSON session_id/title pair for a session rename.
 """
 import json
 import os
@@ -135,8 +136,12 @@ class ProjectBoardLane:
         self.save()
 
     def shown(self, card):
-        return {key: card[key] for key in ("id", "project_id", "session_id", "title", "body", "status",
-                                           "revision", "detail", "model", "pr")}
+        shown = {key: card[key] for key in ("id", "project_id", "session_id", "title", "body", "status",
+                                          "revision", "detail", "model", "pr")}
+        session = self.fixture.sessions.get(card["session_id"])
+        if card["status"] != "todo" and session and (session.get("title") or "").strip():
+            shown["title"] = session["title"]
+        return shown
 
     def bump(self, card, **changes):
         card.update(changes)
@@ -197,6 +202,11 @@ class ProjectBoardLane:
             self.bump(card, status="done", detail="Edited directly")
 
     def outside_changes(self):
+        if self.flag("board-session-title"):
+            path = self.fixture.quota_log_path.with_name("board-session-title")
+            change = json.loads(path.read_text(encoding="utf-8-sig"))
+            self.fixture.sessions[change["session_id"]]["title"] = change["title"]
+            path.unlink()
         push, merged = self.flag("board-pr-push", True), self.flag("board-external-merge", True)
         for card in self.cards.values():
             if card["status"] != "pr_open" or not card.get("pr"):

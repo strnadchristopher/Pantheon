@@ -90,7 +90,8 @@ async def _handle(connection, name, ref, params):
 
 async def _locked_act(connection, request):
     async with _lock(connection.authority, (request.project_id, request.id)):
-        return {'card': await _act(connection, request)}
+        card = await _act(connection, request)
+        return {'card': await asyncio.to_thread(sessions.named_card, connection.authority, card)}
 
 
 def _rows(db, pid, actor):
@@ -114,7 +115,7 @@ async def _list(connection, pid):
                     raise
         current = await _listed_card(authority, row, config)
         if current is not None:
-            cards.append(current)
+            cards.append(await asyncio.to_thread(sessions.named_card, authority, current))
     return cards
 
 

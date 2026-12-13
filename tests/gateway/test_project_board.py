@@ -8,6 +8,7 @@ import pytest
 
 from gateway.session_controls import AuthorityConnection
 from hermes_cli import fork_subscriptions as subscriptions, project_board, project_pull_request, projects_db
+from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_fork_subscriptions import quota_snapshot
 from tests.gateway import test_session_assist as assists
 from tests.gateway.test_session_assist import CATALOG, create, rpc, run, submit
@@ -45,6 +46,44 @@ def test_drafts_are_inert_and_compare_and_swap(env):
     run(go(), env)
 
 
+@pytest.mark.parametrize('status', ['todo', 'triage', 'running', 'needs_you', 'pr_open', 'done'])
+def test_board_uses_current_linked_session_name_without_rewriting_task(env, status):
+    async def go():
+        sid = await create(env, 'named-board-chat')
+        body = 'Original task\nKeep these instructions for retry and editing.'
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        saved = (await rpc(env, 'projects.board.save', project_id=pid, id='named', body=body))['card']
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            row = project_board.get(db, pid, 'named')
+            project_board.update(db, row, session_id=sid, status=status)
+
+        async def listed():
+            card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+            assert card['body'] == body
+            assert card['status'] == status
+            return card
+
+        unnamed = await listed()
+        assert unnamed['title'] == saved['title']
+        for index, name in enumerate(['Launch email plan', 'Updated launch plan']):
+            revision = (await rpc(env, 'session.resume', session_id=sid))['revision']
+            await rpc(env, 'session.mutate', session_id=sid, request_id=f'name-{index}',
+                      expected_revision=revision, operation='rename', payload={'title': name})
+            card = await listed()
+            assert card['title'] == ('Original task' if status == 'todo' else name)
+            assert card['revision'] == unnamed['revision']
+        # Polling names must never write session presentation into the saved task.
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            row = project_board.get(db, pid, 'named')
+            assert (row['title'], row['body']) == ('Original task', body)
+        # A concurrent action holds the card lock: the nonblocking poll still names it.
+        from gateway.project_board_rpc import _lock
+        async with _lock(env['authority'], (pid, 'named')):
+            assert (await listed())['title'] == card['title']
+    run(go(), env)
+
+
 def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
     from gateway.session_persistence import authority_persistence
 
@@ -65,20 +104,26 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
         assert card['status'] == 'needs_you', card
         assert env['fake'].calls['route'] == 1
-        assert (await rpc(env, 'session.resume', session_id=sid))['session_id'] == sid
+        snapshot = await rpc(env, 'session.resume', session_id=sid)
+        assert snapshot['session_id'] == sid
+        await rpc(env, 'session.mutate', session_id=sid, request_id='name-failed-work',
+                  expected_revision=snapshot['revision'], operation='rename', payload={'title': 'Sample summary'})
         todo = (await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='shelve'))['card']
         assert (todo['session_id'], todo['body'], todo['status']) == (sid, body, 'todo')
+        assert todo['title'] == body
         assert sid not in [r['session_id'] for r in (await rpc(env, 'session.list', scope='stored'))['sessions']]
         reply = await env['owner'].dispatch(dict(id=9, method='prompt.submit',
             params=dict(session_id=sid, input_id='blocked', text='Stay stopped')))
         assert reply['error']['data']['reason'] == 'session_busy'
-        await rpc(env, 'projects.board.act', **params, revision=todo['revision'], action='triage')
+        restarted = (await rpc(env, 'projects.board.act', **params, revision=todo['revision'], action='triage'))['card']
+        assert (restarted['title'], restarted['body']) == ('Sample summary', body)
         await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),
                                what='same chat retried')
         assert len(store.admissions.list(session_id=sid, pending_only=False)) == 2
         failed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
         args = dict(**params, revision=failed['revision'], action='retry')
-        await rpc(env, 'projects.board.act', **args)
+        retried = (await rpc(env, 'projects.board.act', **args))['card']
+        assert (retried['title'], retried['body']) == ('Sample summary', body)
         repeated = await env['owner'].dispatch(dict(id=9, method='projects.board.act', params=args))
         assert repeated['error']['data']['reason'] == 'revision_conflict'
         await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),

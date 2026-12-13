@@ -21,6 +21,15 @@ def database(authority):
     return projects_db.connect_closing(Path(authority_persistence(authority).scope.profile_dir) / 'projects.db')
 
 
+def named_card(authority, card):
+    """Project the current session name without changing the saved task or its revision."""
+    if card['session_id'] and card['status'] != 'todo':
+        session = authority_persistence(authority).sessions.get(card['session_id'])
+        if session and session.title and session.title.strip():
+            return dict(card, title=session.title)
+    return card
+
+
 def recover_routing(authority):
     """An owner lost during triage may already have admitted the turn. Never submit it twice."""
     store = authority_persistence(authority)

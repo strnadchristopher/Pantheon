@@ -238,6 +238,15 @@ def journey(window, out, log):
             "no triage action was sent")
     frame = window.wait(lambda f: card(f, title)[0] == "running" and card(f, title)[1]["session"], "no chat started")
     session = card(frame, title)[1]["session"]
+    original_title = title
+    for title in ("Launch email plan", "Revised launch email plan"):
+        log.with_name("board-session-title").write_text(
+            json.dumps({"session_id": session, "title": title}), encoding="utf-8")
+        frame = window.wait(lambda f: (card(f, title)[1] or {}).get("session") == session
+                            and f"board-card:{title}" in f["anchors"],
+                            "the card did not paint the current session name")
+        require(card(frame, title)[1]["body"] == original_title, "naming rewrote the original task")
+        bring_into_view(window, f"board-card:{title}")
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "chat" and board(f)["panel"]["session"] == session,
                 "the panel did not show the card's chat")
     frame = window.wait(lambda f: f["state"]["session"] == session and any(
@@ -254,12 +263,14 @@ def journey(window, out, log):
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "todo"
                 and f["state"]["draft"] == baseline["draft"], "the workspace's chat did not get the keys back")
     close_panel(window)
+    shot(window, out, "session-named-card")
     window.click(f"board-card:{title}")
     window.state(session=session, draft="hold this thought")
 
     # Drag back to To Do: a real stop, the chat and its draft kept, the chat off the sidebar.
     close_panel(window)
     drag(window, f"board-card:{title}", "board-column:todo", "todo")
+    title = original_title
     frame = window.wait(lambda f: card(f, title)[0] == "todo" and card(f, title)[1]["pending"] is None,
                         "the card did not stop into To Do")
     require(card(frame, title)[1]["session"] == session, "stopping lost the chat")

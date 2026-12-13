@@ -12,6 +12,20 @@ CARD_KEYS = {"id", "project_id", "session_id", "title", "body", "status", "revis
 
 
 class ProjectBoardFixture(unittest.TestCase):
+    def test_session_name_is_projected_without_changing_the_saved_task(self):
+        state = self.make()
+        lane = state.board
+        card = next(c for c in lane.cards.values() if c["session_id"] == "board-login")
+        body, revision = card["body"], card["revision"]
+        for name in ("Investigate login", "Repair login timeout"):
+            state.sessions["board-login"]["title"] = name
+            shown = lane.request("projects.board.list", {"project_id": "p_gimme"})["cards"]
+            current = next(c for c in shown if c["id"] == card["id"])
+            self.assertEqual((current["title"], current["body"], current["revision"]), (name, body, revision))
+        stopped = lane.request("projects.board.act", {"project_id": "p_gimme", "id": card["id"],
+                                                     "revision": revision, "action": "shelve"})["card"]
+        self.assertEqual((stopped["title"], stopped["body"]), (body, body))
+
     def make(self, seeded=True, directory=None):
         if directory is None:
             self.directory = tempfile.TemporaryDirectory()
