@@ -1178,9 +1178,13 @@ def journey(window, out, log):
         studio(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return
-    if os.environ.get("PARITY_SMOOTH_CARET_ONLY") == "1":
+    if os.environ.get("PARITY_SMOOTH_CARET_ONLY") in ("1", "all"):
         from smooth_caret_acceptance import journey as smooth_caret
         smooth_caret(window, out)
+        if os.environ["PARITY_SMOOTH_CARET_ONLY"] == "all":
+            # The composer journey with a painted, gliding caret.
+            reset_journey_chat(window)
+            composer_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return
     if os.environ.get('PARITY_EDITOR_BASELINE'):
@@ -1558,8 +1562,8 @@ def main():
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
-    if os.environ.get("PARITY_SMOOTH_CARET_ONLY") == "1":
-        env["PARITY_SMOOTH_CARET_ONLY"] = "1"
+    if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):
+        env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
     os.environ.clear()
     os.environ.update(env)
     x11 = None

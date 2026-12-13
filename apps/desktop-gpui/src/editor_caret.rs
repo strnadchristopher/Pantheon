@@ -127,7 +127,8 @@ impl Editor {
         };
         let width = layout.viewport.size.width;
         let shown = (layout.scroll, layout.scroll + layout.viewport.size.height);
-        let snap = reduced_motion() || motion.must_snap(width, now, shown);
+        // A drag-selection caret follows the pointer directly; trailing it feels slow.
+        let snap = reduced_motion() || self.dragging || motion.must_snap(width, now, shown);
         let mut current = motion.sample(spot, width, now, snap);
         let hold = self
             .observation
