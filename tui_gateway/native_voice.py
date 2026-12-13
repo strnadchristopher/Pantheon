@@ -16,7 +16,7 @@ from hermes_cli import projects_db
 from hermes_cli.profiles import read_profile_meta
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import AuthorityRefusal
-from speech.voice.live import NATIVE_LIVE_URL, native_live_config, native_live_credentials
+from speech.voice.live import NATIVE_LIVE_URL, NativeLiveOriginError, native_live_config, native_live_credentials
 from tui_gateway.launch_profile_policy import profile_config_scope
 
 _PCM_FRAME = 960  # 20 ms, 24 kHz, mono PCM16LE
@@ -79,11 +79,13 @@ class NativeVoice:
         self.startup = startup
         self.stream = None
         self.session_id = None
+        self.subscription = None
         self.task = None
         self.queue = None
         self.socket = None
         self.ready = False
         self.delegations = set()
+        self.append_sequence = 0
 
     def _authorize(self, session_id):
         connection = self.connection
@@ -95,6 +97,10 @@ class NativeVoice:
             return True
         except AuthorityRefusal:
             return False
+
+    def _attached(self):
+        return (self.subscription is not None
+                and self.connection.subscriptions.get(self.session_id) == self.subscription)
 
     async def _emit(self, kind, stream, **fields):
         return await self.write({"audio_in": kind, "stream": stream, **fields})
@@ -109,13 +115,22 @@ class NativeVoice:
                 await self._emit("closed", stream, reason="unauthorized")
                 return
             self.stream, self.session_id = stream, session_id
+            self.subscription = self.connection.subscriptions[session_id]
+            if frame.get("subscription_id", self.subscription) != self.subscription:
+                self._reset()
+                await self._emit("closed", stream, reason="unauthorized")
+                return
             self.queue = asyncio.Queue(50)
             self.task = asyncio.create_task(self._run(stream, _history(frame.get("history"))))
             return
         if stream != self.stream:
             return
-        if op == "close" or self.session_id not in self.connection.subscriptions:
+        if op == "close":
             await self.close()
+            return
+        if not self._attached():
+            await self.close()
+            await self._emit("closed", stream, reason="unauthorized")
             return
         if not self.ready:
             return
@@ -140,7 +155,7 @@ class NativeVoice:
                 return None
             kind, task, content = (message.get(k) for k in ("type", "delegation_id", "content"))
             if isinstance(kind, str) and kind in _APPEND_EVENTS and isinstance(task, str) and task in self.delegations:
-                if isinstance(content, str) and len(content.encode("utf-8", "replace")) <= 1200:
+                if isinstance(content, str) and content.strip() and len(content.encode("utf-8", "replace")) <= 1200:
                     return {"type": kind, "delegation_id": task, "content": content}
         return None
 
@@ -148,13 +163,19 @@ class NativeVoice:
         while True:
             try:
                 command = await asyncio.wait_for(self.queue.get(), 8)
-                await asyncio.wait_for(socket.send(json.dumps(command, ensure_ascii=True)), 2)
+                if not self._attached():
+                    return "unauthorized"
+                if command["type"] in _APPEND_EVENTS:
+                    self.append_sequence += 1
+                    command["event_id"] = f"append_{self.append_sequence}"
+                async with asyncio.timeout(2):
+                    await socket.send(json.dumps(command, ensure_ascii=True))
             except TimeoutError:
                 return "disconnected"
 
     async def _receive(self, socket, stream):
         async for raw in socket:
-            if self.session_id not in self.connection.subscriptions:
+            if not self._attached():
                 return "unauthorized"
             event = json.loads(raw)
             if not isinstance(event, dict):
@@ -182,24 +203,41 @@ class NativeVoice:
                 message = {"type": kind, "offset_ms": event.get("offset_ms"), "delegation": {"id": task}}
                 if not await self._emit("message", stream, message=message):
                     break
-            elif kind == "error":
+            elif kind == "error" and not self._append_error(event):
                 return "provider_error"
             elif kind == "session.closed":
                 self.ready = False
                 return "closed"
         return "disconnected"
 
+    def _append_error(self, event):
+        error = event.get("error")
+        if not isinstance(error, dict):
+            return False
+        if error.get("code") == "context_injection_incomplete":
+            return True
+        event_id = error.get("client_event_id", event.get("client_event_id"))
+        if not isinstance(event_id, str) or not event_id.startswith("append_"):
+            return False
+        number = event_id.removeprefix("append_")
+        return (0 < len(number) <= 20 and number.isascii() and number.isdecimal()
+                and 0 < int(number) <= self.append_sequence)
+
     async def _exchange(self, stream, recent):
         key, config, public = await asyncio.to_thread(self.startup, self.connection.actor.profile_id, recent)
         if not key:
             return "no_key"
+        if not self._attached():
+            return "unauthorized"
         socket = await self.dial(key)
         self.socket = socket
+        if not self._attached():
+            return "unauthorized"
         await socket.send(json.dumps({"type": "session.start", "session": config}))
         reply = json.loads(await asyncio.wait_for(socket.recv(), 8))
         if not isinstance(reply, dict) or reply.get("type") != "session.started":
             return "provider_error"
-        if not self._authorize(self.session_id):
+        if not self._attached() or not self._authorize(self.session_id):
             return "unauthorized"
         self.ready = True
         if not await self._emit("message", stream, message={"type": "session.started", **public}):
@@ -218,6 +256,8 @@ class NativeVoice:
     async def _run(self, stream, recent):
         try:
             reason = await self._exchange(stream, recent)
+        except NativeLiveOriginError:
+            reason = "custom_origin"
         except (OSError, RuntimeError, ValueError, WebSocketException):
             reason = "provider_error"
         finally:
@@ -228,13 +268,17 @@ class NativeVoice:
                     await _finish(socket)
                 with suppress(TimeoutError, OSError, WebSocketException):
                     await socket.close()
-            self.stream = self.session_id = self.queue = self.task = None
-            self.delegations.clear()
+            self._reset()
         await self._emit("closed", stream, reason=reason)
+
+    def _reset(self):
+        self.stream = self.session_id = self.subscription = self.queue = self.task = None
+        self.delegations.clear()
+        self.append_sequence = 0
 
     async def close(self):
         if (task := self.task) is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             # A close can arrive before the newly scheduled task runs its finally block.
-            self.stream = self.session_id = self.queue = self.task = None
+            self._reset()

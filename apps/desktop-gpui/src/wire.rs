@@ -1259,7 +1259,9 @@ pub enum SubmitReply {
 
 #[derive(Debug, Deserialize)]
 pub struct Admission {
+    pub admission_id: Option<String>,
     pub status: String,
+    pub outcome: Option<String>,
     pub authority_epoch: u64,
     pub execution_generation: Option<u64>,
     #[serde(rename = "ref")]

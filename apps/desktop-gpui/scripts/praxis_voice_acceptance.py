@@ -100,11 +100,20 @@ def voice(window, out, log):
     wait_event(log, "pcm", stream=opened["stream"])
     require(active.exists(), "fixture microphone did not start")
     mic.write_text("speak", encoding="utf-8")
-    wait_event(log, "barge_in", stream=opened["stream"])
-    window.wait(lambda f: "voice-listening" in f["anchors"] and "voice-speaking" not in f["anchors"],
-                "local interruption left stale output playing")
-    submitted = wait_event(log, "submit", stream=opened["stream"])
+    resumed = wait_event(log, "barge_in", previous=opened["stream"], session=opened["session"])
+    stream = resumed["stream"]
+    require(stream != opened["stream"] and active.exists(), "barge-in did not preserve capture across the response boundary")
+    wait_event(log, "partial", stream=stream, task="approval")
     mic.write_text("quiet", encoding="utf-8")
+    anchors(window, "voice-listening")
+    wait_event(log, "stale_pcm", stream=stream)
+    wait_event(log, "correction_waiting", stream=stream)
+    visible = window.read()["anchors"]
+    require("voice-listening" in visible and "voice-speaking" not in visible,
+            "local interruption left stale output playing")
+    require(not any(row["kind"] == "submit" for row in events(log)), "delegation submitted before the delayed correction")
+    log.with_name("voice-release-correction").touch()
+    submitted = wait_event(log, "submit", stream=stream)
     require(submitted["session"] == opened["session"] and submitted["text"].casefold() == "fixture approval",
             "delegation did not use the open chat and timed speech fragments")
     require(submitted["interrupted"] and not submitted["route_override"] and "Release" in submitted["context"],
@@ -115,14 +124,24 @@ def voice(window, out, log):
     window.png(out / "voice-approval.png")
     window.click("composer-prompt/once")
     window.wait(lambda f: not f["state"]["running"], "approved voice turn did not settle")
-    wait_event(log, "session.commentary.append", stream=opened["stream"],
+    wait_event(log, "session.commentary.append", stream=stream,
                delegation="task-approval", content="Fixture response recorded: once")
+    anchors(window, "voice-speaking")
+    for task, answer in (("terminal", "Voice receipt recovered."), ("following", "Fixture reply: Fixture following")):
+        anchors(window, "voice-listening")
+        mic.write_text("speak", encoding="utf-8")
+        wait_event(log, "partial", stream=stream, task=task)
+        mic.write_text("quiet", encoding="utf-8")
+        wait_event(log, "submit", stream=stream, text=f"Fixture {task}")
+        wait_event(log, "session.commentary.append", stream=stream, delegation=f"task-{task}", content=answer)
+    require(not any(row["kind"] == "session.thinking.append" and not row["content"].strip()
+                    for row in events(log)), "voice sent an empty thinking append")
     window.state(draft="Unsaved typed draft")
     window.click("voice-mute")
     anchors(window, "voice-muted")
-    wait_event(log, "muted_pcm", stream=opened["stream"])
+    wait_event(log, "muted_pcm", stream=stream)
     window.click("voice-end")
-    wait_event(log, "close", stream=opened["stream"])
+    wait_event(log, "close", stream=stream)
     eventually(active.exists, lambda present: not present, "End voice did not release the microphone")
 
     # Open a seeded stored chat so reconnect has real fixture history to resume.
@@ -142,7 +161,7 @@ def voice(window, out, log):
     eventually(active.exists, lambda present: not present, "gateway disconnect kept the microphone open")
     window.ready()
     window.state(session=stored)
-    require(len([row for row in events(log) if row["kind"] == "open"]) == 2,
+    require(len([row for row in events(log) if row["kind"] == "open"]) == 3,
             "gateway recovery reopened voice without consent")
     window.click("voice-toggle")
     window.click("voice-confirm")

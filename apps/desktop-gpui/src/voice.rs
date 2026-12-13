@@ -1,4 +1,5 @@
 //! Native GPT-Live transport and device-independent audio processing.
+use crate::wire::{Message, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -10,8 +11,14 @@ pub const UPLOAD_RATE: u32 = 24_000;
 pub const FRAME_MS: u32 = 20;
 pub const FRAME_SAMPLES: usize = (UPLOAD_RATE * FRAME_MS / 1000) as usize;
 
-pub fn open_frame(stream: u64, session_id: &str, history: &[(String, String)]) -> Value {
-    json!({"voice_live": "open", "stream": stream, "session_id": session_id, "history": history})
+pub fn open_frame(
+    stream: u64,
+    session_id: &str,
+    subscription_id: &str,
+    history: &[(String, String)],
+) -> Value {
+    json!({"voice_live": "open", "stream": stream, "session_id": session_id,
+           "subscription_id": subscription_id, "history": history})
 }
 
 pub fn pcm_frame(stream: u64, samples: &[i16]) -> Value {
@@ -39,6 +46,38 @@ pub fn close_frame(stream: u64) -> Value {
     json!({"voice_live": "close", "stream": stream})
 }
 
+/// Match the refreshed transcript only while it is still at the receipt's execution.
+/// Transcript rows have no admission ID, so ambiguous or advanced snapshots stay silent.
+pub fn settled_reply(
+    snapshot: &Snapshot,
+    messages: &[Message],
+    generation: Option<u64>,
+    after_row: u64,
+    input: &str,
+) -> Option<String> {
+    if snapshot.running || generation != Some(snapshot.execution_generation) {
+        return None;
+    }
+    let mut rows = messages.iter().filter(|row| {
+        row.row_id.is_some_and(|id| id > after_row) && !row.archived && row.display_kind.is_none()
+    });
+    let user = rows.find(|row| row.role == "user")?;
+    if user.text_str() != input {
+        return None;
+    }
+    let mut reply = None;
+    for row in rows {
+        match row.role.as_str() {
+            "user" => return None,
+            "assistant" if row.tool_calls.is_empty() && !row.text_str().trim().is_empty() => {
+                reply = Some(row.text());
+            }
+            _ => {}
+        }
+    }
+    reply
+}
+
 #[derive(Debug)]
 struct Fragment {
     start: u64,
@@ -59,11 +98,13 @@ pub struct Delegation {
 pub struct Conversation {
     fragments: VecDeque<Fragment>,
     consumed: Option<u64>,
+    discarded_through: Option<u64>,
+    last_input: Option<Instant>,
     pub pending: VecDeque<Delegation>,
 }
 
 impl Conversation {
-    pub fn transcript(&mut self, message: &Value, user: bool) {
+    pub fn transcript(&mut self, message: &Value, user: bool, now: Instant) {
         if let (Some(start), Some(end), Some(text)) = (
             message["start_ms"].as_u64(),
             message["end_ms"].as_u64(),
@@ -71,58 +112,59 @@ impl Conversation {
         ) && start <= end
             && !text.is_empty()
         {
+            if user {
+                self.last_input = Some(now);
+            }
             self.fragments.push_back(Fragment {
                 start,
                 end,
-                text: text.chars().take(1500).collect(),
+                text: text.chars().take(2501).collect(),
                 user,
             });
-            if self.fragments.len() > 32 {
-                self.fragments.pop_front();
+            if self.fragments.len() > 64
+                && let Some(item) = self.fragments.pop_front().filter(|item| item.user)
+            {
+                self.discarded_through = self.discarded_through.max(Some(item.end));
             }
         }
     }
 
-    /// Delegation metadata carries a timeline position. Select the nearby
-    /// user fragments and consume them at most once.
-    pub fn take_utterance(&mut self, offset: u64) -> Option<String> {
-        let mut end = None;
-        let mut fragments = Vec::new();
-        for item in self
+    /// The Live transcript is a stream of timed deltas. Wait for the captured utterance to
+    /// end, for the deltas to settle, and for them to cover its voiced audio before acting.
+    pub fn take_utterance(&mut self, offset: u64, speech: &Speech, now: Instant) -> Option<String> {
+        let (start, end) = speech.finalized()?;
+        if offset < start
+            || offset.saturating_sub(end) > 4000
+            || self
+                .consumed
+                .max(self.discarded_through)
+                .is_some_and(|floor| floor > start)
+            || now.duration_since(self.last_input?) < Duration::from_millis(1500)
+        {
+            return None;
+        }
+        let mut fragments: Vec<_> = self
             .fragments
             .iter()
-            .rev()
-            .filter(|item| item.start <= offset)
+            .filter(|item| item.user && item.end > start && item.start < end)
+            .collect();
+        fragments.sort_by_key(|item| (item.start, item.end));
+        if fragments.first()?.start.saturating_add(END_MS.into()) < start
+            || fragments.last()?.end > end.saturating_add(END_MS.into())
+            || !speech.covered_by(&fragments)
         {
-            if !item.user {
-                if end.is_some() {
-                    break;
-                }
-                continue;
-            }
-            if self.consumed.is_some_and(|used| item.end <= used)
-                || end.is_none() && offset.saturating_sub(item.end) > 4000
-                || end.is_some_and(|latest: u64| latest.saturating_sub(item.start) > 15_000)
-                || fragments
-                    .last()
-                    .is_some_and(|next: &&Fragment| next.start.saturating_sub(item.end) > 1000)
-            {
-                break;
-            }
-            end = end.or(Some(item.end));
-            fragments.push(item);
+            return None;
         }
-        fragments.reverse();
         let text: String = fragments
             .into_iter()
             .flat_map(|item| item.text.chars())
-            .take(2500)
+            .take(2501)
             .collect();
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() || text.chars().count() > 2500 {
             return None;
         }
-        self.consumed = end;
+        self.consumed = Some(end);
         Some(text.to_owned())
     }
 
@@ -169,13 +211,13 @@ fn bounded_name(name: &str) -> String {
         .collect()
 }
 
-/// The Live primary socket has no audio-done marker or response IDs.
-/// While local speech overlaps playback, flush and suppress in-flight audio.
+/// The checked-in Live contract supplies no audio-done marker or response IDs.
+/// Flush on local speech and keep playback fenced until a fresh socket is ready.
 #[derive(Default)]
 pub struct Duplex {
     detector: Vad,
     output_until: Option<Instant>,
-    suppress_until: Option<Instant>,
+    interrupted: bool,
     pub revision: u64,
 }
 
@@ -188,21 +230,22 @@ impl Duplex {
         let speaking = self.speaking(now);
         let level = rms(frame);
         let state = self.detector.feed(level, speaking);
-        if matches!(state, Voice::Started | Voice::Continuing)
-            && level > self.detector.threshold(speaking)
-        {
-            self.suppress_until = Some(now + Duration::from_millis(300));
-        }
         if state != Voice::Started || !speaking {
             return false;
         }
         self.revision += 1;
         self.output_until = None;
+        self.interrupted = true;
         true
     }
 
+    pub fn stream_started(&mut self) {
+        self.interrupted = false;
+        self.detector = Vad::default();
+    }
+
     pub fn play(&mut self, now: Instant, seconds: f32) -> bool {
-        if self.suppress_until.is_some_and(|until| now < until) {
+        if self.interrupted {
             return false;
         }
         self.output_until = Some(now + Duration::from_secs_f32(seconds.clamp(0.08, 1.) + 0.12));
@@ -244,8 +287,81 @@ impl Default for Vad {
 /// Speech must last this long to start an utterance (barge-in a bit longer).
 const START_MS: u32 = 120;
 const BARGE_MS: u32 = 200;
+pub const BARGE_PREROLL_FRAMES: usize = (BARGE_MS as usize / FRAME_MS as usize) + 2;
 /// This much quiet ends it.
 const END_MS: u32 = 700;
+
+/// Track voiced ranges on the same 24 kHz PCM timeline sent to this socket.
+#[derive(Default)]
+pub struct Speech {
+    detector: Vad,
+    uploaded: u64,
+    voiced: Vec<(u64, u64)>,
+    ended: bool,
+    incomplete: bool,
+}
+
+impl Speech {
+    pub fn upload(&mut self, frame: &[i16], speaking: bool) {
+        let start = self.uploaded;
+        self.uploaded += u64::from(FRAME_MS);
+        let level = rms(frame);
+        let loud = level > self.detector.threshold(speaking);
+        let state = self.detector.feed(level, speaking);
+        if loud {
+            if self.ended {
+                self.voiced.clear();
+                self.ended = false;
+                self.incomplete = false;
+            }
+            if self
+                .voiced
+                .first()
+                .is_some_and(|range| start - range.0 > 15_000)
+            {
+                self.incomplete = true;
+            } else if let Some(last) = self.voiced.last_mut().filter(|range| range.1 == start) {
+                last.1 = self.uploaded;
+            } else {
+                self.voiced.push((start, self.uploaded));
+            }
+        } else if state == Voice::Ended {
+            self.ended = true;
+        } else if !self.ended && state == Voice::Quiet && self.detector.loud_ms == 0 {
+            self.voiced.clear();
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.incomplete = true;
+    }
+
+    fn finalized(&self) -> Option<(u64, u64)> {
+        (self.ended && !self.incomplete).then_some(())?;
+        Some((self.voiced.first()?.0, self.voiced.last()?.1))
+    }
+
+    fn covered_by(&self, fragments: &[&Fragment]) -> bool {
+        // Allow one frame of quantization at each edge of a voiced range.
+        let tolerance = u64::from(FRAME_MS);
+        self.voiced.iter().all(|&(start, end)| {
+            let mut covered = start.saturating_add(tolerance);
+            for item in fragments
+                .iter()
+                .filter(|item| item.end > start && item.start < end)
+            {
+                if item.start > covered {
+                    break;
+                }
+                covered = covered.max(item.end);
+                if covered.saturating_add(tolerance) >= end {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+}
 
 impl Vad {
     fn threshold(&self, agent_speaking: bool) -> f32 {
@@ -539,6 +655,7 @@ pub fn parse(value: &Value) -> Option<Incoming> {
 pub fn failure_label(reason: &str) -> &'static str {
     match reason {
         "no_key" => "The gateway profile needs an OpenAI API key for GPT-Live.",
+        "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
         "disconnected" | "gateway_closed" => {
             "Voice disconnected. Start again when the chat reconnects."
@@ -584,19 +701,127 @@ mod tests {
     #[test]
     fn delegation_uses_its_timeline_and_consumes_the_utterance_once() {
         let mut conversation = Conversation::default();
-        for (start, end, text) in [
-            (100, 400, "Read"),
-            (400, 600, " my notes"),
-            (1800, 2000, "Later"),
-        ] {
-            conversation.transcript(&json!({"start_ms":start,"end_ms":end,"delta":text}), true);
+        let mut speech = Speech::default();
+        let now = Instant::now();
+        let loud = [10000; FRAME_SAMPLES];
+        let quiet = [0; FRAME_SAMPLES];
+        conversation.transcript(
+            &json!({"start_ms":0,"end_ms":160,"delta":"Send it"}),
+            true,
+            now,
+        );
+        // The provider can delegate at the first fragment while the user is still talking.
+        for _ in 0..20 {
+            speech.upload(&loud, false);
         }
         assert_eq!(
-            conversation.take_utterance(650).as_deref(),
-            Some("Read my notes")
+            conversation.take_utterance(160, &speech, now + Duration::from_secs(2)),
+            None
         );
-        assert_eq!(conversation.take_utterance(650), None);
-        assert_eq!(conversation.take_utterance(2200).as_deref(), Some("Later"));
+        for _ in 0..35 {
+            speech.upload(&quiet, false);
+        }
+        assert_eq!(
+            conversation.take_utterance(160, &speech, now + Duration::from_secs(2)),
+            None
+        );
+        let correction = now + Duration::from_secs(3);
+        conversation.transcript(
+            &json!({"start_ms":160,"end_ms":400,"delta":" to Lee only"}),
+            true,
+            correction,
+        );
+        assert_eq!(
+            conversation.take_utterance(160, &speech, correction + Duration::from_secs(1)),
+            None
+        );
+        let settled = correction + Duration::from_secs(2);
+        assert_eq!(
+            conversation
+                .take_utterance(160, &speech, settled)
+                .as_deref(),
+            Some("Send it to Lee only")
+        );
+        assert_eq!(conversation.take_utterance(160, &speech, settled), None);
+        for _ in 0..10 {
+            speech.upload(&loud, false);
+        }
+        for _ in 0..35 {
+            speech.upload(&quiet, false);
+        }
+        conversation.transcript(
+            &json!({"start_ms":1100,"end_ms":1300,"delta":"Later"}),
+            true,
+            settled,
+        );
+        let later = settled + Duration::from_secs(2);
+        assert_eq!(conversation.take_utterance(160, &speech, later), None);
+        assert_eq!(
+            conversation.take_utterance(1320, &speech, later).as_deref(),
+            Some("Later")
+        );
+    }
+
+    #[test]
+    fn transcript_with_an_uncovered_voiced_interval_is_not_submitted() {
+        let mut conversation = Conversation::default();
+        let mut speech = Speech::default();
+        let now = Instant::now();
+        for _ in 0..30 {
+            speech.upload(&[10000; FRAME_SAMPLES], false);
+        }
+        for _ in 0..35 {
+            speech.upload(&[0; FRAME_SAMPLES], false);
+        }
+        for (start, end, text) in [(0, 200, "Send it"), (420, 600, " to Lee")] {
+            conversation.transcript(
+                &json!({"start_ms":start,"end_ms":end,"delta":text}),
+                true,
+                now,
+            );
+        }
+        assert_eq!(
+            conversation.take_utterance(610, &speech, now + Duration::from_secs(3)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refreshed_terminal_turn_can_only_speak_its_matching_reply() {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "session_id":"chat","stored_session_id":"chat","subscription_id":"sub",
+            "running":false,"authority_epoch":1,"replay_epoch":"chat","last_sequence":10,
+            "execution_generation":7,"info":{},"messages":[
+                {"role":"user","row_id":13,"text":"Read my notes"},
+                {"role":"assistant","row_id":14,"text":"Earlier answer"},
+                {"role":"user","row_id":15,"text":"Read my notes"},
+                {"role":"tool","row_id":16,"text":"Private tool output"},
+                {"role":"assistant","row_id":17,"text":"Current answer"}
+            ]
+        }))
+        .unwrap();
+        let rows = &snapshot.messages;
+        assert_eq!(
+            settled_reply(&snapshot, rows, Some(7), 14, "Read my notes").as_deref(),
+            Some("Current answer")
+        );
+        assert_eq!(
+            settled_reply(&snapshot, rows, Some(6), 14, "Read my notes"),
+            None
+        );
+        assert_eq!(
+            settled_reply(&snapshot, rows, Some(7), 12, "Read my notes"),
+            None
+        );
+        assert_eq!(
+            settled_reply(&snapshot, rows, Some(7), 14, "Something else"),
+            None
+        );
+        snapshot.running = true;
+        assert_eq!(
+            settled_reply(&snapshot, &snapshot.messages, Some(7), 14, "Read my notes"),
+            None
+        );
     }
 
     #[test]
@@ -642,6 +867,15 @@ mod tests {
         assert!(duplex.microphone(&loud, interrupt));
         assert_eq!(duplex.revision, 1);
         assert!(!duplex.play(interrupt, 0.5));
-        assert!(duplex.play(interrupt + Duration::from_millis(310), 0.1));
+        assert!(!duplex.play(interrupt + Duration::from_millis(310), 0.1));
+        for frame in 1..=50 {
+            duplex.microphone(
+                &[0; FRAME_SAMPLES],
+                interrupt + Duration::from_millis(frame * 20),
+            );
+        }
+        assert!(!duplex.play(interrupt + Duration::from_secs(2), 0.1));
+        duplex.stream_started();
+        assert!(duplex.play(interrupt + Duration::from_secs(2), 0.1));
     }
 }
