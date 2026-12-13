@@ -1,29 +1,26 @@
-//! The thin, session-owned shelf directly above the composer.
+//! The thin, session-owned shelf above the composer, and the session cards
+//! fused to the input's top edge.
 use crate::{
     activity_rows::{duration, mono_tail},
     probe,
+    shell_widgets::tooltip,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::{Tile, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::activity_state::{Process, Subagent};
-use std::time::Duration;
+use hermes_desktop_gpui::activity_state::{
+    CARD_LEAVE, Process, Subagent, card_corners, card_title,
+};
 
-fn title(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .truncate()
-        .text_size(px(14.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.ink)
-        .child(text.into())
-}
+/// One line of text: a session card never grows taller.
+const CARD_HEIGHT: f32 = 30.;
+const CARD_MAX_WIDTH: f32 = 240.;
+/// Only the row's two outer top corners take this radius.
+const CARD_RADIUS: f32 = 10.;
 
 // Every shelf row shares one geometry: a fixed leading glyph column, the
-// content, a chevron, then (while anything can be stopped) a fixed action
-// column, so titles, chevrons and Stop buttons each sit on one edge.
+// content and a chevron. Process rows also reserve an action column.
 const LEAD: f32 = 14.;
 const ACTION: f32 = 76.;
 
@@ -67,33 +64,15 @@ impl Workspace {
     ) -> AnyElement {
         let state = &tile.live_activity;
         let key = tile.key;
-        let children: Vec<_> = state
-            .subagents
-            .values()
-            .filter(|child| !child.terminal())
-            .collect();
-        let leaving: Vec<_> = state
-            .subagents
-            .values()
-            .filter(|child| {
-                child
-                    .leaving_at
-                    .is_some_and(|at| at.elapsed() < Duration::from_millis(180))
-            })
-            .collect();
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
-        if leaving.is_empty() && children.is_empty() && state.todos.is_empty() && git.is_none() {
+        if state.todos.is_empty() && git.is_none() {
             return div().into_any_element();
         }
-        let grouped = children.len() > 2;
-        let collapsed = grouped && !state.expanded.contains("subagents");
         let observed = tile.key == self.active;
-        let stoppable = !children.is_empty() || !leaving.is_empty();
-        let action = if stoppable { ACTION } else { 0. };
-        // Hairlines go between rows, never above the first one.
-        let has_subagents = grouped || !children.is_empty() || !leaving.is_empty();
-        let above_git = has_subagents || !state.todos.is_empty();
+        // Hairlines go between rows, never above the first one. Workers are
+        // session cards on the input instead (`session_cards`).
+        let above_git = !state.todos.is_empty();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -104,54 +83,6 @@ impl Workspace {
             .py(px(2.))
             .rounded(px(10.))
             .bg(palette.ink.opacity(0.03))
-            // Three or more workers fold under one header row that also
-            // folds them back up.
-            .when(grouped, |view| {
-                view.child(
-                    row()
-                        .w_full()
-                        .child(
-                            row()
-                                .id(("subagents-summary", key))
-                                .relative()
-                                .min_h(px(40.))
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(6.))
-                                .gap(px(10.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .when(observed, |view| {
-                                    view.children(probe::region(
-                                        &self.probe,
-                                        "activity-subagents-summary",
-                                        None,
-                                    ))
-                                })
-                                .hover(|style| style.bg(palette.hover))
-                                .child(dot(palette.online))
-                                .child(
-                                    title(format!("{} subagents working", children.len()), palette)
-                                        .flex_1(),
-                                )
-                                .child(chevron(!collapsed, palette))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.toggle_stack(key, "subagents".into(), cx)
-                                })),
-                        )
-                        .child(action_column(action)),
-                )
-            })
-            .when(!collapsed, |view| {
-                view.children(children.iter().enumerate().map(|(index, child)| {
-                    let first = !grouped && index == 0;
-                    self.subagent_bar(tile, child, action, first, palette, cx)
-                }))
-            })
-            .children(leaving.into_iter().enumerate().map(|(index, child)| {
-                let first = !grouped && children.is_empty() && index == 0;
-                self.subagent_bar(tile, child, action, first, palette, cx)
-            }))
             .when(!state.todos.is_empty(), |view| {
                 let done = state
                     .todos
@@ -174,58 +105,49 @@ impl Workspace {
                 view.child(
                     column()
                         .w_full()
-                        .when(has_subagents, |view| {
-                            view.border_t_1().border_color(palette.hairline)
-                        })
                         .child(
-                            row()
-                                .w_full()
-                                .child(
-                                    row()
-                                        .id(("todo-shelf", key))
-                                        .relative()
-                                        .min_h(px(36.))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px(px(6.))
-                                        .gap(px(10.))
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .when(observed, |view| {
-                                            view.children(probe::region(
-                                                &self.probe,
-                                                "activity-todos",
-                                                None,
-                                            ))
-                                        })
-                                        .hover(|style| style.bg(palette.hover))
-                                        .child(lead(crate::icons::icon(
-                                            "checkbox-checked",
-                                            palette.muted,
-                                            13.,
-                                        )))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .flex_1()
-                                                .text_size(px(13.))
-                                                .text_color(palette.ink.opacity(0.85))
-                                                .child(current.to_owned()),
-                                        )
-                                        .child(
-                                            muted(
-                                                format!("{done} of {}", state.todos.len()),
-                                                palette,
-                                            )
+                            row().w_full().child(
+                                row()
+                                    .id(("todo-shelf", key))
+                                    .relative()
+                                    .min_h(px(36.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.))
+                                    .gap(px(10.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(observed, |view| {
+                                        view.children(probe::region(
+                                            &self.probe,
+                                            "activity-todos",
+                                            None,
+                                        ))
+                                    })
+                                    .hover(|style| style.bg(palette.hover))
+                                    .child(lead(crate::icons::icon(
+                                        "checkbox-checked",
+                                        palette.muted,
+                                        13.,
+                                    )))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .flex_1()
+                                            .text_size(px(13.))
+                                            .text_color(palette.ink.opacity(0.85))
+                                            .child(current.to_owned()),
+                                    )
+                                    .child(
+                                        muted(format!("{done} of {}", state.todos.len()), palette)
                                             .text_size(px(12.)),
-                                        )
-                                        .child(chevron(open, palette))
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.toggle_stack(key, "todos".into(), cx)
-                                        })),
-                                )
-                                .child(action_column(action)),
+                                    )
+                                    .child(chevron(open, palette))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.toggle_stack(key, "todos".into(), cx)
+                                    })),
+                            ),
                         )
                         .child(
                             div()
@@ -294,78 +216,71 @@ impl Workspace {
                             view.border_t_1().border_color(palette.hairline)
                         })
                         .child(
-                            row()
-                                .w_full()
-                                .child(
-                                    row()
-                                        .id(("made-changes", key))
-                                        .relative()
-                                        .min_h(px(36.))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px(px(6.))
-                                        .gap(px(10.))
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .when(observed, |view| {
-                                            view.children(probe::region(
-                                                &self.probe,
-                                                "activity-made-changes",
-                                                None,
-                                            ))
-                                        })
-                                        .hover(|style| style.bg(palette.hover))
-                                        .child(lead(crate::icons::icon(
-                                            "branch",
-                                            palette.muted,
-                                            13.,
-                                        )))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .truncate()
-                                                .text_size(px(13.))
-                                                .text_color(palette.ink.opacity(0.85))
-                                                .child(branch.to_owned()),
+                            row().w_full().child(
+                                row()
+                                    .id(("made-changes", key))
+                                    .relative()
+                                    .min_h(px(36.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.))
+                                    .gap(px(10.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(observed, |view| {
+                                        view.children(probe::region(
+                                            &self.probe,
+                                            "activity-made-changes",
+                                            None,
+                                        ))
+                                    })
+                                    .hover(|style| style.bg(palette.hover))
+                                    .child(lead(crate::icons::icon("branch", palette.muted, 13.)))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .text_color(palette.ink.opacity(0.85))
+                                            .child(branch.to_owned()),
+                                    )
+                                    .child(
+                                        muted(
+                                            if git.changed == 1 {
+                                                "1 file changed".to_owned()
+                                            } else {
+                                                format!("{} files changed", git.changed)
+                                            },
+                                            palette,
                                         )
-                                        .child(
-                                            muted(
-                                                if git.changed == 1 {
-                                                    "1 file changed".to_owned()
-                                                } else {
-                                                    format!("{} files changed", git.changed)
-                                                },
-                                                palette,
+                                        .text_size(px(12.)),
+                                    )
+                                    .child(
+                                        row()
+                                            .gap(px(4.))
+                                            .text_size(px(12.))
+                                            .child(
+                                                div()
+                                                    .text_color(palette.online)
+                                                    .child(format!("+{}", git.added)),
                                             )
-                                            .text_size(px(12.)),
-                                        )
-                                        .child(
-                                            row()
-                                                .gap(px(4.))
-                                                .text_size(px(12.))
-                                                .child(
-                                                    div()
-                                                        .text_color(palette.online)
-                                                        .child(format!("+{}", git.added)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_color(palette.error)
-                                                        .child(format!("−{}", git.removed)),
-                                                ),
-                                        )
-                                        .child(chevron(open, palette))
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.activate_tile(key, cx);
-                                            app.toggle_stack(key, "review".into(), cx);
-                                            app.open_right_sidebar(
-                                                crate::workspace::right_sidebar::RightTab::Changes,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(action_column(action)),
+                                            .child(
+                                                div()
+                                                    .text_color(palette.error)
+                                                    .child(format!("−{}", git.removed)),
+                                            ),
+                                    )
+                                    .child(chevron(open, palette))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.activate_tile(key, cx);
+                                        app.toggle_stack(key, "review".into(), cx);
+                                        app.open_right_sidebar(
+                                            crate::workspace::right_sidebar::RightTab::Changes,
+                                            cx,
+                                        );
+                                    })),
+                            ),
                         )
                         .when(open, |view| {
                             view.child(
@@ -443,180 +358,214 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn subagent_bar(
+    /// The other sessions this chat is running (its workers), as one-line
+    /// cards fused to the input's top edge like tabs. A card shows its
+    /// session's title and never expands; a click opens that session.
+    pub(crate) fn session_cards(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cards = tile.live_activity.session_cards();
+        if cards.is_empty() {
+            return None;
+        }
+        let count = cards.len();
+        Some(
+            row()
+                .id(("session-cards", tile.key))
+                .relative()
+                .w_full()
+                .flex_none()
+                .when(tile.key == self.active, |view| {
+                    view.children(probe::region(&self.probe, "session-cards", None))
+                })
+                .children(cards.into_iter().enumerate().map(|(index, child)| {
+                    self.session_card(tile, child, index, count, palette, cx)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// A worker card's label: the payload's title, else its stored session's
+    /// title as the workspace knows it, else a short cut of its task.
+    pub(crate) fn session_card_title(&self, child: &Subagent) -> String {
+        let known = Some(child.title.as_str())
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| self.known_session_title(&child.child_session_id));
+        card_title(known, &child.goal)
+    }
+
+    /// A stored session's title as the workspace knows it, if it has one.
+    fn known_session_title(&self, id: &str) -> Option<&str> {
+        if id.is_empty() {
+            return None;
+        }
+        self.rows
+            .iter()
+            .chain(&self.history_rows)
+            .filter(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
+            .map(|row| row.title.as_str())
+            .find(|title| !title.trim().is_empty())
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .filter_map(|open| open.session.as_ref())
+                    .filter(|session| session.session_id == id)
+                    .filter_map(|session| session.info.title.as_deref())
+                    .find(|title| !title.trim().is_empty())
+            })
+    }
+
+    fn session_card(
         &self,
         tile: &Tile,
         child: &Subagent,
-        action: f32,
-        first: bool,
+        index: usize,
+        count: usize,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = tile.key;
+        let observed = key == self.active;
         let id = child.subagent_id.clone();
-        let expand_id = format!("child:{id}");
-        let open = tile.live_activity.expanded.contains(&expand_id);
+        let session = child.child_session_id.clone();
+        let label = self.session_card_title(child);
+        let (round_left, round_right) = card_corners(index, count);
+        let openable = !session.is_empty();
+        let leaving = child.terminal();
         let stop_id = id.clone();
-        let queued = child.status == "queued";
-        let meta = [
-            (!child.model.is_empty()).then_some(child.model.clone()),
-            Some(if child.status == "queued" {
-                "Queued".into()
-            } else if child.tool_name.is_empty() {
-                "Thinking".into()
+        let hint = child.feedback.clone().unwrap_or_else(|| {
+            if openable {
+                format!("Open {label}")
             } else {
-                child.tool_name.clone()
-            }),
-            child
-                .elapsed()
-                .map(hermes_desktop_gpui::transcript::elapsed_label),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let bar = column()
-            .w_full()
-            .when(!first, |bar| {
-                bar.border_t_1().border_color(palette.hairline)
-            })
-            .child(
-                row()
-                    .w_full()
-                    .child(
-                        row()
-                            .id(SharedString::from(format!("subagent-{key}-{id}")))
+                "Starting…".into()
+            }
+        });
+        let elapsed = child
+            .elapsed()
+            .map(hermes_desktop_gpui::transcript::elapsed_label);
+        let card =
+            row()
+                .id(SharedString::from(format!("session-card-{key}-{id}")))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(CARD_MAX_WIDTH))
+                .h(px(CARD_HEIGHT))
+                .pl(px(10.))
+                .pr(px(4.))
+                .gap(px(8.))
+                .overflow_hidden()
+                .bg(palette
+                    .ink
+                    .opacity(if palette.dark { 0.045 } else { 0.035 }))
+                // Neighbours share one edge: each card draws its right side, the
+                // first also its left. The bottom is the input's own top border.
+                .border_t_1()
+                .border_r_1()
+                .border_color(palette.ink.opacity(0.07))
+                .when(round_left, |card| {
+                    card.border_l_1().rounded_tl(px(CARD_RADIUS))
+                })
+                .when(round_right, |card| card.rounded_tr(px(CARD_RADIUS)))
+                .when(openable, |card| {
+                    card.cursor_pointer()
+                        .hover(move |card| card.bg(palette.ink.opacity(0.065)))
+                })
+                .when(observed, |card| {
+                    card.children(probe::region(
+                        &self.probe,
+                        format!("session-card/{id}"),
+                        None,
+                    ))
+                })
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(
+                    match child.status.as_str() {
+                        "queued" => palette.muted,
+                        _ if leaving => palette.muted,
+                        _ => palette.online,
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(palette.ink.opacity(0.86))
+                        .child(label.clone()),
+                )
+                .children(elapsed.map(|label| {
+                    div()
+                        .flex_none()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child(label)
+                }))
+                .when(!leaving, |card| {
+                    card.child(
+                        div()
+                            .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
                             .relative()
-                            .min_h(px(52.))
-                            .min_w_0()
-                            .flex_1()
-                            .px(px(6.))
-                            .gap(px(10.))
-                            .rounded(px(6.))
+                            .size(px(22.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
                             .cursor_pointer()
-                            .when(tile.key == self.active, |view| {
-                                view.children(probe::region(
+                            .opacity(if child.stopping { 0.45 } else { 1. })
+                            .hover(move |stop| stop.bg(palette.hover))
+                            .when(observed, |stop| {
+                                stop.children(probe::region(
                                     &self.probe,
-                                    &format!("activity-subagent-{id}"),
+                                    format!("activity-stop-subagent-{id}"),
                                     None,
                                 ))
                             })
-                            .hover(|style| style.bg(palette.hover))
-                            .child(dot(if queued {
-                                palette.muted
-                            } else {
-                                palette.online
-                            }))
-                            .child(
-                                column()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap(px(3.))
-                                    .child(
-                                        row().w_full().child(
-                                            title(
-                                                if child.goal.is_empty() {
-                                                    "Subagent".into()
-                                                } else {
-                                                    child.goal.clone()
-                                                },
-                                                palette,
-                                            )
-                                            .flex_1(),
-                                        ),
-                                    )
-                                    .child(muted(meta, palette).text_size(px(12.)).truncate()),
-                            )
-                            .child(chevron(open, palette))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.toggle_stack(key, expand_id.clone(), cx)
+                            .child(crate::icons::icon("stop", palette.muted, 10.))
+                            .tooltip(tooltip(
+                                if child.stopping {
+                                    "Stopping…"
+                                } else {
+                                    "Stop subagent"
+                                },
+                                palette,
+                            ))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.stop_stack_work(key, stop_id.clone(), false, cx);
+                                // The card leaves with the worker; keep keys live.
+                                app.focus_draft(window, cx);
                             })),
                     )
-                    .child(
-                        action_column(action).child(
-                            stop_button(
-                                SharedString::from(format!("stop-subagent-{key}-{id}")),
-                                child.stopping,
-                                palette,
-                            )
-                            .when(tile.key == self.active, |view| {
-                                view.children(probe::region(
-                                    &self.probe,
-                                    &format!("activity-stop-subagent-{id}"),
-                                    None,
-                                ))
-                            })
-                            .on_click(cx.listener(
-                                move |app, _, window, cx| {
-                                    app.stop_stack_work(key, stop_id.clone(), false, cx);
-                                    // The bar leaves with the worker; keep keys live.
-                                    app.focus_draft(window, cx);
-                                },
-                            )),
-                        ),
-                    ),
-            )
-            .when_some(child.feedback.clone(), |view, feedback| {
-                view.child(
-                    muted(feedback, palette)
-                        .pl(px(6. + LEAD + 10.))
-                        .pb(px(6.))
-                        .text_size(px(12.)),
-                )
-            })
-            .when(open, |view| {
-                view.child(
-                    column()
-                        .id(SharedString::from(format!("subagent-detail-{key}-{id}")))
-                        .relative()
-                        .w_full()
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .py(px(8.))
-                        .pl(px(6. + LEAD + 10.))
-                        .pr(px(6.))
-                        .gap(px(6.))
-                        .when(tile.key == self.active, |view| {
-                            view.children(probe::region(
-                                &self.probe,
-                                "activity-subagent-detail",
-                                None,
-                            ))
-                        })
-                        .children(
-                            child
-                                .lines
-                                .iter()
-                                .map(|line| muted(line.clone(), palette).text_size(px(12.))),
-                        )
-                        .when_some(child.tail.as_ref(), |view, tail| {
-                            view.child(mono_tail(
-                                if tail.is_empty() {
-                                    "Transcript unavailable"
-                                } else {
-                                    tail
-                                },
-                                palette,
-                            ))
-                        })
-                        .when(child.tail.is_none(), |view| {
-                            view.child(muted("Loading transcript…", palette).text_size(px(12.)))
-                        }),
-                )
-            })
-            .overflow_hidden();
-        if child.terminal() {
-            bar.with_animation(
-                SharedString::from(format!("subagent-leave-{key}-{id}")),
-                Animation::new(Duration::from_millis(180)).with_easing(|t| 1. - (1. - t).powi(3)),
-                |view, t| view.max_h(px(260. * (1. - t))).opacity(1. - t),
+                })
+                .tooltip(tooltip(hint, palette))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if session.is_empty() {
+                        return;
+                    }
+                    app.open_stored(session.clone(), label.clone(), window, cx);
+                    app.focus_draft(window, cx);
+                }));
+        let ease = |t: f32| 1. - (1. - t).powi(3);
+        if crate::shell_widgets::reduced_motion() {
+            card.into_any_element()
+        } else if leaving {
+            card.with_animation(
+                SharedString::from(format!("session-card-leave-{key}-{id}")),
+                Animation::new(CARD_LEAVE).with_easing(ease),
+                |card, t| card.opacity(1. - t),
             )
             .into_any_element()
         } else {
-            bar.with_animation(
-                SharedString::from(format!("subagent-enter-{key}-{id}")),
-                Animation::new(Duration::from_millis(180)).with_easing(|t| 1. - (1. - t).powi(3)),
-                |view, t| view.max_h(px(260. * t)).opacity(0.4 + 0.6 * t),
+            card.with_animation(
+                SharedString::from(format!("session-card-enter-{key}-{id}")),
+                Animation::new(CARD_LEAVE).with_easing(ease),
+                |card, t| card.opacity(0.4 + 0.6 * t),
             )
             .into_any_element()
         }

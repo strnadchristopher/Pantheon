@@ -145,6 +145,10 @@ def activity_journey(window, out, log):
         return rect[3] - rect[1]
 
     def stack_toggle(anchor, key, wanted):
+        # The composer resizes and the right sidebar slides; click the row once it rests.
+        rest = []
+        window.wait(lambda f: rest.append(f["anchors"].get(anchor)) or (rest[-1] is not None and rest[-3:] == [rest[-1]] * 3),
+                    f"{anchor} did not settle")
         window.click(anchor)
         window.wait(lambda f: (key in f["state"]["activityStack"]["expanded"]) == wanted,
                     f"activity toggle {key} did not reach {wanted}")
@@ -174,7 +178,12 @@ def activity_journey(window, out, log):
                 and "activity-made-changes" in f["anchors"]
                 and f["state"]["activityStack"]["runningProcesses"] == 1, "two subagents and supporting activity did not hydrate")
     time.sleep(0.3)
+    frame = window.wait(lambda f: [c["title"] for c in f["state"]["activityStack"]["cards"]]
+                        == ["Lifecycle review", "Verify session recovery after…"],
+                        "session cards did not show the title, then the short fallback")
+    check_session_cards(frame, ["reader", "tester"])
     capture("activity-two-subagents.png")
+    capture("session-cards-two.png")
     capture("activity-tools-running.png")
     require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
     window.click("draft")
@@ -185,11 +194,13 @@ def activity_journey(window, out, log):
     window.wait(lambda f: "rightbar-file-2" in f["anchors"], "Made changes did not open the right sidebar")
     # Keep the compact activity stack while the complete file list is docked.
     stack_toggle("activity-made-changes", "review", False)
-    require(all(name in window.read()["anchors"] for name in ("code", "draft", "activity-subagent-reader", "activity-subagent-tester", "rightbar-file-0")),
+    require(all(name in window.read()["anchors"] for name in ("code", "draft", "session-card/reader", "session-card/tester", "rightbar-file-0")),
             "combined chat is missing transcript, composer, activity, or Changes")
     capture("integration-combined-dark.png")
     theme(True)
+    check_session_cards(window.read(), ["reader", "tester"])
     capture("activity-glass-two-subagents.png")
+    capture("session-cards-two-glass.png")
     capture("integration-combined-glass.png")
     require("rightbar-file-0" in window.read()["anchors"], "combined glass capture lost Changes")
     window.click("rightbar-close")
@@ -199,11 +210,6 @@ def activity_journey(window, out, log):
     window.ids.key("BackSpace")
     window.state(draft="")
 
-    stack_toggle("activity-subagent-reader", "child:reader", True)
-    window.wait(lambda f: "activity-subagent-detail" in f["anchors"], "subagent detail did not expand")
-    time.sleep(0.25)
-    capture("activity-expanded-subagent.png")
-    stack_toggle("activity-subagent-reader", "child:reader", False)
     stack_toggle("activity-todos", "todos", True)
     time.sleep(0.2)
     capture("activity-todo-shelf.png")
@@ -225,16 +231,26 @@ def activity_journey(window, out, log):
     window.click("rightbar-close")
 
     stage.write_text("three")
-    window.wait(lambda f: "activity-subagents-summary" in f["anchors"], "three workers did not collapse")
+    window.wait(lambda f: "session-card/reviewer" in f["anchors"], "a third worker did not add a card")
+    time.sleep(0.25)
+    check_session_cards(window.read(), ["reader", "reviewer", "tester"])
     capture("activity-three-subagents.png")
-    window.click("activity-subagents-summary")
-    window.wait(lambda f: "activity-subagent-reviewer" in f["anchors"], "worker group did not expand")
-    capture("activity-three-expanded.png")
-    ux_stop_column(window.read())
     window.click("activity-stop-subagent-reader")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2, "subagent stop was not confirmed")
     time.sleep(0.25)
+    check_session_cards(window.read(), ["reviewer", "tester"])
     capture("activity-subagent-stopped.png")
+    # A card opens its worker's session as the active tab, ready to type.
+    state = window.read()["state"]
+    parent, tabs = state["session"], state["tabs"]
+    window.click("session-card/tester")
+    window.wait(lambda f: f["state"]["session"] == "activity-tester" and f["state"]["draftFocused"]
+                and f["state"]["tabs"] == tabs + 1,
+                "the session card did not open and focus its session")
+    time.sleep(0.3)
+    capture("session-card-opened.png")
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.state(session=parent, tabs=tabs)
 
     stage.write_text("tools-done")
     window.wait(lambda f: sum(role == "tool" for role, _ in f["state"]["messages"]) == 2,
@@ -271,9 +287,10 @@ def activity_journey(window, out, log):
     window.click("activity-result", from_edge=(100, 16))
     window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
     time.sleep(0.15)
-    # Tool rows gather in Praxis; its widget's pill opens them.
-    pill = next(k for k in window.read()["anchors"] if k.startswith("praxis-pill/"))
-    window.click(pill)
+    # Tool rows gather in Praxis; the settled turn's Praxis line opens them
+    # (the pill dock only shows while the run is live).
+    line = next(k for k in window.read()["anchors"] if k.startswith("praxis-line/"))
+    window.click(line)
     window.wait(lambda f: "praxis-view" in f["anchors"], "Praxis view did not open")
     time.sleep(0.3)
     capture("activity-tools-grouped.png")
@@ -998,12 +1015,21 @@ def shell_r3_journey(window, out):
 
 
 # --- ux lane ------------------------------------------------------------------
-def ux_stop_column(frame):
-    """Every Stop in the activity shelf shares one right edge."""
-    edges = [apply_rect(rect)[2] for name, rect in frame["anchors"].items()
-             if name.startswith(("activity-stop-subagent-", "activity-stop-process-"))]
-    require(len(edges) >= 2, f"expected several Stop controls, saw {len(edges)}")
-    require(max(edges) - min(edges) <= 1, f"Stop controls are not on one right edge: {sorted(edges)}")
+def check_session_cards(frame, ids):
+    """Worker cards share the input's top edge below the Praxis dock."""
+    anchors = frame["anchors"]
+    rects = [apply_rect(anchors[f"session-card/{ident}"]) for ident in ids]
+    shown = sorted(name for name in anchors if name.startswith("session-card/"))
+    require(shown == sorted(f"session-card/{ident}" for ident in ids), f"unexpected cards: {shown}")
+    input_top = apply_rect(anchors["composer-input-surface"])[1]
+    for ident, (_, top, _, bottom) in zip(ids, rects):
+        require(abs(bottom - input_top) <= 1, f"card {ident} is not on the input: {bottom} vs {input_top}")
+        require(24 <= bottom - top <= 32, f"card {ident} has an unexpected height: {bottom - top}")
+    for (_, _, right, _), (left, _, _, _) in pairwise(rects):
+        require(abs(left - right) <= 1, f"adjacent cards do not share an edge: {right} vs {left}")
+    require(apply_rect(anchors["praxis-dock"])[3] <= rects[0][1] + 1, "the Praxis dock is not above the cards")
+    require(not any(key.startswith("child:") for key in frame["state"]["activityStack"]["expanded"]),
+            "a session card expanded")
 
 
 def ux_journey(window, out):

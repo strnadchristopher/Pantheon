@@ -196,6 +196,7 @@ impl Workspace {
         let mut instruments = Some(instruments);
         let dock = self.praxis_dock(tile, palette, cx);
         let progress = dock.as_ref().map(|_| self.praxis_progress(tile));
+        let cards = self.session_cards(tile, palette, cx);
         column()
             .relative()
             .w_full()
@@ -395,8 +396,9 @@ impl Workspace {
                     }),
             )
             .child(
-                // The live Praxis run docks flush on the input's top edge.
-                column().w_full().children(dock).child(
+                // The live Praxis run docks above the session cards, which
+                // sit flush on the input's top edge.
+                column().w_full().children(dock).children(cards).child(
                     column()
                         .w_full()
                         .relative()

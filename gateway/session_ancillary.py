@@ -252,7 +252,14 @@ async def read(connection, ref, params, *, kind):
             target = physical_target(authority, ref)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            result = locked_projection(authority, live, ref,
+                                       partial(_project, authority, ref, params, kind, lineage, stored, target))
+            if kind == 'subagents':
+                # Read titles in the owning store after releasing the event lock.
+                for row in result['subagents']:
+                    if child_id := row['child_session_id']:
+                        row['title'] = authority.persistence.sessions.get_title(child_id)
+            return result
 
         return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)

@@ -1174,6 +1174,7 @@ class Fixture:
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
                 if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
+                and not (p.get("chats_only") and row.get("source") == "subagent")
                 and (query in key.casefold() or query in row["title"].casefold())]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
@@ -1553,13 +1554,28 @@ class Fixture:
         self.finish_reply(sid, text, "complete", final_row_id)
 
     # --- Activity lane: synthetic live stack and durable report/tool history ---
+    def start_activity_worker(self, parent, ident, goal, title, row):
+        child_sid = f"activity-{ident}"
+        self.sessions[child_sid] = {"title": title, "source": "subagent", "running": False, "seq": 0,
+                                    "generation": 0, "prompts": [], "messages": [
+                                        {"role": "user", "text": goal, "row_id": 930001 + 2 * row},
+                                        {"role": "assistant", "text": "Working on it.", "row_id": 930002 + 2 * row}]}
+        child = {"subagent_id": ident, "goal": goal, "child_session_id": child_sid, "model": "Mock",
+                 "status": "running", "started_at": time.time() - 12}
+        self.activity["children"][ident] = child
+        self.event(parent, "subagent.start", child)
+
     def start_activity(self, sid):
         self.activity = {"session": sid, "children": {}, "processes": []}
         self.activity_phase = "two"
-        for ident, goal in (("reader", "Review the activity lifecycle"), ("tester", "Verify session recovery")):
-            child = {"subagent_id": ident, "goal": goal, "model": "Mock", "status": "running", "started_at": time.time() - 12}
-            self.activity["children"][ident] = child
-            self.event(sid, "subagent.start", child)
+        # Each worker has its own stored session. The reader's is titled; the
+        # tester's is not yet, so its card falls back to a short cut of its
+        # (deliberately long) task prompt.
+        workers = (("reader", "Review the activity lifecycle", "Lifecycle review"),
+                   ("tester", "Verify session recovery after reopening the chat and confirm that every worker "
+                              "comes back with its own controls.\n\nContext: the activity shelf moved.", ""))
+        for row, (ident, goal, title) in enumerate(workers):
+            self.start_activity_worker(sid, ident, goal, title, row)
             self.event(sid, "subagent.tool", {"subagent_id": ident, "tool_name": "read_file", "text": "Checking the session boundary"})
         todo_state = {"revision": 1, "todos": [
             {"content": "Read the existing activity contracts", "status": "completed"},
@@ -1587,9 +1603,7 @@ class Fixture:
         self.activity_phase = phase
         sid = self.activity["session"]
         if phase == "three":
-            child = {"subagent_id": "reviewer", "goal": "Inspect the final UI", "model": "Mock", "status": "running", "started_at": time.time()}
-            self.activity["children"]["reviewer"] = child
-            self.event(sid, "subagent.start", child)
+            self.start_activity_worker(sid, "reviewer", "Inspect the final UI", "UI review", 2)
         elif phase == "tools-done":
             for ident, name, args in (("check", "terminal", {"command": "cargo check --locked"}),
                                       ("source", "read_file", {"path": "src/status_stack_ui.rs"})):
@@ -1610,7 +1624,8 @@ class Fixture:
         if not self.activity or p.get("session_id") != self.activity["session"]:
             return {"subagents": []} if method == "subagent.list" else {"processes": []}
         if method == "subagent.list":
-            return {"subagents": [child for child in self.activity["children"].values() if child["status"] == "running"]}
+            return {"subagents": [{**child, "title": self.sessions[child["child_session_id"]]["title"] or None}
+                                  for child in self.activity["children"].values() if child["status"] == "running"]}
         if method == "subagent.tail":
             return {"available": True, "text": "read_file src/workspace.rs\nChecked event ordering and session ownership.\nSnapshot and live events agree.", "truncated": False}
         if method == "subagent.interrupt":

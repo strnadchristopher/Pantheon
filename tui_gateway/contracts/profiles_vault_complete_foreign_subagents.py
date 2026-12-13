@@ -711,6 +711,8 @@ class SubagentSnapshot(Result):
     accepting_steer: bool | None = None
     #: The child's own stored session (``session.transcript`` reads it by ``subagent_id``); None until it has one.
     child_session_id: str | None = None
+    #: The child's stored title, when available on the shared gateway.
+    title: str | None = None
 
 
 class FailedDelegation(Result):

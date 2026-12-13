@@ -23,6 +23,14 @@ class ActivityFixture(unittest.TestCase):
         request = {"session_id": fixture.SEED}
         children = state.activity_request("subagent.list", request)["subagents"]
         self.assertEqual({child["subagent_id"] for child in children}, {"reader", "tester"})
+        # Every worker names its own stored session, which its card opens.
+        for child in children:
+            self.assertIn(child["child_session_id"], state.sessions)
+            self.assertTrue(state.sessions[child["child_session_id"]]["messages"])
+        self.assertEqual({child["subagent_id"]: child["title"] for child in children},
+                         {"reader": "Lifecycle review", "tester": None})
+        self.assertTrue({child["child_session_id"] for child in children}.isdisjoint(
+            row["session_id"] for row in state.stored_list({"chats_only": True})["sessions"]))
         self.assertEqual(len(state.activity_request("process.list", request)["processes"]), 1)
         emitted = {call.args[1] for call in state.event.call_args_list}
         self.assertTrue({"subagent.start", "subagent.tool", "tool.generating", "tool.start", "todo.updated", "agent.terminal.output"} <= emitted)
