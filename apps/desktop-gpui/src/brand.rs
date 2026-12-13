@@ -29,6 +29,19 @@ pub const WORDMARK_ON_LIGHT_BYTES: &[u8] =
     include_bytes!("../assets/brand/pantheon-wordmark-on-light.png");
 pub const WORDMARK_ON_DARK_BYTES: &[u8] =
     include_bytes!("../assets/brand/pantheon-wordmark-on-dark.png");
+// Isolated outer contour and pupil of the O from each transparent wordmark master.
+pub const EYE_DARK: &str = "pantheon-eye-on-dark.png";
+pub const EYE_LIGHT: &str = "pantheon-eye-on-light.png";
+
+pub fn eye(dark: bool, height: f32) -> Div {
+    let asset = if dark { EYE_DARK } else { EYE_LIGHT };
+    div().flex_none().size(px(height)).child(
+        img(ImageSource::Resource(Resource::Embedded(asset.into())))
+            .size_full()
+            .object_fit(ObjectFit::Contain),
+    )
+}
+
 /// The wordmark's layout height beside the 28px mark.
 pub const WORDMARK_HEIGHT: f32 = 24.;
 

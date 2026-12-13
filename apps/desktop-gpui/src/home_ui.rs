@@ -55,15 +55,7 @@ impl Workspace {
                 .gap(px(12.))
                 .px(px(10.))
                 .when(current, |entry| entry.bg(palette.selected))
-                .child(crate::cut_metal::emblem(
-                    22.,
-                    palette.ink,
-                    if current {
-                        palette.brand_ink
-                    } else {
-                        palette.muted
-                    },
-                ))
+                .child(crate::brand::eye(palette.dark, 20.))
                 .child(
                     div()
                         .min_w_0()

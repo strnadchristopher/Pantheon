@@ -339,19 +339,7 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::cut_metal::emblem(
-                            28.,
-                            if palette.dark {
-                                rgb(0xe5bf84).into()
-                            } else {
-                                rgb(0x775023).into()
-                            },
-                            if palette.dark {
-                                rgb(0x67e8ea).into()
-                            } else {
-                                rgb(0x116579).into()
-                            },
-                        ))
+                        .child(crate::brand::eye(palette.dark, 24.))
                         .child(crate::cut_metal::title("HOME", palette.ink))
                         .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
                             90.,

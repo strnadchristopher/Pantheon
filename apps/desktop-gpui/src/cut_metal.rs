@@ -1,5 +1,5 @@
 //! Pantheon action seals. All measurements are logical pixels; the lettering is
-//! drawn from the same tapered strokes as the eye, independent of system fonts.
+//! drawn independently of system fonts except for the wordmark’s embedded O.
 use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,47 +58,6 @@ fn spark(w: &mut Window, o: Point<Pixels>, r: f32, c: Hsla) {
         ],
         c,
     );
-}
-fn eye(w: &mut Window, o: Point<Pixels>, r: f32, ink: Hsla, iris: Hsla) {
-    for s in [-1., 1.] {
-        shape(
-            w,
-            o,
-            &[
-                (-r * 1.18, s * r * 0.29),
-                (-r * 0.55, -s * r * 0.4),
-                (0., -s * r * 0.61),
-                (r * 0.52, -s * r * 0.41),
-                (r, 0.),
-                (r * 0.42, -s * r * 0.25),
-                (0., -s * r * 0.36),
-                (-r * 0.4, -s * r * 0.26),
-            ],
-            ink,
-        );
-    }
-    spark(w, o, r * 0.28, iris);
-    for s in [-1., 1.] {
-        shape(
-            w,
-            o,
-            &[
-                (-r * 0.12, s * r * 0.68),
-                (0., s * r),
-                (r * 0.12, s * r * 0.68),
-            ],
-            ink,
-        );
-    }
-}
-pub(crate) fn emblem(size: f32, ink: Hsla, iris: Hsla) -> Div {
-    div().flex_none().size(px(size)).child(
-        canvas(
-            |_, _, _| (),
-            move |b, _, w, _| eye(w, b.center(), size * 0.42, ink, iris),
-        )
-        .size_full(),
-    )
 }
 // Blade capitals, 8 by 12. Separate strokes keep every counter transparent.
 fn letter(w: &mut Window, o: Point<Pixels>, ch: char, c: Hsla) {
@@ -222,23 +181,35 @@ fn letter(w: &mut Window, o: Point<Pixels>, ch: char, c: Hsla) {
                 path(&[(3., 6.), (5., 6.), (8.6, 12.8), (6., 11.8)]);
             }
         }
-        'O' => eye(w, o + point(px(4.), px(6.)), 4.7, c, c),
+
         _ => {}
     }
 }
 pub(crate) fn title(word: &'static str, c: Hsla) -> Div {
     let width = word.len() as f32 * 10. - 2.;
-    div().relative().flex_none().w(px(width)).h(px(14.)).child(
-        canvas(
-            |_, _, _| (),
-            move |b, _, w, _| {
-                for (i, ch) in word.chars().enumerate() {
-                    letter(w, b.origin + point(px(i as f32 * 10.), px(1.)), ch, c);
-                }
-            },
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(14.))
+        .children(word.match_indices('O').map(|(i, _)| {
+            div()
+                .absolute()
+                .left(px(i as f32 * 10. - 2.))
+                .top(px(1.))
+                .child(crate::brand::eye(c.l > 0.5, 12.))
+        }))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, w, _| {
+                    for (i, ch) in word.chars().enumerate() {
+                        letter(w, b.origin + point(px(i as f32 * 10.), px(1.)), ch, c);
+                    }
+                },
+            )
+            .size_full(),
         )
-        .size_full(),
-    )
 }
 fn accent(f: &Finish) -> Hsla {
     color(if f.tone == Tone::Stop {
