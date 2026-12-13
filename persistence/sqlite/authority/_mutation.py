@@ -161,6 +161,10 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
         elif key == 'project_membership':
             membership = parse_project_membership(value)
             stored = membership.stored_value()
+            from ..conversation._store.local import is_home_target
+            if stored != '' and is_home_target(conn, session_id):
+                raise AuthorityRefusal('invalid_project', field='project_id',
+                                       detail='Shared Home does not belong to a project.')
             affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored

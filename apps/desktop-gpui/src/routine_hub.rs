@@ -130,7 +130,7 @@ impl Workspace {
         let visible = self.right_sidebar.prefs.open
             && self.right_sidebar.prefs.tab == super::right_sidebar::RightTab::Routines
             || self.visible_page() == Some(Page::Routines);
-        if (self.home.saved.enabled || visible)
+        if visible
             && self.boot == Boot::Ready
             && self
                 .routines
@@ -167,9 +167,8 @@ impl Workspace {
 
     pub(super) fn reconnect_routines(&mut self, cx: &mut Context<Self>) {
         self.routines.online = true;
-        if self.home.saved.enabled
-            || self.right_sidebar.prefs.open
-                && self.right_sidebar.prefs.tab == super::right_sidebar::RightTab::Routines
+        if self.right_sidebar.prefs.open
+            && self.right_sidebar.prefs.tab == super::right_sidebar::RightTab::Routines
             || self.visible_page() == Some(Page::Routines)
         {
             self.refresh_routines(true, cx);
@@ -222,7 +221,6 @@ impl Workspace {
             Request::Read => match reply.decode::<Read>() {
                 Ok(snapshot) => {
                     self.routines.install(snapshot);
-                    self.home_mark_seen(cx);
                 }
                 Err(reason) if unsupported(&reason) => {
                     self.routines.unsupported = true;
@@ -248,7 +246,6 @@ impl Workspace {
                 Ok(snapshot) => {
                     self.routines.input = None;
                     self.routines.install(snapshot);
-                    self.home_mark_seen(cx);
                 }
                 Err(reason) => {
                     self.routines.error = Some(if reason == "routine action rejected" {

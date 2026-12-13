@@ -707,6 +707,11 @@ def _export_markdown_single(store, args, export_one, output_dir, lineage_is_logi
     except SessionWriteGuarded as exc:
         print(f"Exported, but not deleted: {exc}")
         return 1
+    except AuthorityRefusal as exc:
+        if exc.reason != 'session_protected':
+            raise
+        print(f"Exported, but not deleted: {exc.detail}")
+        return 1
     delegates = len(delete_target_ids) - 1
     delegate_suffix = f" and {delegates} delegate session{'' if delegates == 1 else 's'}" if delegates else ""
     print(f"Deleted exported session '{resolved_session_id}'{delegate_suffix}.")
@@ -741,6 +746,8 @@ def _cmd_delete(args, *, persistence=None):
         elif exc.reason == 'session_busy':
             print(f"Cannot delete session '{resolved_session_id}': it has a queued or running turn. "
                   "Wait for it to finish (or stop it), then retry.")
+        elif exc.reason == 'session_protected':
+            print(f"Cannot delete session '{resolved_session_id}': {exc.detail}")
         else:
             print(f"Cannot delete session '{resolved_session_id}': {exc.reason}")
         return 1

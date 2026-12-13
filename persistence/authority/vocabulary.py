@@ -13,6 +13,7 @@ __all__ = [
     "ADMITTED_REQUEST_CONFLICT",
     "CRON_PRINCIPAL_ID",
     "CRON_REQUEST_PREFIX",
+    "HOME_SESSION_KEY",
     "LEGACY_CREATION_SOURCES",
     "LEGACY_LOCAL_SOURCES",
     "NOT_CLIENT_LABELS",
@@ -35,6 +36,9 @@ STEERING = "steering"
 #: The scheduler's principal and the prefix of its request ids (``cron:<job>:<execution>``).
 CRON_PRINCIPAL_ID = "cron-owner"
 CRON_REQUEST_PREFIX = "cron:"
+
+#: Durable logical session used by the profile's shared Home.
+HOME_SESSION_KEY = "desktop:home_session:v1"
 
 #: Local surfaces whose unrouted rows are owner history the native resume adopts.
 LEGACY_LOCAL_SOURCES = frozenset({"cli", "tui", "gui", "desktop", "oneshot", "tool", "acp"})

@@ -77,6 +77,19 @@ def visible_rows(home, rows):
     return [r for r in rows if hidden.isdisjoint((r.get('id'), r.get('session_id'), r.get('resolved_id')))]
 
 
+def detach_home_cards(authority, lineage):
+    """Keep previously linked work as standalone cards in its original projects."""
+    home = Path(authority_persistence(authority).scope.profile_dir)
+    if not (home / 'projects.db').is_file():
+        return
+    with database(authority) as db, write_txn(db):
+        rows = db.execute("SELECT * FROM project_cards WHERE session_id IN (SELECT value FROM json_each(?))",
+                          (json.dumps(lineage),)).fetchall()
+        for row in rows:
+            board.update(db, row, session_id=None, status='todo', pr=None, model=None, attempt=None,
+                         prior_seq=0, detail=None, create_key=uuid.uuid4().hex)
+
+
 def sync_membership(authority, sid, text=''):
     """Called on new GUI creation, membership change and submission. Never enumerate old sessions."""
     from gateway.session_assist import session_project
@@ -90,6 +103,9 @@ def sync_membership(authority, sid, text=''):
         return
     project = session_project(authority, sid)
     with database(authority) as db, write_txn(db):
+        from gateway.session_home import is_home
+        if is_home(store, sid):
+            return  # Home's binder detaches any pre-existing card under this same database lock.
         row = db.execute('SELECT * FROM project_cards WHERE session_id=?', (sid,)).fetchone()
         if not project:
             if row and row['status'] != 'todo':

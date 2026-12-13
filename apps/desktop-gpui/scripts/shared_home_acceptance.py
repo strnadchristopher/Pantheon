@@ -1,0 +1,58 @@
+"""Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
+import json
+
+from fixture import FORMER_HOME, HOME, HOME_ATTENTION
+from parity_driver import require
+
+
+def journey(window, out, log):
+    window.click('noah-home')
+    window.state(home=True, session=FORMER_HOME)
+    window.click('draft')
+    losing_draft = 'Keep this draft on the earlier chat.'
+    window.ids.type_ascii(losing_draft)
+    window.state(draft=losing_draft)
+
+    window.click(f'stored:{HOME}')
+    canonical = window.state(home=False, session=HOME)
+    canonical_tile = canonical['state']['activeTile']
+    window.wait(lambda f: any(anchor.startswith('project-header/') for anchor in f['anchors']),
+                'ordinary chat did not display its project label')
+    window.click('draft')
+    reply = 'Help me review that packaging check.'
+    window.ids.type_ascii(reply)
+    window.state(draft=reply)
+
+    window.click('noah-home')
+    frame = window.state(home=True, session=HOME, draft=reply, activeTile=canonical_tile)
+    home_headers = [key.removeprefix('bot-chat-header/') for key in frame['anchors']
+                    if key.startswith('bot-chat-header/')]
+    require(len(home_headers) == 1, 'Home did not render one chat header')
+    require(f'project-header/{home_headers[0]}' not in frame['anchors'], 'Home displayed stale project metadata')
+    forbidden = {'noah-thread', 'noah-links', 'noah-chapter', 'noah-feed', 'home-expand'}
+    require(not forbidden.intersection(frame['anchors']), 'removed Home controls still paint')
+    require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1, 'attention was duplicated')
+    window.png(out / 'shared-home-attention.png')
+    (out / 'shared-home-attention.json').write_text(json.dumps(frame, indent=2))
+    window.click(f'stored:{FORMER_HOME}')
+    window.state(home=False, session=FORMER_HOME, draft=losing_draft)
+    window.click('new-chat')
+    window.state(home=False)
+    window.click('noah-home')
+    frame = window.state(home=True, session=HOME, running=False)
+    require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1,
+            'viewing Home delivered attention again')
+    window.state(draft=reply)
+    window.click('send')
+    window.wait(lambda f: ['user', reply] in f['state']['messages']
+                and not f['state']['running'] and f['state']['messages'][-1][0] == 'assistant',
+                'the normal Home composer could not reply to attention')
+    require(window.read()['state']['session'] == HOME, 'reply forked Home')
+    calls_path = log.with_name('composer-calls.jsonl')
+    require(calls_path.is_file(), 'missing fixture RPC dispatch log')
+    calls = [json.loads(line) for line in calls_path.read_text(encoding='utf-8-sig').splitlines()]
+    require(not any(c.get('method') == 'session.create' for c in calls), 'Home used client session.create')
+    require([c['session_id'] for c in calls if c.get('method') == 'prompt.submit'] == [HOME],
+            'fixture did not submit exactly one reply to the canonical Home')
+    window.png(out / 'shared-home-replied.png')
+    print('Shared Home attention and reply passed', flush=True)

@@ -518,7 +518,8 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+        if (not (method == 'session.resume' and params.get('home') is True)
+                and isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
             # A first read of a session recovery never restored: its compression catch-up (#140060)
@@ -903,6 +904,9 @@ class AuthorityConnection:
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, include_inventory=include_inventory)
 
     async def resume(self, ref, params):
+        if 'home' in params:
+            from gateway.session_home import resolve_resume
+            ref = await resolve_resume(self.authority, self.actor, ref, params)
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects

@@ -204,12 +204,12 @@ class MessageWritesMixin(MessageBase):
         return [outcome if outcome is not None else _row_outcome(next(inserted), RowDisposition.APPENDED) for outcome in resolved]
 
     def _append_detached(self, scope: ProfileScope, session_id: SessionId, content: str, display_kind: str, metadata: Mapping[str, JsonValue],
-                         match: Callable[[NewMessage], bool]) -> MessageId:
-        """A result that arrived between turns recorded once as a user row (``SessionDetachedResultsMixin._append_detached_result``): a row ``match`` finds in the session or its compression ancestors, any visibility, is returned instead; a new insert refuses under a live turn lease or on a session closed by compression."""
+                         match: Callable[[NewMessage], bool], *, role: str = "user") -> MessageId:
+        """A result that arrived between turns recorded once: an existing match in the compression lineage is reused."""
         for _sid, row in rows_of(self._backend, scope, compression_ancestors(self._backend, scope, str(session_id))):
             if match(row.message):
                 return MessageId(row.id)
-        message = NewMessage(role="user", content=content, timestamp=time.time(), display_kind=display_kind, display_metadata=dict(metadata))
+        message = NewMessage(role=role, content=content, timestamp=time.time(), display_kind=display_kind, display_metadata=dict(metadata))
         with self._write_transaction(scope):
             self._write_guards(scope, session_id, reject_live=("turn",))
             return MessageId(insert_rows(self._ns(scope), self._created(scope, session_id), [message], keep_reasoning=True)[0].id)
@@ -228,10 +228,13 @@ class MessageWritesMixin(MessageBase):
         return self._append_detached(scope, session_id, delivery.content, kind, delivery.metadata, match)
 
     def append_completion_note(self, session_id: SessionId, admission_id: str, content: str, display_kind: str,
-                               metadata: Mapping[str, JsonValue]) -> MessageId:
+                               metadata: Mapping[str, JsonValue], *, role: str = "user") -> MessageId:
+        if role not in {"user", "assistant"}:
+            raise ValueError("completion role must be user or assistant")
         scope = self._backend.scope
         return self._append_detached(scope, session_id, content, display_kind, {**metadata, "completion_admission": admission_id},
-                                     lambda message: (message.display_metadata or {}).get("completion_admission") == admission_id)
+                                     lambda message: (message.display_metadata or {}).get("completion_admission") == admission_id,
+                                     role=role)
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
                            reject_active_turn_lease: bool = False) -> ReplaceResult:

@@ -279,6 +279,14 @@ method!(Create, "session.create", Snapshot, {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::model_catalog::ModelChoice>,
 });
+// Same resume protocol, with server-owned Home resolution before attachment.
+method!(ResumeHome, "session.resume", Snapshot, {
+    pub session_id: String,
+    pub home: bool,
+    pub display_projection: bool,
+    pub display_only: bool,
+    pub include_inventory: bool,
+});
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
@@ -1577,5 +1585,26 @@ mod model_reply_tests {
         assert!(
             matches!(reply, ModelReply::Unchanged(n) if n.note.as_deref() == Some("Already on m"))
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_home_tests {
+    use super::*;
+
+    #[test]
+    fn home_resolves_over_resume_with_only_an_optional_migration_candidate() {
+        let request = ResumeHome {
+            session_id: "old-local-home".into(),
+            home: true,
+            display_projection: true,
+            display_only: true,
+            include_inventory: false,
+        };
+        assert_eq!(ResumeHome::NAME, "session.resume");
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["home"], true);
+        assert_eq!(value["session_id"], "old-local-home");
+        assert!(value.get("request_id").is_none());
     }
 }

@@ -255,6 +255,62 @@ def test_one_off_topics_get_no_project(env):
     run(go(), env)
 
 
+@pytest.mark.parametrize('direct', [True, False], ids=['explicit-name', 'helper-triage'])
+def test_home_skips_project_intent_and_keeps_auto_model_routing(env, monkeypatch, direct):
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: env['owner'].actor.subject)
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme', instructions='Use the project test suite.')
+    text = 'create a project named Night Market' if direct else 'the Gimme widget tests are failing'
+    env['fake'].route = {'tier': 'quick', 'reason': 'Quick check', 'project': {'match': 'existing', 'name': 'Gimme'}}
+
+    async def go():
+        candidate = await create(env)
+        home = await rpc(env, 'session.resume', home=True, session_id=candidate)
+        sid = home['session_id']
+        assert sid == candidate
+        assert await submit(env, sid, text, 'home-first') == text
+        info_ = await info(env, sid)
+        assert info_['session_project'] is None
+        assert info_['auto_routed'] and info_['route_tier'] == 'quick'
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert [project.id for project in pdb.list_projects(conn)] == [pid]
+
+        ordinary = await create(env, 'ordinary-project-chat')
+        await submit(env, ordinary, text, 'ordinary-first')
+        project = (await info(env, ordinary))['session_project']
+        assert project['name'] == ('Night Market' if direct else 'Gimme')
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert pdb.get_project(conn, pid) is not None
+            if direct:
+                assert len(pdb.list_projects(conn)) == 2
+
+    run(go(), env)
+
+
+def test_adopting_project_chat_as_home_detaches_the_board_card(env, monkeypatch):
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: env['owner'].actor.subject)
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme')
+
+    async def go():
+        sid = await create(env, project_id=pid)
+        assert (await info(env, sid))['session_project']['id'] == pid
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            card = conn.execute('SELECT id FROM project_cards WHERE session_id=?', (sid,)).fetchone()
+        assert card is not None
+
+        home = await rpc(env, 'session.resume', home=True, session_id=sid)
+        assert home['session_id'] == sid
+        assert home['info']['session_project'] is None
+        assert authority_persistence(env['authority']).sessions.get(sid).project_id == ''
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert pdb.get_project(conn, pid) is not None
+            detached = conn.execute('SELECT project_id, session_id, status FROM project_cards WHERE id=?', (card[0],)).fetchone()
+            assert tuple(detached) == (pid, None, 'todo')
+
+    run(go(), env)
+
+
 def test_a_manual_project_sticks_and_delete_detaches_without_touching_files(env, tmp_path):
     folder = tmp_path / 'notes'
     folder.mkdir()

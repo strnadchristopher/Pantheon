@@ -234,6 +234,7 @@ impl Workspace {
     ) -> Div {
         let key = tile.key;
         let title = self.tile_title(tile);
+        let project = self.tile_project(tile);
         let bot = tile.canonical_bot_chat || self.is_home(tile);
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
@@ -339,7 +340,7 @@ impl Workspace {
             })
             .child(
                 crate::ui::pantheon_ui::chat_name(
-                    self.tile_project(tile).as_ref(),
+                    project.as_ref(),
                     if bot && (self.is_home(tile) || title == "Bot Chat") {
                         String::new()
                     } else {
@@ -348,6 +349,13 @@ impl Workspace {
                     if active { palette.ink } else { palette.muted },
                     palette,
                 )
+                .when(project.is_some(), |name| {
+                    name.children(probe::region(
+                        &self.probe,
+                        format!("project-header/{key}"),
+                        None,
+                    ))
+                })
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM),
             )

@@ -20,6 +20,7 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from cron import inbox as _inbox
+from cron.home_delivery import deliver_local_result
 
 
 # Log-record parity with the origin module.
@@ -1953,10 +1954,7 @@ def _deliver_result(
             reached += not store_error
             continue
         if target["platform"] == "local":
-            from gateway.session_cron import deliver_to_local_chat
-            from hermes_constants import get_hermes_home
-            local_error = deliver_to_local_chat(get_hermes_home(), target["chat_id"],
-                                                cleaned_delivery_content, diagnostic=for_failure)
+            local_error = deliver_local_result(target['chat_id'], cleaned_delivery_content, diagnostic=for_failure)
             delivery_errors.extend([local_error] if local_error else [])
             reached += not local_error
             continue

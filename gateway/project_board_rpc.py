@@ -54,6 +54,19 @@ def _change(db, row, changes):
         return board.update(db, row, **changes)
 
 
+def _require_project_session(authority, session_id):
+    from gateway.session_home import is_home
+    if is_home(authority_persistence(authority), session_id):
+        raise AuthorityRefusal('invalid_project', field='session_id',
+                               detail='Shared Home does not belong to a project.')
+
+
+def _link_session(authority, row, session_id):
+    with sessions.database(authority) as db, write_txn(db):
+        _require_project_session(authority, session_id)
+        return board.update(db, row, session_id=session_id)
+
+
 async def _handle(connection, name, ref, params):
     actor, authority = connection.actor, connection.authority
     require_serving(authority)
@@ -260,6 +273,7 @@ async def _session(connection, row):
     if row['session_id']:
         ref = SessionRef(authority.profile_id, row['session_id'])
         authority.authorize(connection.actor, ref, 'session:submit')
+        await asyncio.to_thread(_require_project_session, authority, ref.session_id)
         return ref, row
     project = await asyncio.to_thread(_read, authority, projects_db.get_project, row['project_id'])
     if project is None:
@@ -277,7 +291,7 @@ async def _session(connection, row):
         ref = restore_local_session(authority, staged['session_id'])
     else:
         ref = staged
-    row = await asyncio.to_thread(_read, authority, _change, row, dict(session_id=ref.session_id))
+    row = await asyncio.to_thread(_link_session, authority, row, ref.session_id)
     return ref, row
 
 

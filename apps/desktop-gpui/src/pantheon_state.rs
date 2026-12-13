@@ -497,7 +497,7 @@ impl Workspace {
     /// The project shown for a tile: its row's (with edits), else the
     /// session info's (a brand-new chat before the list catches up).
     pub(crate) fn tile_project(&self, tile: &super::Tile) -> Option<ProjectRef> {
-        if !self.pantheon.supported {
+        if !self.pantheon.supported || self.is_home(tile) {
             return None;
         }
         let sid = tile.stored.as_deref()?;

@@ -364,6 +364,12 @@ class SQLiteSessionRepository:
 
     # ── writes ──
 
+    def bind_home(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        from persistence.sqlite.conversation._store.local import bind_home
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return _ids(holder._execute_write(lambda conn: bind_home(conn, session_id)))
+
     def create(self, spec: NewSession) -> SessionId:
         config = dict(spec.model_config or {})
         if marker := _MARKER_OF_KIND.get(spec.lineage_kind):

@@ -5,6 +5,8 @@ import json
 import threading
 from collections import OrderedDict
 
+from persistence.authority.vocabulary import HOME_SESSION_KEY
+from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._schema_ddl import (
     LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
 )
@@ -72,6 +74,27 @@ def owned_lineage_ids(conn, session_id):
     with its current target, and an earlier segment's gap breaks the lineage, so a lone segment
     delete strands the rest (and the owner's queued work) readable but never continuable."""
     return list(dict.fromkeys([session_id, *local_conversation_ids(conn, session_id)]))
+
+
+def bind_home(conn, session_id):
+    if conn.execute('SELECT 1 FROM sessions WHERE id=?', (session_id,)).fetchone() is None:
+        raise AuthorityRefusal('not_found')
+    conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (HOME_SESSION_KEY, session_id))
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (HOME_SESSION_KEY,)).fetchone()[0]
+    if saved != session_id:
+        raise AuthorityRefusal('admission_conflict', field='session_id')
+    lineage = owned_lineage_ids(conn, session_id)
+    # Empty membership also disables project inference from the workspace.
+    conn.execute("UPDATE sessions SET project_id='', runtime_revision=runtime_revision+1 "
+                 "WHERE id IN (SELECT value FROM json_each(?)) AND project_id IS NOT ''", (json.dumps(lineage),))
+    return lineage
+
+
+def is_home_target(conn, session_id):
+    return conn.execute(
+        'SELECT 1 FROM sessions s JOIN state_meta m ON (m.value=s.id OR m.value=s.chat_id) '
+        'WHERE s.id=? AND m.key=?', (session_id, HOME_SESSION_KEY),
+    ).fetchone() is not None
 
 
 def local_conversation_ids(conn, session_id):

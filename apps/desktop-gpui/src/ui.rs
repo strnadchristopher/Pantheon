@@ -1089,10 +1089,6 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
-            .children(
-                self.home_rail(tile, palette, cx)
-                    .map(|rail| column().items_center().w_full().flex_none().child(rail)),
-            )
             .child(if has_thread {
                 self.conversation(tile, palette, cx)
             } else {

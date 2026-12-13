@@ -402,6 +402,27 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
+    def bind_home(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        from persistence.authority.vocabulary import HOME_SESSION_KEY
+        from persistence.core.errors import AuthorityRefusal
+        from . import state_meta
+
+        scope = self._backend.scope
+        table = self._table(scope)
+        with self._flags_lock:
+            if session_id not in table:
+                raise AuthorityRefusal('not_found')
+            if state_meta.state_meta_table(self._backend, scope).setdefault(HOME_SESSION_KEY, session_id) != session_id:
+                raise AuthorityRefusal('admission_conflict', field='session_id')
+            lineage = self._owned_lineage_ids(scope, session_id)
+            runtime = authority_state(self._backend, scope).snapshot['sessions']
+            for sid in lineage:
+                if sid in table and table[sid].get('project_id') != '':
+                    table[sid]['project_id'] = ''
+                    if sid in runtime:
+                        runtime[sid]['revision'] += 1
+            return tuple(SessionId(sid) for sid in lineage)
+
     def create(self, spec: NewSession) -> SessionId:
         scope = self._backend.scope
         config = copy.deepcopy(dict(spec.model_config or {}))

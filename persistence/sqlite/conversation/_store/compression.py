@@ -336,6 +336,11 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     # Compression continuations and forks/branches carry the parent's explicit project membership;
     # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
     inherit_project = "_reset_from" not in (model_config or {})
+    project_id = parent["project_id"] if inherit_project else None
+    if not inherit_project:
+        from persistence.sqlite.conversation._store.local import is_home_target
+        if is_home_target(conn, parent_session_id):
+            project_id = ""
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -358,7 +363,7 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
-            parent["project_id"] if inherit_project else None),
+            project_id),
     )
 
 
