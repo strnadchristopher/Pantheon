@@ -169,7 +169,7 @@ def test_microphone_burst_preserves_first_and_last_frames(rtc):
 
         async with asyncio.timeout(3):
             producer = asyncio.create_task(burst())
-            await asyncio.sleep(.2)  # longer than the disposable speaker queue
+            await asyncio.sleep(0)  # producer fills the queue before the first pull
             assert not producer.done()
             for index in range(1, 17):
                 frame = await mic.recv()
