@@ -325,20 +325,50 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
+# Parsed entries per catalog dir, keyed by every entry file's ``file_cache_version``: the desktop polls
+# ``plugins.manage list`` and each call used to rebuild ~3,000 entries (YAML copy + validation) from
+# unchanged files. Entries are shared between callers, which only read them (``dataclasses.replace``
+# for variants); each call gets its own list.
+_CATALOG_CACHE: dict[Path, tuple[tuple, tuple[PluginCatalogEntry, ...]]] = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
+
+
+def _catalog_files(root: Path) -> list[Path]:
+    return [p for p in sorted(root.glob("*.yaml")) if p.name != "removed.yaml"]
+
+
+def _catalog_signature(paths: list[Path]) -> Optional[tuple]:
+    """Names + content signatures of *paths*; ``None`` when one vanished mid-listing (do not cache)."""
+    from utils import file_cache_version
+    try:
+        return tuple((p.name, file_cache_version(p)) for p in paths)
+    except OSError:
+        return None
+
+
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
-    Malformed entries are skipped with a warning — never raises."""
+    Malformed entries are skipped with a warning — never raises. Unchanged files are not re-read."""
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
+    paths = _catalog_files(root)
+    signature = _catalog_signature(paths)
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(root)
+        if signature is not None and cached is not None and cached[0] == signature:
+            return list(cached[1])
     entries = []
-    for path in sorted(root.glob("*.yaml")):
-        if path.name == "removed.yaml":
-            continue
+    for path in paths:
         data = _read_yaml(path)
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
             entries.append(entry)
+    if signature is not None:
+        with _CATALOG_CACHE_LOCK:
+            if root not in _CATALOG_CACHE and len(_CATALOG_CACHE) >= 16:
+                _CATALOG_CACHE.clear()
+            _CATALOG_CACHE[root] = (signature, tuple(entries))
     return entries
 
 
