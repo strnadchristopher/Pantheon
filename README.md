@@ -1,61 +1,50 @@
 <p align="center">
-  <img src="assets/pantheon/mascot.png" width="160" alt="Pantheon's helmeted woman mascot with a feathered crest">
+  <img src="assets/pantheon/oracle.png" width="208" alt="Pantheon’s oracle, a black-and-white manga portrait with an eclipse crown and curling tentacles">
 </p>
 
-# Pantheon 1.0 — A Fork of Nous Research's Hermes
+# Pantheon
 
-An agent that keeps going, cleans up after itself, and learns to write like you. Less context spent on instructions. More evidence that the work is actually happening.
+**A desktop for what happens after you hit Send.**
 
-![Pantheon: pilgrims with lanterns approach a gothic cathedral whose rose window opens onto a vast, half-seen presence in the void](assets/pantheon/hero.webp)
+Talking to an agent is a strange new thing to do with a computer. The window we do it in would look familiar to anyone who used instant messaging twenty years ago.
 
-**[Install the desktop](#install-pantheon)** · **[Watch the explainer](#54-seconds-on-why-pantheon)** · **[Upstream documentation](https://hermes-agent.nousresearch.com/docs/)** · **[MIT license](LICENSE)**
+That window made sense when the thing you were waiting for was a reply. Ask an agent to fix a crash and it might spend the next half hour reading code, trying a patch and running tests. Halfway through, you remember the crash only happens on Windows.
 
-Pantheon is Christopher's fork of **[Hermes Agent, built by Nous Research](https://github.com/NousResearch/hermes-agent)**. It keeps Hermes' tools, skills, memory, model choice, and messaging gateway, then adds safeguards for the ordinary failures of long-running agent work: going quiet, leaving a disk full of artifacts, and spending too much context on instructions.
+You should be able to tell it that **right now**. You should also be able to see what it tried, leave it working, and come back to a pull request you can review.
 
-## Know whether it is working
+Pantheon is an independently maintained fork of **[Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com)**. Hermes provides the agent, its memory, skills, tools and gateway. We built a native desktop around the work it does, then went after the time and tokens lost along the way.
 
-![A hooded watchman in a belfry holds up a lantern to a turning astrolabe: keeping vigil over work in progress](assets/pantheon/liveness.webp)
+**[Install Pantheon](#install-pantheon)** · [See the measurements](#where-the-time-and-tokens-go) · [Read the source](apps/desktop-gpui/src) · [MIT license](LICENSE)
 
-Every session shows **Working / Waiting / Idle / Stalled**, in the desktop and the CLI/TUI. Those labels are backed by an activity ledger: tool calls, output, and process heartbeats.
+![A release checklist and editable notes inside a Pantheon conversation, with the branch and changed files above the composer](assets/pantheon/launch-review.webp)
 
-A watcher looks for soft locks, including a background terminal job that stops producing output or a turn that ends promising work with nothing running. It nudges the agent once to continue. Jobs that remain stuck surface as **Stalled**, rather than looking busy forever. The signal makes a failure visible; it does not guarantee every task will finish.
+<sub>Launch review in the native desktop. The notes and checklist are interactive in the app. This capture uses synthetic data from the acceptance suite. Features described here may reach beta before the stable release.</sub>
 
-## Cleanup is part of the job
+## While the agent works
 
-![An acolyte sweeps ash and scattered pages into a brazier in a vaulted crypt-library, watched from the dark](assets/pantheon/janitor.webp)
+**Change course without starting over.** While the agent works, Send becomes **Steer**. Give it the Windows detail now, or press **Alt+Enter** to queue a separate request for later. Stop is still there when you actually want to stop.
 
-**Janitor** reclaims inactive, clean linked Git worktrees that Pantheon recorded or found under an agent worktree root. It verifies that the commits will stay reachable and keeps branches intact. When a checkout still contains work, Janitor can reclaim idle build directories that Git ignores and that match the configured rebuildable names. Low disk space accelerates cleanup, and critical disk space pauses guarded heavy work. Use `hermes cleanup` to preview decisions and `hermes cleanup --audit` to review removals.
+**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. The top edge shows estimated progress when there’s a plan to measure against. The transcript tells you what happened in plain language. Open a step to inspect the command and its output.
 
-```bash
-hermes cleanup             # preview by default; inspect before deleting
-```
+**Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
 
-## Your words, your voice
+**Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open.
 
-![A scribe copies a letter by candlelight while his shadow on the wall takes another shape](assets/pantheon/talk-like-me.webp)
+**Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it.
 
-**Talk like me** learns from text **you typed**, extracts writing rules and mannerisms, and uses them when responding. It does not learn your voice from the agent's own output.
+## A spinner can’t tell you a build is stuck
 
-It is on by default. Settings includes a toggle and a preview so you can inspect the voice before keeping it.
+Pantheon uses tool calls, process heartbeats and output to distinguish **Working**, **Waiting**, **Idle** and **Stalled**. The desktop and terminal share that record. If a turn promises more work but leaves nothing running, a watcher can nudge it once. If it stays stuck, you can see that too.
 
-```bash
-hermes talk-like-me view   # inspect the learned style
-hermes talk-like-me reset  # clear it
-```
+Long jobs leave things behind. **Janitor** checks whether a worktree is clean and its commits will stay reachable before reclaiming it. It can also clear ignored, rebuildable output from idle checkouts. Run `hermes cleanup` to preview the decisions or `hermes cleanup --audit` to see what it removed.
 
-## Calibrated for current models
+## Where the time and tokens go
 
-![Two alchemists weigh a heavy stack of scrolls and chains against a single luminous crystal, and the crystal wins](assets/pantheon/measured.webp)
+A tool call costs more than the command itself. The model reads instructions, decides what to do, waits for a result and reads that result back. Repeat that loop across a long task and small costs add up.
 
-Following Anthropic's [*Unhobbling agent harnesses*](https://claude.dev/blog/unhobbling-agent-harnesses/), Pantheon 1.0 removes harness structure that frontier models no longer need:
+Pantheon cut the default persona from **8.5 KB to 4.4 KB**. Skills load when they apply. Rules that a test can enforce live in tests instead of taking up space in every conversation. Project instructions go into the session when they change, rather than on every follow-up.
 
-- **The skills prompt no longer forces loading.** "Even partially relevant… you MUST load… err on the side of loading" became a plain statement of what skills hold and when one applies.
-- **No generic "don't stop early" booster.** The bar stays: a real artifact backed by tool output, and no fabricated results.
-- **Plain formatting hints.** No "lean into it" or "actively reach for" on rich-text chats.
-- **No always-loaded skill.** Skills load when the task calls for them.
-- **The persona prompt was cut from 8.5 KB to 4.4 KB.** Repeated rules and stale roles are gone.
-
-**Before/after, measured:** 9 tasks (bug fixes, a code review with planted bugs, debugging, structured extraction, config edits, a git commit, Q&A) × 2 reps on Claude Opus 5.5. The model, effort and tools were held constant. Only the prompts changed.
+We tested the prompt changes on nine tasks, twice each, using Claude Opus 5.5 with the same effort and tools. The tasks included debugging, reviewing code for planted bugs and making a Git commit.
 
 | | Before | After | Change |
 |---|---|---|---|
@@ -65,28 +54,17 @@ Following Anthropic's [*Unhobbling agent harnesses*](https://claude.dev/blog/unh
 | Tool calls | 66 | 60 | **−9%** |
 | Cost (API-equivalent) | $3.32 | $2.94 | **−11%** |
 
-Both conditions passed every task in this small sample. The results show lower estimated cost, not a general quality or speed gain.
+Both versions passed all 18 runs. This compares two Pantheon prompt configurations, not a head-to-head test against current upstream Hermes. The cost is an API-equivalent estimate.
 
-## Less context, fewer ambiguous states
+**On Linux**, Pantheon can wake up as soon as a terminal process exits. Median time to notice completion fell from **407 ms to 307 ms** in the fork’s benchmark. The command takes the same time to run. The agent can start its next step sooner.
 
-- **Smaller agent-facing docs:** approximately **161 KB → 16.8 KB**. Enforceable rules moved into tests and lints instead of riding in every agent context.
-- **Measured quality, not just fewer bytes:** a preregistered, blinded ablation scored median **10.0** with full docs, **9.5** with area docs, **8.5** with minimal docs, and **9.0** with the pruned set. The pruned set passed the preregistered **8.5 non-inferiority bar**. These are results from that evaluation, not a promise about every model or task.
-- **Explicit lifecycle contracts:** **12 typed state machines** span the backend and the clients. Illegal transitions are rejected; a lint blocks new ad-hoc status strings.
-- **Quicker terminal completion on Linux:** pidfd exit wake reduced measured median completion latency from **407 ms to 307 ms** in the fork's benchmark. This measures exit notification, not shell-command execution speed.
+**On the desktop**, Rust and GPUI replace the Electron client. The transcript renders the rows in view. When your session list hasn’t changed, the gateway can say so without sending it all over again. The [native client](apps/desktop-gpui/README.md) and [performance harness](apps/desktop-gpui/scripts/perf_bench.py) are in this repository.
 
-## A native desktop
+## An agent you can make your own
 
-Pantheon's desktop is the **native GPUI client** ([`apps/desktop-gpui`](apps/desktop-gpui/README.md)), written in Rust, with Pantheon branding and a **56 px navigation rail**. It replaces the Electron client, which Pantheon no longer builds or ships. It is an ongoing implementation, not a claim of full feature parity with upstream's Electron desktop. Electron builds installed earlier keep connecting to Pantheon's gateway.
+**Talk like me** learns writing preferences from words you typed. You can inspect the rules with `hermes talk-like-me view`, turn learning off in Settings or clear the rules with `hermes talk-like-me reset`.
 
-![Real Pantheon native desktop showing the navigation rail and chat layout](assets/pantheon/desktop-native.webp)
-
-<sub>Real application screenshots from a scripted parity fixture using a mock model. These demonstrate the interfaces, not a live model run or a completed user task.</sub>
-
-## Updates you can review
-
-The fork desktop uses its own **[GitHub Releases feed](https://github.com/strnadchristopher/Pantheon/releases)** for self-updates. Versioned installs retain the previous version for safe rollback. Check the release's hashes before installing, and keep a known-good archive.
-
-**Coming next: the Updates surface.** The dedicated interface for reviewing updates and upstream intake is in development. Pantheon's intake direction is a weekly upstream briefing followed by **selective, reviewed, recorded cherry-picks**, rather than wholesale merges. Older release automation documentation still describes the previous weekly-merge workflow; it is not evidence that the new review surface is already available.
+The [Hermes foundation](#the-hermes-foundation) is still here. Keep your profiles, use your preferred model and reach the same gateway from the terminal or a messaging app.
 
 ## Install Pantheon
 
@@ -148,45 +126,15 @@ hermes gateway start  # start the configured gateway
 
 In a conversation, use `/new` for a fresh session, `/model` to change models, `/compress` to compact context, and `/help` for the current command list. Use `Ctrl+C` in the CLI or `/stop` in messaging to interrupt work.
 
-### Upstream installation and documentation
+For the shared agent and CLI, see the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/). For Pantheon desktop issues, use [this fork’s tracker](https://github.com/strnadchristopher/Pantheon/issues).
 
-If you want **upstream Hermes instead of Pantheon**, use Nous Research's official installers:
+## Credits
 
-```bash
-# Linux, macOS, WSL2 — upstream Hermes, not this fork
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-```
+**Nous Research created Hermes Agent.** We owe its authors and contributors the learning loop and agent infrastructure that made Pantheon possible. Pantheon is maintained independently and is not an official Nous Research release.
 
-```powershell
-# Native Windows — upstream Hermes, not this fork
-iex (irm https://hermes-agent.nousresearch.com/install.ps1)
-```
-
-Upstream docs explain the shared core; Pantheon-specific behavior is described above and in this checkout.
-
-| Guide | What it covers |
-| --- | --- |
-| [Installation](https://hermes-agent.nousresearch.com/docs/getting-started/installation) | Supported platforms and install ownership |
-| [CLI](https://hermes-agent.nousresearch.com/docs/user-guide/cli) | Commands, sessions, keybindings |
-| [Configuration](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) | Profiles, providers, tools, settings |
-| [Messaging](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Gateway setup and platform connections |
-| [Skills](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) | Procedural memory and the Skills Hub |
-| [Security](https://hermes-agent.nousresearch.com/docs/user-guide/security) | Approvals and isolation |
-| [Contributing](CONTRIBUTING.md) | Source and test environment setup |
-
-## Relationship to upstream and credits
-
-![Hooded scholars gather around a glowing codex in a ruined cathedral open to the void](assets/pantheon/conclave.webp)
-
-**Hermes Agent was created by [Nous Research](https://nousresearch.com).** Pantheon is an independently maintained fork, not an official Nous Research release. The upstream project, its contributors, and its learning-loop foundation make this work possible. Upstream improvements should be assessed for compatibility and brought in selectively with their authorship and attribution intact.
-
-Pantheon uses direct provider and account model inventories, with profile-scoped offline caches. See the [runtime independence and migration notes](INDEPENDENCE.md) and [third-party notices](NOTICES).
-
-Fork-specific reports belong in [this fork's issue tracker](https://github.com/strnadchristopher/Pantheon/issues). For the broader Hermes community, see [Nous Research's Discord](https://discord.gg/NousResearch).
+See [runtime independence and migration notes](INDEPENDENCE.md), [third-party notices](NOTICES) and [artwork credits](assets/pantheon/README.md).
 
 **Google OAuth:** Forks and redistributions need their own Google Cloud OAuth client; they must not reuse Nous Research's Client ID. Connect with Gemini also requires Google's approval for that client.
-
-The supplied Pantheon mascot anchors the visual identity. README paintings are AI-generated in an old-master, gothic cosmic-horror style; desktop images are real application screenshots. Asset provenance, video source notes, and verification are in [the media notes](assets/pantheon/README.md).
 
 ## License
 
@@ -195,4 +143,4 @@ Pantheon is released under the **MIT License**, the same license as Hermes Agent
 - **Upstream copyright is kept.** Nous Research's copyright and permission notice stay intact in `LICENSE`, as MIT requires for copies and substantial portions.
 - **Third-party notices are kept.** Bundled [Hermes GenUI](plugins/hermes-genui/LICENSE) is MIT, © Sagar Mainkar. The native desktop's tiling code has its own [license notice](apps/desktop-gpui/TILING-LICENSE). Rust and npm dependencies keep their own licenses through their lockfiles.
 - **Names.** "Hermes" and "Nous Research" identify the upstream project. Pantheon is independent and isn't endorsed by Nous Research. Commands and paths still say `hermes` only for compatibility.
-- **Art.** The paintings in `assets/pantheon/` were generated for this project. The title lettering uses Cinzel and Cormorant Garamond, both under the SIL Open Font License.
+- **Art.** The oracle portrait and paintings in `assets/pantheon/` were generated for this project. The title lettering uses Cinzel and Cormorant Garamond, both under the SIL Open Font License.
