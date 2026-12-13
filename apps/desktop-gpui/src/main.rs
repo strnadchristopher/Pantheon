@@ -9,7 +9,6 @@ mod boot_recovery;
 mod brand;
 mod classic;
 mod composer_ui;
-mod cut_metal;
 mod discovery;
 mod editor;
 mod highlighting;

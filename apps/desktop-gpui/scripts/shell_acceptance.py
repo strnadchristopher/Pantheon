@@ -1115,6 +1115,8 @@ def send_journey(window, out):
         window.ids.button(False)
     window.state(home=True, draftFocused=True)
 
+    from home_actions_acceptance import exercise_home
+    exercise_home(window, out)
     for theme, glass in [("Walglass", True), ("Light", False)]:
         set_appearance(window, theme, glass)
         prefix = f"send-{theme.lower()}"

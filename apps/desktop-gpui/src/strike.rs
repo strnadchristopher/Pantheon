@@ -62,7 +62,7 @@ impl Strike {
 impl Render for Strike {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let f = self.face.as_ref().expect("configured before layout");
-        let p = f.palette;
+
         let active = !f.disabled;
         let gather = active && (self.hover || f.focus.is_focused(w));
         let motion = !reduced_motion();
@@ -76,7 +76,7 @@ impl Render for Strike {
         let held = f.accepted.and_then(|_| f.probe.as_ref()?.release_frame());
         let age = held.unwrap_or_else(|| {
             f.accepted
-                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.26)
+                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.40)
         });
         let releasing = motion && age < 1.;
         if (releasing && held.is_none())
@@ -87,59 +87,84 @@ impl Render for Strike {
         {
             w.request_animation_frame();
         }
-        // The label sits on the brand glass whose pair Walglass validates
-        // (on_brand over brand); the metal and sheen stay at the edges.
-        let finish = crate::cut_metal::Finish {
-            tone: if active {
-                crate::cut_metal::Tone::Primary
-            } else {
-                crate::cut_metal::Tone::Disabled
-            },
-            palette: p,
-            charged,
-            pressed,
-            focused: active && f.focus.is_focused(w),
-            motion,
+        let palette = f.palette;
+        let light = palette.brand_ink;
+        let pulse = if releasing { (1. - age).powi(2) } else { 0. };
+        let power = if pressed {
+            0.
+        } else {
+            charged * 0.24 + pulse * 0.46
         };
-        let ink = crate::cut_metal::ink(&finish);
-        // Pressing seats the face by a pixel (always: it is feedback, not motion).
-        let drop = if pressed || (motion && age < 0.105) {
-            1.
+        let ink = if active {
+            // Glass clears canvas; use opaque ink against the inverted face.
+            rgb(if palette.ink.l > 0.5 {
+                0x10101c
+            } else {
+                0xffffff
+            })
+            .into()
+        } else {
+            palette.muted
+        };
+        let fill = if active {
+            palette.ink
+        } else {
+            palette.ink.opacity(0.07)
+        };
+        // Keep the hit target stationary. Only the surface seats and the arrow lifts.
+        let inset = if pressed { 1. } else { 0. };
+        let lift = if releasing {
+            16. * ease(age * 1.8)
+        } else if motion && !pressed {
+            charged
         } else {
             0.
         };
         let face = row()
             .absolute()
-            .left_0()
-            .right_0()
-            .top(px(drop))
-            .h(px(31.))
-            .rounded(px(8.))
-            .shadow(crate::cut_metal::glow(&finish))
+            .left(px(inset))
+            .right(px(inset))
+            .top(px(inset * 2.))
+            .h(px(32. - inset * 2.))
+            .rounded(px(9.))
+            .bg(fill)
+            .when(power > 0., |key| {
+                key.shadow(vec![BoxShadow {
+                    color: light.opacity(power),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(14.),
+                    spread_radius: px(-1.),
+                }])
+            })
+            .when(active && f.focus.is_focused(w), |key| {
+                key.border_2().border_color(light)
+            })
             .justify_center()
-            .gap(px(8.))
-            .text_size(px(13.))
+            .gap(px(6.))
+            .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink)
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| crate::cut_metal::paint(bounds, &finish, window),
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(if f.steer { "Steer" } else { "Send" })
             .child(
                 div()
                     .relative()
-                    .child(if f.steer { "Steer" } else { "Send" }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(crate::icons::icon("enter", ink, 14.)),
+                    .size(px(16.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-lift))
+                            .child(crate::icons::icon("arrow-up", ink, 16.)),
+                    )
+                    .when(releasing, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .top(px(16. - lift))
+                                .child(crate::icons::icon("arrow-up", ink, 16.)),
+                        )
+                    }),
             );
-        let light = p.brand_ink;
         div()
             .relative()
             .size_full()
@@ -177,7 +202,7 @@ impl Render for Strike {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn release_moves_left_then_stops() {
+    fn release_eases_out_then_stops() {
         assert_eq!(super::ease(0.), 0.);
         assert_eq!(super::ease(0.5), 0.875);
         assert_eq!(super::ease(1.1), 1.);

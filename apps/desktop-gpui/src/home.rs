@@ -40,9 +40,7 @@ impl Workspace {
     }
 
     pub(crate) fn home_name(&self) -> &str {
-        self.agent_name
-            .as_ref()
-            .map_or("Noah", |name| name.as_ref())
+        "Home"
     }
 
     pub(crate) fn is_home(&self, tile: &Tile) -> bool {

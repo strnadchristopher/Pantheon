@@ -52,33 +52,10 @@ impl Workspace {
                 .relative()
                 .w_full()
                 .h(px(32.))
-                .gap(px(8.))
+                .gap(px(12.))
                 .px(px(10.))
                 .when(current, |entry| entry.bg(palette.selected))
-                .child(
-                    div()
-                        .flex_none()
-                        .relative()
-                        .size(px(16.))
-                        .id("home-bot")
-                        .when(!crate::shell_widgets::reduced_motion(), |bot| {
-                            bot.group_hover("home-launcher", |s| s.top(px(-1.)))
-                                .group_active("home-launcher", |s| s.top(px(1.)))
-                        })
-                        .child(crate::icons::icon("agent", palette.ink, 16.))
-                        // Light the antenna as the bot perks up.
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(6.))
-                                .top_0()
-                                .size(px(4.))
-                                .rounded_full()
-                                .bg(palette.brand_ink)
-                                .opacity(if current { 1. } else { 0. })
-                                .group_hover("home-launcher", |s| s.opacity(1.)),
-                        ),
-                )
+                .child(crate::brand::eye(palette.ink, 20.))
                 .child(
                     div()
                         .min_w_0()

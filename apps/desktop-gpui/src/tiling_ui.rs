@@ -234,7 +234,7 @@ impl Workspace {
     ) -> Div {
         let key = tile.key;
         let title = self.tile_title(tile);
-        let bot = tile.canonical_bot_chat;
+        let bot = tile.canonical_bot_chat || self.is_home(tile);
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
@@ -339,22 +339,29 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::brand::wordmark(palette.dark, 12.))
-                        .when(title != "Bot Chat", |identity| {
-                            identity.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.brand_ink)
-                                    .child("Bot Chat"),
-                            )
-                        }),
+                        .child(crate::brand::eye(palette.ink, 24.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink)
+                                .child("Home"),
+                        )
+                        .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
+                            90.,
+                            linear_color_stop(palette.ink.opacity(0.42), 0.),
+                            linear_color_stop(palette.ink.opacity(0.), 1.),
+                        ))),
                 )
             })
             .child(
                 crate::ui::pantheon_ui::chat_name(
                     self.tile_project(tile).as_ref(),
-                    title,
+                    if bot && (self.is_home(tile) || title == "Bot Chat") {
+                        String::new()
+                    } else {
+                        title
+                    },
                     if active { palette.ink } else { palette.muted },
                     palette,
                 )
