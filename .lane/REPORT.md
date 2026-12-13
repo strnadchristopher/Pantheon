@@ -67,6 +67,45 @@ That costs about 2 frames/s while a field is focused.
 
 No pytest files touched.
 
+## Round 2: rebased onto origin/beta `9476cb9059`
+The branch is rebased from `8211f381ba` onto `9476cb9059` (praxis-duplex merge
+plus GPUI editor changes). The editor commit applied cleanly. Two conflicts in
+`scripts/shell_acceptance.py` `main()`: beta replaced the per-flag `if` blocks with
+a loop over `PARITY_SESSION_CANVAS / STUDIO / SEND / PRAXIS_VOICE`. Resolved by
+keeping beta's loop and adding the `PARITY_SMOOTH_CARET_ONLY` value forward
+after it. The value is forwarded rather than forced to "1", so `=all` still works.
+
+I read beta's editor changes for interaction with the glide:
+- The prepaint state is now `(Layout, Hitbox)`. Paint binds `(layout, hitbox)`, and
+  my `painted_caret(…, layout, …)` call composes unchanged.
+- Row-based Up/Down (`row_step`), the wrapped-row `index`, and reveal using the
+  caret row's height only change *which* logical caret is chosen. The glide
+  follows whatever `caret_rect` reports.
+- The transcript wheel `scroll_wheel` only changes `editor.scroll`. Glide spots
+  are in content space, so a wheel scroll moves the caret with the text and
+  starts no glide.
+- Behaviour shift: Up-arrow recall of the last message now uses `replace` (one
+  undoable edit) instead of `set_text`. So the caret now *glides* to the end
+  of the recalled text instead of landing there, just as a paste does. Left as is.
+
+### Gates on the rebased head (`fd04afb4a8` before this report commit; source unchanged by it)
+| Command | Result |
+|---|---|
+| `archie.sh check` | **rc 101: E0063 missing field `voice` in `wire::Submit`** in the integration tests `tests/remote_gateway.rs:195` and `tests/wire_bytes_bench.rs:674`. These are beta files this lane doesn't touch, and the same errors occur with `src/` reverted to pure `9476cb9059`, so this comes from beta. The lib and bin targets compile: 5 warnings, all in untouched files, 0 in touched code. |
+| `archie.sh test` | ok: lib 244 passed; bin 76 passed (including the 6 `editor::caret::tests`); 0 failed |
+| `archie.sh build` | release Finished |
+| `archie.sh accept PARITY_SMOOTH_CARET_ONLY=1` | `Gamescope shell acceptance passed` (`accept-smooth-caret.XTtTxW`) |
+| `archie.sh accept PARITY_SMOOTH_CARET_ONLY=all` (smooth caret + existing composer journey) | `Gamescope shell acceptance passed` (`accept-smooth-caret.g8ooQa`) |
+| `archie.sh accept PARITY_EDITOR_ONLY=1` | **Fails: "400-line editor oscillated"** (`c5cJTD`). The identical failure, with the same scroll values 47309 → 52040, occurs on pure beta source (`lLFz4w`). Another pure-beta run failed earlier, with "incremental wrapping differs from fresh layout" (`hBnZci`). This comes from beta (or is flaky there), not the caret. The editor journey therefore no longer gives this lane a green regression signal on the new base. |
+| `archie.sh accept` (full journey) | **Still fails in the quota area.** On the lane: `quota_tab_journey` "Artifacts did not replace Quota" (`3nuoaH`), the same as round 1. On pure beta source it fails one step earlier: "control rightbar-quota not painted" (`eExC5j`). So this predates the lane. |
+
+Fresh smooth-caret numbers (XTtTxW): the live Home glide painted 549 → 424 →
+370 → 360, then settled (a faster compositor cadence than round 1). The held
+sequence is identical: 549, 498, 457, 412, 377, 362, 360. Idle editor paints per
+1 s: before `[5, 1, 2]`, after `[1, 1, 2]`. The caret adds no idle frames.
+Screenshots on Noah were refreshed from XTtTxW. After the base comparisons,
+Archie's release binary was rebuilt from the lane source.
+
 ## Evidence
 The live (unheld) Home glide, sampled from probe frames. Logical target 360 px,
 start 549 px:
