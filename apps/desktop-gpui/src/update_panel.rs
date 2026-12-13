@@ -770,6 +770,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `gpui::*` also exports gpui's `test` attribute, which expands back into
+    // `#[test]` and recurses forever; pin the standard one.
+    use std::prelude::v1::test;
 
     fn status(json: serde_json::Value) -> Option<Result<ForkRuntimeStatus, String>> {
         Some(Ok(serde_json::from_value(json).expect("status")))
