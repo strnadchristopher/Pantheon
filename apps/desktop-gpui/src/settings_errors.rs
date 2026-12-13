@@ -1,13 +1,17 @@
 //! Settings → Errors: everything the workspace reported, newest first, in a
-//! short list that scrolls inside itself. Nothing here ever touches the stage.
+//! list that fills the pane and scrolls inside itself. Nothing here ever
+//! touches the stage.
 use super::{button, column, muted, row};
 use crate::{probe, shell_widgets::tooltip, theme::Palette, workspace::Workspace};
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::error_log::{ErrorEntry, ago};
 use std::time::Instant;
 
-/// About six one-line rows; longer lists scroll inside the box.
-const LIST_HEIGHT: f32 = 288.;
+/// The list never shrinks below about six one-line rows.
+const LIST_MIN_HEIGHT: f32 = 240.;
+/// The trailing metadata: a ×N slot and an age, fixed so rows line up.
+const REPEAT_SLOT: f32 = 40.;
+const AGE_SLOT: f32 = 30.;
 
 impl Workspace {
     pub(super) fn error_rows(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -19,10 +23,18 @@ impl Workspace {
         }
         let now = Instant::now();
         let count = self.errors.len();
+        let scroll = &self.error_scroll;
+        let overflow = scroll.max_offset().height;
+        // "More below": the overlay's soft fade, only while rows are hidden under it.
+        let more = overflow > px(0.) && scroll.offset().y > -overflow + px(1.);
         column()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .gap(px(10.))
             .child(
                 row()
+                    .flex_none()
                     .justify_between()
                     .px(px(10.))
                     .child(
@@ -53,6 +65,10 @@ impl Workspace {
             .child(
                 div()
                     .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(LIST_MIN_HEIGHT))
                     .mx(px(10.))
                     .rounded(px(10.))
                     .border_1()
@@ -62,15 +78,36 @@ impl Workspace {
                     .child(
                         column()
                             .id("error-list")
-                            .max_h(px(LIST_HEIGHT))
+                            .flex_1()
+                            .min_h_0()
                             .overflow_y_scroll()
-                            .children(
-                                self.errors
-                                    .newest_first()
-                                    .enumerate()
-                                    .map(|(index, entry)| error_row(index, entry, now, p, cx)),
-                            ),
-                    ),
+                            .track_scroll(scroll)
+                            .children(self.errors.newest_first().enumerate().map(
+                                |(index, entry)| {
+                                    error_row(index, entry, now, p, cx).children(probe::region(
+                                        &self.probe,
+                                        format!("error-row-{index}"),
+                                        None,
+                                    ))
+                                },
+                            )),
+                    )
+                    .when(more, |list| {
+                        list.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(28.))
+                                .children(probe::region(&self.probe, "error-list-more", None))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(p.elevated.opacity(0.), 0.),
+                                    linear_color_stop(p.elevated, 1.),
+                                )),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -87,6 +124,7 @@ fn error_row(
     let text = entry.message.clone();
     div()
         .id(("error-row", index))
+        .relative()
         .group(group.clone())
         .flex()
         .items_start()
@@ -116,26 +154,30 @@ fn error_row(
         .child(
             row()
                 .flex_none()
+                .ml(px(6.))
                 .h(px(20.))
-                .gap(px(8.))
-                .when(entry.count > 1, |meta| {
-                    meta.child(
-                        div()
-                            .h(px(18.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .rounded_full()
-                            .bg(p.error.opacity(0.14))
-                            .text_color(p.error)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!("×{}", entry.count)),
-                    )
-                })
+                .gap(px(12.))
+                .child(div().w(px(REPEAT_SLOT)).flex().justify_end().when(
+                    entry.count > 1,
+                    |slot| {
+                        slot.child(
+                            div()
+                                .h(px(18.))
+                                .px(px(6.))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(p.error.opacity(0.14))
+                                .text_color(p.error)
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("×{}", entry.count)),
+                        )
+                    },
+                ))
                 .child(
                     div()
-                        .min_w(px(28.))
+                        .w(px(AGE_SLOT))
                         .flex()
                         .justify_end()
                         .text_size(px(12.))

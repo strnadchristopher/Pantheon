@@ -271,12 +271,14 @@ class Fixture:
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
         if method == "session.archive" and self.refuse_archive:
-            # Gateway reasons are codes; the last one repeats so the tray folds it.
+            # Gateway reasons are codes: eight distinct, the last repeated twice
+            # (the tray folds it), then the eight again.
             reasons = ("session_store_read_only_while_a_schema_migration_runs_retry_after_it_ends",
                        "session_locked", "archive_quota_exceeded", "gateway_busy",
                        "permission_denied", "store_unavailable", "lock_timeout", "disk_full")
             self.refused_archives += 1
-            raise ValueError(reasons[min(self.refused_archives, len(reasons)) - 1])
+            n = self.refused_archives
+            raise ValueError(reasons[n - 1] if n <= 8 else reasons[-1] if n <= 10 else reasons[(n - 11) % 8])
         if method == "session.archive":
             row = self.sessions.get(p.get("session_id"))
             if row is None:

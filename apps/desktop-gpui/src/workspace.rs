@@ -973,6 +973,7 @@ pub struct Workspace {
     /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
     pub(crate) palette_cursor: (String, usize),
     pub(crate) palette_scroll: ScrollHandle,
+    pub(crate) error_scroll: ScrollHandle,
     /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
     pub(crate) palette_reveal: Cell<bool>,
     return_focus: Option<FocusHandle>,
@@ -1124,6 +1125,7 @@ impl Workspace {
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
             palette_cursor: (String::new(), 0),
             palette_scroll: ScrollHandle::new(),
+            error_scroll: ScrollHandle::new(),
             palette_reveal: Cell::new(false),
             palette_input: cx.new(|cx| {
                 let mut editor = Editor::new(cx, "Search chats, views, and actions", true);

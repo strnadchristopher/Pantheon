@@ -55,6 +55,17 @@ def check_card(window, where):
     require(0.6 * height <= h <= 0.8 * height or h >= 900, f"{where}: Settings is {h}px of {height}px tall")
 
 
+def rows_inside(window, count, where):
+    """Every tray row sits fully inside the list: nothing clipped mid-line."""
+    frame = window.read()
+    bottom = apply_rect(frame["anchors"]["error-list"])[3]
+    for index in range(count):
+        name = f"error-row-{index}"
+        require(name in frame["anchors"], f"{where}: {name} not painted")
+        require(apply_rect(frame["anchors"][name])[3] <= bottom + 1, f"{where}: {name} is cut off by the list")
+    require("error-list-more" not in frame["anchors"], f"{where}: a fade shows with nothing below")
+
+
 def tour_tabs(window, out, suffix):
     for index, name in ((0, "appearance"), (1, "chats"), (2, "status-bar"), (3, "system"), (4, "about")):
         window.click(f"settings-tab-{index}")
@@ -90,13 +101,11 @@ def tray_journey(window, out):
     window.click(settings)
     frame = window.state(overlay="appearance", settingsTab=5, errorsUnread=False)
     require("clear-errors" in frame["anchors"] and "error-list" in frame["anchors"], "the error list is missing")
-    check_card(window, "1600x1200")
+    size = "x".join(map(str, frame["viewport"]))
+    check_card(window, size)
+    time.sleep(0.3)
+    rows_inside(window, 8, size)
     shot(window, out, "list")
-    rect = apply_rect(window.read()["anchors"]["error-list"])
-    require(rect[3] - rect[1] <= 300, f"the error list is {rect[3] - rect[1]}px tall, not a short list")
-    wheel(window, rect, 5, 8)
-    shot(window, out, "list-scrolled")
-    wheel(window, rect, 4, 8)
 
     window.ids.key("Escape")
     window.ready()
@@ -132,7 +141,25 @@ def tray_journey(window, out):
         tour_tabs(window, out, suffix)
         window.click("settings-tab-5")
         window.state(settingsTab=5)
+        time.sleep(0.3)
+        rows_inside(window, 8, f"{width}x{height}")
         shot(window, out, f"list{suffix}")
+
+    # Sixteen rows overflow the 1280x800 pane: a fade says more below, and
+    # goes once the list is scrolled to its end.
+    window.ids.key("Escape")
+    window.ready()
+    rows = shell_visible_rows(window.read())
+    for index in range(8):
+        refuse_archive(window, rows[index % min(3, len(rows))])
+    window.click(settings)
+    window.state(overlay="appearance", settingsTab=5, errors=16)
+    frame = window.wait(lambda f: "error-list-more" in f["anchors"], "an overflowing list shows no fade")
+    rect = apply_rect(frame["anchors"]["error-list"])
+    shot(window, out, "list-overflow")
+    wheel(window, rect, 5, 12)
+    window.wait(lambda f: "error-list-more" not in f["anchors"], "the fade stayed at the end of the list")
+    shot(window, out, "list-overflow-end")
 
     window.click("clear-errors")
     window.state(errors=0)

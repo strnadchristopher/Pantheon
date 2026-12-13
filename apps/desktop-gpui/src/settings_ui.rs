@@ -13,8 +13,11 @@ use hermes_desktop_gpui::{
     ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
 };
 
-/// The widest a settings tab's column grows; past it rows stop stretching.
-const SETTINGS_COLUMN: f32 = 720.;
+/// The widest a settings tab's column grows. Grids (background thumbnails,
+/// the error list) use all of it; a label and its control stay within
+/// `SETTINGS_ROW` so they never drift far apart.
+const SETTINGS_COLUMN: f32 = 880.;
+const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -58,6 +61,8 @@ impl Workspace {
                                     .pt(px(14.))
                                     .pb(px(28.))
                                     .gap(px(4.))
+                                    // Errors fills the pane; its list scrolls inside.
+                                    .when(self.settings_tab == ERRORS_TAB, |column| column.h_full())
                                     .children(self.settings_rows(p, cx)),
                             ),
                     ),
@@ -139,8 +144,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        // Rows that span the full column; every other row stays row-width.
+        let mut wide = Vec::new();
         match self.settings_tab {
-            ERRORS_TAB => rows.push(self.error_rows(palette, cx)),
+            ERRORS_TAB => {
+                wide.push(rows.len());
+                rows.push(self.error_rows(palette, cx));
+            }
             0 => {
                 let look = self.ui_settings.look();
                 let this = cx.entity().downgrade();
@@ -188,6 +198,8 @@ impl Workspace {
                         .into_any_element(),
                     );
                 }
+                // The heading, then the thumbnail grid.
+                wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
                 let painted = look.backdrop.artwork().is_some();
                 if painted {
@@ -413,7 +425,20 @@ impl Workspace {
                 rows.push(muted("Pantheon is an independent fork of Hermes Agent by Nous Research and contributors. It is not affiliated with or endorsed by Nous Research.",palette).px(px(10.)).into_any_element());
             }
         }
-        rows
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                if wide.contains(&index) {
+                    row
+                } else {
+                    div()
+                        .w_full()
+                        .max_w(px(SETTINGS_ROW))
+                        .child(row)
+                        .into_any_element()
+                }
+            })
+            .collect()
     }
 }
 
