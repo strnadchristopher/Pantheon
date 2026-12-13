@@ -9,6 +9,7 @@ pub mod wire;
 pub mod workflow_reads;
 
 pub mod drafts;
+pub mod error_log;
 pub mod tiling;
 
 pub mod frame_stats;
@@ -18,6 +19,7 @@ pub mod markdown;
 pub mod model_catalog;
 pub mod model_routing;
 pub mod mvp;
+pub mod project_board;
 pub mod quota_view;
 pub mod reveal;
 pub mod right_sidebar;
@@ -29,6 +31,7 @@ pub mod ui_settings;
 
 pub mod workspace_lifecycle;
 
+pub mod native_inventory_sync;
 pub mod native_plugins;
 
 pub mod activity_state;

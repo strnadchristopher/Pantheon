@@ -163,6 +163,13 @@ def _install_connection_hook() -> None:
     ConnectionOperation.on_change = staticmethod(on_change)
 
 
+def project_session(task_id):
+    """The canonical chat that owns this tool call, including after transcript compression."""
+    with _lock:
+        route = _workspace_routes.get(str(task_id or ""))
+        return route[1] if route else None
+
+
 def _move_workspace(task_id, path):
     """``desktop_project``'s move for a turn of ours: None when *task_id* is not one (another host's
     session), False when its chat is gone, True when the chat is already there, else ``"pending"``:

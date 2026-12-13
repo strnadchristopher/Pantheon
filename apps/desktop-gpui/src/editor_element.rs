@@ -158,6 +158,17 @@ impl Element for EditorElement {
         let accent = editor.accent;
         let muted = editor.muted;
         let observing = editor.observation.is_some();
+        let shows_caret = (!observing || caret::observed_caret())
+            && focus.is_focused(window)
+            && window.is_window_active();
+        let (painted_caret, gliding) =
+            editor.painted_caret(caret_rect, layout, shows_caret, window.scale_factor());
+        if gliding {
+            // Frames only while the caret travels; a settled caret costs nothing.
+            let entity = self.0.clone();
+            window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            window.request_animation_frame();
+        }
         if let Some((probe, key, name)) = &editor.observation {
             let frame = editor.probe_frame.get().wrapping_add(1);
             editor.probe_frame.set(frame);
@@ -187,6 +198,7 @@ impl Element for EditorElement {
             probe.record(format!("editor-state/{key}"), bounds, None, Some(serde_json::json!({
                 "frame": frame, "scale": window.scale_factor(), "family": editor.text_family(),
                 "caretXY": crate::probe::rect(caret_rect),
+                "caretPainted": crate::probe::rect(painted_caret), "caretGliding": gliding,
                 "scroll": crate::probe::units(layout.scroll),
                 "contentHeight": crate::probe::units(layout.height), "caret": caret,
                 "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
@@ -350,11 +362,8 @@ impl Element for EditorElement {
                 ));
             }
         });
-        if (!observing || std::env::var_os("PARITY_TYPE_FACE").is_some())
-            && focus.is_focused(window)
-            && window.is_window_active()
-        {
-            window.paint_quad(fill(caret_rect, accent));
+        if shows_caret {
+            window.paint_quad(fill(painted_caret, accent));
         }
         self.0.update(cx, |editor, _| {
             editor.scroll = layout.scroll;

@@ -3,6 +3,10 @@ mod transcript_live;
 
 #[path = "workspace_attachments.rs"]
 mod attachments;
+#[path = "project_board_state.rs"]
+pub(crate) mod board;
+#[path = "project_board_ui.rs"]
+mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "chrome_controls.rs"]
@@ -223,6 +227,7 @@ pub struct Tile {
     pub next_image: u64,
     /// Images are uploading ahead of a submit; further sends wait.
     pub staging: bool,
+    picking_attachments: bool,
     pub title: String,
     pub draft: Entity<Editor>,
     pub pane_focus: FocusHandle,
@@ -383,6 +388,7 @@ impl Tile {
             images: Vec::new(),
             next_image: 0,
             staging: false,
+            picking_attachments: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             selection,
@@ -935,6 +941,7 @@ enum Operation {
     Detach,
     Shell(shell_state::ShellOp),
     Pantheon(pantheon_state::PantheonOp),
+    Board(board::BoardOp),
 }
 
 pub struct Workspace {
@@ -956,7 +963,10 @@ pub struct Workspace {
     pub opened_chat: bool,
     reconnect_attempts: u8,
     pub outage_since: Option<Instant>,
+    /// The current status line (boot recovery shows it as the reason). It is
+    /// never painted on the stage: every value lands in `errors`.
     pub banner: Option<String>,
+    pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
     pub active: u64,
@@ -968,7 +978,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 5],
+    pub(crate) settings_focus: [FocusHandle; 6],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -991,6 +1001,7 @@ pub struct Workspace {
     /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
     pub(crate) palette_cursor: (String, usize),
     pub(crate) palette_scroll: ScrollHandle,
+    pub(crate) error_scroll: ScrollHandle,
     /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
     pub(crate) palette_reveal: Cell<bool>,
     return_focus: Option<FocusHandle>,
@@ -1033,6 +1044,7 @@ pub struct Workspace {
     pub ui_settings: UiSettings,
     pub(crate) shell: shell_state::Shell,
     pub(crate) pantheon: pantheon_state::Pantheon,
+    pub(crate) boards: board::Boards,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
@@ -1106,6 +1118,7 @@ impl Workspace {
             reconnect_attempts: 0,
             outage_since: None,
             banner: None,
+            errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
             active: 1,
@@ -1142,6 +1155,7 @@ impl Workspace {
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
             palette_cursor: (String::new(), 0),
             palette_scroll: ScrollHandle::new(),
+            error_scroll: ScrollHandle::new(),
             palette_reveal: Cell::new(false),
             palette_input: cx.new(|cx| {
                 let mut editor = Editor::new(cx, "Search chats, views, and actions", true);
@@ -1186,6 +1200,7 @@ impl Workspace {
             ui_settings: UiSettings::default(),
             shell: Default::default(),
             pantheon: Default::default(),
+            boards: board::Boards::new(),
             ui_settings_revision: None,
             ui_settings_save: None,
             sidebar_width_dirty: false,
@@ -1297,6 +1312,7 @@ The quick brown fox jumps over the lazy dog.
         self.routines.disconnect();
         self.home_disconnected();
         self.gateway = None;
+        self.runtime = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.native.host.disconnect();
@@ -1306,6 +1322,7 @@ The quick brown fox jumps over the lazy dog.
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
+        self.board_disconnected();
         self.configured = false;
         self.pending_setup = None;
         self.activity.clear();
@@ -1375,6 +1392,14 @@ The quick brown fox jumps over the lazy dog.
         cx.notify();
     }
 
+    /// Logs an error for the Settings tray. It also becomes the status line
+    /// the boot-recovery screen shows as its reason; the chat stage never
+    /// paints it, so an error cannot push the composer out of the window.
+    pub fn report_error(&mut self, message: String) {
+        self.errors.push(message.as_str(), Instant::now());
+        self.banner = Some(message);
+    }
+
     fn disconnected(&mut self, reason: String, cx: &mut Context<Self>) {
         self.end_voice(Some(hermes_desktop_gpui::voice::failure_label(
             "disconnected",
@@ -1396,11 +1421,12 @@ The quick brown fox jumps over the lazy dog.
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
+        self.board_disconnected();
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
         self.transition_boot(Boot::Offline);
-        self.banner = Some(reason);
+        self.report_error(reason);
         self.activity.clear();
         self.activity_rows.clear();
         self.active_list_etag = None;
@@ -1559,6 +1585,9 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
+        if matches!(operation, Operation::Board(_)) && !self.board_supported() {
+            return false;
+        }
         self.call_with(operation, params, false, cx)
     }
 
@@ -1639,7 +1668,7 @@ The quick brown fox jumps over the lazy dog.
                             }
                             Some(Operation::OpenUpdates(_)) => {
                                 this.updates.opening = false;
-                                this.banner = Some("Opening Updates timed out".into());
+                                this.report_error("Opening Updates timed out".into());
                             }
                             Some(Operation::ReadWritingStyle) => {
                                 this.chrome.writing_style_request =
@@ -1687,8 +1716,11 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
+                        // The board shows its own refusals on the card or field.
+                        | Operation::Board(..)
+                        | Operation::NativeInventory
                 ) {
-                    self.banner = Some(reason);
+                    self.report_error(reason);
                 }
                 false
             }
@@ -1734,7 +1766,7 @@ The quick brown fox jumps over the lazy dog.
                     let _ = gateway.unsupported_request(&id);
                 }
                 if matches!(method.as_str(), "sudo" | "secret" | "clarify") {
-                    self.banner = Some(
+                    self.report_error(
                         "This request needs a supported Hermes client for the same session.".into(),
                     );
                 }
@@ -1796,19 +1828,14 @@ The quick brown fox jumps over the lazy dog.
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
-                    Ok(_) => {
-                        self.call(
-                            Operation::NativeInventory,
-                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
-                            cx,
-                        );
-                    }
-                    Err(e) => self.banner = Some(e),
+                    Ok(_) => self.reload_native_inventory(cx),
+                    Err(e) => self.report_error(e),
                 }
             }
             Operation::Native(pending) => self.finish_native(pending, reply, cx),
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
+            Operation::Board(op) => self.finish_board(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);
@@ -1880,7 +1907,7 @@ The quick brown fox jumps over the lazy dog.
                 self.chrome.saving_approval = false;
                 match reply.decode::<SetApprovalMode>() {
                     Ok(setting) => self.chrome.approval = Some(setting.value),
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::ReadEffort => {
@@ -1903,7 +1930,7 @@ The quick brown fox jumps over the lazy dog.
                 self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
                 match reply.decode::<SetWritingStyle>() {
                     Ok(setting) => self.chrome.writing_style = Some(Ok(setting)),
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::WriteModel {
@@ -1986,7 +2013,7 @@ The quick brown fox jumps over the lazy dog.
                             self.read_auto_archive(cx);
                         }
                     }
-                    Err(reason) => self.banner = Some(reason),
+                    Err(reason) => self.report_error(reason),
                 }
             }
             Operation::History { append, revision } => {
@@ -2904,6 +2931,7 @@ The quick brown fox jumps over the lazy dog.
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
                         app.routine_poll(cx);
+                        app.board_poll(cx);
                         cx.notify();
                     }
                     true
@@ -3059,7 +3087,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+        if self.boot != Boot::Ready || self.layout_count() >= 8 {
             return;
         }
         let key = self.blank_tile(cx);
@@ -3077,11 +3105,18 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn select(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // Going to a chat of the workspace puts the board away first.
+        if self.board_open() && !self.is_board_tile(key) && self.boards.shown != Some(key) {
+            self.close_board(window, cx);
+        }
         self.focus.focus(window);
         self.select_key(key, cx);
     }
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.board_open() {
+            self.claim_retired_tile(key);
+        }
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
             self.end_voice(None);
             let mut to_resume = Vec::new();
@@ -3099,7 +3134,7 @@ The quick brown fox jumps over the lazy dog.
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
-            if self.fullscreen.is_some() {
+            if self.fullscreen.is_some() && !self.is_board_tile(key) {
                 self.fullscreen = Some(key);
             }
         }
@@ -3144,14 +3179,16 @@ The quick brown fox jumps over the lazy dog.
         if self.boot != Boot::Ready {
             return;
         }
+        // A chat opened from the sidebar opens in the workspace, not the board's panel.
+        self.close_board(window, cx);
         // Never open a new session beyond the workspace restoration limit.
-        if self.tabs.len() >= 16
+        if self.layout_count() >= 16
             && !self
                 .tabs
                 .iter()
-                .any(|tile| tile.stored.as_deref() == Some(&id))
+                .any(|tile| !self.is_board_tile(tile.key) && tile.stored.as_deref() == Some(&id))
         {
-            self.banner = Some("Close a tile to open another session.".into());
+            self.report_error("Close a tile to open another session.".into());
             cx.notify();
             return;
         }
@@ -3192,7 +3229,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+        if self.boot != Boot::Ready || self.layout_count() >= 8 {
             return;
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
@@ -3204,6 +3241,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn close_tile(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_open() && (self.is_board_tile(key) || self.boards.shown == Some(key)) {
+            // The board's panel shows this chat: closing it closes the panel.
+            self.close_board_panel(window, cx);
+            return;
+        }
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
@@ -3268,13 +3310,13 @@ The quick brown fox jumps over the lazy dog.
         self.route_back.retain(|id| *id != key);
         self.route_forward.retain(|id| *id != key);
         if key == self.active {
-            if self.tabs.is_empty() {
-                self.next_tile += 1;
-                let tile = Tile::new(self.next_tile, cx);
-                Self::watch_draft(&tile.draft, cx);
-                self.tabs.push(tile);
-            }
-            self.active = self.tabs[index.saturating_sub(1).min(self.tabs.len() - 1)].key;
+            self.active = self.tabs[..index]
+                .iter()
+                .rev()
+                .chain(&self.tabs[index..])
+                .find(|tile| !self.is_board_tile(tile.key))
+                .map(|tile| tile.key)
+                .unwrap_or_else(|| self.blank_tile(cx));
             self.resume_active(cx);
             self.focus.focus(window);
         }
@@ -3651,6 +3693,10 @@ The quick brown fox jumps over the lazy dog.
         };
         if accepted && let Some(tile) = self.tile_mut(key) {
             tile.answering = Some(prompt_id);
+            // The answer button disappears. Keep keyboard navigation inside the panel.
+            if self.board_open() && self.boards.panel.is_some() {
+                self.focus_board_panel();
+            }
         }
         cx.notify();
     }
@@ -3803,10 +3849,16 @@ The quick brown fox jumps over the lazy dog.
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
             Overlay::Appearance => {
-                self.settings_tab = 0;
-                self.settings_focus[0].focus(window);
+                self.settings_tab = if self.errors.has_unread() {
+                    crate::ui::ERRORS_TAB
+                } else {
+                    0
+                };
+                self.errors.mark_read();
+                self.settings_focus[self.settings_tab].focus(window);
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
+                self.read_board_settings(None, cx);
             }
             Overlay::History => {
                 self.search_history(false, cx);

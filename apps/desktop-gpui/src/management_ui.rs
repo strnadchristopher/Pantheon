@@ -390,11 +390,7 @@ impl Workspace {
                 if result.is_ok() {
                     self.management.form = None;
                     if page == Page::Capabilities {
-                        self.call(
-                            Operation::NativeInventory,
-                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
-                            cx,
-                        );
+                        self.reload_native_inventory(cx);
                     }
                     self.refresh_management(page, cx);
                     return;

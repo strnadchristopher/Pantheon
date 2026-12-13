@@ -1,0 +1,82 @@
+"""Native Projects on the canonical session authority."""
+from typing import Literal
+
+from .base import Result
+from .common import ProfileParams
+from .registry import canonical_method
+
+PrMode = Literal['inherit', 'on', 'off']
+
+
+class BoardPullRequest(Result):
+    number: int
+    url: str
+    repo: str
+    base: str
+    head_sha: str
+    mergeable: bool
+    detail: str
+
+
+class ProjectCard(Result):
+    id: str
+    project_id: str
+    session_id: str | None
+    title: str
+    body: str
+    status: Literal['todo', 'triage', 'running', 'needs_you', 'pr_open', 'done']
+    revision: int
+    detail: str | None = None
+    model: str | None = None
+    pr: BoardPullRequest | None = None
+
+
+class BoardProjectParams(ProfileParams):
+    project_id: str
+
+
+class BoardListResult(Result):
+    cards: list[ProjectCard]
+
+
+class BoardCardResult(Result):
+    card: ProjectCard
+
+
+class BoardSaveParams(BoardProjectParams):
+    id: str
+    body: str
+    revision: int = 0
+
+
+class BoardActParams(BoardProjectParams):
+    id: str
+    revision: int
+    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge']
+    expected_head_sha: str = ''
+    expected_base: str = ''
+
+
+class BoardSettingsParams(ProfileParams):
+    project_id: str = ''
+
+
+class BoardConfigureParams(BoardSettingsParams):
+    repo: str = ''
+    base_branch: str = ''
+    pr_mode: PrMode = 'inherit'
+    open_prs: bool = True
+
+
+class BoardSettings(Result):
+    open_prs: bool
+    repo: str
+    base_branch: str
+    pr_mode: PrMode
+
+
+canonical_method('projects.board.list', params=BoardProjectParams, result=BoardListResult)
+canonical_method('projects.board.save', params=BoardSaveParams, result=BoardCardResult)
+canonical_method('projects.board.act', params=BoardActParams, result=BoardCardResult)
+canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)
+canonical_method('projects.board.configure', params=BoardConfigureParams, result=BoardSettings)

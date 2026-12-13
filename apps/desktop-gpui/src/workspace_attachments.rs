@@ -32,6 +32,14 @@ impl Workspace {
                 return;
             }
         }
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile.picking_attachments {
+            return;
+        }
+        tile.picking_attachments = true;
+        let owner = tile.draft.entity_id();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -40,15 +48,22 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(Ok(Some(paths))) => app.attach_paths(key, paths, cx),
-                Ok(Ok(None)) => {}
-                _ => {
-                    if let Some(tile) = app.tile_mut(key) {
+            let _ = this.update(cx, |app, cx| {
+                let Some(tile) = app
+                    .tile_mut(key)
+                    .filter(|tile| tile.draft.entity_id() == owner)
+                else {
+                    return;
+                };
+                tile.picking_attachments = false;
+                match result {
+                    Ok(Ok(Some(paths))) => app.attach_paths(key, paths, cx),
+                    Ok(Ok(None)) => {}
+                    _ => {
                         tile.notice =
                             Some("Could not open the file picker. Try dropping files here.".into());
+                        cx.notify();
                     }
-                    cx.notify();
                 }
             });
         })
@@ -59,6 +74,7 @@ impl Workspace {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
+        let owner = tile.draft.entity_id();
         let room = MAX_ATTACHMENTS.saturating_sub(tile.images.len());
         if paths.len() > room {
             tile.notice = Some("Attach up to 8 files at a time".into());
@@ -115,17 +131,21 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let results = read.await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(tile) = app.tile_mut(key) {
-                    for (id, result) in results {
-                        if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
-                            image.uploading = false;
-                            match result {
-                                Ok(bytes) => {
-                                    image.preview = PastedImage::preview_of(image.ext, &bytes);
-                                    image.bytes = bytes;
-                                }
-                                Err(reason) => image.error = Some(reason),
+                let Some(tile) = app
+                    .tile_mut(key)
+                    .filter(|tile| tile.draft.entity_id() == owner)
+                else {
+                    return;
+                };
+                for (id, result) in results {
+                    if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
+                        image.uploading = false;
+                        match result {
+                            Ok(bytes) => {
+                                image.preview = PastedImage::preview_of(image.ext, &bytes);
+                                image.bytes = bytes;
                             }
+                            Err(reason) => image.error = Some(reason),
                         }
                     }
                 }

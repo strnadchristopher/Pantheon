@@ -20,6 +20,8 @@ if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
 if "VoiceFixture" not in globals():
     from voice_fixture import VoiceFixture
+if "ProjectBoardLane" not in globals():
+    from project_board_fixture import ProjectBoardLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -127,6 +129,9 @@ class Fixture:
     def __init__(self, first_run, long_mode=False):
         self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
+        # PARITY_ERROR_TRAY_ONLY=1: every archive is refused, so the error tray fills.
+        self.refuse_archive = os.environ.get("PARITY_ERROR_TRAY_ONLY") == "1"
+        self.refused_archives = 0
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
@@ -143,6 +148,7 @@ class Fixture:
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
                       if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+        self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -200,6 +206,7 @@ class Fixture:
         self.activity_stage = Path(quota_log).with_name("activity-stage") if quota_log else None
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
+        self.board = ProjectBoardLane(self)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -323,6 +330,15 @@ class Fixture:
                 raise ValueError("invalid params")
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
+        if method == "session.archive" and self.refuse_archive:
+            # Gateway reasons are codes: eight distinct, the last repeated twice
+            # (the tray folds it), then the eight again.
+            reasons = ("session_store_read_only_while_a_schema_migration_runs_retry_after_it_ends",
+                       "session_locked", "archive_quota_exceeded", "gateway_busy",
+                       "permission_denied", "store_unavailable", "lock_timeout", "disk_full")
+            self.refused_archives += 1
+            n = self.refused_archives
+            raise ValueError(reasons[n - 1] if n <= 8 else reasons[-1] if n <= 10 else reasons[(n - 11) % 8])
         if method == "session.archive":
             row = self.sessions.get(p.get("session_id"))
             if row is None:
@@ -349,6 +365,7 @@ class Fixture:
 
     def r5_seed(self, count):
         self.r5_on = True
+        self.board_on = True
         self.projects: dict[str, dict[str, Any]] = {}
         self.helper = {"provider": "auto", "model": ""}
         if not count:
@@ -793,6 +810,31 @@ class Fixture:
             self.native_enabled[plugin] = params.get("enable", True)
         return {"plugins": [self.plugin_row(plugin, enabled) for plugin, enabled in self.native_enabled.items()]}
 
+    def held_plugin_list(self, request):
+        """Stall switch: while `plugins-list-hold` sits beside the quota log, `plugins.manage list`
+        gets no reply. `plugins-list.json` counts lists and the most left unanswered at once; held
+        lists are answered (late) on the first request after the gate goes."""
+        if not self.quota_log_path:
+            return False
+        gate = self.quota_log_path.with_name("plugins-list-hold")
+        if self.held_lists and not gate.exists():
+            reply = self.plugin_inventory({"action": "list"})
+            for rid in self.held_lists:
+                write({"jsonrpc": "2.0", "id": rid, "result": reply})
+            self.held_lists.clear()
+        if request.get("method") != "plugins.manage" or (request.get("params") or {}).get("action") != "list":
+            return False
+        log = self.quota_log_path.with_name("plugins-list.json")
+        stats = json.loads(log.read_text(encoding="utf-8")) if log.is_file() else {"lists": 0, "held": 0, "max_in_flight": 0}
+        stats["lists"] += 1
+        held = gate.exists()
+        if held:
+            self.held_lists.append(request["id"])
+            stats["held"] += 1
+        stats["max_in_flight"] = max(stats["max_in_flight"], len(self.held_lists) + (not held))
+        log.write_text(json.dumps(stats), encoding="utf-8")
+        return held
+
     def quota_reply(self, refresh):
         """The gateway's `cli.exec` envelope; the CLI prints diagnostics first."""
         self.quota_calls.append("refresh" if refresh else "cached")
@@ -1000,7 +1042,8 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request):  # None: not theirs
+        for handler in (self.composer_request, self.shell_request, self.r5_request,
+                        self.board.request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1010,9 +1053,11 @@ class Fixture:
             return {}
         if method == "runtime.describe":
             self.r5_on = not self.r5_flag("r5-legacy")
+            self.board_on = self.r5_on and not self.r5_flag("board-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
+                    + (["project-board-v1"] if self.board_on else [])
                     + (["native-live-voice-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
@@ -1113,7 +1158,7 @@ class Fixture:
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if row["messages"] and not row.get("archived")
+                if row["messages"] and not row.get("archived") and not row.get("board_shelved")
                 and (query in key.casefold() or query in row["title"].casefold())]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
@@ -1600,6 +1645,8 @@ def dispatch(fixture, request):
             fixture.voice.request(request, fixture.subscriptions)
         return
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
+        return
+    if fixture.held_plugin_list(request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     fixture.activity_tick()

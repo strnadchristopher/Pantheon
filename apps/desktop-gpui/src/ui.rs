@@ -4,6 +4,8 @@ mod palette_ui;
 pub(crate) use palette_ui::step_cursor;
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
+#[path = "settings_errors.rs"]
+mod settings_errors;
 #[path = "settings_projects.rs"]
 mod settings_projects;
 #[path = "settings_ui.rs"]
@@ -196,6 +198,13 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// Settings takes about three quarters of the window on each axis.
+fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
+    (f32::from(window) * 0.75).clamp(min, max)
+}
+
+/// Settings' Errors tab: after the five fixed tabs, shown while the tray holds any.
+pub(crate) const ERRORS_TAB: usize = 5;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
@@ -335,13 +344,15 @@ impl Workspace {
         if self.current_overlay().is_some() {
             return;
         }
-        let index = self
-            .tabs
+        let keys = self.layout_keys();
+        let index = keys
             .iter()
-            .position(|tile| tile.key == self.active)
+            .position(|key| *key == self.stage_key())
             .unwrap_or(0);
-        let next = (index as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
-        self.select(self.tabs[next].key, window, cx);
+        let next = (index as isize + direction).rem_euclid(keys.len().max(1) as isize) as usize;
+        if let Some(key) = keys.get(next) {
+            self.select(*key, window, cx);
+        }
     }
 
     fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
@@ -401,9 +412,25 @@ impl Workspace {
                             })
                     })
                     .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
-                    .child(self.stage(palette, size, cx))
+                    // Under a settled board the sessions are not drawn (nothing
+                    // about them changes); while it slides they fade beneath it.
+                    .child(if self.board_covers() {
+                        div().flex_1().min_w_0().into_any_element()
+                    } else if self.boards.open || self.boards.moving {
+                        self.stage(palette, size, cx)
+                            .opacity(1. - self.boards.progress)
+                            .into_any_element()
+                    } else {
+                        self.stage(palette, size, cx).into_any_element()
+                    })
                     .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
+                    .children(self.board_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        right_available,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -550,7 +577,7 @@ impl Workspace {
                         if let Some(key) = app
                             .tabs
                             .iter()
-                            .find(|tile| !tile.is_updates())
+                            .find(|tile| !app.is_board_tile(tile.key) && !tile.is_updates())
                             .map(|tile| tile.key)
                         {
                             app.select(key, window, cx);
@@ -715,6 +742,18 @@ impl Workspace {
                     false,
                 )
                 .children(probe::region(&self.probe, "rail-settings", None))
+                .when(self.errors.has_unread(), |gear| {
+                    gear.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(palette.error)
+                            .children(probe::region(&self.probe, "settings-error-dot", None)),
+                    )
+                })
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -742,6 +781,8 @@ impl Workspace {
                 self.parked_drafts
                     .iter()
                     .rev()
+                    // A board chat's words wait for that chat, not in the list.
+                    .filter(|draft| !draft.board)
                     .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
                     .filter(|draft| {
                         draft
@@ -779,11 +820,21 @@ impl Workspace {
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
         let open = self.open_chats();
+        let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
+            })
+            // A chat parked in a board's To Do is the person's own list item.
+            .filter(|session| {
+                history
+                    || !board_supported
+                    || !(self
+                        .boards
+                        .shelved(&crate::workspace::shell_state::session_id(session))
+                        || self.boards.shelved(&session.session_id))
             })
             .map(|session| (session, self.row_view(session)))
             .collect();
@@ -952,8 +1003,10 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tile = self.tile();
-        let tiled = self.tabs.len() > 1;
+        // While the board's panel holds the keys, the sessions keep showing
+        // the chat the board set aside.
+        let tile = self.stage_tile();
+        let tiled = self.layout_keys().len() > 1;
         column()
             .relative()
             .min_w_0()
@@ -972,14 +1025,6 @@ impl Workspace {
             )
             .when(!tiled || self.classic, |stage| {
                 stage.child(self.band(palette, cx))
-            })
-            .when_some(self.banner.clone(), |stage, banner| {
-                stage.child(
-                    muted(banner, palette)
-                        .px(px(CONTENT_PAD))
-                        .py(px(6.))
-                        .text_color(palette.error),
-                )
             })
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
@@ -1009,9 +1054,10 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .when(has_thread, |body| body.bg(palette.stage))
-            .when(!has_thread && self.tabs.len() > 1, |body| {
-                body.bg(palette.landing)
-            })
+            .when(
+                !has_thread && self.layout_keys().len() > 1 && !self.is_board_tile(key),
+                |body| body.bg(palette.landing),
+            )
             .when(
                 self.outage_since
                     .is_some_and(|at| at.elapsed().as_secs() >= 15),
@@ -1078,7 +1124,7 @@ impl Workspace {
     }
 
     fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let tile = self.tile();
+        let tile = self.stage_tile();
         if self.classic {
             return self.classic_band(tile, palette, cx);
         }
@@ -2187,6 +2233,21 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["errors"] = self.errors.len().into();
+        state["errorsUnread"] = self.errors.has_unread().into();
+        state["errorLatest"] = self
+            .errors
+            .newest_first()
+            .next()
+            .map(|entry| entry.message.as_str())
+            .into();
+        state["errorRepeats"] = self
+            .errors
+            .newest_first()
+            .map(|entry| entry.count)
+            .max()
+            .unwrap_or(0)
+            .into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
@@ -2197,6 +2258,9 @@ impl Workspace {
         state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
+        state["board"] = self.board_observation(window, cx);
+        state["banner"] = self.banner.as_deref().into();
+        state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
             let routed = tile.draft_model.is_none()
@@ -2348,7 +2412,8 @@ impl Workspace {
             .min_h_0()
             .w(px(match mode {
                 Overlay::NativePlugin => 920.,
-                Overlay::Palette | Overlay::Appearance => 544.,
+                Overlay::Appearance => settings_extent(size.width, 640., 1240.),
+                Overlay::Palette => 544.,
                 Overlay::Tray => 344.,
                 _ => 520.,
             }))
@@ -2359,12 +2424,13 @@ impl Workspace {
             })
             .bg(palette.elevated)
             .when(mode == Overlay::Appearance, |card| {
-                card.h(px(556.))
-                    .bg(if self.ui_settings.look().transparent && palette.glass {
+                card.h(px(settings_extent(size.height, 480., 940.))).bg(
+                    if self.ui_settings.look().transparent && palette.glass {
                         palette.elevated.opacity(0.965)
                     } else {
                         palette.elevated.opacity(1.)
-                    })
+                    },
+                )
             })
             .border_1()
             .border_color(palette.line)
@@ -2425,7 +2491,7 @@ impl Workspace {
                 },
             )
             .when(mode == Overlay::Appearance, |card| {
-                card.child(self.settings_tabs(palette, cx))
+                card.child(self.settings_body(palette, cx))
             })
             .when(mode == Overlay::Palette, |card| {
                 card.child(search_strip(self.palette_input.clone(), palette))
@@ -2448,50 +2514,44 @@ impl Workspace {
                         ),
                 )
             })
-            .child(
-                column()
-                    .id((
-                        "overlay-content",
-                        if mode == Overlay::Appearance {
-                            1 + self.settings_tab
-                        } else {
-                            0
-                        },
-                    ))
-                    .when(mode == Overlay::Appearance, |list| list.flex_1())
-                    .min_h_0()
-                    .when(mode == Overlay::NativePlugin, |list| list.flex_1())
-                    .when(mode != Overlay::NativePlugin, |list| {
-                        list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
-                    })
-                    .when(mode == Overlay::Tray, |list| {
-                        list.px(px(12.)).pt(px(12.)).pb(px(12.))
-                    })
-                    .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
-                    .when(mode == Overlay::Palette, |list| {
-                        list.max_h(px(360.))
-                            .px(px(6.))
-                            .pt(px(2.))
-                            .pb(px(6.))
-                            .track_scroll(&self.palette_scroll)
-                    })
-                    .children(match mode {
-                        Overlay::NativePlugin => vec![self.native_page(palette, cx)],
-                        Overlay::Palette => self.palette_rows(palette, cx),
-                        Overlay::History => self.session_rows(true, palette, cx),
-                        Overlay::Appearance => self.appearance_rows(palette, cx),
-                        Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                        Overlay::Updates => self.update_rows(palette, cx),
-                        Overlay::Tray => self.tray_rows(palette, cx),
-                        Overlay::Workspaces => self.workspace_rows(palette, cx),
-                        Overlay::Approval
-                        | Overlay::FooterApproval
-                        | Overlay::Reasoning
-                        | Overlay::TilingMenu
-                        | Overlay::ModelPicker
-                        | Overlay::Page(_) => Vec::new(),
-                    }),
-            )
+            .when(mode != Overlay::Appearance, |card| {
+                card.child(
+                    column()
+                        .id(("overlay-content", 0usize))
+                        .min_h_0()
+                        .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                        .when(mode != Overlay::NativePlugin, |list| {
+                            list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
+                        })
+                        .when(mode == Overlay::Tray, |list| {
+                            list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                        })
+                        .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
+                        .when(mode == Overlay::Palette, |list| {
+                            list.max_h(px(360.))
+                                .px(px(6.))
+                                .pt(px(2.))
+                                .pb(px(6.))
+                                .track_scroll(&self.palette_scroll)
+                        })
+                        .children(match mode {
+                            Overlay::NativePlugin => vec![self.native_page(palette, cx)],
+                            Overlay::Palette => self.palette_rows(palette, cx),
+                            Overlay::History => self.session_rows(true, palette, cx),
+                            Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                            Overlay::Updates => self.update_rows(palette, cx),
+                            Overlay::Tray => self.tray_rows(palette, cx),
+                            Overlay::Workspaces => self.workspace_rows(palette, cx),
+                            Overlay::Approval
+                            | Overlay::FooterApproval
+                            | Overlay::Reasoning
+                            | Overlay::TilingMenu
+                            | Overlay::ModelPicker
+                            | Overlay::Appearance
+                            | Overlay::Page(_) => Vec::new(),
+                        }),
+                )
+            })
             // A long sheet cut by the card's edge read as clipped. A soft
             // fade says "more below"; at the end it only covers padding.
             .when(
@@ -2548,10 +2608,6 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
             )
             .child(card)
-    }
-
-    fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.settings_rows(palette, cx)
     }
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -3361,6 +3417,9 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
+        // A status line set directly (`banner = Some(..)`) still reaches the tray.
+        self.errors
+            .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
@@ -3382,6 +3441,7 @@ impl Render for Workspace {
             }
         }
         self.advance_sidebar(size, window);
+        self.advance_board(window, cx);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -3464,6 +3524,9 @@ impl Render for Workspace {
         if self.current_overlay() == Some(Overlay::Page(Page::Machines)) {
             tint_editor(&self.machines.url.clone(), palette, cx);
         }
+        for editor in self.board_editors() {
+            tint_editor(&editor, palette, cx);
+        }
         if self.current_overlay() == Some(Overlay::Palette) {
             tint_editor(&self.palette_input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
@@ -3502,6 +3565,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
                 if a.current_overlay().is_some() {
                     a.dismiss(w, cx);
+                } else if a.board_open() {
+                    // Never a workspace tile from under the board: its panel, then the board.
+                    a.board_escape(w, cx);
                 } else {
                     a.close_tile(a.active, w, cx);
                 }
@@ -3522,6 +3588,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 if a.close_image_viewer(w, cx) || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
+                {
+                    return;
+                }
+                if a.current_overlay().is_none()
+                    && a.pantheon.menu.is_none()
+                    && a.pantheon.renaming.is_none()
+                    && a.board_escape(w, cx)
                 {
                     return;
                 }
@@ -3550,7 +3623,11 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.pantheon.renaming.is_some() {
+                // To Do text is never sent from its editor (Start is explicit), and
+                // Enter in a project field saves that field.
+                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                    cx.notify();
+                } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
                 } else if a
                     .pantheon
@@ -3605,6 +3682,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_next();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3617,6 +3695,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_prev();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3672,6 +3751,9 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_cancel_drag(cx);
+                } else {
+                    app.board_pointer(event.position, cx);
                 }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
@@ -3694,6 +3776,7 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_release(cx);
                 }),
             )
             .when(!self.classic, |root| {
@@ -3854,6 +3937,7 @@ impl Render for Workspace {
                     }
                 },
             )
+            .children(self.board_ghost(palette))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(

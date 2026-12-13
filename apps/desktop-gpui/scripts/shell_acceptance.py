@@ -562,7 +562,9 @@ def click_setting(window, name):
     for _ in range(20):
         frame = window.wait(lambda f: name in f["anchors"] and "dialog" in f["anchors"], f"{name} not painted")
         left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
-        if "settings-tab-0" in frame["anchors"]:
+        if "settings-content" in frame["anchors"]:
+            top = apply_rect(frame["anchors"]["settings-content"])[1]
+        elif "settings-tab-0" in frame["anchors"]:
             top = apply_rect(frame["anchors"]["settings-tab-0"])[3]
         rect = apply_rect(frame["anchors"][name])
         if top <= rect[1] and rect[3] <= bottom - 4:
@@ -1148,39 +1150,68 @@ def send_journey(window, out):
         window.state(draft="")
 
 
-def journey(window, out, log):
+def ready_for_journey(window):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+
+
+def focused_chat_journey(window, out, log):
     if os.environ.get("PARITY_SESSION_CANVAS") == "1":
         from session_canvas_acceptance import journey as session_canvas
         session_canvas(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_PANE_PASTE") == "1":
         from pane_paste_acceptance import journey as pane_paste
         pane_paste(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
         from praxis_voice_acceptance import journey as praxis_voice
         praxis_voice(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
-        return
+        return True
+    if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
+        from error_tray_acceptance import journey as error_tray_journey
+        error_tray_journey(window, out, os.environ["PARITY_ERROR_TRAY_ONLY"])
+        window.png(out / "shell-quota-refreshed.png")
+        return True
+    if os.environ.get("PARITY_PLUGINS_INVENTORY_ONLY") == "1":
+        from plugins_inventory_acceptance import journey as inventory_journey
+        inventory_journey(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return True
     if os.environ.get("PARITY_ROUTINES_ONLY"):
         from routines_acceptance import journey as routines_journey
         routines_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
+        return True
+    return False
+
+
+def journey(window, out, log):
+    ready_for_journey(window)
+    if focused_chat_journey(window, out, log):
         return
     if os.environ.get("PARITY_STUDIO_ONLY") == "1":
         from studio_acceptance import journey as studio
         reset_journey_chat(window)
         studio(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_SMOOTH_CARET_ONLY") in ("1", "all"):
+        from smooth_caret_acceptance import journey as smooth_caret
+        smooth_caret(window, out)
+        if os.environ["PARITY_SMOOTH_CARET_ONLY"] == "all":
+            # The composer journey with a painted, gliding caret.
+            reset_journey_chat(window)
+            composer_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return
     if os.environ.get('PARITY_EDITOR_BASELINE'):
@@ -1214,6 +1245,12 @@ def journey(window, out, log):
             reset_journey_chat(window)
             activity_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
+        # Project boards: its own journey ends on a relaunched window it closes itself.
+        from project_board_acceptance import journey as project_board_journey
+        reset_journey_chat(window)
+        project_board_journey(window, out, log)
         return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
@@ -1555,10 +1592,12 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
-    for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
-                 "PARITY_PRAXIS_VOICE"):
+    for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE",
+                 "PARITY_PROJECT_BOARD_ONLY", "PARITY_PLUGINS_INVENTORY_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
+    if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):
+        env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
     os.environ.clear()
     os.environ.update(env)
     x11 = None

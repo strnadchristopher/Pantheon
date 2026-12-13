@@ -1,0 +1,518 @@
+"""Native project cards through the authenticated session gateway and disposable profile stores."""
+import asyncio
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from gateway.session_controls import AuthorityConnection
+from hermes_cli import fork_subscriptions as subscriptions, project_board, project_pull_request, projects_db
+from tests.gateway.test_fork_subscriptions import quota_snapshot
+from tests.gateway import test_session_assist as assists
+from tests.gateway.test_session_assist import CATALOG, create, rpc, run, submit
+from tests.waiting import async_wait_until
+
+pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
+
+
+assist_environment = assists.env
+
+
+@pytest.fixture
+def env(assist_environment, monkeypatch):
+    monkeypatch.setattr(subscriptions, 'summary', lambda config, **kwargs: subscriptions.QuotaSummary(
+        quota_snapshot(20, 40, max_used=10), subscriptions.bindings(config)))
+    monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(verified_models=CATALOG))
+    return assist_environment
+
+
+def test_drafts_are_inert_and_compare_and_swap(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='draft')
+        saved = await rpc(env, 'projects.board.save', **params, body='First line\nMore work')
+        card = saved['card']
+        assert card['title'] == 'First line'
+        assert card['session_id'] is None and card['status'] == 'todo'
+        assert await rpc(env, 'projects.board.list', project_id=pid) == {'cards': [card]}
+        assert (await rpc(env, 'session.list'))['sessions'] == []
+        assert env['fake'].calls['route'] == 0
+        stale = await env['owner'].dispatch(dict(id=2, method='projects.board.save',
+            params={**params, 'body': 'Overwrite', 'revision': card['revision'] - 1}))
+        assert stale['error']['data']['reason'] == 'revision_conflict'
+    run(go(), env)
+
+
+def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
+    from gateway.session_persistence import authority_persistence
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='item')
+        body = 'Summarize the synthetic sample'
+        card = (await rpc(env, 'projects.board.save', **params, body=body))['card']
+        triage = (await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage'))['card']
+        assert triage['status'] == 'triage'
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['session_id'], card
+        sid = card['session_id']
+        store = authority_persistence(env['authority'])
+        await async_wait_until(lambda: not store.admissions.list(session_id=sid), what='failed turn settled')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['status'] == 'needs_you', card
+        assert env['fake'].calls['route'] == 1
+        assert (await rpc(env, 'session.resume', session_id=sid))['session_id'] == sid
+        todo = (await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='shelve'))['card']
+        assert (todo['session_id'], todo['body'], todo['status']) == (sid, body, 'todo')
+        assert sid not in [r['session_id'] for r in (await rpc(env, 'session.list', scope='stored'))['sessions']]
+        reply = await env['owner'].dispatch(dict(id=9, method='prompt.submit',
+            params=dict(session_id=sid, input_id='blocked', text='Stay stopped')))
+        assert reply['error']['data']['reason'] == 'session_busy'
+        await rpc(env, 'projects.board.act', **params, revision=todo['revision'], action='triage')
+        await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),
+                               what='same chat retried')
+        assert len(store.admissions.list(session_id=sid, pending_only=False)) == 2
+        failed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        args = dict(**params, revision=failed['revision'], action='retry')
+        await rpc(env, 'projects.board.act', **args)
+        repeated = await env['owner'].dispatch(dict(id=9, method='projects.board.act', params=args))
+        assert repeated['error']['data']['reason'] == 'revision_conflict'
+        await async_wait_until(lambda: not env['authority']._board_jobs and not store.admissions.list(session_id=sid),
+                               what='explicit retry settled')
+        assert len(store.admissions.list(session_id=sid, pending_only=False)) == 3
+    run(go(), env)
+
+
+def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env):
+    from gateway.project_board_sessions import project_guidance
+    from gateway.session_local import create_local_session
+
+    async def go():
+        authority, owner = env['authority'], env['owner']
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic repo')
+            other = projects_db.create_project(db, name='Other project')
+        global_settings = await rpc(env, 'projects.board.settings')
+        assert global_settings == dict(open_prs=True, repo='', base_branch='', pr_mode='inherit')
+        await rpc(env, 'projects.board.configure', project_id=pid, repo='example/synthetic', base_branch='beta')
+        # A pre-feature creation receipt, even with explicit project membership and later prompts.
+        old = create_local_session(authority, owner.actor, {
+            'source': 'gui', 'request_id': 'old', 'project_id': pid})
+        await rpc(env, 'session.resume', session_id=old.session_id)
+        await submit(env, old.session_id, 'Existing chat', 'old-follow-up')
+        sid = await create(env, 'sidebar', project_id=pid)
+        await submit(env, sid, 'Use the synthetic data', 'ordinary')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert (card['session_id'], card['body']) == (sid, 'Use the synthetic data')
+        assert 'open a pull request' in project_guidance(authority, sid)
+        await rpc(env, 'projects.board.configure', open_prs=False)
+        assert 'edit directly' in project_guidance(authority, sid)
+        await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='on')
+        assert 'Explicit user instructions take precedence' in project_guidance(authority, sid)
+        assert 'open a pull request' in project_guidance(authority, sid)
+        await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='off')
+        assert 'edit directly' in project_guidance(authority, sid)
+        reset = await rpc(env, 'projects.board.configure', project_id=pid, repo='', base_branch='', pr_mode='inherit')
+        assert reset == dict(open_prs=False, repo='', base_branch='', pr_mode='inherit')
+        assert project_guidance(authority, sid) == ''
+        await rpc(env, 'session.set_project', session_id=sid, project_id=other)
+        assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
+        moved, = (await rpc(env, 'projects.board.list', project_id=other))['cards']
+        assert moved['id'] == card['id'] and project_guidance(authority, sid) == ''
+        await rpc(env, 'session.set_project', session_id=sid, project_id=None)
+        assert (await rpc(env, 'projects.board.list', project_id=other))['cards'] == []
+    run(go(), env)
+
+
+def test_shelve_during_routing_never_admits_the_old_draft(env):
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='race')
+        card = (await rpc(env, 'projects.board.save', **params, body='Initial task'))['card']
+        env['fake'].hang = True
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage')
+        await async_wait_until(lambda: env['fake'].calls['route'] == 1, what='routing started')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['status'] == 'triage'
+        shelved = (await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='shelve'))['card']
+        await rpc(env, 'projects.board.save', **params, revision=shelved['revision'], body='Unsent revised task')
+        env['fake'].released.set()
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='routing stopped')
+        assert not env['authority'].persistence.admissions.list(session_id=card['session_id'], pending_only=False)
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert (card['body'], card['status']) == ('Unsent revised task', 'todo')
+        sid = card['session_id']
+        record = env['authority'].persistence.sessions.get(sid)
+        await rpc(env, 'session.mutate', session_id=sid, request_id='delete', operation='delete', payload={},
+                  expected_revision=record.runtime_revision, expected_generation=record.runtime_generation)
+        draft, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert (draft['id'], draft['body'], draft['session_id']) == (card['id'], 'Unsent revised task', None)
+    run(go(), env)
+
+
+@pytest.mark.asyncio
+async def test_remote_profile_grant_scopes_drafts_and_settings(tmp_path, monkeypatch):
+    import os
+    from gateway.session_authorities import SessionAuthorities
+    from gateway.session_authority import SessionAuthority
+    from persistence_assembly import open_persistence, profile_scope
+
+    root = tmp_path / 'root'
+    ops = root / 'profiles' / 'ops'
+    ops.mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    monkeypatch.setattr('hermes_constants.get_default_hermes_root', lambda: root)
+    registry = SessionAuthorities(root, multiplexed=True)
+    runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=True), session_authorities=registry)
+    with open_persistence(profile_scope(home=root)) as main, open_persistence(profile_scope(home=ops)) as secondary:
+        for home, store, name in ((root, main, 'default'), (ops, secondary, 'ops')):
+            authority = SessionAuthority(runner, profile_id=str(home), instance_id='local', persistence=store,
+                                         epoch=store.runtime.begin_epoch(instance_id='local'))
+            registry.add(home, authority, name=name)
+        with projects_db.connect_closing(ops / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Ops')
+        transport = SimpleNamespace(write=lambda frame: None)
+        host = AuthorityConnection(registry.launch, transport, {'user_id': 'operator', 'profile_scope': 'host'})
+        restricted = AuthorityConnection(registry.launch, transport, {'user_id': 'operator'})
+        worker = AuthorityConnection(registry.launch, transport, {'user_id': 'worker', 'capabilities': ['worker:adopt']})
+        try:
+            params = dict(project_id=pid, profile='ops', id='private', body='Unsent in this profile')
+            result = await host.dispatch(dict(id=1, method='projects.board.save', params=params))
+            assert result['result']['card']['body'] == params['body']
+            cfg = await host.dispatch(dict(id=2, method='projects.board.configure', params={'profile': 'ops', 'open_prs': False}))
+            assert cfg['result']['open_prs'] is False
+            cfg = await host.dispatch(dict(id=3, method='projects.board.settings', params={}))
+            assert cfg['result']['open_prs'] is True
+            for peer, query, reason in ((restricted, {'project_id': pid, 'profile': 'ops'}, 'profile_mismatch'),
+                                        (host, {'project_id': pid}, 'not_found'),
+                                        (worker, {'project_id': pid}, 'permission_denied')):
+                denied = await peer.dispatch(dict(id=4, method='projects.board.list', params=query))
+                assert denied['error']['data']['reason'] == reason
+            assert os.environ['HERMES_HOME'] == str(root)
+        finally:
+            await host.close()
+            await restricted.close()
+            await worker.close()
+
+
+@pytest.mark.parametrize('native', [True, False], ids=['local', 'remote'])
+def test_runtime_describes_board_on_both_connections(env, native):
+    from tui_gateway.ws import _authority_connection
+
+    async def go():
+        authority = env['authority']
+        identity = {'user_id': 'human'}
+        if native:
+            identity['native_bootstrap'] = True
+            ws = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(session_authority=authority)))
+        else:
+            ws = SimpleNamespace(scope={'hermes.session_authority': authority})
+        peer = _authority_connection(ws, SimpleNamespace(desktop_local=native), identity, operator=native)
+        try:
+            described = await peer.dispatch(dict(id=1, method='runtime.describe', params={}))
+            assert 'project-board-v1' in described['result']['capabilities']
+            settings = await peer.dispatch(dict(id=2, method='projects.board.settings', params={}))
+            assert settings['result']['open_prs']
+        finally:
+            await peer.close()
+    run(go(), env)
+
+
+@pytest.mark.parametrize('state', ['merged', 'closed'])
+def test_regular_admission_retires_terminal_pr_and_exposes_failure(env, monkeypatch, state):
+
+    async def go():
+        path = env['home'] / 'projects.db'
+        with projects_db.connect_closing(path) as db:
+            pid = projects_db.create_project(db, name='Follow-ups')
+        sid = await create(env, project_id=pid)
+        await submit(env, sid, 'First task', 'first')
+        link = dict(number=7, repo='example/test', url='https://github.com/example/test/pull/7',
+                    base='beta', head_sha='a' * 40, mergeable=False, detail=state)
+        with projects_db.connect_closing(path) as db:
+            project_board.configure(db, pid, {'repo': link['repo']})
+            project_board.update(db, project_board.get(db, pid, sid), pr=json.dumps(link),
+                                 status='done' if state == 'merged' else 'needs_you')
+            db.commit()
+        monkeypatch.setattr(project_pull_request, 'inspect', lambda *args: (link.copy(), state.upper()))
+        # Replaying the original admission must leave its PR in place.
+        await submit(env, sid, 'First task', 'first')
+        with projects_db.connect_closing(path) as db:
+            assert json.loads(project_board.get(db, pid, sid)['pr']) == link
+        replayed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert replayed['status'] == 'needs_you' and replayed['detail'] != state and replayed['pr'] == link
+        await submit(env, sid, 'Next task', 'second')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['status'] == 'needs_you' and card['detail'] != state and card['pr'] is None, card
+        next_pr = dict(link, number=8, url='https://github.com/example/test/pull/8', detail='open, clean')
+        monkeypatch.setattr(project_pull_request, 'inspect', lambda *args: (next_pr.copy(), 'OPEN'))
+        with projects_db.connect_closing(path) as db:
+            assert project_board.link_pull_request(db, pid, sid, 8) == next_pr
+    run(go(), env)
+
+
+def test_retriage_after_interrupted_stop_replaces_only_the_queued_board_input(env, monkeypatch):
+
+    async def go():
+        authority = env['authority']
+        ledger = authority.persistence.admissions
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Resume Stop')
+        args = dict(project_id=pid, id='draft')
+        card = (await rpc(env, 'projects.board.save', **args, body='Old draft'))['card']
+        # Park the executor so Stop finds both the routed board input and a human follow-up queued.
+        with monkeypatch.context() as parked:
+            parked.setattr(authority, '_schedule', lambda ref: None)
+            await rpc(env, 'projects.board.act', **args, revision=card['revision'], action='triage')
+            await async_wait_until(lambda: not authority._board_jobs, what='board input admitted')
+            card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+            sid = card['session_id']
+            await rpc(env, 'session.resume', session_id=sid)
+            await rpc(env, 'prompt.submit', session_id=sid, input_id='project-user', text='Keep this follow-up', queued=True)
+            old, user = ledger.list(session_id=sid)
+            async def interrupted(*args):
+                raise RuntimeError('simulated shutdown before cancellation')
+            parked.setattr(authority, 'cancel_queued', interrupted)
+            with pytest.raises(RuntimeError, match='simulated shutdown'):
+                await env['owner'].dispatch(dict(id=2, method='projects.board.act',
+                    params=dict(**args, action='shelve', revision=card['revision'])))
+            todo, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+            assert todo['status'] == 'todo'
+            assert [a.status for a in ledger.list(session_id=sid)] == ['queued', 'queued']
+            edited = (await rpc(env, 'projects.board.save', **args, revision=todo['revision'], body='Edited draft'))['card']
+        await rpc(env, 'projects.board.act', **args, revision=edited['revision'], action='triage')
+        await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
+                               what='replacement and preserved follow-up settled')
+        history = ledger.list(session_id=sid, pending_only=False)
+        assert [(a.request_id, a.outcome) for a in history[:2]] == [(old.request_id, 'cancelled'), (user.request_id, 'failed')]
+        assert len(history) == 3 and history[2].payload['text'].endswith('Edited draft')
+    run(go(), env)
+
+
+async def _linked_chat(env):
+
+    path = env['home'] / 'projects.db'
+    with projects_db.connect_closing(path) as db:
+        pid = projects_db.create_project(db, name='Configured repo')
+        project_board.configure(db, pid, {'repo': 'example/test', 'base_branch': 'beta'})
+    sid = await create(env, project_id=pid)
+    link = dict(number=7, repo='example/test', url='https://github.com/example/test/pull/7',
+                base='beta', head_sha='a' * 40, mergeable=True, detail='open, clean')
+    with projects_db.connect_closing(path) as db:
+        row = project_board.update(db, project_board.get(db, pid, sid), status='pr_open', pr=json.dumps(link))
+        db.commit()
+    return pid, sid, row['revision'], link
+
+
+@pytest.mark.parametrize('outcome', ['confirmed', 'retargeted', 'delayed'])
+def test_confirmed_merge_allows_other_saves_and_verifies_destination(env, monkeypatch, outcome):
+
+    async def go():
+        pid, sid, revision, link = await _linked_chat(env)
+        entered, release = threading.Event(), threading.Event()
+        writes = []
+        delayed = outcome == 'delayed'
+        actual_base = 'beta' if outcome == 'confirmed' else 'other'
+
+        def github(method, path, payload):
+            assert (method, path) == ('PUT', '/repos/example/test/pulls/7/merge')
+            writes.append(payload)
+            entered.set()
+            assert release.wait(15)
+            return {'merged': True}
+
+        def inspect(*args):
+            if not writes:
+                return dict(link), 'OPEN'
+            if delayed:
+                return dict(link), 'OPEN'  # the write was accepted before the read replica caught up
+            return dict(link, base=actual_base, mergeable=False, detail='merged, clean'), 'MERGED'
+
+        monkeypatch.setattr(project_pull_request, '_request', github)
+        monkeypatch.setattr(project_pull_request, 'inspect', inspect)
+        owner = AuthorityConnection(env['authority'], object(), {'user_id': 'human'}, operator=True)
+        params = dict(project_id=pid, id=sid, revision=revision, action='merge',
+                      expected_base='beta', expected_head_sha=link['head_sha'])
+        async def confirmed():
+            return await owner.dispatch(dict(id=1, method='projects.board.act', params=params))
+
+        first = asyncio.create_task(confirmed())
+        second = None
+        try:
+            await async_wait_until(entered.is_set, what='merge PUT in progress')
+            second = asyncio.create_task(confirmed())
+            saved = await rpc(env, 'projects.board.save', project_id=pid, id='new', body='Another card')
+            assert saved['card']['status'] == 'todo'
+            listed = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+            assert {c['id'] for c in listed} == {sid, 'new'}
+        finally:
+            release.set()
+            result = await first
+            repeated = await second if second else None
+            await owner.close()
+        assert writes == [{'sha': link['head_sha']}]
+        assert repeated['error']['data']['reason'] == 'revision_conflict'
+        if outcome == 'delayed':
+            assert result['error']['data']['reason'] == 'github_unavailable'
+            delayed = False
+        elif outcome == 'retargeted':
+            error = result['error']['data']
+            assert 'other' in error['detail'] and 'beta' in error['detail']
+        else:
+            assert result['result']['card']['status'] == 'done'
+
+        async def verified():
+            card = next(c for c in (await rpc(env, 'projects.board.list', project_id=pid))['cards'] if c['id'] == sid)
+            assert not card['pr']['mergeable']
+            return card if card['status'] == 'done' else None
+        merged = await async_wait_until(verified, what='merged destination verified')
+        assert merged['pr']['base'] == actual_base and len(writes) == 1
+        if actual_base != 'beta':
+            assert 'other' in merged['detail'] and 'beta' in merged['detail']
+    run(go(), env)
+
+
+def test_board_lists_coalesce_slow_inspections_and_back_off_after_error(env, monkeypatch):
+    from gateway import project_board_inspections
+
+    async def go():
+        pid, sid, _, link = await _linked_chat(env)
+        calls = []
+        release = threading.Event()
+        clock = 0
+
+        def inspect(*args):
+            calls.append(args)
+            assert release.wait(15)
+            if len(calls) == 2:
+                raise OSError('offline')
+            return dict(link, detail=f'open, inspection {len(calls)}'), 'OPEN'
+
+        monkeypatch.setattr(project_pull_request, 'inspect', inspect)
+        monkeypatch.setattr(project_board_inspections, 'monotonic', lambda: clock)
+
+        async def card():
+            current, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+            return current
+
+        async def shows(detail):
+            current = await card()
+            return current if current['detail'] == detail else None
+
+        try:
+            first = await card()
+            await async_wait_until(lambda: calls, what='background inspection started')
+            again = await asyncio.gather(*(card() for _ in range(4)))
+            assert all(c == first for c in again) and first['id'] == sid and first['pr'] == link
+            assert len(calls) == 1
+        finally:
+            release.set()
+        await async_wait_until(lambda: shows('open, inspection 1'), what='first observation visible')
+        clock += project_board_inspections.TTL - 1
+        assert (await card())['pr']['mergeable'] and len(calls) == 1
+        clock += 1
+        unavailable = await async_wait_until(lambda: shows('GitHub status unavailable'), what='inspection error visible')
+        assert unavailable['status'] == 'needs_you' and not unavailable['pr']['mergeable']
+        clock += project_board_inspections.ERROR_BACKOFF - 1
+        assert await card() == unavailable and len(calls) == 2
+        clock += 1
+        recovered = await async_wait_until(lambda: shows('open, inspection 3'), what='GitHub recovered')
+        assert recovered['status'] == 'pr_open' and recovered['pr']['mergeable'] and len(calls) == 3
+    run(go(), env)
+
+
+@pytest.mark.asyncio
+async def test_background_inspections_bound_work_and_credentials_per_profile(tmp_path, monkeypatch):
+    from gateway import project_board_inspections as inspections
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / 'launch'
+    ops = root / 'profiles' / 'ops'
+    ops.mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
+    calls = []
+    release = threading.Event()
+
+    def inspect(repo, number, base):
+        calls.append((get_hermes_home(), number, project_pull_request.github._env_token()))
+        assert release.wait(15)
+        return {'detail': 'open'}, 'OPEN'
+
+    monkeypatch.setattr(project_pull_request, 'inspect', inspect)
+    authorities = []
+    for home in (root, ops):
+        (home / '.env').write_text(f'GH_TOKEN=test-{home.name}\n')
+        authorities.append(SimpleNamespace(profile_id=str(home), runner=runner))
+    count = inspections._MAX_CONCURRENT
+    def observe(authority, number):
+        return inspections.observe(authority, {'repo': 'example/test', 'number': number}, 'beta')
+    try:
+        for _ in range(2):
+            for number in range(count + 1):
+                observe(authorities[0], number + 1)
+            observe(authorities[1], 1)
+        await async_wait_until(lambda: len(calls) >= count + 1, what='both profiles can inspect independently')
+        assert len([c for c in calls if c[0] == root]) == count
+        assert (ops, 1, 'test-ops') in calls
+    finally:
+        release.set()
+    await async_wait_until(lambda: all(observe(authorities[0], n + 1) for n in range(count + 1))
+                           and observe(authorities[1], 1), what='queued observations published')
+    assert sorted((n, token) for home, n, token in calls if home == root) == [
+        (n, 'test-launch') for n in range(1, count + 2)]
+    assert get_hermes_home() == root
+
+
+def test_reconfiguring_base_during_merge_preflight_refuses_the_write(env, monkeypatch):
+
+    async def go():
+        pid, sid, revision, link = await _linked_chat(env)
+        entered, release = threading.Event(), threading.Event()
+
+        def inspect(*args):
+            entered.set()
+            assert release.wait(15)
+            return dict(link), 'OPEN'
+
+        monkeypatch.setattr(project_pull_request, 'inspect', inspect)
+        monkeypatch.setattr(project_pull_request, '_request', lambda *args: pytest.fail('unexpected merge PUT'))
+        owner = AuthorityConnection(env['authority'], object(), {'user_id': 'human'}, operator=True)
+        params = dict(project_id=pid, id=sid, revision=revision, action='merge',
+                      expected_base='beta', expected_head_sha=link['head_sha'])
+        merge = asyncio.create_task(owner.dispatch(dict(id=1, method='projects.board.act', params=params)))
+        try:
+            await async_wait_until(entered.is_set, what='merge preflight started')
+            config = await rpc(env, 'projects.board.configure', project_id=pid, base_branch='new-base')
+            assert config['base_branch'] == 'new-base'
+        finally:
+            release.set()
+            reply = await merge
+            await owner.close()
+        assert reply['error']['data']['reason'] == 'revision_conflict'
+    run(go(), env)
+
+
+def test_follow_up_can_link_after_external_close_between_polls(env, monkeypatch):
+
+    async def go():
+        pid, sid, _, old = await _linked_chat(env)
+        await submit(env, sid, 'Follow-up before next board poll', 'new-turn')
+        new = dict(old, number=8, url='https://github.com/example/test/pull/8')
+        state = 'OPEN'
+        def inspect(repo, number, base):
+            return (old, state) if number == 7 else (new, 'OPEN')
+        monkeypatch.setattr(project_pull_request, 'inspect', inspect)
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            with pytest.raises(ValueError, match='already has a linked'):
+                project_board.link_pull_request(db, pid, sid, 8)
+            state = 'CLOSED'
+            assert project_board.link_pull_request(db, pid, sid, 8) == new
+            assert project_board.card(project_board.get(db, pid, sid))['pr'] == new
+    run(go(), env)

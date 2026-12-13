@@ -335,6 +335,14 @@ pub(crate) struct Pantheon {
 }
 
 impl Pantheon {
+    pub(super) fn reset_profile(&mut self) {
+        // Delayed edit and delete callbacks must never match the new profile.
+        *self = Self {
+            token: self.token,
+            ..Self::default()
+        };
+    }
+
     fn next_token(&mut self) -> u64 {
         self.token += 1;
         self.token
@@ -431,6 +439,7 @@ impl Workspace {
                 );
             }
             self.load_helper(cx);
+            self.board_connected(cx);
         }
         cx.notify();
     }
@@ -535,6 +544,7 @@ impl Workspace {
     pub(crate) fn open_chats(&self) -> BTreeSet<String> {
         self.tabs
             .iter()
+            .filter(|tile| !self.is_board_tile(tile.key))
             .filter_map(|tile| tile.stored.clone())
             .collect()
     }
@@ -543,7 +553,14 @@ impl Workspace {
     fn visible_chats(&self) -> Vec<String> {
         self.tabs
             .iter()
-            .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| {
+                if self.board_open() {
+                    self.boards.shown == Some(tile.key)
+                } else {
+                    !self.is_board_tile(tile.key)
+                        && self.fullscreen.is_none_or(|key| key == tile.key)
+                }
+            })
             .filter_map(|tile| tile.stored.clone())
             .collect()
     }
@@ -1084,8 +1101,12 @@ impl Workspace {
             .is_some_and(|edit| edit.id == id)
         {
             self.pantheon.editing = None;
+            self.boards.fields = None;
             cx.notify();
             return;
+        }
+        if !id.starts_with("new-") {
+            self.open_board_fields(id.clone(), cx);
         }
         let Some(project) = self.pantheon.project(&id).cloned() else {
             return;
@@ -1138,6 +1159,7 @@ impl Workspace {
     pub(crate) fn save_project_edit(&mut self, cx: &mut Context<Self>) {
         self.pantheon.save_token = 0;
         self.write_project_edit(true, cx);
+        self.save_board_fields(cx);
     }
 
     /// Write the open editor's name and instructions if they changed.
@@ -1538,6 +1560,7 @@ impl Workspace {
                         && edit.id == temp
                     {
                         edit.id = id.clone();
+                        self.open_board_fields(id.clone(), cx);
                     }
                     self.load_projects(cx);
                     // Edits made while it was being created follow now.

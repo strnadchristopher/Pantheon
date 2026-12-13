@@ -1,0 +1,1246 @@
+//! Project boards (`projects.board.*`): the exact wire contract and the pure
+//! model the window draws. A board is a lens over the project's own chats: a
+//! card's chat is the real session, never a copy, and To Do is the person's
+//! own list that no agent reads.
+use crate::wire::Method;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The longest task text the client keeps or sends (the composer's own limit).
+pub const BODY_LIMIT: usize = 64 * 1024;
+/// Unsent To Do texts kept on this device, across every project.
+pub const SAVED_DRAFTS: usize = 64;
+const TITLE_LIMIT: usize = 80;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Todo,
+    Triage,
+    Running,
+    NeedsYou,
+    PrOpen,
+    Done,
+    /// A status this client does not know yet: never shown, never moved.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Status {
+    pub const COLUMNS: [Status; 6] = [
+        Status::Todo,
+        Status::Triage,
+        Status::Running,
+        Status::NeedsYou,
+        Status::PrOpen,
+        Status::Done,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "To Do",
+            Self::Triage => "Triage",
+            Self::Running => "In Progress",
+            Self::NeedsYou => "Needs You",
+            Self::PrOpen => "PR Open",
+            Self::Done => "Done",
+            Self::Unknown => "",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Triage => "triage",
+            Self::Running => "running",
+            Self::NeedsYou => "needs_you",
+            Self::PrOpen => "pr_open",
+            Self::Done => "done",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn column(self) -> Option<usize> {
+        Self::COLUMNS.iter().position(|status| *status == self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Triage,
+    Shelve,
+    Retry,
+    Reopen,
+    Merge,
+}
+
+impl Action {
+    /// The column a card shows in while the gateway decides. A merge stays put:
+    /// it is never shown as done before the gateway says so.
+    pub fn target(self, from: Status) -> Status {
+        match self {
+            Self::Triage | Self::Retry | Self::Reopen => Status::Triage,
+            Self::Shelve => Status::Todo,
+            Self::Merge => from,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Triage => "Start",
+            Self::Shelve => "Stop",
+            Self::Retry => "Retry",
+            Self::Reopen => "Reopen",
+            Self::Merge => "Merge…",
+        }
+    }
+
+    pub fn pending(self) -> &'static str {
+        match self {
+            Self::Triage => "Starting…",
+            Self::Shelve => "Stopping…",
+            Self::Retry => "Retrying…",
+            Self::Reopen => "Reopening…",
+            Self::Merge => "Merging…",
+        }
+    }
+
+    pub fn refused(self) -> &'static str {
+        match self {
+            Self::Triage => "Not started",
+            Self::Shelve => "Not stopped",
+            Self::Retry => "Not retried",
+            Self::Reopen => "Not reopened",
+            Self::Merge => "Not merged",
+        }
+    }
+}
+
+/// What dropping a card of `from` on the `to` column asks for. Only the
+/// person's moves are offered: To Do (a real stop, work kept) and Triage
+/// (start, retry or reopen). The agent owns the other columns.
+pub fn drop_action(from: Status, to: Status) -> Option<Action> {
+    match (from, to) {
+        (Status::Unknown, _) | (_, Status::Unknown) => None,
+        (from, to) if from == to => None,
+        (_, Status::Todo) => Some(Action::Shelve),
+        (Status::Todo, Status::Triage) => Some(Action::Triage),
+        (Status::NeedsYou, Status::Triage) => Some(Action::Retry),
+        (Status::Done, Status::Triage) => Some(Action::Reopen),
+        _ => None,
+    }
+}
+
+/// The explicit buttons a card in `status` offers (the keyboard and pointer
+/// fallback for every drag).
+pub fn actions(status: Status) -> &'static [Action] {
+    match status {
+        Status::Todo => &[Action::Triage],
+        Status::Triage | Status::Running => &[Action::Shelve],
+        Status::NeedsYou => &[Action::Retry, Action::Shelve],
+        Status::PrOpen => &[Action::Merge, Action::Shelve],
+        Status::Done => &[Action::Reopen],
+        Status::Unknown => &[],
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: i64,
+    pub url: String,
+    pub repo: String,
+    pub base: String,
+    pub head_sha: String,
+    pub mergeable: bool,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    pub status: Status,
+    pub revision: i64,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub pr: Option<PullRequest>,
+}
+
+impl Card {
+    /// The name a card shows: the gateway's title, else the task's first line.
+    pub fn shown_title(&self) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            title_from_body(&self.body)
+        } else {
+            title.to_owned()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CardPage {
+    #[serde(default)]
+    pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CardReply {
+    pub card: Card,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrMode {
+    #[default]
+    Inherit,
+    On,
+    Off,
+}
+
+impl PrMode {
+    pub const ALL: [PrMode; 3] = [PrMode::Inherit, PrMode::On, PrMode::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Default",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct BoardSettings {
+    pub open_prs: bool,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub pr_mode: PrMode,
+}
+
+macro_rules! board_method {
+    ($name:ident, $method:literal, $reply:ty, {$($fields:tt)*}) => {
+        #[derive(Debug, Serialize)]
+        pub struct $name { $($fields)* }
+        impl Method for $name {
+            const NAME: &'static str = $method;
+            type Reply = $reply;
+        }
+    };
+}
+
+board_method!(ListBoard, "projects.board.list", CardPage, { pub project_id: String });
+board_method!(SaveCard, "projects.board.save", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub body: String,
+    /// Omitted only when the card is created.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+});
+board_method!(ActOnCard, "projects.board.act", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub revision: i64,
+    pub action: Action,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_head_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_base: Option<String>,
+});
+board_method!(ReadBoardSettings, "projects.board.settings", BoardSettings, {
+    /// Absent: the profile's global `open_prs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+});
+board_method!(ConfigureBoard, "projects.board.configure", BoardSettings, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// `owner/repo`; an empty string clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_mode: Option<PrMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_prs: Option<bool>,
+});
+
+/// The task's first non-empty line, for a card the gateway has not titled yet.
+pub fn title_from_body(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .trim_start_matches('#')
+        .trim();
+    let mut title: String = line.chars().take(TITLE_LIMIT).collect();
+    if line.chars().count() > TITLE_LIMIT {
+        title.push('…');
+    }
+    title
+}
+
+/// `owner/repo`, trimmed; `None` when it isn't one. Empty clears.
+pub fn clean_repo(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches(".git");
+    let text = text
+        .strip_prefix("https://github.com/")
+        .unwrap_or(text)
+        .trim_matches('/');
+    if text.is_empty() {
+        return Some(String::new());
+    }
+    let mut parts = text.split('/');
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(repo), None) if valid(owner) && valid(repo) => {
+            Some(format!("{owner}/{repo}"))
+        }
+        _ => None,
+    }
+}
+
+/// A branch name, trimmed; `None` when it can't be one. Empty clears.
+pub fn clean_branch(text: &str) -> Option<String> {
+    let text = text.trim();
+    let invalid = text.chars().any(|c| c.is_whitespace() || c.is_control())
+        || text.contains("..")
+        || text.starts_with('-')
+        || text.ends_with('/');
+    (!invalid).then(|| text.to_owned())
+}
+
+/// Unsent task text for one To Do card, kept on this device until the gateway has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedDraft {
+    pub project_id: String,
+    pub id: String,
+    pub body: String,
+    /// The revision the text was written over; absent for a card not created yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+}
+
+/// What the board remembers between launches, per profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Memory {
+    /// The sidebar's Projects menu is expanded.
+    pub menu_open: bool,
+    /// The project the board last showed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<SavedDraft>,
+}
+
+impl Memory {
+    pub fn is_empty(&self) -> bool {
+        !self.menu_open && self.project.is_none() && self.drafts.is_empty()
+    }
+}
+
+/// One To Do card's text and its save state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Draft {
+    body: String,
+    /// The text and revision the gateway last confirmed; `None` until it exists there.
+    saved: Option<(String, i64)>,
+    in_flight: Option<String>,
+    failed: Option<String>,
+}
+
+impl Draft {
+    fn dirty(&self) -> bool {
+        match &self.saved {
+            Some((body, _)) => *body != self.body,
+            None => !self.body.trim().is_empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// Waits for the card's text to reach the gateway first.
+    Queued(Action),
+    Sent {
+        action: Action,
+        token: u64,
+    },
+}
+
+impl Pending {
+    fn action(self) -> Action {
+        match self {
+            Self::Queued(action) | Self::Sent { action, .. } => action,
+        }
+    }
+}
+
+/// One card as the board shows it right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardView {
+    pub card: Card,
+    /// The column it shows in (a pending move already there).
+    pub status: Status,
+    pub title: String,
+    /// Not on the gateway yet.
+    pub local: bool,
+    pub saving: bool,
+    pub save_error: Option<String>,
+    pub pending: Option<Action>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begin {
+    /// Send now, fenced on this revision.
+    Send(i64),
+    /// Goes once the card's text is on the gateway.
+    Wait,
+    /// Another request for this card is in flight, or there is nothing to act on.
+    Busy,
+}
+
+/// A save to send now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Save {
+    pub id: String,
+    pub body: String,
+    pub revision: Option<i64>,
+}
+
+/// One project's board.
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    cards: Vec<Card>,
+    /// When each card last changed by a reply of ours (see `apply_list`).
+    touched: BTreeMap<String, u64>,
+    epoch: u64,
+    drafts: BTreeMap<String, Draft>,
+    /// Cards made here and not on the gateway yet, newest first.
+    created: Vec<String>,
+    pending: BTreeMap<String, Pending>,
+    notes: BTreeMap<String, String>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+impl Board {
+    pub fn card(&self, id: &str) -> Option<&Card> {
+        self.cards.iter().find(|card| card.id == id)
+    }
+
+    /// A fresh To Do item, at the top of To Do. Empty, it never reaches the gateway.
+    pub fn create(&mut self, id: String) {
+        self.created.retain(|other| *other != id);
+        self.created.insert(0, id.clone());
+        self.drafts.insert(id, Draft::default());
+    }
+
+    /// Forget an untouched new item (its panel closed empty).
+    pub fn discard_if_empty(&mut self, id: &str) {
+        let empty = self.drafts.get(id).is_some_and(|draft| {
+            draft.saved.is_none() && draft.in_flight.is_none() && draft.body.trim().is_empty()
+        });
+        if empty && self.card(id).is_none() {
+            self.drafts.remove(id);
+            self.created.retain(|other| other != id);
+        }
+    }
+
+    /// Drop a clean draft once nothing edits it; dirty text always stays.
+    pub fn release(&mut self, id: &str) {
+        self.discard_if_empty(id);
+        if self.drafts.get(id).is_some_and(|draft| {
+            !draft.dirty() && draft.in_flight.is_none() && draft.saved.is_some()
+        }) {
+            self.drafts.remove(id);
+        }
+    }
+
+    /// The text a To Do card's editor starts from.
+    pub fn body(&self, id: &str) -> Option<String> {
+        self.drafts
+            .get(id)
+            .map(|draft| draft.body.clone())
+            .or_else(|| self.card(id).map(|card| card.body.clone()))
+    }
+
+    /// Whether the person can edit this card's text: To Do only.
+    pub fn editable(&self, id: &str) -> bool {
+        match self.card(id) {
+            Some(card) => {
+                card.status == Status::Todo
+                    && !matches!(self.pending.get(id), Some(Pending::Sent { .. }))
+            }
+            None => self.drafts.contains_key(id),
+        }
+    }
+
+    /// The person typed. Refused outside To Do.
+    pub fn edit(&mut self, id: &str, body: &str) -> bool {
+        if !self.editable(id) {
+            return false;
+        }
+        let body: String = truncate(body, BODY_LIMIT);
+        let saved = self.card(id).map(|card| (card.body.clone(), card.revision));
+        let draft = self.drafts.entry(id.to_owned()).or_insert_with(|| Draft {
+            body: saved
+                .as_ref()
+                .map(|(body, _)| body.clone())
+                .unwrap_or_default(),
+            saved,
+            in_flight: None,
+            failed: None,
+        });
+        if draft.body != body {
+            draft.body = body;
+            draft.failed = None;
+        }
+        true
+    }
+
+    /// The next save for `id`, if its text changed and none is in flight.
+    pub fn take_save(&mut self, id: &str) -> Option<Save> {
+        if !self.editable(id) && !matches!(self.pending.get(id), Some(Pending::Queued(_))) {
+            return None;
+        }
+        let draft = self.drafts.get_mut(id)?;
+        // A refused save waits for new words, a newer revision, or Retry.
+        if draft.in_flight.is_some() || draft.failed.is_some() || !draft.dirty() {
+            return None;
+        }
+        draft.in_flight = Some(draft.body.clone());
+        draft.failed = None;
+        Some(Save {
+            id: id.to_owned(),
+            body: draft.body.clone(),
+            revision: draft.saved.as_ref().map(|(_, revision)| *revision),
+        })
+    }
+
+    /// Every card with unsent text and no save in flight.
+    pub fn dirty_ids(&self) -> Vec<String> {
+        self.drafts
+            .iter()
+            .filter(|(_, draft)| draft.dirty() && draft.in_flight.is_none())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The gateway kept the text. Returns the action that waited on it.
+    pub fn save_done(&mut self, card: Card) -> Option<Action> {
+        let id = card.id.clone();
+        if let Some(draft) = self.drafts.get_mut(&id) {
+            // What was sent is the baseline: a gateway that tidies the text
+            // must not make it look unsaved forever.
+            let sent = draft.in_flight.take().unwrap_or_else(|| card.body.clone());
+            draft.saved = Some((sent, card.revision));
+            draft.failed = None;
+        }
+        self.created.retain(|other| *other != id);
+        self.upsert(card);
+        match self.pending.get(&id) {
+            Some(Pending::Queued(action))
+                if self.drafts.get(&id).is_none_or(|draft| !draft.dirty()) =>
+            {
+                Some(*action)
+            }
+            _ => None,
+        }
+    }
+
+    /// The gateway refused the text; it stays here, marked unsaved.
+    pub fn save_refused(&mut self, id: &str, reason: String) {
+        if let Some(draft) = self.drafts.get_mut(id) {
+            draft.in_flight = None;
+            draft.failed = Some(reason);
+        }
+        if matches!(self.pending.get(id), Some(Pending::Queued(_))) {
+            self.pending.remove(id);
+        }
+    }
+
+    /// Ask for `action` on `id`: send now at a revision, wait for the card's
+    /// text to reach the gateway first, or refuse (one request at a time).
+    pub fn begin_act(&mut self, id: &str, action: Action, token: u64) -> Begin {
+        if matches!(self.pending.get(id), Some(Pending::Sent { .. })) {
+            return Begin::Busy;
+        }
+        self.notes.remove(id);
+        let waits_for_text = action == Action::Triage
+            && self
+                .drafts
+                .get(id)
+                .is_some_and(|draft| draft.dirty() || draft.in_flight.is_some());
+        let Some(card) = self.card(id) else {
+            return if action == Action::Triage && self.drafts.get(id).is_some_and(Draft::dirty) {
+                self.pending.insert(id.to_owned(), Pending::Queued(action));
+                Begin::Wait
+            } else {
+                Begin::Busy
+            };
+        };
+        if waits_for_text {
+            self.pending.insert(id.to_owned(), Pending::Queued(action));
+            return Begin::Wait;
+        }
+        let revision = card.revision;
+        self.pending
+            .insert(id.to_owned(), Pending::Sent { action, token });
+        Begin::Send(revision)
+    }
+
+    /// The person asked to save again after a refusal.
+    pub fn retry_save(&mut self, id: &str) {
+        if let Some(draft) = self.drafts.get_mut(id) {
+            draft.failed = None;
+        }
+    }
+
+    /// A queued action is going out now with `token`. Returns its revision.
+    pub fn send_queued(&mut self, id: &str, token: u64) -> Option<(Action, i64)> {
+        let Some(Pending::Queued(action)) = self.pending.get(id).copied() else {
+            return None;
+        };
+        let revision = self.card(id)?.revision;
+        self.pending
+            .insert(id.to_owned(), Pending::Sent { action, token });
+        Some((action, revision))
+    }
+
+    pub fn act_done(&mut self, id: &str, token: u64, card: Card) {
+        if matches!(self.pending.get(id), Some(Pending::Sent { token: sent, .. }) if *sent == token)
+        {
+            self.pending.remove(id);
+        }
+        if card.status != Status::Todo {
+            // Out of To Do the text belongs to the card; nothing is left to save.
+            self.drafts.remove(id);
+        }
+        self.upsert(card);
+    }
+
+    pub fn act_refused(&mut self, id: &str, token: u64, reason: &str) {
+        let Some(Pending::Sent {
+            action,
+            token: sent,
+        }) = self.pending.get(id).copied()
+        else {
+            return;
+        };
+        if sent != token {
+            return;
+        }
+        self.pending.remove(id);
+        self.notes.insert(
+            id.to_owned(),
+            format!("{} · {}", action.refused(), short(reason)),
+        );
+    }
+
+    pub fn note(&mut self, id: &str, text: impl Into<String>) {
+        self.notes.insert(id.to_owned(), text.into());
+    }
+
+    pub fn clear_note(&mut self, id: &str) {
+        self.notes.remove(id);
+    }
+
+    /// Mark the start of a `projects.board.list` read.
+    pub fn begin_list(&self) -> u64 {
+        self.epoch
+    }
+
+    /// A list read started at `sent` arrived. Newer replies of ours win over it.
+    pub fn apply_list(&mut self, incoming: Vec<Card>, sent: u64) {
+        let mut next: Vec<Card> = Vec::with_capacity(incoming.len());
+        let ids: BTreeSet<String> = incoming.iter().map(|card| card.id.clone()).collect();
+        // Created or changed by us after the read began: the read can't know yet.
+        for card in &self.cards {
+            if !ids.contains(&card.id) && self.touched.get(&card.id).is_some_and(|at| *at > sent) {
+                next.push(card.clone());
+            }
+        }
+        for card in incoming {
+            if card.status == Status::Unknown {
+                continue;
+            }
+            match self.card(&card.id) {
+                Some(known) if known.revision > card.revision => next.push(known.clone()),
+                _ => next.push(card),
+            }
+        }
+        self.cards = next;
+        let cards = &self.cards;
+        self.created
+            .retain(|id| !cards.iter().any(|card| card.id == *id));
+        let mut gone = Vec::new();
+        for (id, draft) in &mut self.drafts {
+            let Some(card) = cards.iter().find(|card| card.id == *id) else {
+                if draft.saved.is_some() && draft.in_flight.is_none() {
+                    gone.push(id.clone());
+                }
+                continue;
+            };
+            if draft.in_flight.is_some() {
+                continue;
+            }
+            // Clean text follows the gateway; edited text keeps the person's words
+            // and is written over the gateway's latest revision.
+            let clean = !draft.dirty();
+            if draft.saved.as_ref().map(|(_, revision)| *revision) != Some(card.revision) {
+                draft.failed = None;
+            }
+            draft.saved = Some((card.body.clone(), card.revision));
+            if clean {
+                draft.body = card.body.clone();
+            }
+        }
+        for id in gone {
+            // The card left the board: unsent words are kept as a new item.
+            let dirty = self.drafts.get(&id).is_some_and(Draft::dirty);
+            if dirty {
+                if let Some(draft) = self.drafts.get_mut(&id) {
+                    draft.saved = None;
+                }
+                if !self.created.contains(&id) {
+                    self.created.insert(0, id);
+                }
+            } else {
+                self.drafts.remove(&id);
+            }
+        }
+        self.pending.retain(|id, pending| {
+            matches!(pending, Pending::Sent { .. })
+                || cards.iter().any(|card| card.id == *id)
+                || self.created.contains(id)
+        });
+        self.loaded = true;
+        self.error = None;
+    }
+
+    pub fn list_failed(&mut self, reason: String) {
+        self.error = Some(reason);
+    }
+
+    /// The connection dropped: no reply will come for what was in flight.
+    /// Unsent text stays dirty and goes again once a read rebases it.
+    pub fn interrupted(&mut self) {
+        for draft in self.drafts.values_mut() {
+            draft.in_flight = None;
+        }
+        self.pending
+            .retain(|_, pending| matches!(pending, Pending::Queued(_)));
+    }
+
+    fn upsert(&mut self, card: Card) {
+        self.epoch += 1;
+        self.touched.insert(card.id.clone(), self.epoch);
+        match self.cards.iter_mut().find(|known| known.id == card.id) {
+            Some(known) if known.revision <= card.revision => *known = card,
+            Some(_) => {}
+            None => self.cards.insert(0, card),
+        }
+    }
+
+    /// Every card, as shown: new local items first, then the gateway's order.
+    pub fn views(&self, project_id: &str) -> Vec<CardView> {
+        let local = self.created.iter().filter_map(|id| {
+            let draft = self.drafts.get(id)?;
+            Some(Card {
+                id: id.clone(),
+                project_id: project_id.to_owned(),
+                session_id: None,
+                title: title_from_body(&draft.body),
+                body: draft.body.clone(),
+                status: Status::Todo,
+                revision: 0,
+                detail: None,
+                model: None,
+                pr: None,
+            })
+        });
+        local
+            .chain(self.cards.iter().cloned())
+            .filter_map(|card| self.view_of(card))
+            .collect()
+    }
+
+    pub fn view(&self, project_id: &str, id: &str) -> Option<CardView> {
+        self.views(project_id)
+            .into_iter()
+            .find(|view| view.card.id == id)
+    }
+
+    fn view_of(&self, mut card: Card) -> Option<CardView> {
+        card.status.column()?;
+        let draft = self.drafts.get(&card.id);
+        let local = self.card(&card.id).is_none();
+        if let Some(draft) = draft
+            && (draft.dirty() || draft.in_flight.is_some() || local)
+        {
+            card.body = draft.body.clone();
+            card.title = title_from_body(&draft.body);
+        }
+        let pending = self.pending.get(&card.id).copied();
+        let status = match pending {
+            Some(Pending::Sent { action, .. }) => action.target(card.status),
+            _ => card.status,
+        };
+        Some(CardView {
+            title: card.shown_title(),
+            status,
+            local,
+            saving: draft.is_some_and(|draft| draft.in_flight.is_some()),
+            save_error: draft.and_then(|draft| draft.failed.clone()),
+            pending: pending.map(Pending::action),
+            note: self.notes.get(&card.id).cloned(),
+            card,
+        })
+    }
+
+    /// Chats parked in To Do: the sidebar never lists them.
+    pub fn shelved_sessions(&self) -> impl Iterator<Item = &str> {
+        self.cards
+            .iter()
+            .filter(|card| card.status == Status::Todo)
+            .filter_map(|card| card.session_id.as_deref())
+    }
+
+    /// Text that must survive a restart.
+    pub fn saved_drafts(&self, project_id: &str) -> Vec<SavedDraft> {
+        self.drafts
+            .iter()
+            .filter(|(_, draft)| draft.dirty() || draft.in_flight.is_some())
+            .map(|(id, draft)| SavedDraft {
+                project_id: project_id.to_owned(),
+                id: id.clone(),
+                body: draft.body.clone(),
+                revision: draft.saved.as_ref().map(|(_, revision)| *revision),
+            })
+            .collect()
+    }
+
+    /// Bring back text saved before a restart. The next list read rebases it.
+    pub fn restore(&mut self, saved: SavedDraft) {
+        if saved.body.len() > BODY_LIMIT {
+            return;
+        }
+        let local = saved.revision.is_none();
+        self.drafts.insert(
+            saved.id.clone(),
+            Draft {
+                body: saved.body,
+                saved: saved.revision.map(|revision| (String::new(), revision)),
+                in_flight: None,
+                failed: None,
+            },
+        );
+        if local && !self.created.contains(&saved.id) {
+            self.created.push(saved.id);
+        }
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// The first line of a refusal, short enough for a card.
+pub fn short(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or(reason).trim();
+    let mut text: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        text.push('…');
+    }
+    if text.is_empty() {
+        "refused".into()
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn card(id: &str, status: Status, revision: i64, body: &str) -> Card {
+        Card {
+            id: id.into(),
+            project_id: "p".into(),
+            session_id: None,
+            title: title_from_body(body),
+            body: body.into(),
+            status,
+            revision,
+            detail: None,
+            model: None,
+            pr: None,
+        }
+    }
+
+    fn params<M: Method>(method: M) -> serde_json::Value {
+        serde_json::to_value(method).unwrap()
+    }
+
+    #[test]
+    fn cards_decode_the_exact_contract_and_skip_unknown_statuses() {
+        let page: CardPage = serde_json::from_value(json!({"cards": [
+            {"id": "a", "project_id": "p", "session_id": null, "title": "Fix login",
+             "body": "Fix login\nThe button hangs.", "status": "todo", "revision": 3},
+            {"id": "b", "project_id": "p", "session_id": "s-1", "title": "Ship", "body": "Ship",
+             "status": "pr_open", "revision": 9, "detail": "2 checks passed", "model": "mock-model",
+             "pr": {"number": 12, "url": "https://example.invalid/pr/12", "repo": "acme/app",
+                    "base": "main", "head_sha": "abc123", "mergeable": true, "detail": "Checks passed"},
+             "extra": "ignored"},
+            {"id": "c", "project_id": "p", "title": "Later", "body": "Later",
+             "status": "archived_someday", "revision": 1}
+        ]})).unwrap();
+        assert_eq!(page.cards[0].status, Status::Todo);
+        assert_eq!(page.cards[1].pr.as_ref().unwrap().number, 12);
+        assert_eq!(page.cards[2].status, Status::Unknown);
+        let mut board = Board::default();
+        board.apply_list(page.cards, 0);
+        let shown: Vec<_> = board.views("p").into_iter().map(|v| v.card.id).collect();
+        assert_eq!(shown, ["a", "b"]);
+    }
+
+    #[test]
+    fn requests_serialize_exactly() {
+        assert_eq!(
+            params(SaveCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                body: "x".into(),
+                revision: None
+            }),
+            json!({"project_id": "p", "id": "a", "body": "x"})
+        );
+        assert_eq!(
+            params(SaveCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                body: "x".into(),
+                revision: Some(4)
+            }),
+            json!({"project_id": "p", "id": "a", "body": "x", "revision": 4})
+        );
+        assert_eq!(
+            params(ActOnCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                revision: 2,
+                action: Action::Merge,
+                expected_head_sha: Some("abc".into()),
+                expected_base: Some("main".into()),
+            }),
+            json!({"project_id": "p", "id": "a", "revision": 2, "action": "merge",
+                   "expected_head_sha": "abc", "expected_base": "main"})
+        );
+        assert_eq!(
+            params(ActOnCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                revision: 2,
+                action: Action::Shelve,
+                expected_head_sha: None,
+                expected_base: None,
+            }),
+            json!({"project_id": "p", "id": "a", "revision": 2, "action": "shelve"})
+        );
+        assert_eq!(params(ReadBoardSettings { project_id: None }), json!({}));
+        assert_eq!(
+            params(ConfigureBoard {
+                project_id: Some("p".into()),
+                repo: Some(String::new()),
+                base_branch: None,
+                pr_mode: Some(PrMode::Inherit),
+                open_prs: None,
+            }),
+            json!({"project_id": "p", "repo": "", "pr_mode": "inherit"})
+        );
+        assert_eq!(
+            params(ConfigureBoard {
+                project_id: None,
+                repo: None,
+                base_branch: None,
+                pr_mode: None,
+                open_prs: Some(false),
+            }),
+            json!({"open_prs": false})
+        );
+        assert_eq!(ListBoard::NAME, "projects.board.list");
+        let settings: BoardSettings = serde_json::from_value(
+            json!({"open_prs": true, "repo": "", "base_branch": "", "pr_mode": "off"}),
+        )
+        .unwrap();
+        assert_eq!(settings.pr_mode, PrMode::Off);
+    }
+
+    #[test]
+    fn only_the_persons_moves_are_droppable() {
+        use Status::*;
+        assert_eq!(drop_action(Todo, Triage), Some(Action::Triage));
+        for from in [Triage, Running, NeedsYou, PrOpen, Done] {
+            assert_eq!(drop_action(from, Todo), Some(Action::Shelve), "{from:?}");
+        }
+        assert_eq!(drop_action(NeedsYou, Triage), Some(Action::Retry));
+        assert_eq!(drop_action(Done, Triage), Some(Action::Reopen));
+        for to in [Running, NeedsYou, PrOpen, Done] {
+            for from in Status::COLUMNS {
+                assert_eq!(drop_action(from, to), None, "{from:?} -> {to:?}");
+            }
+        }
+        assert_eq!(drop_action(Todo, Todo), None);
+        assert_eq!(drop_action(Running, Triage), None);
+        assert_eq!(
+            Action::Merge.target(PrOpen),
+            PrOpen,
+            "a merge is never shown early"
+        );
+    }
+
+    #[test]
+    fn an_empty_new_item_never_reaches_the_gateway() {
+        let mut board = Board::default();
+        board.create("n".into());
+        assert_eq!(board.views("p").len(), 1);
+        assert_eq!(board.take_save("n"), None);
+        board.discard_if_empty("n");
+        assert!(board.views("p").is_empty());
+    }
+
+    #[test]
+    fn saves_are_serial_and_the_latest_text_follows_with_the_new_revision() {
+        let mut board = Board::default();
+        board.create("n".into());
+        assert!(board.edit("n", "Plan the launch"));
+        let first = board.take_save("n").unwrap();
+        assert_eq!(
+            first,
+            Save {
+                id: "n".into(),
+                body: "Plan the launch".into(),
+                revision: None
+            }
+        );
+        // Typing on while the create is in flight: no second create.
+        assert!(board.edit("n", "Plan the launch party"));
+        assert_eq!(board.take_save("n"), None);
+        let view = board.view("p", "n").unwrap();
+        assert!(view.local && view.saving);
+        assert_eq!(view.title, "Plan the launch party");
+        assert_eq!(
+            board.save_done(card("n", Status::Todo, 1, "Plan the launch")),
+            None
+        );
+        let next = board.take_save("n").unwrap();
+        assert_eq!(next.body, "Plan the launch party");
+        assert_eq!(next.revision, Some(1));
+        board.save_done(card("n", Status::Todo, 2, "Plan the launch party"));
+        assert_eq!(board.take_save("n"), None);
+        assert!(!board.view("p", "n").unwrap().local);
+    }
+
+    #[test]
+    fn a_refused_save_keeps_the_words_and_retries_on_the_next_edit() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Todo, 1, "Old")], 0);
+        board.edit("a", "New words");
+        let save = board.take_save("a").unwrap();
+        assert_eq!(save.revision, Some(1));
+        board.save_refused("a", "stale revision".into());
+        let view = board.view("p", "a").unwrap();
+        assert_eq!(view.card.body, "New words");
+        assert_eq!(view.save_error.as_deref(), Some("stale revision"));
+        assert_eq!(
+            board.take_save("a"),
+            None,
+            "no retry loop on an unchanged revision"
+        );
+        // Someone else saved revision 2; the person's words are written over it.
+        board.apply_list(
+            vec![card("a", Status::Todo, 2, "Theirs")],
+            board.begin_list(),
+        );
+        let retry = board.take_save("a").unwrap();
+        assert_eq!(
+            (retry.body.as_str(), retry.revision),
+            ("New words", Some(2))
+        );
+    }
+
+    #[test]
+    fn clean_text_follows_the_gateway() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Todo, 1, "Old")], 0);
+        board.edit("a", "Old");
+        board.apply_list(vec![card("a", Status::Todo, 2, "Edited elsewhere")], 0);
+        assert_eq!(board.body("a").as_deref(), Some("Edited elsewhere"));
+        assert_eq!(board.take_save("a"), None);
+    }
+
+    #[test]
+    fn a_stale_list_never_drops_or_rewinds_newer_replies() {
+        let mut board = Board::default();
+        let sent = board.begin_list();
+        board.create("n".into());
+        board.edit("n", "Draft");
+        board.take_save("n");
+        board.save_done(card("n", Status::Todo, 1, "Draft"));
+        let token = 7;
+        board.apply_list(vec![card("a", Status::Todo, 1, "A")], 0);
+        assert_eq!(board.begin_act("a", Action::Triage, token), Begin::Send(1));
+        board.act_done("a", token, card("a", Status::Triage, 2, "A"));
+        // A read that began before both replies.
+        board.apply_list(vec![card("a", Status::Todo, 1, "A")], sent);
+        let views = board.views("p");
+        assert!(views.iter().any(|v| v.card.id == "n"), "the new card stays");
+        assert_eq!(
+            views.iter().find(|v| v.card.id == "a").unwrap().status,
+            Status::Triage
+        );
+    }
+
+    #[test]
+    fn pending_moves_show_at_once_and_a_refusal_puts_them_back_with_a_note() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Running, 4, "A")], 0);
+        assert!(!board.editable("a"));
+        assert!(!board.edit("a", "changed"));
+        assert_eq!(board.begin_act("a", Action::Shelve, 1), Begin::Send(4));
+        assert_eq!(
+            board.begin_act("a", Action::Shelve, 2),
+            Begin::Busy,
+            "one at a time"
+        );
+        assert_eq!(board.view("p", "a").unwrap().status, Status::Todo);
+        board.act_refused("a", 1, "stale revision\nmore");
+        let view = board.view("p", "a").unwrap();
+        assert_eq!(view.status, Status::Running);
+        assert_eq!(view.note.as_deref(), Some("Not stopped · stale revision"));
+        // A late reply of an older request changes nothing.
+        board.act_refused("a", 1, "again");
+    }
+
+    #[test]
+    fn a_dropped_connection_frees_what_was_in_flight_and_keeps_the_text() {
+        let mut board = Board::default();
+        board.apply_list(
+            vec![
+                card("a", Status::Todo, 1, "A"),
+                card("b", Status::Running, 1, "B"),
+            ],
+            0,
+        );
+        board.edit("a", "A2");
+        assert!(board.take_save("a").is_some());
+        assert_eq!(board.begin_act("b", Action::Shelve, 3), Begin::Send(1));
+        board.interrupted();
+        assert_eq!(board.view("p", "b").unwrap().status, Status::Running);
+        assert_eq!(board.dirty_ids(), ["a"]);
+        assert_eq!(board.take_save("a").unwrap().body, "A2");
+    }
+
+    #[test]
+    fn start_waits_for_unsaved_text_then_goes_with_the_new_revision() {
+        let mut board = Board::default();
+        board.create("n".into());
+        board.edit("n", "Write the report");
+        assert_eq!(board.begin_act("n", Action::Triage, 1), Begin::Wait);
+        let save = board.take_save("n").unwrap();
+        assert_eq!(save.revision, None);
+        assert_eq!(
+            board.save_done(card("n", Status::Todo, 1, "Write the report")),
+            Some(Action::Triage)
+        );
+        assert_eq!(board.send_queued("n", 2), Some((Action::Triage, 1)));
+        assert_eq!(board.view("p", "n").unwrap().status, Status::Triage);
+        board.act_done("n", 2, card("n", Status::Triage, 2, "Write the report"));
+        assert_eq!(board.view("p", "n").unwrap().pending, None);
+        assert!(board.saved_drafts("p").is_empty());
+    }
+
+    #[test]
+    fn shelved_chats_are_known_and_unsent_text_survives_a_restart() {
+        let mut board = Board::default();
+        let mut shelved = card("a", Status::Todo, 3, "A");
+        shelved.session_id = Some("s-a".into());
+        let mut live = card("b", Status::Running, 1, "B");
+        live.session_id = Some("s-b".into());
+        board.apply_list(vec![shelved, live], 0);
+        assert_eq!(board.shelved_sessions().collect::<Vec<_>>(), ["s-a"]);
+        board.edit("a", "A, revised");
+        board.create("n".into());
+        board.edit("n", "New idea");
+        let mut saved = board.saved_drafts("p");
+        saved.sort_by(|x, y| x.id.cmp(&y.id));
+        assert_eq!(saved.len(), 2);
+        let memory = Memory {
+            menu_open: true,
+            project: Some("p".into()),
+            drafts: saved.clone(),
+        };
+        let again: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
+        assert_eq!(again, memory);
+        let mut restored = Board::default();
+        for draft in again.drafts {
+            restored.restore(draft);
+        }
+        restored.apply_list(vec![card("a", Status::Todo, 3, "A")], 0);
+        assert_eq!(restored.body("a").as_deref(), Some("A, revised"));
+        assert_eq!(restored.take_save("a").unwrap().revision, Some(3));
+        assert_eq!(restored.take_save("n").unwrap().revision, None);
+    }
+
+    #[test]
+    fn repo_and_branch_fields_are_checked_and_empty_clears() {
+        assert_eq!(clean_repo(" acme/app ").as_deref(), Some("acme/app"));
+        assert_eq!(
+            clean_repo("https://github.com/acme/app.git").as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(clean_repo("").as_deref(), Some(""));
+        assert_eq!(clean_repo("acme"), None);
+        assert_eq!(clean_repo("a/b/c"), None);
+        assert_eq!(clean_branch(" main ").as_deref(), Some("main"));
+        assert_eq!(clean_branch("").as_deref(), Some(""));
+        assert_eq!(clean_branch("has space"), None);
+        assert_eq!(
+            title_from_body("\n# Plan the launch\nDetails"),
+            "Plan the launch"
+        );
+    }
+}
