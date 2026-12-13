@@ -16,7 +16,7 @@ def journey(window, out, log):
     window.click(f'stored:{HOME}')
     canonical = window.state(home=False, session=HOME)
     canonical_tile = canonical['state']['activeTile']
-    window.wait(lambda f: any(anchor.startswith('project-header/') for anchor in f['anchors']),
+    window.wait(lambda f: f'project-header/{canonical_tile}' in f['anchors'],
                 'ordinary chat did not display its project label')
     window.click('draft')
     reply = 'Help me review that packaging check.'
@@ -25,10 +25,9 @@ def journey(window, out, log):
 
     window.click('noah-home')
     frame = window.state(home=True, session=HOME, draft=reply, activeTile=canonical_tile)
-    home_headers = [key.removeprefix('bot-chat-header/') for key in frame['anchors']
-                    if key.startswith('bot-chat-header/')]
-    require(len(home_headers) == 1, 'Home did not render one chat header')
-    require(f'project-header/{home_headers[0]}' not in frame['anchors'], 'Home displayed stale project metadata')
+    home_headers = {key for key in frame['anchors'] if key.startswith('bot-chat-header/')}
+    require(home_headers == {f'bot-chat-header/{canonical_tile}'}, 'Home did not render one chat header')
+    require(f'project-header/{canonical_tile}' not in frame['anchors'], 'Home displayed stale project metadata')
     forbidden = {'noah-thread', 'noah-links', 'noah-chapter', 'noah-feed', 'home-expand'}
     require(not forbidden.intersection(frame['anchors']), 'removed Home controls still paint')
     require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1, 'attention was duplicated')

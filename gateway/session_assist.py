@@ -300,6 +300,17 @@ async def _sidebar(connection, ref, payload: dict):
                 raise
 
 
+async def _assign_detected_project(connection, ref, project: dict) -> bool:
+    try:
+        await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+    except AuthorityRefusal as exc:
+        store = authority_persistence(connection.authority)
+        if exc.reason != 'invalid_project' or not await asyncio.to_thread(is_home, store, ref.session_id):
+            raise
+        return False  # Home was adopted between project detection and the metadata write.
+    return True
+
+
 async def set_project(connection, ref, params):
     if set(params) != {'session_id', 'project_id'} or not isinstance(params['session_id'], str):
         raise AuthorityRefusal('invalid_params')
@@ -511,6 +522,7 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
     from agent import auto_route, prompt_enhancer
     from gateway.session_policy import profile_config
     authority, home = connection.authority, _home(connection.authority)
+    store = authority_persistence(authority)
     config = await asyncio.to_thread(profile_config, authority)
     facts = await asyncio.to_thread(_gather, authority, ref.session_id, config)
     record = facts['record']
@@ -553,15 +565,18 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
             updates.update(routed)
     if direct or (first and detect_now):
         await asyncio.to_thread(assist.bump_project_checks, home, ref.session_id)
-        project, created = await asyncio.to_thread(
-            _resolve_project, authority_persistence(authority), ref.session_id, verdict, facts, text, direct)
-        if project is not None:
-            await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+        project, created = await asyncio.to_thread(_resolve_project, store, ref.session_id, verdict, facts, text, direct)
+        if project is not None and await _assign_detected_project(connection, ref, project):
             current = project
             updates.update(project={'id': project['id'], 'name': project['name'], 'color': project['color']},
                            project_created=created)
     elif detect_now and not first:
         _spawn_recheck(connection, ref, config, text, facts, quota)
+    if current is not None and await asyncio.to_thread(is_home, store, ref.session_id):
+        # A project-aware rewrite may have finished after this ordinary chat became Home.
+        current = enhanced = None
+        updates.pop('project', None)
+        updates.pop('project_created', None)
     sent = enhanced.text if enhanced is not None and enhanced.enhanced else text
     if current is not None:
         digest = assist.project_digest(current['id'], current.get('instructions') or '')
@@ -595,7 +610,8 @@ def _spawn_recheck(connection, ref, config, text, facts, quota) -> None:
         record = await asyncio.to_thread(authority_persistence(connection.authority).sessions.get, ref.session_id)
         if record is None or record.project_id is not None:  # set by hand meanwhile: it sticks
             return
-        await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+        if not await _assign_detected_project(connection, ref, project):
+            return
         badge = {'id': project['id'], 'name': project['name'], 'color': project['color']}
         await asyncio.to_thread(_fix_title, connection.authority, ref.session_id, badge)
         _publish(connection.authority, ref.session_id, {'project': badge, 'project_created': created})

@@ -17,6 +17,7 @@ class SharedHomeFixture(unittest.TestCase):
         self.assertEqual(first['session_id'], FORMER_HOME)
         self.assertEqual(second['session_id'], HOME)
         self.assertEqual(second['messages'], [{'role': 'assistant', 'content': HOME_ATTENTION}])
+        self.assertEqual(second['info']['session_project']['name'], 'Packaging')
         self.assertEqual(state.creates, {})
 
 
