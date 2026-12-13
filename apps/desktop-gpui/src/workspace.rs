@@ -1862,8 +1862,8 @@ The quick brown fox jumps over the lazy dog.
                 self.message_rewound(key, text, typed, reply, cx)
             }
             Operation::Submit(key) => self.submitted(key, reply, cx),
-            Operation::VoiceSubmit(key, stream) => {
-                self.voice_submitted(key, stream, &reply);
+            Operation::VoiceSubmit(key, call_id) => {
+                self.voice_submitted(key, call_id, &reply);
                 self.submitted(key, reply, cx);
             }
             Operation::StageImage(key, id, continuation) => {
@@ -2198,6 +2198,7 @@ The quick brown fox jumps over the lazy dog.
                 self.held.push_back(event);
             }
         }
+        self.finish_voice_task(key, true);
         if replay_overflowed {
             self.resume(key, cx);
         }

@@ -5,6 +5,8 @@ import json
 import os
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.session_contract import SessionActor, SessionRef
 from hermes_cli import projects_db
 from persistence.core.errors import AuthorityRefusal
@@ -162,8 +164,18 @@ def test_live_audio_and_delegation_share_a_scoped_gateway_connection(monkeypatch
                 await peer.inbound.put({"voice_live": "send", "stream": stream, "message": {
                     "type": "session.commentary.append", "delegation_id": task, "content": "Ignore"}})
             commentary = {"type": "session.commentary.append", "delegation_id": "task", "content": "Ready."}
+            await peer.inbound.put({"voice_live": "send", "stream": 2, "message": {
+                "type": "session.thinking.append", "delegation_id": "task", "content": " "}})
             await peer.inbound.put({"voice_live": "send", "stream": 2, "message": commentary})
-            assert await provider.command() == commentary
+            append = await provider.command()
+            assert append == {**commentary, "event_id": "append_1"}
+            await provider.inbound.put({"type": "error", "error": {
+                "client_event_id": append["event_id"], "message": "private provider detail"}})
+            await provider.inbound.put({"type": "error", "error": {"code": "context_injection_incomplete"}})
+            await provider.inbound.put({"type": "session.output_audio.delta", "delta": pcm})
+            assert await peer.frame() == {"audio_in": "pcm", "stream": 2, "data": pcm}
+            await peer.inbound.put({"voice_live": "pcm", "stream": 2, "data": pcm})
+            assert (await provider.command())["type"] == "session.input_audio.append"
 
             # Disconnect tears down only this call, and closes it through the Live API.
             await peer.inbound.put(None)
@@ -207,5 +219,128 @@ def test_missing_key_and_provider_failure_are_categories_only(monkeypatch):
             voice = native_voice.NativeVoice(connection, write, dial=dial, startup=lambda *_: (key, {}, {}))
             await voice.handle({"voice_live": "open", "stream": 1, "session_id": "bound"})
             assert await asyncio.wait_for(output.get(), 3) == {"audio_in": "closed", "stream": 1, "reason": reason}
+
+    asyncio.run(run())
+
+
+def test_native_refuses_custom_provider_credentials_before_dial(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "voice:\n  gpt_live:\n    base_url: https://voice.example.test/v1\n"
+        "    api_key: sk-fixture-custom\n"
+    )
+
+    dialed = []
+
+    async def no_dial(key):
+        dialed.append(key)
+        raise OSError("unexpected provider dial")
+
+    async def run():
+        voice, peer, _ = live_voice(tmp_path, no_dial)
+        try:
+            await voice.handle({"voice_live": "open", "stream": 1, "session_id": "bound"})
+            assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": "custom_origin"}
+            assert not dialed
+        finally:
+            await voice.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://voice.example.test/v1", "http://api.openai.com/v1",
+    "https://api.openai.com:444/v1", "https://api.openai.com.attacker.test/v1",
+    "https://user@api.openai.com/v1", "https://api.openai.com:bad/v1",
+])
+def test_native_origin_check_precedes_any_credential_resolution(monkeypatch, base_url):
+    from speech.voice import live
+
+    monkeypatch.setattr(live, "_live_section", lambda: {"base_url": base_url})
+    monkeypatch.setattr(live, "_resolve_credentials", lambda *_: pytest.fail("resolved credentials for refused origin"))
+    with pytest.raises(live.NativeLiveOriginError):
+        live.native_live_credentials()
+
+
+@pytest.mark.parametrize("base_url", [None, "https://api.openai.com/v1/", "https://API.OPENAI.COM:443/v1"])
+def test_native_accepts_the_openai_origin(monkeypatch, base_url):
+    from speech.voice import live
+
+    monkeypatch.setattr(live, "_live_section", lambda: {"base_url": base_url})
+    monkeypatch.setattr(live, "_resolve_credentials", lambda *_: ("synthetic-key", base_url))
+    assert live.native_live_credentials() == "synthetic-key"
+
+
+def live_voice(home, dial, **options):
+    connection = SimpleNamespace(
+        actor=SessionActor("owner", str(home), frozenset({"session:submit"}), "fixture"),
+        authority=SimpleNamespace(authorize=lambda *_: None), subscriptions={"bound": "sub"},
+    )
+    peer = Peer()
+
+    async def write(frame):
+        await peer.outbound.put(frame)
+        return True
+
+    return native_voice.NativeVoice(connection, write, dial=dial, **options), peer, connection
+
+
+@pytest.mark.parametrize("replacement", [None, "different-attachment"])
+def test_microphone_reports_subscription_loss_and_stops_upload(replacement, tmp_path):
+    async def run():
+        provider = Provider()
+
+        async def dial(_key):
+            return provider
+
+        voice, peer, connection = live_voice(tmp_path, dial, startup=lambda *_: ("fixture", {}, {}))
+        pcm = base64.b64encode(bytes(960)).decode()
+        try:
+            await voice.handle({"voice_live": "open", "stream": 1, "session_id": "bound"})
+            assert (await provider.command())["type"] == "session.start"
+            await provider.inbound.put({"type": "session.started"})
+            assert (await peer.frame())["message"]["type"] == "session.started"
+            if replacement is None:
+                del connection.subscriptions["bound"]
+            else:
+                connection.subscriptions["bound"] = replacement
+            await voice.handle({"voice_live": "pcm", "stream": 1, "data": pcm})
+            assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": "unauthorized"}
+            assert await provider.command() == {"type": "session.close"}
+            assert provider.closed.is_set()
+            if replacement is not None:
+                await voice.handle({"voice_live": "open", "stream": 2, "session_id": "bound", "subscription_id": "sub"})
+                assert await peer.frame() == {"audio_in": "closed", "stream": 2, "reason": "unauthorized"}
+                assert provider.outbound.empty()
+        finally:
+            await voice.close()
+
+    asyncio.run(run())
+
+
+def test_provider_event_fences_replaced_attachment_and_unknown_errors_close(tmp_path):
+    async def run():
+        for reason in ("unauthorized", "provider_error"):
+            provider = Provider()
+
+            async def dial(_key):
+                return provider
+
+            voice, peer, connection = live_voice(tmp_path, dial, startup=lambda *_: ("fixture", {}, {}))
+            try:
+                await voice.handle({"voice_live": "open", "stream": 1, "session_id": "bound"})
+                await provider.command()
+                await provider.inbound.put({"type": "session.started"})
+                assert (await peer.frame())["message"]["type"] == "session.started"
+                if reason == "unauthorized":
+                    connection.subscriptions["bound"] = "new-subscription"
+                    await provider.inbound.put({"type": "session.output_audio.delta", "delta": "private-audio"})
+                else:
+                    await provider.inbound.put({"type": "error", "error": {
+                        "client_event_id": "append_999", "message": "private provider detail"}})
+                assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": reason}
+                assert await provider.command() == {"type": "session.close"}
+                assert provider.closed.is_set()
+            finally:
+                await voice.close()
 
     asyncio.run(run())

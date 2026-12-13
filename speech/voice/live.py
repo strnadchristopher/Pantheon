@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
@@ -123,8 +124,11 @@ def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
     """
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
     api_key = str(live.get("api_key") or "").strip() or resolve_openai_audio_api_key()
-    base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
-    return api_key, base_url
+    return api_key, _live_base_url(live)
+
+
+def _live_base_url(live: dict[str, Any]) -> str:
+    return str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
 
 
 def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
@@ -163,9 +167,21 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     return config
 
 
+class NativeLiveOriginError(ValueError):
+    """The configured provider cannot supply credentials to the fixed OpenAI relay."""
+
+
 def native_live_credentials() -> str:
     """Resolve the scoped project credential. The native relay has a fixed OpenAI origin."""
-    key, _ = _resolve_credentials(_live_section())
+    live = _live_section()
+    try:
+        url = urllib.parse.urlsplit(_live_base_url(live))
+        origin = url.scheme, url.hostname, url.port, url.username
+    except ValueError:
+        raise NativeLiveOriginError from None
+    if origin not in {("https", "api.openai.com", None, None), ("https", "api.openai.com", 443, None)}:
+        raise NativeLiveOriginError
+    key, _ = _resolve_credentials(live)
     return key
 
 

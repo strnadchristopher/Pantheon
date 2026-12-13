@@ -1208,7 +1208,8 @@ class Fixture:
                    "execution_generation": row["generation"],
                    "ref": {"profile_id": PROFILE, "session_id": sid}}
         self.inputs[key] = receipt
-        if self.voice and p.get("surface") == "voice-live":
+        spoken = self.voice is not None and p.get("surface") == "voice-live"
+        if spoken:
             assert sid == self.voice.session
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
@@ -1222,6 +1223,10 @@ class Fixture:
             if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
                 suffix = f"\n\n{tail}\n\n::parity"
             self.held = sid, partial, suffix
+        elif spoken and text == "Fixture terminal":
+            self.append_message(sid, "assistant", "Voice receipt recovered.")
+            row["running"] = False
+            receipt.update(status="terminal", outcome="completed", admission_id=p["input_id"])
         elif text.casefold() == "fixture approval":
             prompt = {"kind": "approval", "prompt_id": p["input_id"],
                       "command": "Render synthetic release notes", "choices": ["once", "deny"],

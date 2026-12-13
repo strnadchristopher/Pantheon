@@ -3,11 +3,13 @@ import asyncio
 import base64
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gateway_bridge import AUDIO_STREAMS, AudioStreams, audio_frame
+from voice_fixture import VoiceFixture
 
 
 class Output:
@@ -139,6 +141,50 @@ class AudioRelayTests(unittest.TestCase):
         self.assertIsNone(audio_frame(b'{"jsonrpc":"2.0","method":"prompt.submit","params":{"text":"\\"audio\\""}}\n'))
         self.assertIsNone(audio_frame(b'{"jsonrpc":"2.0","audio":"open"}\n'))
         self.assertEqual(audio_frame(b'{"audio":"close","stream":1}\n'), {"audio": "close", "stream": 1})
+
+
+class NativeLiveFixtureTests(unittest.TestCase):
+    def test_socket_restart_late_audio_and_delayed_correction_keep_their_timelines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "voice-events.jsonl"
+            output = []
+            fixture = VoiceFixture(log, output.append)
+            quiet = bytes([10, 0]) * 480
+            loud = bytes([0, 32]) * 480
+
+            def pcm(data, stream):
+                fixture.request({"voice_live": "pcm", "stream": stream,
+                                 "data": base64.b64encode(data).decode()}, {"chat"})
+
+            fixture.request({"voice_live": "open", "stream": 1, "session_id": "chat",
+                             "subscription_id": "chat-subscription", "history": []}, {"chat"})
+            pcm(quiet, 1)
+            pcm(loud, 1)
+            fixture.request({"voice_live": "close", "stream": 1}, {"chat"})
+            fixture.request({"voice_live": "open", "stream": 2, "session_id": "chat",
+                             "subscription_id": "chat-subscription", "history": []}, {"chat"})
+            for _ in range(20):
+                pcm(loud, 2)
+            for _ in range(50):
+                pcm(quiet, 2)
+            messages = [frame["message"] for frame in output if frame["audio_in"] == "message"]
+            transcripts = [event for event in messages if event["type"] == "session.input_transcript.delta"]
+            self.assertEqual([event["delta"] for event in transcripts], ["Fixture"])
+            self.assertTrue(any(frame["audio_in"] == "pcm" and frame["stream"] == 1
+                                for frame in output[3:]))
+            log.with_name("voice-release-correction").touch()
+            pcm(quiet, 2)
+            transcript = output[-1]["message"]
+            self.assertEqual(transcript["delta"], " approval")
+            self.assertEqual(transcript["start_ms"], transcripts[0]["end_ms"])
+            self.assertEqual(transcript["end_ms"], 400)
+            self.assertEqual(output[-1]["stream"], 2)
+            for task in ("terminal", "following"):
+                for _ in range(20):
+                    pcm(loud, 2)
+                for _ in range(40):
+                    pcm(quiet, 2)
+                self.assertEqual(output[-1]["message"]["delta"], f" {task}")
 
 
 if __name__ == "__main__":

@@ -8,15 +8,21 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::{Mode, Reply},
-    voice::{self, Conversation, Delegation, Duplex, Incoming},
+    voice::{self, Conversation, Delegation, Duplex, Incoming, Speech},
     voice_io::Devices,
-    wire::{Event, Submit, VoiceTurn},
+    wire::{Event, Submit, SubmitReply, VoiceTurn},
 };
+use serde::Deserialize;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const START_TIMEOUT: Duration = Duration::from_secs(25);
+const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_BUFFERED_FRAMES: usize = 600;
 const CAPABILITY: &str = "native-live-voice-v1";
 
 #[derive(Default)]
@@ -27,9 +33,10 @@ pub(super) struct Voice {
 }
 
 struct Call {
+    id: u64,
     stream: u64,
     tile: u64,
-    session: Option<(String, u64)>,
+    session: Option<(String, u64, String)>,
     created: Instant,
     devices: Option<Devices>,
     started: bool,
@@ -39,15 +46,27 @@ struct Call {
     projects: Vec<String>,
     conversation: Conversation,
     duplex: Duplex,
+    speech: Speech,
+    preroll: VecDeque<Vec<i16>>,
+    upload: VecDeque<Vec<i16>>,
     task: Option<AgentTask>,
 }
 
 struct AgentTask {
     delegation: Delegation,
     input: String,
+    text: String,
+    after_row: u64,
     admission: Option<String>,
     generation: Option<u64>,
+    terminal: Option<Terminal>,
     told_to_answer: bool,
+}
+
+enum Terminal {
+    Completed,
+    Stopped,
+    Failed,
 }
 
 impl Voice {
@@ -135,6 +154,7 @@ impl Workspace {
             .map_or("Hermes", |name| name.as_ref())
             .to_owned();
         self.voice.call = Some(Call {
+            id: stream,
             stream,
             tile: key,
             session: None,
@@ -147,6 +167,9 @@ impl Workspace {
             projects: Vec::new(),
             conversation: Conversation::default(),
             duplex: Duplex::default(),
+            speech: Speech::default(),
+            preroll: VecDeque::new(),
+            upload: VecDeque::new(),
             task: None,
         });
         if let Some(tile) = self.tile_mut(key) {
@@ -182,13 +205,35 @@ impl Workspace {
         let Some(snapshot) = tile.session.as_ref() else {
             return;
         };
-        let identity = (snapshot.session_id.clone(), snapshot.authority_epoch);
+        let identity = (
+            snapshot.session_id.clone(),
+            snapshot.authority_epoch,
+            snapshot.subscription_id.clone(),
+        );
         if let Some(prior) = &call.session {
             if prior != &identity {
                 self.end_voice(Some("The chat changed. Start voice again."));
             }
             return;
         }
+        let history = Self::voice_history(tile);
+        let stream = call.stream;
+        if !self.send_voice(voice::open_frame(
+            stream,
+            &identity.0,
+            &identity.2,
+            &history,
+        )) {
+            self.end_voice(Some("Could not connect voice to the gateway."));
+            return;
+        }
+        if let Some(call) = &mut self.voice.call {
+            call.session = Some(identity);
+        }
+        cx.notify();
+    }
+
+    fn voice_history(tile: &Tile) -> Vec<(String, String)> {
         let mut history: Vec<_> = tile
             .messages
             .iter()
@@ -206,15 +251,23 @@ impl Workspace {
             .take(8)
             .collect();
         history.reverse();
-        let stream = call.stream;
-        if !self.send_voice(voice::open_frame(stream, &identity.0, &history)) {
-            self.end_voice(Some("Could not connect voice to the gateway."));
-            return;
-        }
-        if let Some(call) = &mut self.voice.call {
-            call.session = Some(identity);
-        }
-        cx.notify();
+        history
+    }
+
+    fn restart_voice_stream(&mut self, now: Instant) -> bool {
+        let history = Self::voice_history(self.tile());
+        let call = self.voice.call.as_mut().expect("active voice call");
+        let Some((session, _, subscription)) = &call.session else {
+            return false;
+        };
+        let old = call.stream;
+        self.voice.next_stream += 1;
+        call.stream = self.voice.next_stream;
+        call.created = now;
+        call.conversation = Conversation::default();
+        call.speech = Speech::default();
+        let open = voice::open_frame(call.stream, session, subscription, &history);
+        self.send_voice(voice::close_frame(old)) && self.send_voice(open)
     }
 
     fn open_voice_devices(&mut self, stream: u64, cx: &mut Context<Self>) {
@@ -269,7 +322,7 @@ impl Workspace {
         };
         match frame {
             Incoming::Closed { reason, .. } => self.end_voice(Some(voice::failure_label(&reason))),
-            Incoming::Pcm { data, .. } => {
+            Incoming::Pcm { data, .. } if call.started && !data.is_empty() => {
                 if let Some(devices) = &call.devices {
                     let samples = voice::pcm_samples(&data);
                     let seconds =
@@ -282,6 +335,7 @@ impl Workspace {
             Incoming::Message { message, .. } => match message["type"].as_str() {
                 Some("session.started") if !call.started => {
                     call.started = true;
+                    call.duplex.stream_started();
                     if let Some(agent) = message["agent"].as_str() {
                         call.agent = agent.chars().take(120).collect();
                     }
@@ -293,13 +347,16 @@ impl Workspace {
                         .take(12)
                         .map(|name| name.chars().take(100).collect())
                         .collect();
-                    self.open_voice_devices(stream, cx);
+                    if call.devices.is_none() {
+                        self.open_voice_devices(stream, cx);
+                    }
                 }
                 Some("session.input_transcript.delta") => {
-                    call.conversation.transcript(&message, true)
+                    call.conversation.transcript(&message, true, Instant::now())
                 }
                 Some("session.output_transcript.delta") => {
-                    call.conversation.transcript(&message, false)
+                    call.conversation
+                        .transcript(&message, false, Instant::now())
                 }
                 Some("session.delegation.created") if call.devices.is_some() => {
                     if let (Some(id), Some(offset)) = (
@@ -320,22 +377,17 @@ impl Workspace {
                                 heard_at: Instant::now(),
                                 revision: call.duplex.revision,
                             });
-                            self.send_voice(voice::update_frame(stream, id, "", false));
                         }
                     }
                 }
                 _ => {}
             },
+            _ => {}
         }
     }
 
-    fn voice_tick(&mut self, stream: u64, cx: &mut Context<Self>) -> bool {
-        let Some(call) = self
-            .voice
-            .call
-            .as_mut()
-            .filter(|call| call.stream == stream)
-        else {
+    fn voice_tick(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(call) = self.voice.call.as_mut().filter(|call| call.id == id) else {
             return false;
         };
         let now = Instant::now();
@@ -344,12 +396,14 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        let Some(devices) = &call.devices else {
+        if !call.started || call.devices.is_none() {
             if now.duration_since(call.created) >= START_TIMEOUT {
                 self.end_voice(Some("Voice did not connect in time. Try again."));
                 cx.notify();
                 return false;
             }
+        }
+        let Some(devices) = &call.devices else {
             return true;
         };
         if let Some(reason) = devices.error() {
@@ -357,34 +411,65 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        let mut frames = Vec::new();
+        if call.upload.len() + devices.frames.len() > MAX_BUFFERED_FRAMES
+            || devices.frames.is_full()
+        {
+            self.end_voice(Some(
+                "Voice could not keep up with the microphone. Start again.",
+            ));
+            cx.notify();
+            return false;
+        }
+        let mut restart = false;
         let mut interrupt_generation = None;
         if call.muted {
             while devices.frames.try_recv().is_ok() {}
-            frames.push(voice::pcm_frame(stream, &[0; voice::FRAME_SAMPLES]));
+            call.upload.push_back(vec![0; voice::FRAME_SAMPLES]);
         } else {
-            // Keep the latest capture if painting stalled.
-            while devices.frames.len() > 4 {
-                let _ = devices.frames.try_recv();
-            }
             while let Ok(mut frame) = devices.frames.try_recv() {
                 if call.duplex.speaking(now) {
                     devices.subtract_echo(&mut frame);
                 }
+                if !call.started {
+                    call.upload.push_back(frame);
+                    continue;
+                }
+                call.preroll.push_back(frame.clone());
+                if call.preroll.len() > voice::BARGE_PREROLL_FRAMES {
+                    call.preroll.pop_front();
+                }
                 if call.duplex.microphone(&frame, now) {
                     devices.flush();
-                    call.conversation
-                        .pending
-                        .retain(|item| item.revision == call.duplex.revision);
+                    call.started = false;
+                    call.upload = std::mem::take(&mut call.preroll);
+                    restart = true;
                     interrupt_generation = call.task.as_ref().and_then(|task| task.generation);
+                } else {
+                    call.upload.push_back(frame);
                 }
-                frames.push(voice::pcm_frame(stream, &frame));
             }
         }
         let speaking = call.duplex.speaking(now);
         if call.speaking != speaking {
             call.speaking = speaking;
             cx.notify();
+        }
+        let frames: Vec<_> = if call.started {
+            let stream = call.stream;
+            (0..4)
+                .filter_map(|_| call.upload.pop_front())
+                .map(|frame| {
+                    call.speech.upload(&frame, speaking);
+                    voice::pcm_frame(stream, &frame)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if restart && !self.restart_voice_stream(now) {
+            self.end_voice(Some("Could not reconnect voice to the gateway."));
+            cx.notify();
+            return false;
         }
         if interrupt_generation.is_some_and(|generation| self.tile().generation == generation)
             && self.tile().prompts.is_empty()
@@ -397,6 +482,10 @@ impl Workspace {
             ));
             cx.notify();
             return false;
+        }
+        // A failed refresh still leaves a terminal receipt authoritative for task lifetime.
+        if !self.tile().refreshing {
+            self.finish_voice_task(self.active, false);
         }
         self.dispatch_voice(now, cx);
         true
@@ -415,11 +504,18 @@ impl Workspace {
         let Some(delegation) = call.conversation.pending.front() else {
             return;
         };
-        // Live sends fragments and delegation metadata independently.
-        let elapsed = now.duration_since(delegation.heard_at);
-        if elapsed < Duration::from_millis(400) {
+        // Capture can be ahead of the uploaded timeline after a slow frame or socket restart.
+        // Drain it before treating the previous quiet range as the end of the user's request.
+        if !call.started
+            || !call.upload.is_empty()
+            || call
+                .devices
+                .as_ref()
+                .is_some_and(|devices| !devices.frames.is_empty())
+        {
             return;
         }
+        let elapsed = now.duration_since(delegation.heard_at);
         if call.task.is_some()
             || tile.running
             || !tile.prompts.is_empty()
@@ -446,14 +542,23 @@ impl Workspace {
             }
             return;
         }
-        if call.session.as_ref().is_none_or(|(sid, epoch)| {
-            *sid != snapshot.session_id || *epoch != snapshot.authority_epoch
-        }) {
+        if call
+            .session
+            .as_ref()
+            .is_none_or(|(sid, epoch, subscription)| {
+                *sid != snapshot.session_id
+                    || *epoch != snapshot.authority_epoch
+                    || *subscription != snapshot.subscription_id
+            })
+        {
             self.end_voice(Some("The chat changed. Start voice again."));
             return;
         }
-        let Some(text) = call.conversation.take_utterance(delegation.offset) else {
-            if elapsed >= Duration::from_millis(900) {
+        let Some(text) = call
+            .conversation
+            .take_utterance(delegation.offset, &call.speech, now)
+        else {
+            if elapsed >= TRANSCRIPT_TIMEOUT {
                 let item = call
                     .conversation
                     .pending
@@ -476,8 +581,14 @@ impl Workspace {
             .expect("pending delegation");
         let input = Uuid::new_v4().to_string();
         let key = call.tile;
-        let stream = call.stream;
+        let call_id = call.id;
         let sequence = tile.sequence;
+        let after_row = tile
+            .messages
+            .iter()
+            .filter_map(|row| row.row_id)
+            .max()
+            .unwrap_or(0);
         let turn = Submit {
             session_id: snapshot.session_id.clone(),
             input_id: input.clone(),
@@ -501,13 +612,16 @@ impl Workspace {
                 interrupted: delegation.revision != 0,
             }),
         };
-        if self.call(Operation::VoiceSubmit(key, stream), turn, cx) {
+        if self.call(Operation::VoiceSubmit(key, call_id), turn, cx) {
             if let Some(call) = &mut self.voice.call {
                 call.task = Some(AgentTask {
                     delegation,
                     input: input.clone(),
+                    text: text.clone(),
+                    after_row,
                     admission: None,
                     generation: None,
+                    terminal: None,
                     told_to_answer: false,
                 });
             }
@@ -525,12 +639,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn voice_submitted(&mut self, key: u64, stream: u64, reply: &Reply) {
+    pub(super) fn voice_submitted(&mut self, key: u64, call_id: u64, reply: &Reply) {
+        let owner = self
+            .identity
+            .as_ref()
+            .map(|identity| identity.profile_id.as_str());
         let Some(call) = self
             .voice
             .call
             .as_mut()
-            .filter(|call| call.stream == stream && call.tile == key)
+            .filter(|call| call.id == call_id && call.tile == key)
         else {
             return;
         };
@@ -538,18 +656,28 @@ impl Workspace {
             return;
         };
         if let Reply::Result(value) = reply
-            && matches!(
-                value["status"].as_str(),
-                Some("started" | "queued" | "terminal")
-            )
-            && let Some((session, epoch)) = &call.session
-            && value["ref"]["session_id"].as_str() == Some(session.as_str())
-            && value["authority_epoch"].as_u64() == Some(*epoch)
+            && let Ok(SubmitReply::Admission(receipt)) = SubmitReply::deserialize(value)
+            && matches!(receipt.status.as_str(), "started" | "queued" | "terminal")
+            && let Some((session, epoch, _)) = &call.session
+            && receipt.target.session_id == *session
+            && Some(receipt.target.profile_id.as_str()) == owner
+            && receipt.authority_epoch == *epoch
         {
-            task.admission = value["admission_id"].as_str().map(str::to_owned);
-            task.generation = value["execution_generation"].as_u64().or(task.generation);
+            task.admission = receipt.admission_id;
+            task.generation = receipt.execution_generation.or(task.generation);
+            if receipt.status == "terminal" {
+                task.terminal = Some(match receipt.outcome.as_deref() {
+                    Some("completed") => Terminal::Completed,
+                    Some("interrupted" | "cancelled") => Terminal::Stopped,
+                    _ => Terminal::Failed,
+                });
+            }
         } else {
             let task = call.task.take().expect("active voice task");
+            if task.delegation.revision != call.duplex.revision {
+                return;
+            }
+            let stream = call.stream;
             self.send_voice(voice::update_frame(
                 stream,
                 &task.delegation.id,
@@ -559,13 +687,56 @@ impl Workspace {
         }
     }
 
+    pub(super) fn finish_voice_task(&mut self, key: u64, refreshed: bool) {
+        let Some(call) = self.voice.call.as_mut().filter(|call| call.tile == key) else {
+            return;
+        };
+        if call
+            .task
+            .as_ref()
+            .is_none_or(|task| task.terminal.is_none())
+        {
+            return;
+        }
+        let task = call.task.take().expect("terminal voice task");
+        if task.delegation.revision != call.duplex.revision {
+            return;
+        }
+        let stream = call.stream;
+        let result = match task.terminal.expect("terminal receipt") {
+            Terminal::Completed => refreshed
+                .then(|| {
+                    let tile = self.tabs.iter().find(|tile| tile.key == key)?;
+                    voice::settled_reply(
+                        tile.session.as_ref()?,
+                        &tile.messages,
+                        task.generation,
+                        task.after_row,
+                        &task.text,
+                    )
+                })
+                .flatten()
+                .unwrap_or_else(|| "The request finished. Review the result in the chat.".into()),
+            Terminal::Stopped => "The chat stopped the request.".into(),
+            Terminal::Failed => {
+                "The chat could not complete this request. Details are in the chat.".into()
+            }
+        };
+        self.send_voice(voice::update_frame(
+            stream,
+            &task.delegation.id,
+            &result,
+            true,
+        ));
+    }
+
     pub(super) fn voice_event(&mut self, key: u64, event: &Event, stream_text: Option<String>) {
         let Some(call) = self.voice.call.as_mut().filter(|call| {
             call.tile == key
                 && call
                     .session
                     .as_ref()
-                    .is_some_and(|(sid, _)| event.session_id.as_deref() == Some(sid.as_str()))
+                    .is_some_and(|(sid, _, _)| event.session_id.as_deref() == Some(sid.as_str()))
         }) else {
             return;
         };
@@ -712,7 +883,7 @@ impl Workspace {
             return Some(panel
                 .child("Start GPT-Live voice?")
                 .child(div().text_color(palette.muted).child(
-                    "Microphone audio and recent messages in this chat go to OpenAI. You can mute or end voice anytime.",
+                    "OpenAI receives your microphone audio, recent chat messages, and the agent’s replies to spoken requests. Those replies can include fresh tool results. You can mute or end voice anytime.",
                 ))
                 .child(row().gap(px(6.))
                     .child(button("voice-confirm", "Start voice", palette).relative()
@@ -764,6 +935,11 @@ impl Workspace {
                                             app.voice.call.as_mut().filter(|call| call.tile == key)
                                         {
                                             call.muted = !call.muted;
+                                            if call.muted {
+                                                call.preroll.clear();
+                                                call.upload.clear();
+                                                call.speech.invalidate();
+                                            }
                                             if let Some(devices) = &call.devices {
                                                 devices.set_muted(call.muted);
                                             }
