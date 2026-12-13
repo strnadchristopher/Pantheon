@@ -899,7 +899,6 @@ enum Operation {
     OpenUpdates(u64),
     BackendCheck,
     BackendApply,
-    BackendStatus,
     PluginCatalog,
     PluginInstallCreate(String),
     PluginInstallSubmit(String),
@@ -1056,7 +1055,7 @@ pub struct Workspace {
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
-    /// Generation of the release watch loop; see `rewatch_release_status`.
+    /// Generation of the native release watch loop.
     pub(crate) release_watch: u64,
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
@@ -1709,7 +1708,6 @@ The quick brown fox jumps over the lazy dog.
                     Operation::StatusStack(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
-                        | Operation::BackendStatus
                         | Operation::PluginCatalog
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
@@ -1852,9 +1850,13 @@ The quick brown fox jumps over the lazy dog.
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
                     let channel = self.update_channel();
+                    let backend_channel = self.backend_update_channel();
                     self.ui_settings = UiSettings::from_value(doc.settings);
                     if self.update_channel() != channel {
-                        self.rewatch_release_status(cx);
+                        self.native_release_channel_changed(cx);
+                    }
+                    if self.backend_update_channel() != backend_channel {
+                        self.backend_update_channel_changed(cx);
                     }
                     self.ui_settings_revision = Some(doc.revision);
                     self.status_open = self.ui_settings.status_open;
@@ -1865,6 +1867,7 @@ The quick brown fox jumps over the lazy dog.
                     }
                     cx.notify();
                 }
+                self.check_backend_update(false, cx);
             }
             Operation::Manage(revision, request) => {
                 self.finish_management(revision, request, reply, cx)
@@ -1877,7 +1880,6 @@ The quick brown fox jumps over the lazy dog.
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::BackendCheck => self.finish_backend_check(reply, cx),
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
-            Operation::BackendStatus => self.finish_backend_status(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
             Operation::PluginInstallCreate(name) => {
                 self.finish_plugin_install_create(name, reply, cx)
@@ -2957,6 +2959,9 @@ The quick brown fox jumps over the lazy dog.
                         app.refresh_activity(cx);
                         app.routine_poll(cx);
                         app.board_poll(cx);
+                        if !matches!(app.launch.mode, Mode::Fixture { .. }) {
+                            app.check_backend_update(false, cx);
+                        }
                         cx.notify();
                     }
                     true

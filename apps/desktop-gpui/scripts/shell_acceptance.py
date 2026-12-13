@@ -1255,11 +1255,21 @@ def focused_chat_journey(window, out, log):
     return False
 
 
-def journey(window, out, log):
-    ready_for_journey(window)
+def focused_update_journey(window, out):
     if os.environ.get("PARITY_UPDATE_REFRESH") == "1":
         from update_refresh_acceptance import exercise
         exercise(window, out)
+        return True
+    if os.environ.get("PARITY_UPDATER_ONLY") == "1":
+        from updater_acceptance import journey as updater
+        updater(window, out)
+        return True
+    return False
+
+
+def journey(window, out, log):
+    ready_for_journey(window)
+    if focused_update_journey(window, out):
         return
     if focused_chat_journey(window, out, log):
         return

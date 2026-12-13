@@ -15,6 +15,10 @@ pub struct NativeUpdate {
     pub error: Option<String>,
     /// Last failed check, shown in the Updates panel instead of a silent "Up to date".
     pub check_error: Option<String>,
+    /// Update app was pressed; it restarts once no chat has work in flight.
+    pub waiting: bool,
+    /// The Updates panel's failure details are open.
+    pub details: bool,
 }
 
 impl Workspace {
@@ -40,7 +44,7 @@ impl Workspace {
         self.ui_settings.update_channel = Some(channel);
         self.save_ui_settings(cx);
         if changed {
-            self.rewatch_release_status(cx);
+            self.native_release_channel_changed(cx);
         }
         cx.notify();
     }
@@ -56,15 +60,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The channel changed (in Settings, or the profile's saved choice just arrived): forget
-    /// what the old channel offered, unless that update is already downloading or staged, and
-    /// start a fresh watch that checks the new feed now.
-    pub fn rewatch_release_status(&mut self, cx: &mut Context<Self>) {
-        if !self.native_update.busy && self.native_update.ready.is_none() {
-            self.native_update.release = None;
-            self.native_update.check_error = None;
-            self.release_available = None;
-        }
+    /// The saved channel changed. A prepared download from the previous channel is obsolete.
+    pub fn native_release_channel_changed(&mut self, cx: &mut Context<Self>) {
+        let busy = self.native_update.busy;
+        self.native_update = NativeUpdate {
+            busy,
+            ..NativeUpdate::default()
+        };
+        self.release_available = None;
         self.restart_release_watch(cx);
     }
 
@@ -109,7 +112,7 @@ impl Workspace {
         } else {
             Platform::Linux
         };
-        // A later `rewatch_release_status` retires this loop by moving the generation on.
+        // A refresh retires this loop by advancing the watch generation.
         let generation = self.release_watch;
         cx.spawn(async move |app, cx| {
             loop {
@@ -145,8 +148,22 @@ impl Workspace {
                                 Ok(release) => {
                                     app.release_available =
                                         release.as_ref().map(|r| r.identity.build_id.clone());
+                                    let previous = app
+                                        .native_update
+                                        .release
+                                        .as_ref()
+                                        .map(|r| r.identity.build_id.as_str());
+                                    if previous != app.release_available.as_deref() {
+                                        app.native_update.error = None;
+                                        app.native_update.details = false;
+                                    }
+                                    let found = release.is_some();
                                     app.native_update.release = release;
                                     app.native_update.check_error = None;
+                                    // Download at once, leaving activation for Update app.
+                                    if found && !fixture {
+                                        app.download_native_update(cx);
+                                    }
                                 }
                                 Err(error) => app.native_update.check_error = Some(error),
                             }
@@ -214,33 +231,65 @@ impl Workspace {
         .detach();
     }
 
+    /// Activate the download once no chat has work in flight.
     pub fn install_native_update(&mut self, cx: &mut Context<Self>) {
-        if self.native_update.busy || matches!(self.launch.mode, Mode::Fixture { .. }) {
+        let app = &mut self.native_update;
+        if app.ready.is_none() || app.waiting || matches!(self.launch.mode, Mode::Fixture { .. }) {
             return;
         }
-        if self.native_update.ready.is_some() {
-            if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
-                self.native_update.error =
-                    Some("Wait for active work and queued prompts before restarting.".into());
-                cx.notify();
-                return;
-            }
-            if !self.flush_workspace(cx) {
-                self.native_update.error =
-                    Some("Save the native workspace before restarting.".into());
-                cx.notify();
-                return;
-            }
-            let prepared = self.native_update.ready.as_ref().expect("prepared update");
-            match native_update::restart(prepared) {
-                Ok(()) => cx.quit(),
-                Err(error) => {
-                    self.native_update.ready = None;
-                    self.native_update.error = Some(error);
-                    self.rewatch_release_status(cx);
-                    cx.notify();
+        app.details = false;
+        app.error = None;
+        app.waiting = true;
+        cx.notify();
+        if !self.restart_native_update(cx) {
+            return;
+        }
+        let generation = self.release_watch;
+        cx.spawn(async move |app, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                if !matches!(
+                    app.update(cx, |app, cx| {
+                        app.release_watch == generation && app.restart_native_update(cx)
+                    }),
+                    Ok(true)
+                ) {
+                    return;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// One restart attempt. True while it still waits for active work to finish.
+    fn restart_native_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.native_update.waiting || self.native_update.ready.is_none() {
+            return false;
+        }
+        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
+            return true;
+        }
+        self.native_update.waiting = false;
+        cx.notify();
+        if !self.flush_workspace(cx) {
+            self.native_update.error = Some("Save the native workspace before restarting.".into());
+            return false;
+        }
+        let prepared = self.native_update.ready.as_mut().expect("prepared update");
+        match native_update::install_and_restart(prepared) {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.native_update.error = Some(error);
+            }
+        }
+        false
+    }
+
+    /// Download and stage the detected release in the background.
+    fn download_native_update(&mut self, cx: &mut Context<Self>) {
+        if self.native_update.busy || self.native_update.ready.is_some() {
             return;
         }
         let Some(release) = self.native_update.release.clone() else {
@@ -248,24 +297,24 @@ impl Workspace {
         };
         self.native_update.busy = true;
         self.native_update.error = None;
+        self.native_update.details = false;
         cx.notify();
         let generation = self.release_watch;
         let task = cx
             .background_executor()
-            .spawn(async move { native_update::apply(&release) });
+            .spawn(async move { native_update::prepare_update(&release) });
         cx.spawn(async move |app, cx| {
             let result = task.await;
             let _ = app.update(cx, |app, cx| {
                 app.native_update.busy = false;
-                match result {
-                    Ok(prepared) => app.native_update.ready = Some(prepared),
-                    Err(error) => {
-                        app.native_update.error = Some(error);
-                        if generation != app.release_watch || app.update_channel() == Channel::Beta
-                        {
-                            app.rewatch_release_status(cx);
-                        }
+                if generation == app.release_watch {
+                    match result {
+                        Ok(prepared) => app.native_update.ready = Some(prepared),
+                        Err(error) => app.native_update.error = Some(error),
                     }
+                } else {
+                    drop(result);
+                    app.restart_release_watch(cx);
                 }
                 cx.notify();
             });

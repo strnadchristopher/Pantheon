@@ -415,7 +415,10 @@ def _handoff(build, name):
 def check(root, name=None, *, running_identity=None):
     running = _running_gateway_identity() if running_identity is None else running_identity
     name = name or channel()
-    release = latest(name)
+    return _check_release(root, name, latest(name), running)
+
+
+def _check_release(root, name, release, running):
     selected = _selected_release(root)
     running_commit = running.get("sha")
     matches_running = running_commit == release.commit
@@ -448,17 +451,27 @@ def check(root, name=None, *, running_identity=None):
 
 
 def runtime_update_status(name):
+    from hermes_cli.fork_runtime_update import auto_stage, read_job
     from hermes_cli.version_info import get_code_identity
 
     # This HTTP handler runs on the backend serving the client. Its cached startup
     # identity still describes that process after the release selection changes.
     running = get_code_identity()
+    root = release_root().resolve()
     try:
-        return check(release_root(), name, running_identity=running)
-    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        job = read_job(root)
+        if job and job["state"] == "running" and job["channel"] == name:
+            # Poll the local job without refetching the release feed every two seconds.
+            candidate = Release.parse(job["build"], job["commit"])
+            return {**_check_release(root, name, candidate, running), "job": job}
+        status = check(root, name, running_identity=running)
+        # A detected release downloads and builds now, so Update backend only has to cut over.
+        status["job"] = auto_stage(root, name, status)
+        return status
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
         return {"running_commit": running.get("sha"), "running_version": running.get("version"),
-                "message": f"Could not check Pantheon {name}. Run hermes fork-runtime --channel {name} check "
-                           "on the backend host for details."}
+                "check_failed": True, "message": f"Could not check Pantheon {name}: {exc}",
+                "job": read_job(root)}
 
 
 def command(args):

@@ -38,12 +38,11 @@ def exercise(parent, out):
             with type(parent)(parent.runner, feed=f"http://127.0.0.1:{server.server_port}/latest.json") as window:
                 window.ready()
                 eventually(counts, lambda n: n[0] == 1, "initial app check missing")
-                for control in ("sidebar-update", "update-recheck"):
-                    app, host = counts()
-                    window.click(control)
-                    eventually(counts, lambda n: n == (app + 1, host + 1), f"{control} did not refresh both")
-                    window.wait(lambda f: {"update-app", "update-backend"} <= f["anchors"].keys(), "missing offers")
-                    print(control, "app/backend requests:", counts(), flush=True)
+                app, host = counts()
+                window.click("sidebar-update")
+                eventually(counts, lambda n: n == (app + 1, host + 1), "sidebar-update did not refresh both")
+                window.wait(lambda f: {"update-app", "update-backend"} <= f["anchors"].keys(), "missing offers")
+                print("sidebar-update app/backend requests:", counts(), flush=True)
         finally:
             server.shutdown()
             worker.join()

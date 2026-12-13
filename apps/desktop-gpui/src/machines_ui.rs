@@ -263,6 +263,7 @@ impl Workspace {
         }
         self.connection += 1;
         self.gateway = None;
+        self.backend_update = Default::default();
         self.state_store = None;
         self.boards = super::board::Boards::new();
         self.pantheon.reset_profile();

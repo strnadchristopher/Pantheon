@@ -256,7 +256,7 @@ def fake_units(tmp_path, monkeypatch):
         "hermes-dashboard.service": ["/elsewhere/bin/python", "-m", "hermes_cli.main", "--profile=work",
                                      "dashboard", "--host", "127.0.0.1", "--port", "9119", "--no-open"],
     }
-    state = {"active": None, "mismatch": False}
+    state = {"active": set(), "mismatch": False}
     effective = originals.copy()
 
     def command(program, *args):
@@ -267,7 +267,7 @@ def fake_units(tmp_path, monkeypatch):
             argv = effective[args[3]]
             return json.dumps({"data": [[argv[0], argv, [], 0, 0, 0, 0, 0, 0, 0]]})
         if args[0] == "show":
-            active = args[2] == state["active"]
+            active = args[2] in state["active"]
             return ("LoadState=loaded\nNeedDaemonReload=no\nJob=0\nControlPID=0\n" +
                     ("ActiveState=active\nMainPID=42\n" if active else "ActiveState=inactive\nMainPID=0\n"))
         assert args == ("daemon-reload",)
@@ -333,16 +333,85 @@ def test_services_keep_generated_gateway_home_across_releases(tmp_path, fake_uni
 def test_services_refuse_active_dashboard_and_restore_on_reload_mismatch(tmp_path, fake_units):
     originals, effective, state = fake_units
     build = "20261206.1200-aaaaaaaaaaaa"
-    state["active"] = "hermes-dashboard.service"
+    state["active"] = {"hermes-dashboard.service"}
     with pytest.raises(ValueError, match="hermes-dashboard.service is active"):
         services.services(tmp_path, "apply", build)
     assert effective == originals
-    state.update(active=None, mismatch=True)
+    state.update(active=set(), mismatch=True)
     with pytest.raises(ValueError, match="differ after systemd reload"):
         services.services(tmp_path, "apply", build)
     assert effective == originals
     services.services(tmp_path, "rollback")
     assert effective == originals
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("outcome", ["verified", "verify-failed", "start-failed", "reload-failed"])
+def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_units, monkeypatch, outcome):
+    from hermes_cli import fork_runtime_update as update
+
+    originals, effective, state = fake_units
+    root = tmp_path / "runtime"
+    root.mkdir()
+    build = "20261206.1200-aaaaaaaaaaaa"
+    release._atomic_json(root / "selection.json", {"current": build, "previous": None})
+    state["active"] = set(services.UNITS)
+    events = []
+
+    def systemctl(action, *units):
+        assert units == tuple(services.UNITS)
+        events.append(action)
+        if action == "start":
+            if outcome == "start-failed" and events == ["stop", "start"]:
+                raise subprocess.CalledProcessError(1, ["systemctl", "start"])
+            state["active"] = set(units)
+        else:
+            state["active"].clear()
+
+    def verify(change, target):
+        rows = change("verify")
+        return rows["build"] == target and all(row["verified"] for row in rows["services"].values())
+
+    monkeypatch.setattr(update, "_systemctl", systemctl)
+    monkeypatch.setattr(update, "_verifies", verify)
+    monkeypatch.setattr(update.time, "sleep", lambda _: None)
+    monkeypatch.setattr(update, "_active_work", list)
+    monkeypatch.setattr(services, "_confirm", lambda *_: pytest.fail("cutover prompted for confirmation"))
+    state["mismatch"] = outcome == "reload-failed"
+    if outcome == "verified":
+        next_unit = iter(services.UNITS)
+        monkeypatch.setattr(services, "_running_argv", lambda _: effective[next(next_unit)])
+        update._cutover(root, build)
+        assert events == ["stop", "start"]
+        assert effective != originals
+    else:
+        with pytest.raises((ValueError, subprocess.CalledProcessError)):
+            update._cutover(root, build)
+        assert events == (["stop", "start"] if outcome == "reload-failed" else ["stop", "start"] * 2)
+        assert effective == originals
+        assert not (services._systemd_dir() / ".hermes-fork-runtime/services.json").exists()
+    assert state["active"] == set(services.UNITS)
+    assert release._read_selection(root)["current"] == build
+
+
+@pytest.mark.platforms("linux")
+def test_cutover_worker_uses_an_independent_systemd_user_unit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import fork_runtime_update as update
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
+    monkeypatch.setattr(update, "locate_command", lambda name: SimpleNamespace(command=[name]))
+    started = []
+    monkeypatch.setattr(update.subprocess, "run", lambda argv, **kwargs: started.append(argv))
+    build = "a" * 40
+    update._spawn(tmp_path, "cutover", "beta", build, "1234")
+    command, = started
+    assert command[:4] == ["systemd-run", "--user", "--collect", "--quiet"]
+    assert "--unit=hermes-fork-cutover-1234" in command
+    assert f"--setenv=HERMES_HOME={tmp_path / 'profile'}" in command
+    assert command[command.index("--") + 2:] == [
+        "-m", "hermes_cli.fork_runtime_update", str(tmp_path), "cutover", "beta", build, "1234",
+    ]
 
 
 @pytest.mark.parametrize("outcome", ["success", "moved", "compiler-failed", "stale-check"])

@@ -135,7 +135,11 @@ class Fixture:
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
-        self.update_polls = 0
+        # Synthetic backend update: staged and ready; the first cutover fails, the second succeeds.
+        self.cutovers = 0
+        self.cutover_polls = 0
+        self.backend_job = None
+        self.backend_updated = False
         self.native_fixtures = Path(native_dir) if native_dir else None
         self.instance = os.environ.get("PARITY_NATIVE_INSTANCE", INSTANCE) if self.native_fixtures else INSTANCE
         self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
@@ -1320,22 +1324,30 @@ class Fixture:
             if log := os.environ.get("PARITY_REFRESH_LOG"):
                 with Path(log).open("a", encoding="utf-8") as stream:
                     print(params["channel"], file=stream)
-            stable = "20261211.0715-" + "b" * 12
             channel = params["channel"]
-            if channel == "stable" and self.update_polls > 2:
-                return {"current": stable, "selected_commit": "b" * 40, "running_commit": "b" * 40,
-                        "running_version": "0.15.0", "message": "The running backend matches Pantheon Stable."}
             if channel not in {"beta", "stable"}:
                 raise ValueError("invalid channel")
-            build = "b" * 40 if channel == "beta" else stable
-            return {"running_commit": "a" * 40, "running_version": "0.14.2", "available": build,
-                    "message": "Select the release on the backend host.",
-                    "update_command": f"hermes fork-runtime --channel {channel} apply {build}"}
-        if route == "/api/actions/hermes-update/status":
-            self.update_polls += 1
-            done = self.update_polls > 2
-            return {"running": not done, "exit_code": 0 if done else None,
-                    "lines": ["Pulling changes…" if not done else "Update complete."]}
+            build = "b" * 40 if channel == "beta" else "20261211.0715-" + "b" * 12
+            job = self.backend_job
+            if job is not None and job["state"] == "running":
+                self.cutover_polls += 1
+                if self.cutover_polls > 2:
+                    if self.cutovers == 1:
+                        job.update(state="failed", error="The updated backend did not start correctly, "
+                                   "so the previous version was restored.",
+                                   log=["systemctl --user start hermes-gateway.service hermes-dashboard.service",
+                                        "Verify: hermes-gateway.service is not running the selected build",
+                                        "The new services did not verify. Restoring the previous ones."])
+                    else:
+                        job["state"] = "done"
+                        self.backend_updated = True
+            if self.backend_updated:
+                return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
+                        "running_version": "0.15.0", "available": None, "handoff_required": False,
+                        "message": "The running backend matches the Pantheon release.", "job": job}
+            return {"current": build, "selected_commit": "b" * 40, "running_commit": "a" * 40,
+                    "running_version": "0.14.2", "available": None, "handoff_required": True,
+                    "message": "The release is selected.", "job": job}
         raise ValueError("unsupported_request")
 
     def routine_snapshot(self, action=None):
@@ -1383,9 +1395,17 @@ class Fixture:
             return {"ok": True, "transcript": "Synthetic dictated text"}
         if route.startswith("/api/git/"):
             return self.rightbar_post(route, params)
-        if route == "/api/hermes/update":
-            self.update_polls = 0
-            return {"ok": True, "name": "hermes-update"}
+        if route == "/api/hermes/fork-runtime/update":
+            if self.backend_updated:
+                return {"ok": False, "message": "The backend is already up to date."}
+            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
+            if params["build"] != build:
+                return {"ok": False, "message": "The selected backend release changed. Check again."}
+            if self.backend_job is None or self.backend_job["state"] != "running":
+                self.cutovers += 1
+                self.cutover_polls = 0
+                self.backend_job = {"action": "cutover", "build": build, "state": "running"}
+            return {"ok": True, "build": self.backend_job["build"]}
         if route != "/api/cron/jobs":
             raise ValueError("unsupported_request")
         routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,
