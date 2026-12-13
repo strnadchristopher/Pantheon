@@ -412,6 +412,7 @@ impl Workspace {
                                     footer.child(
                                         div()
                                             .id("interrupt")
+                                            .mr(px(if compact { 4. } else { 6. }))
                                             .flex()
                                             .items_center()
                                             .cursor_pointer()
