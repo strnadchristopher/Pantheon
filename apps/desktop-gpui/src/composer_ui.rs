@@ -90,7 +90,7 @@ impl Workspace {
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
         let dock = self.praxis_dock(tile, palette, cx);
-        let progress = self.praxis_progress(tile);
+        let progress = dock.as_ref().map(|_| self.praxis_progress(tile));
         column()
             .relative()
             .w_full()

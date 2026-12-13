@@ -1462,19 +1462,17 @@ impl Workspace {
                 // Praxis: each step of thinking or tool use reads as one quiet
                 // line ("Read the Home directory"); the live run's widget docks
                 // atop the composer and the full rows live in the Praxis view.
-                let step = hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
-                let step_only = item.role == "tool"
-                    || (item.text().trim().is_empty()
-                        && hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix));
+                let step =
+                    hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
+                let step_only =
+                    item.role == "tool" || (item.text_str().trim().is_empty() && step.is_some());
                 if step_only {
                     return match step {
                         Some(step) => {
                             let line = self.praxis_line(key, &step, palette, cx);
                             // The run's last line keeps the turn gap before the reply.
-                            let last = !hermes_desktop_gpui::praxis::is_step(
-                                &tile.messages,
-                                msg_ix + 1,
-                            );
+                            let last =
+                                !hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix + 1);
                             if last {
                                 self.thread_row(line)
                             } else {
@@ -1913,9 +1911,7 @@ impl Workspace {
             }
             crate::workspace::ThreadItem::Working => {
                 // Once the turn has thinking or tool use, its widget says it.
-                if !tile.interrupting
-                    && hermes_desktop_gpui::praxis::current(&tile.messages, tile.running).is_some()
-                {
+                if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
                     return div().into_any_element();
                 }
                 let label = muted(
@@ -1934,21 +1930,8 @@ impl Workspace {
                 } else {
                     palette.brand_ink
                 });
-                // A slow breath so a long wait still reads as alive; static
-                // under reduced motion.
-                if tile.interrupting || crate::shell_widgets::reduced_motion() {
-                    div().child(label)
-                } else {
-                    div().child(label.with_animation(
-                        ("working-breath", key as usize),
-                        Animation::new(std::time::Duration::from_millis(1800)).repeat(),
-                        |label, t| {
-                            label.opacity(
-                                0.55 + 0.45 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()),
-                            )
-                        },
-                    ))
-                }
+                // A pending turn has no new pixels until the next event.
+                div().child(label)
             }
         };
         self.thread_row(inner.into_any_element())

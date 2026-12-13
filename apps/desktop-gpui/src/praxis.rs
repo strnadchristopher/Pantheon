@@ -4,7 +4,7 @@
 //! per step); the full steps live in the right sidebar's Praxis view. Pure
 //! data here, so the grouping, wording and pill wrapping are testable.
 use crate::{
-    activity_state::tool_call,
+    activity_state::{result_failed, tool_input},
     activity_summary::{self, Summary},
     transcript::is_machine_notice,
     wire::Message,
@@ -69,19 +69,30 @@ fn hidden(message: &Message) -> bool {
 fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
     let message = &messages[index];
     if message.role == "tool" && !hidden(message) {
-        let call = tool_call(messages, index);
-        let state = match call.status.as_str() {
-            "running" if live => State::Active,
-            "failed" | "error" | "interrupted" => State::Failed,
+        let fallback;
+        let id = match message.tool_call_id.as_deref() {
+            Some(id) => id,
+            None => {
+                fallback = format!("row-{index}");
+                &fallback
+            }
+        };
+        let (name, args) = tool_input(messages, index, id);
+        let state = match message.tool_status.as_deref() {
+            Some("running") if live => State::Active,
+            Some("failed" | "error" | "interrupted") => State::Failed,
+            None if result_failed(message.content.as_ref(), &message.text_str()) => State::Failed,
             _ => State::Done,
         };
-        let summary = activity_summary::tool(&call.name, &serde_json::Value::String(call.args));
+        let summary = activity_summary::tool(name, args.unwrap_or(&serde_json::Value::Null));
         return Some(Step {
             message: index,
             kind: Kind::Tool,
-            name: call.name,
+            name: name.to_owned(),
             state,
-            seconds: call.duration_s,
+            seconds: message
+                .tool_duration_s
+                .or_else(|| message.tool_started_at.map(|at| at.elapsed().as_secs_f64())),
             summary,
         });
     }
@@ -145,14 +156,31 @@ pub fn step_at(messages: &[Message], index: usize, running: bool) -> Option<Step
     if index >= messages.len() || boundary(&messages[index]) {
         return None;
     }
-    let (_, end) = turn(messages, index);
-    step(messages, index, running && end == messages.len())
+    step(
+        messages,
+        index,
+        running && !messages[index + 1..].iter().any(boundary),
+    )
 }
 
 /// True when `index` is a thinking or tool step (its own row is folded into
 /// the run's widget).
 pub fn is_step(messages: &[Message], index: usize) -> bool {
-    index < messages.len() && step(messages, index, false).is_some()
+    messages.get(index).is_some_and(is_step_message)
+}
+
+fn is_step_message(message: &Message) -> bool {
+    (message.role == "tool" && !hidden(message))
+        || (message.role == "assistant" && !message.reasoning_text().trim().is_empty())
+}
+
+/// Existence checks never need to build a run or format a tool result.
+pub fn has_current(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .take_while(|m| !boundary(m))
+        .any(is_step_message)
 }
 
 /// The newest turn's run, when that turn has any thinking or tool use yet.
@@ -310,6 +338,25 @@ mod tests {
     }
     fn answer(text: &str) -> Message {
         msg(json!({"role": "assistant", "content": text}))
+    }
+
+    #[test]
+    fn current_presence_tracks_boundaries_and_summaries_without_rendering_output() {
+        let mut rows = vec![
+            user("start"),
+            msg(json!({"role":"assistant","tool_calls":[
+                {"id":"t","function":{"name":"terminal","arguments":"{\"command\":\"cargo check\"}"}}
+            ]})),
+            msg(json!({"role":"tool","tool_call_id":"t","content":{"exit_code":1}})),
+        ];
+        assert!(has_current(&rows));
+        let step = step_at(&rows, 2, true).unwrap();
+        assert_eq!(step.state, State::Failed);
+        assert_eq!(step.name, "terminal");
+        rows.push(user("next"));
+        assert!(!has_current(&rows));
+        rows.push(thought("plan"));
+        assert!(has_current(&rows));
     }
 
     #[test]
