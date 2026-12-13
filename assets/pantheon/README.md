@@ -2,9 +2,7 @@
 
 ## Provenance
 
-- `masthead.png`: the Oracle portrait beside the native desktop’s `pantheon-wordmark-on-light-master.png`, composited on white for both GitHub themes.
-
-- `oracle.png`: three-quarter portrait redrawn with GPT Image 2 from the first Oracle illustration, which used `mascot.png` as the monochrome reference. The eclipse, slit-pupil circlet and curling hair are a new illustration. Converted to grayscale and resized to 768 × 768. The original mascot is retained below.
+- The README uses the native desktop’s `pantheon-wordmark-on-light-master.png` and `pantheon-wordmark-on-dark-master.png` directly.
 
 - `mascot.png`: supplied Pantheon mascot, resized to 640 × 640 and optimized as PNG. The source is the user's `Pantheon_Mascot_Pure_Black_and_White` input. No mascot identity was redrawn for this file.
 - `hero.webp`, `liveness.webp`, `janitor.webp`, `talk-like-me.webp`, `measured.webp`, `conclave.webp`: Pantheon 1.0 paintings generated with the configured `image_generate` tool (GPT Image 2). They're old-master oil paintings in a gothic, cosmic-horror style. The hero's title is typeset afterward in Cinzel and Cormorant Garamond (SIL OFL), not generated. These are conceptual illustrations, not screenshots or evidence of runtime behavior. Each was checked with `vision_analyze` for garbled glyphs and generation defects.
