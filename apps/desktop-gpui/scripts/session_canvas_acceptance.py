@@ -206,8 +206,10 @@ def scroll_board_input(window):
     for _ in range(32):
         if offset(frame) >= maximum - 1:
             break
+        previous = offset(frame)
         wheel(window, 1, up=False)
-        frame = window.read()
+        frame = window.wait(lambda f: name in f["anchors"] and offset(f) > previous,
+                            "input wheel tick was not consumed before the edge")
         require(stationary(frame), "transcript moved before the input reached its edge")
     else:
         raise RuntimeError("could not reach the bottom of the board input")
@@ -283,6 +285,15 @@ def copy_virtualized_history(window):
             break
     else:
         raise RuntimeError("history head did not come into view")
+    # Drain the last batch of wheel events before aiming at a virtualized row.
+    for _ in range(12):
+        position = frame["anchors"][head]["text"]["lineRects"][0]
+        time.sleep(.12)
+        frame, head = wait_text(window, CANVAS_HISTORY_TEXT[0])
+        if frame["anchors"][head]["text"]["lineRects"][0] == position:
+            break
+    else:
+        raise RuntimeError("history head did not settle before shift-click")
     require(text_anchor(frame, middle) is None, "middle history row was not virtualized at the head")
     line = frame["anchors"][head]["text"]["lineRects"][0]
     window.ids.move_in_client(window.window, round(line[0] / 64 + 1), round((line[1] + line[3]) / 128))
