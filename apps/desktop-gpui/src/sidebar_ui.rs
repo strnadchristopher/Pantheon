@@ -126,7 +126,9 @@ impl Workspace {
                 !shell_state::is_blank(row) && !self.home_session(&shell_state::session_id(row))
             })
             .count();
-        let no_chats = !self.listing && visible_rows == 0 && self.parked_drafts.is_empty();
+        let no_chats = !self.listing
+            && visible_rows == 0
+            && self.parked_drafts.iter().all(|draft| draft.board);
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
         // stage (the window blur softens what is under it). Portal keeps its
         // painted veil.
@@ -218,6 +220,7 @@ impl Workspace {
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
                 .children(self.home_sidebar(palette, cx))
+                .children(self.projects_menu(palette, cx))
                 .when(!online, |column| {
                     column.child(
                         row()

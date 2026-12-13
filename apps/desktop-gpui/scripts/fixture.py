@@ -18,6 +18,8 @@ if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
 if "VoiceFixture" not in globals():
     from voice_fixture import VoiceFixture
+if "ProjectBoardLane" not in globals():
+    from project_board_fixture import ProjectBoardLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -144,6 +146,7 @@ class Fixture:
         self.activity_stage = Path(quota_log).with_name("activity-stage") if quota_log else None
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
+        self.board = ProjectBoardLane(self)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -924,7 +927,8 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request):  # None: not theirs
+        for handler in (self.composer_request, self.shell_request, self.r5_request,
+                        self.board.request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1037,7 +1041,7 @@ class Fixture:
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if row["messages"] and not row.get("archived")
+                if row["messages"] and not row.get("archived") and not row.get("board_shelved")
                 and (query in key.casefold() or query in row["title"].casefold())]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1

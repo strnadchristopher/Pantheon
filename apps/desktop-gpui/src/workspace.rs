@@ -3,6 +3,10 @@ mod transcript_live;
 
 #[path = "workspace_attachments.rs"]
 mod attachments;
+#[path = "project_board_state.rs"]
+pub(crate) mod board;
+#[path = "project_board_ui.rs"]
+mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "chrome_controls.rs"]
@@ -914,6 +918,7 @@ enum Operation {
     Detach,
     Shell(shell_state::ShellOp),
     Pantheon(pantheon_state::PantheonOp),
+    Board(board::BoardOp),
 }
 
 pub struct Workspace {
@@ -1012,6 +1017,7 @@ pub struct Workspace {
     pub ui_settings: UiSettings,
     pub(crate) shell: shell_state::Shell,
     pub(crate) pantheon: pantheon_state::Pantheon,
+    pub(crate) boards: board::Boards,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
     pub(crate) sidebar_width_dirty: bool,
@@ -1164,6 +1170,7 @@ impl Workspace {
             ui_settings: UiSettings::default(),
             shell: Default::default(),
             pantheon: Default::default(),
+            boards: board::Boards::new(),
             ui_settings_revision: None,
             ui_settings_save: None,
             sidebar_width_dirty: false,
@@ -1283,6 +1290,7 @@ The quick brown fox jumps over the lazy dog.
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
+        self.board_disconnected();
         self.configured = false;
         self.pending_setup = None;
         self.activity.clear();
@@ -1373,6 +1381,7 @@ The quick brown fox jumps over the lazy dog.
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
+        self.board_disconnected();
         self.inbox_loading = false;
         self.listing = false;
         self.history_loading = false;
@@ -1664,6 +1673,8 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
+                        // The board shows its own refusals on the card or field.
+                        | Operation::Board(..)
                 ) {
                     self.banner = Some(reason);
                 }
@@ -1785,6 +1796,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::Native(pending) => self.finish_native(pending, reply, cx),
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
+            Operation::Board(op) => self.finish_board(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);
@@ -2880,6 +2892,7 @@ The quick brown fox jumps over the lazy dog.
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
                         app.routine_poll(cx);
+                        app.board_poll(cx);
                         cx.notify();
                     }
                     true
@@ -3053,6 +3066,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn select(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // Going to a chat of the workspace puts the board away first.
+        if self.board_open() && !self.is_board_tile(key) && self.boards.shown != Some(key) {
+            self.close_board(window, cx);
+        }
         self.focus.focus(window);
         self.select_key(key, cx);
     }
@@ -3120,6 +3137,8 @@ The quick brown fox jumps over the lazy dog.
         if self.boot != Boot::Ready {
             return;
         }
+        // A chat opened from the sidebar opens in the workspace, not the board's panel.
+        self.close_board(window, cx);
         // Never open a new session beyond the workspace restoration limit.
         if self.tabs.len() >= 16
             && !self
@@ -3180,6 +3199,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn close_tile(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_open() && (self.is_board_tile(key) || self.boards.shown == Some(key)) {
+            // The board's panel shows this chat: closing it closes the panel.
+            self.close_board_panel(window, cx);
+            return;
+        }
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
@@ -3783,6 +3807,7 @@ The quick brown fox jumps over the lazy dog.
                 self.settings_focus[0].focus(window);
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
+                self.read_board_settings(None, cx);
             }
             Overlay::History => {
                 self.search_history(false, cx);

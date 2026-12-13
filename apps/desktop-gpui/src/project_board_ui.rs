@@ -1,0 +1,1473 @@
+//! Project boards, drawn: the sidebar's Projects menu, the board that slides
+//! over the sessions, its six columns and cards, and the one panel on the
+//! right that shows a card's text or its real chat.
+use super::{Overlay, Workspace};
+use crate::{
+    probe::{self, Control},
+    shell_widgets::{segmented, switch, tooltip, tooltip_with},
+    theme::Palette,
+    ui::{button, column, keyboard_focus, muted, row, row_title},
+};
+use gpui::{prelude::*, *};
+use hermes_desktop_gpui::project_board::{self as model, Action, CardView, PrMode, Status};
+
+const HEADER: f32 = 52.;
+const COLUMN_W: f32 = 272.;
+const COLUMN_GAP: f32 = 8.;
+const BOARD_PAD: f32 = 16.;
+const PANEL_MIN: f32 = 400.;
+const PANEL_MAX: f32 = 560.;
+/// Below this the panel takes the whole board.
+const NARROW: f32 = 760.;
+const ICON: f32 = 16.;
+
+/// Cards sit on their column with one cue: a fill.
+fn card_fill(palette: Palette) -> Hsla {
+    if palette.glass {
+        palette.ink.opacity(0.08)
+    } else if palette.dark {
+        palette.ink.opacity(0.065)
+    } else {
+        palette.elevated
+    }
+}
+
+fn column_fill(palette: Palette) -> Hsla {
+    palette.ink.opacity(if palette.dark { 0.03 } else { 0.04 })
+}
+
+fn icon_button(id: impl Into<ElementId>, icon: &'static str, palette: Palette) -> Stateful<Div> {
+    button(id, "", palette)
+        .relative()
+        .size(px(28.))
+        .flex_none()
+        .px(px(0.))
+        .rounded(px(6.))
+        .justify_center()
+        .child(crate::icons::icon(icon, palette.ink.opacity(0.7), ICON))
+}
+
+fn primary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> Stateful<Div> {
+    button(id, label, palette)
+        .relative()
+        .flex_none()
+        .h(px(32.))
+        .px(px(14.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(palette.brand)
+        .text_color(palette.on_brand)
+        .hover(move |style| style.bg(palette.brand.opacity(0.88)))
+}
+
+fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> Stateful<Div> {
+    button(id, label, palette)
+        .relative()
+        .flex_none()
+        .h(px(32.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .border_color(palette.line)
+}
+
+fn disabled(element: Stateful<Div>) -> Stateful<Div> {
+    element.opacity(0.45).cursor_default()
+}
+
+impl Workspace {
+    // --- the sidebar's Projects menu ---------------------------------------------
+
+    pub(crate) fn projects_menu(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // Classic keeps its own single-chat layout; the board lives in the Portal shell.
+        if !self.pantheon_supported() || self.classic {
+            return None;
+        }
+        let open = self.boards.menu_open;
+        let current = self
+            .boards
+            .open
+            .then_some(self.boards.project.as_deref())
+            .flatten();
+        let projects: Vec<_> = self
+            .pantheon
+            .projects
+            .iter()
+            .filter(|project| !project.id.starts_with("new-"))
+            .collect();
+        let toggle = button("projects-menu", "", palette)
+            .relative()
+            .h(px(32.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .text_color(palette.ink.opacity(0.85))
+            .children(probe::region(&self.probe, "projects-menu", None))
+            .child(crate::icons::icon(
+                "layout-columns",
+                palette.ink.opacity(0.75),
+                ICON,
+            ))
+            .child(div().ml(px(10.)).child("Projects"))
+            .child(div().ml_auto().child(crate::icons::icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                palette.muted,
+                14.,
+            )))
+            .tooltip(tooltip(
+                if open {
+                    "Hide projects"
+                } else {
+                    "Show projects"
+                },
+                palette,
+            ))
+            .on_click(cx.listener(|app, _, _, cx| app.toggle_projects_menu(cx)));
+        let mut items: Vec<AnyElement> = Vec::new();
+        if open {
+            for (index, project) in projects.iter().enumerate() {
+                let id = project.id.clone();
+                let selected = current == Some(project.id.as_str());
+                items.push(
+                    button(("projects-menu-item", index), "", palette)
+                        .relative()
+                        .h(px(32.))
+                        .pl(px(36.))
+                        .pr(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .when(selected, |item| item.bg(palette.selected))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("projects-menu-item:{}", project.name),
+                            None,
+                        ))
+                        .child(
+                            crate::ui::pantheon_ui::project_dot(&project.color, palette)
+                                .size(px(8.)),
+                        )
+                        .child(row_title(project.name.clone()).text_color(palette.ink))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if app.boards.open && app.boards.project.as_deref() == Some(id.as_str())
+                            {
+                                app.close_board(window, cx);
+                            } else {
+                                app.open_board(id.clone(), window, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if projects.is_empty() {
+                items.push(
+                    row()
+                        .h(px(32.))
+                        .pl(px(36.))
+                        .pr(px(4.))
+                        .justify_between()
+                        .child(muted(
+                            if self.pantheon.projects_error.is_some() {
+                                "Projects couldn't load"
+                            } else {
+                                "No projects yet"
+                            },
+                            palette,
+                        ))
+                        .child(
+                            button("projects-menu-new", "New project", palette)
+                                .relative()
+                                .h(px(28.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .children(probe::region(&self.probe, "projects-menu-new", None))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.show(Overlay::Appearance, window, cx);
+                                    app.settings_tab = 1;
+                                    app.create_project(window, cx);
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        Some(
+            column()
+                .gap(px(2.))
+                .child(toggle)
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
+    // --- the board -----------------------------------------------------------------
+
+    /// The board over the sessions: from the sidebar's edge (`left`) across
+    /// `width`, to the frame's right.
+    pub(crate) fn board_layer(
+        &self,
+        palette: Palette,
+        left: f32,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let boards = &self.boards;
+        if !boards.open && !boards.moving && boards.progress <= 0. {
+            return None;
+        }
+        let width = width.max(320.);
+        let progress = boards.progress;
+        // Slides out from under the sidebar; reversible mid-flight.
+        let offset = -(1. - progress) * width;
+        let surface = if palette.glass {
+            palette.stage
+        } else {
+            palette.stage.opacity(1.)
+        };
+        Some(
+            div()
+                .id("project-board-layer")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(left))
+                .right_0()
+                .overflow_hidden()
+                // Nothing under the board takes the pointer, so the board
+                // carries its own drag listeners (the window's are behind it).
+                .occlude()
+                .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        app.board_pointer(event.position, cx);
+                    } else {
+                        app.board_cancel_drag(cx);
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|app, _, _, cx| app.board_release(cx)),
+                )
+                .child(
+                    column()
+                        .id("project-board")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(offset.round()))
+                        .w(px(width))
+                        .bg(surface)
+                        .when_some(boards.focus.as_ref(), |board, focus| {
+                            board.track_focus(focus)
+                        })
+                        .children(probe::region(&self.probe, "project-board", None))
+                        .child(self.board_header(palette, cx))
+                        .children(self.board_error(palette, cx))
+                        .child(self.board_body(palette, width, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn board_header(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let project = self
+            .boards
+            .project
+            .as_deref()
+            .and_then(|id| self.pantheon.project(id));
+        let repo = self
+            .boards
+            .project
+            .as_ref()
+            .and_then(|id| self.boards.settings.get(id))
+            .and_then(|state| state.ready())
+            .map(|settings| settings.repo.clone())
+            .filter(|repo| !repo.is_empty());
+        let picker = button("board-picker", "", palette)
+            .relative()
+            .h(px(32.))
+            .px(px(10.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .max_w(px(320.))
+            .when_some(self.boards.picker_focus.as_ref(), |picker, focus| {
+                picker.track_focus(focus)
+            })
+            .when(self.boards.picker, |picker| picker.bg(palette.selected))
+            .children(probe::region(&self.probe, "board-picker", None))
+            .children(project.map(|project| {
+                crate::ui::pantheon_ui::project_dot(&project.color, palette).size(px(8.))
+            }))
+            .child(
+                row_title(project.map_or_else(|| "Projects".to_owned(), |p| p.name.clone()))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink),
+            )
+            .child(crate::icons::icon("chevron-down", palette.muted, 14.))
+            .tooltip(tooltip("Switch project", palette))
+            .on_click(cx.listener(|app, _, _, cx| {
+                // The press that closed the menu (outside it) is this same click.
+                if !app.boards.picker && !app.boards.picker_just_closed() {
+                    app.boards.picker = true;
+                } else {
+                    app.boards.picker = false;
+                }
+                cx.notify();
+            }));
+        row()
+            .id("board-header")
+            .relative()
+            .flex_none()
+            .h(px(HEADER))
+            .px(px(BOARD_PAD - 6.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(palette.hairline)
+            .child(picker)
+            .children(repo.map(|repo| {
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(repo)
+            }))
+            .child(div().flex_1())
+            .child(
+                icon_button("board-settings", "settings", palette)
+                    .children(probe::region(&self.probe, "board-settings", None))
+                    .tooltip(tooltip("Project settings", palette))
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        let Some(id) = app.boards.project.clone() else {
+                            return;
+                        };
+                        app.show(Overlay::Appearance, window, cx);
+                        app.settings_tab = 1;
+                        if app
+                            .pantheon
+                            .editing
+                            .as_ref()
+                            .is_none_or(|edit| edit.id != id)
+                        {
+                            app.open_project_editor(id, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                icon_button("board-close", "close", palette)
+                    .children(probe::region(&self.probe, "board-close", None))
+                    .tooltip(tooltip_with("Close board", Some("Esc"), palette))
+                    .on_click(cx.listener(|app, _, window, cx| app.close_board(window, cx))),
+            )
+            .when(self.boards.picker, |header| {
+                header.child(self.board_picker_menu(palette, cx))
+            })
+    }
+
+    fn board_picker_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let current = self.boards.project.clone();
+        column()
+            .id("board-picker-menu")
+            .absolute()
+            .top(px(HEADER - 6.))
+            .left(px(BOARD_PAD - 6.))
+            .w(px(280.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.line)
+            .occlude()
+            .children(probe::region(&self.probe, "board-picker-menu", None))
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.boards.close_picker();
+                cx.notify();
+            }))
+            .children(
+                self.pantheon
+                    .projects
+                    .iter()
+                    .filter(|project| !project.id.starts_with("new-"))
+                    .enumerate()
+                    .map(|(index, project)| {
+                        let id = project.id.clone();
+                        let chosen = current.as_deref() == Some(project.id.as_str());
+                        button(("board-project", index), "", palette)
+                            .relative()
+                            .h(px(32.))
+                            .mx(px(4.))
+                            .px(px(8.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .text_size(px(13.))
+                            .children(probe::region(
+                                &self.probe,
+                                format!("board-project:{}", project.name),
+                                None,
+                            ))
+                            .child(
+                                crate::ui::pantheon_ui::project_dot(&project.color, palette)
+                                    .size(px(8.)),
+                            )
+                            .child(row_title(project.name.clone()).text_color(palette.ink))
+                            .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
+                                mark.child(crate::icons::icon("check", palette.ink, 14.))
+                            }))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.open_board(id.clone(), window, cx)
+                            }))
+                    }),
+            )
+    }
+
+    fn board_error(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, board) = self.boards.current()?;
+        let error = board.error.clone()?;
+        Some(
+            row()
+                .flex_none()
+                .gap(px(12.))
+                .px(px(BOARD_PAD))
+                .py(px(8.))
+                .text_size(px(13.))
+                .child(div().text_color(palette.error).child(if board.loaded {
+                    format!("Board not refreshed · {error}")
+                } else {
+                    format!("Board couldn't load · {error}")
+                }))
+                .child(
+                    secondary("board-retry", "Try again", palette)
+                        .h(px(28.))
+                        .children(probe::region(&self.probe, "board-retry", None))
+                        .on_click(cx.listener(|app, _, _, cx| app.list_board(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn panel_width(&self, width: f32) -> f32 {
+        if width < NARROW {
+            width
+        } else {
+            (width * 0.42).clamp(PANEL_MIN, PANEL_MAX)
+        }
+    }
+
+    fn board_body(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
+        let narrow = width < NARROW;
+        let panel_open = self.boards.panel.is_some();
+        let panel_width = self.panel_width(width);
+        let slot = (panel_width * self.boards.panel_progress).round();
+        // A narrow board gives the whole width to an open panel.
+        let columns_hidden =
+            narrow && panel_open && !self.boards.moving && self.boards.panel_progress >= 1.;
+        let mut body = div().flex().flex_1().min_h_0().relative();
+        body.style().align_items = Some(AlignItems::Stretch);
+        body.when(!columns_hidden, |body| {
+            body.child(self.board_columns(palette, cx))
+        })
+        .when(slot > 0., |body| {
+            body.child(self.board_panel_slot(palette, slot, panel_width, narrow, cx))
+        })
+    }
+
+    fn board_columns(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let views = self
+            .boards
+            .current()
+            .map(|(project, board)| board.views(project))
+            .unwrap_or_default();
+        let loaded = self.boards.current().is_some_and(|(_, board)| board.loaded);
+        let mut strip = div().flex().gap(px(COLUMN_GAP)).p(px(BOARD_PAD)).h_full();
+        strip.style().align_items = Some(AlignItems::Stretch);
+        div()
+            .id("board-columns")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.boards.scroll)
+            .child(
+                strip.children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
+                    let cards: Vec<&CardView> =
+                        views.iter().filter(|view| view.status == *status).collect();
+                    self.board_column(index, *status, &cards, loaded, palette, cx)
+                })),
+            )
+    }
+
+    fn board_column(
+        &self,
+        index: usize,
+        status: Status,
+        cards: &[&CardView],
+        loaded: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let drag = self.boards.drag.as_ref();
+        let takes = drag.and_then(|drag| model::drop_action(drag.from, status));
+        let over = drag.is_some_and(|drag| drag.over == Some(status));
+        let store = self.boards.column_bounds.clone();
+        column()
+            .id(("board-column", index))
+            .relative()
+            .w(px(COLUMN_W))
+            .flex_none()
+            .h_full()
+            .rounded(px(12.))
+            .bg(column_fill(palette))
+            .border_1()
+            .border_color(transparent_black())
+            .when(over && takes.is_some(), |column| {
+                column
+                    .border_color(palette.brand_ink.opacity(0.55))
+                    .bg(palette.brand_ink.opacity(0.07))
+            })
+            // While a card is held, columns that won't take it step back.
+            .when(
+                drag.is_some() && takes.is_none() && drag.is_some_and(|d| d.from != status),
+                |column| column.opacity(0.5),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        store.borrow_mut()[index] = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(probe::region(
+                &self.probe,
+                format!("board-column:{}", status.id()),
+                None,
+            ))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(40.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.ink)
+                            .child(status.label()),
+                    )
+                    .when(!cards.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .child(cards.len().to_string()),
+                        )
+                    }),
+            )
+            .when(status == Status::Todo, |column| {
+                column.child(self.board_new_button(palette, cx))
+            })
+            .child(
+                column()
+                    .id(("board-column-cards", index))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .gap(px(8.))
+                    .when(!loaded && cards.is_empty(), |list| {
+                        // Shaped like the cards that will arrive.
+                        list.children((0..if index < 3 { 2 } else { 1 }).map(|_| {
+                            div()
+                                .flex_none()
+                                .h(px(56.))
+                                .rounded(px(8.))
+                                .bg(card_fill(palette).opacity(0.6))
+                        }))
+                    })
+                    .children(cards.iter().map(|view| self.board_card(view, palette, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn board_new_button(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        div().flex_none().px(px(8.)).pb(px(8.)).child(
+            button("board-new", "", palette)
+                .relative()
+                .w_full()
+                .h(px(36.))
+                .px(px(10.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .text_color(palette.muted)
+                .when_some(self.boards.new_focus.as_ref(), |button, focus| {
+                    button.track_focus(focus)
+                })
+                .children(probe::region(&self.probe, "board-new", None))
+                .child(crate::icons::icon("plus", palette.muted, 14.))
+                .child("New task")
+                .on_click(cx.listener(|app, _, window, cx| app.new_board_card(window, cx))),
+        )
+    }
+
+    fn board_card(&self, view: &CardView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let id = view.card.id.clone();
+        let selected = self
+            .boards
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.card == id);
+        let held = self
+            .boards
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.card == id);
+        let fill = card_fill(palette);
+        let meta: Option<(String, Hsla)> = if let Some(note) = &view.note {
+            Some((note.clone(), palette.error))
+        } else if view.save_error.is_some() {
+            Some(("Not saved".into(), palette.error))
+        } else if let Some(action) = view.pending {
+            Some((action.pending().into(), palette.muted))
+        } else if let Some(pr) = &view.card.pr {
+            Some((
+                if pr.detail.is_empty() {
+                    format!("#{}", pr.number)
+                } else {
+                    format!("#{} · {}", pr.number, pr.detail)
+                },
+                if pr.mergeable {
+                    palette.muted
+                } else {
+                    palette.error
+                },
+            ))
+        } else if let Some(detail) = view.card.detail.as_ref().filter(|d| !d.trim().is_empty()) {
+            Some((
+                detail.clone(),
+                if view.status == Status::NeedsYou {
+                    palette.ink.opacity(0.8)
+                } else {
+                    palette.muted
+                },
+            ))
+        } else {
+            view.card.model.clone().map(|model| (model, palette.muted))
+        };
+        let focus = self.boards.card_focus.get(&id).cloned();
+        let bounds = self.boards.card_bounds.clone();
+        let (press_id, click_id, key_id, bounds_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone());
+        let from = view.status;
+        let empty = view.title.trim().is_empty();
+        div()
+            .id(SharedString::from(format!("board-card:{id}")))
+            .relative()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .bg(fill)
+            .border_1()
+            .border_color(if selected {
+                palette.brand_ink.opacity(0.7)
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .tab_index(0)
+            .when_some(focus.as_ref(), |card, focus| card.track_focus(focus))
+            .when(keyboard_focus() && !selected, |card| {
+                card.focus(move |style| style.border_color(palette.ink.opacity(0.35)))
+            })
+            .when(!selected, |card| {
+                card.hover(move |style| style.border_color(palette.ink.opacity(0.16)))
+            })
+            // The card stays in place, faded, while its ghost travels.
+            .when(held, |card| card.opacity(0.35))
+            .when(view.pending.is_some() && !held, |card| card.opacity(0.7))
+            .child(
+                canvas(
+                    move |rect, _, _| {
+                        bounds.borrow_mut().insert(bounds_id, rect);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(focus.clone().and_then(|focus| {
+                probe::region(
+                    &self.probe,
+                    format!("board-card:{}", view.title),
+                    Some(Control {
+                        role: "button",
+                        name: view.title.clone(),
+                        focus,
+                        disabled: false,
+                    }),
+                )
+            }))
+            .children(probe::region(
+                &self.probe,
+                format!("board-card-id:{id}"),
+                None,
+            ))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .line_clamp(2)
+                    .text_color(if empty { palette.muted } else { palette.ink })
+                    .child(if empty {
+                        "New task".to_owned()
+                    } else {
+                        view.title.clone()
+                    }),
+            )
+            .children(meta.map(|(text, color)| {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .line_clamp(2)
+                    .text_color(color)
+                    .child(text)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, _, _| {
+                    app.board_press(press_id.clone(), from, event.position);
+                }),
+            )
+            .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() || app.boards.just_dropped() {
+                    return;
+                }
+                app.open_board_card(click_id.clone(), window, cx);
+            }))
+            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    app.open_board_card(key_id.clone(), window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The held card, following the pointer (drawn at the window's root, over everything).
+    pub(crate) fn board_ghost(&self, palette: Palette) -> Option<AnyElement> {
+        let drag = self.boards.drag.as_ref()?;
+        let (project, board) = self.boards.current()?;
+        let view = board.view(project, &drag.card)?;
+        let position = drag.pointer - drag.offset;
+        Some(
+            anchored()
+                .position(position)
+                .child(
+                    div()
+                        .w(drag.size.width)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .bg(palette.elevated)
+                        .shadow(vec![BoxShadow {
+                            color: black().opacity(if palette.dark { 0.45 } else { 0.18 }),
+                            offset: point(px(0.), px(8.)),
+                            blur_radius: px(16.),
+                            spread_radius: px(0.),
+                        }])
+                        .children(probe::region(&self.probe, "board-ghost", None))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .line_clamp(2)
+                                .text_color(palette.ink)
+                                .child(view.title),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // --- the panel -------------------------------------------------------------------
+
+    fn board_panel_slot(
+        &self,
+        palette: Palette,
+        slot: f32,
+        panel_width: f32,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panel = self
+            .boards
+            .panel
+            .clone()
+            .or_else(|| self.boards.closing.clone());
+        let view = panel.as_ref().and_then(|panel| {
+            self.boards
+                .boards
+                .get(&panel.project)
+                .and_then(|board| board.view(&panel.project, &panel.card))
+        });
+        // The panel takes space: the columns narrow beside it rather than under it.
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(px(slot))
+            .overflow_hidden()
+            .child(
+                column()
+                    .id("board-panel")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(panel_width))
+                    .when(!narrow, |panel| {
+                        panel.border_l_1().border_color(palette.hairline)
+                    })
+                    .children(probe::region(&self.probe, "board-panel", None))
+                    .when_some(view, |panel, view| {
+                        let live = self.boards.panel.is_some();
+                        panel
+                            .child(self.board_panel_header(&view, narrow, palette, cx))
+                            .when(live, |panel| {
+                                panel.child(self.board_panel_body(&view, palette, cx))
+                            })
+                    }),
+            )
+    }
+
+    fn board_panel_header(
+        &self,
+        view: &CardView,
+        narrow: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = view.card.id.clone();
+        let todo = self.boards.body.is_some();
+        let prompts = self
+            .boards
+            .shown
+            .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+            .is_some_and(|tile| !tile.prompts.is_empty());
+        let actions: Vec<Action> = model::actions(view.status)
+            .iter()
+            .copied()
+            // Answering the question resumes the work; Retry is for a failed run.
+            .filter(|action| !(*action == Action::Retry && prompts))
+            .filter(|action| !(todo && *action == Action::Triage))
+            .collect();
+        let status_line = [
+            Some(view.status.label().to_owned()),
+            view.card.model.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let detail = view
+            .card
+            .detail
+            .clone()
+            .filter(|detail| !detail.trim().is_empty() && view.card.pr.is_none());
+        column()
+            .flex_none()
+            .px(px(16.))
+            .pb(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(palette.hairline)
+            .child(
+                row()
+                    .h(px(HEADER - 4.))
+                    .gap(px(6.))
+                    .when(narrow, |header| {
+                        header.child(
+                            icon_button("board-panel-back", "chevron-left", palette)
+                                .ml(px(-6.))
+                                .children(probe::region(&self.probe, "board-panel-back", None))
+                                .tooltip(tooltip("Back to the board", palette))
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.close_board_panel(window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .children(probe::region(&self.probe, "board-panel-status", None))
+                            .child(status_line),
+                    )
+                    .child(
+                        icon_button("board-panel-close", "close", palette)
+                            .mr(px(-6.))
+                            .children(probe::region(&self.probe, "board-panel-close", None))
+                            .tooltip(tooltip_with("Close", Some("Esc"), palette))
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
+                            ),
+                    ),
+            )
+            .when(!todo, |header| {
+                header.child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_clamp(2)
+                        .text_color(palette.ink)
+                        .child(view.title.clone()),
+                )
+            })
+            .children(detail.map(|detail| {
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .line_clamp(4)
+                    .text_color(if view.status == Status::NeedsYou {
+                        palette.ink
+                    } else {
+                        palette.muted
+                    })
+                    .children(probe::region(&self.probe, "board-panel-detail", None))
+                    .child(detail)
+            }))
+            .children(view.note.clone().map(|note| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.error)
+                    .children(probe::region(&self.probe, "board-panel-note", None))
+                    .child(note)
+            }))
+            .children(self.board_pr(view, palette, cx))
+            .when(
+                !actions.is_empty() && self.boards.confirm.is_none(),
+                |header| {
+                    header.child(
+                        row()
+                            .gap(px(8.))
+                            .children(actions.into_iter().enumerate().map(|(index, action)| {
+                                let label = match view.pending {
+                                    Some(pending) if pending == action => pending.pending(),
+                                    _ => action.label(),
+                                };
+                                let busy = view.pending.is_some();
+                                let merge_blocked = action == Action::Merge
+                                    && !view.card.pr.as_ref().is_some_and(|pr| pr.mergeable);
+                                let probe_name = format!(
+                                    "board-action:{}",
+                                    action.label().trim_end_matches('…').to_lowercase()
+                                );
+                                let control = if index == 0 && action != Action::Shelve {
+                                    primary(SharedString::from(probe_name.clone()), label, palette)
+                                } else {
+                                    secondary(
+                                        SharedString::from(probe_name.clone()),
+                                        label,
+                                        palette,
+                                    )
+                                }
+                                .children(probe::region(&self.probe, probe_name, None));
+                                let id = id.clone();
+                                if busy || merge_blocked {
+                                    disabled(control)
+                                        .when(merge_blocked, |control| {
+                                            let reason = view
+                                                .card
+                                                .pr
+                                                .as_ref()
+                                                .map(|pr| pr.detail.clone())
+                                                .filter(|detail| !detail.is_empty())
+                                                .unwrap_or_else(|| "Not mergeable yet".into());
+                                            control.tooltip(tooltip(reason, palette))
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    control
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.board_act(id.clone(), action, cx)
+                                        }))
+                                        .into_any_element()
+                                }
+                            })),
+                    )
+                },
+            )
+    }
+
+    /// The linked pull request, or the merge the person is confirming.
+    fn board_pr(
+        &self,
+        view: &CardView,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(confirm) = self
+            .boards
+            .confirm
+            .as_ref()
+            .filter(|c| c.card == view.card.id)
+        {
+            let short: String = confirm.head_sha.chars().take(7).collect();
+            return Some(
+                column()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(palette.line)
+                    .children(probe::region(&self.probe, "board-merge", None))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(palette.ink)
+                            .child(format!(
+                                "Merge {} #{} into {}?",
+                                confirm.repo, confirm.number, confirm.base
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child(format!("Head {short}")),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                primary("board-merge-confirm", "Merge", palette)
+                                    .children(probe::region(
+                                        &self.probe,
+                                        "board-merge-confirm",
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(|app, _, _, cx| app.confirm_merge(cx))),
+                            )
+                            .child(
+                                secondary("board-merge-cancel", "Cancel", palette)
+                                    .children(probe::region(
+                                        &self.probe,
+                                        "board-merge-cancel",
+                                        None,
+                                    ))
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.boards.confirm = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let pr = view.card.pr.as_ref()?;
+        let url = pr.url.clone();
+        Some(
+            column()
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(column_fill(palette))
+                .children(probe::region(&self.probe, "board-pr", None))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(crate::icons::icon("branch", palette.muted, 14.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(palette.ink)
+                                .child(format!("{} #{} → {}", pr.repo, pr.number, pr.base)),
+                        )
+                        .child(
+                            button("board-pr-open", "Open", palette)
+                                .relative()
+                                .flex_none()
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .text_color(palette.brand_ink)
+                                .children(probe::region(&self.probe, "board-pr-open", None))
+                                .tooltip(tooltip(url.clone(), palette))
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        ),
+                )
+                .when(!pr.detail.is_empty(), |block| {
+                    block.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(if pr.mergeable {
+                                palette.muted
+                            } else {
+                                palette.error
+                            })
+                            .child(pr.detail.clone()),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn board_panel_body(
+        &self,
+        view: &CardView,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some((_, editor)) = &self.boards.body {
+            let id = view.card.id.clone();
+            let retry = id.clone();
+            let empty = editor.read(cx).text.trim().is_empty();
+            let starting = view.pending == Some(Action::Triage);
+            let start = primary(
+                "board-action:start",
+                if starting {
+                    Action::Triage.pending()
+                } else {
+                    Action::Triage.label()
+                },
+                palette,
+            )
+            .children(probe::region(&self.probe, "board-action:start", None));
+            return column()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("board-body-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(16.))
+                        .pt(px(12.))
+                        .child(
+                            div()
+                                .relative()
+                                .children(probe::region(&self.probe, "board-body", None))
+                                .child(editor.clone()),
+                        ),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .gap(px(8.))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .border_t_1()
+                        .border_color(palette.hairline)
+                        .children(view.save_error.clone().map(|reason| {
+                            row()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(palette.error)
+                                        .child(format!("Not saved · {reason}")),
+                                )
+                                .child(
+                                    button("board-save-retry", "Retry", palette)
+                                        .relative()
+                                        .flex_none()
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(6.))
+                                        .text_size(px(12.))
+                                        .children(probe::region(
+                                            &self.probe,
+                                            "board-save-retry",
+                                            None,
+                                        ))
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.retry_board_save(retry.clone(), cx)
+                                        })),
+                                )
+                        }))
+                        .child(div().flex_1())
+                        .child(if empty || starting {
+                            disabled(start).into_any_element()
+                        } else {
+                            start
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.board_act(id.clone(), Action::Triage, cx)
+                                }))
+                                .into_any_element()
+                        }),
+                )
+                .into_any_element();
+        }
+        if let Some(tile) = self
+            .boards
+            .shown
+            .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+        {
+            // The real chat: its transcript, composer, approvals and stop.
+            return self
+                .chat_surface(tile, palette, None, false, cx)
+                .into_any_element();
+        }
+        // Triage: the routing agent has not started the chat yet.
+        column()
+            .flex_1()
+            .min_h_0()
+            .px(px(16.))
+            .pt(px(16.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .children(probe::region(&self.probe, "board-waiting", None))
+                    .child(match view.pending {
+                        Some(action) => action.pending(),
+                        None => "Waiting for the routing agent",
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .text_color(palette.ink.opacity(0.8))
+                    .child(view.card.body.clone()),
+            )
+            .into_any_element()
+    }
+
+    // --- Settings -----------------------------------------------------------------------
+
+    /// Settings → Chats: the profile's default for code changes in repo-linked projects.
+    pub(crate) fn board_settings_rows(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.pantheon_supported() {
+            return Vec::new();
+        }
+        let mut rows = Vec::new();
+        let state = &self.boards.global;
+        let on = state.ready().is_some_and(|settings| settings.open_prs);
+        let description = match state {
+            super::board::Load::Failed(reason) => format!("Couldn't load · {reason}"),
+            super::board::Load::Ready(_) => {
+                "Code changes in projects linked to a GitHub repository go through a pull request. Off edits files directly.".into()
+            }
+            _ => "Loading…".into(),
+        };
+        rows.push(
+            switch("setting-open-prs", "Open pull requests", on, palette)
+                .description(description)
+                .disabled(state.ready().is_none())
+                .probe(probe::region(&self.probe, "setting-open-prs", None))
+                .on_toggle(self.act(cx, move |app, _, cx| app.set_global_open_prs(!on, cx)))
+                .into_any_element(),
+        );
+        if matches!(state, super::board::Load::Failed(_)) {
+            rows.push(
+                button("setting-open-prs-retry", "Try again", palette)
+                    .relative()
+                    .mx(px(10.))
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .children(probe::region(&self.probe, "setting-open-prs-retry", None))
+                    .on_click(cx.listener(|app, _, _, cx| app.read_board_settings(None, cx)))
+                    .into_any_element(),
+            );
+        }
+        if let Some(note) = self.boards.settings_note.get("") {
+            rows.push(
+                div()
+                    .px(px(10.))
+                    .text_size(px(12.))
+                    .text_color(palette.error)
+                    .child(note.clone())
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Settings → a project's repository, base branch and pull request choice.
+    pub(crate) fn board_project_fields(
+        &self,
+        project: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let fields = self
+            .boards
+            .fields
+            .as_ref()
+            .filter(|fields| fields.project == project)?;
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(text)
+        };
+        let field = |editor: AnyElement, name: &'static str| {
+            div()
+                .relative()
+                .w_full()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(palette.line)
+                .text_size(px(13.5))
+                .children(probe::region(&self.probe, name, None))
+                .child(editor)
+        };
+        let state = self
+            .boards
+            .settings
+            .get(project)
+            .cloned()
+            .unwrap_or_default();
+        let global = self.boards.global.ready().map(|settings| settings.open_prs);
+        let mode = state.ready().map(|settings| settings.pr_mode);
+        let id = project.to_owned();
+        let this = cx.entity().downgrade();
+        let choice: AnyElement = match (&state, mode) {
+            (_, Some(mode)) => segmented(
+                "project-pr-mode",
+                &PrMode::ALL.map(|mode| (mode, mode.label())),
+                mode,
+                palette,
+                |label| {
+                    probe::region(
+                        &self.probe,
+                        format!("project-pr-mode-{}", label.to_lowercase()),
+                        None,
+                    )
+                },
+                move |mode, _, cx| {
+                    let id = id.clone();
+                    let _ = this.update(cx, |app, cx| app.set_project_pr_mode(id, mode, cx));
+                },
+            )
+            .into_any_element(),
+            (super::board::Load::Failed(reason), None) => {
+                let retry = project.to_owned();
+                row()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.error)
+                            .child(format!("Couldn't load · {reason}")),
+                    )
+                    .child(
+                        button("project-board-retry", "Try again", palette)
+                            .relative()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .children(probe::region(&self.probe, "project-board-retry", None))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.read_board_settings(Some(retry.clone()), cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            _ => muted("Loading…", palette)
+                .text_size(px(12.))
+                .into_any_element(),
+        };
+        Some(
+            column()
+                .gap(px(10.))
+                .child(
+                    column()
+                        .gap(px(4.))
+                        .child(label("GitHub repository"))
+                        .child(field(
+                            fields.repo.clone().into_any_element(),
+                            "project-repo",
+                        )),
+                )
+                .child(
+                    column()
+                        .gap(px(4.))
+                        .child(label("Base branch"))
+                        .child(field(
+                            fields.branch.clone().into_any_element(),
+                            "project-base-branch",
+                        )),
+                )
+                .child(
+                    column()
+                        .gap(px(6.))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(label("Open pull requests"))
+                                .children(global.map(|on| {
+                                    muted(
+                                        if on {
+                                            "Default is On"
+                                        } else {
+                                            "Default is Off"
+                                        },
+                                        palette,
+                                    )
+                                    .text_size(px(12.))
+                                })),
+                        )
+                        .child(choice),
+                )
+                .children(self.boards.settings_note.get(project).map(|note| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.error)
+                        .children(probe::region(&self.probe, "project-board-note", None))
+                        .child(note.clone())
+                }))
+                .into_any_element(),
+        )
+    }
+}

@@ -126,7 +126,7 @@ impl Workspace {
     }
 
     fn tile_arrangement(&self, size: Size<Pixels>) -> (tiling::Node, Area) {
-        let ids = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
+        let ids = self.layout_keys();
         let shell = self.shell_geometry(size);
         let area = Area {
             width: shell.stage_width.max(1.),
@@ -235,7 +235,7 @@ impl Workspace {
         let key = tile.key;
         let title = self.tile_title(tile);
         let bot = tile.canonical_bot_chat;
-        let active = key == self.active || self.tabs.len() == 1;
+        let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
@@ -670,7 +670,7 @@ impl Workspace {
         let target = if swap {
             tiling::neighbor(&rects, self.active, direction)
         } else {
-            let order = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
+            let order = self.layout_keys();
             tiling::step(&rects, &order, self.active, direction)
         };
         let Some(target) = target else {

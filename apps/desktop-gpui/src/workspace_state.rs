@@ -63,6 +63,7 @@ impl Workspace {
         self.models.catalog = state.model_catalog.map(Ok);
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
+        self.boards.remember(state.board);
         let mut ids = BTreeSet::new();
         let mut saved_tiles = state.tiles.into_iter();
         let tiles = saved_tiles
@@ -177,11 +178,15 @@ impl Workspace {
     }
 
     pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(store) = &mut self.state_store else {
+        if self.state_store.is_none() {
             return true;
-        };
+        }
+        // The board's own chat is not a layout tile: its unsent words are parked
+        // for that chat, and the workspace keeps the active chat the board set aside.
+        let mut parked = self.parked_drafts.clone();
+        parked.extend(self.board_parked_drafts(cx));
         let state = State {
-            active: self.active,
+            active: self.persisted_active(),
             home: self.home.saved.clone(),
             model_choices: self.models.selections.clone(),
             model_catalog: self
@@ -204,10 +209,13 @@ impl Workspace {
             tiles: self
                 .tabs
                 .iter()
+                .filter(|tile| !self.is_board_tile(tile.key))
                 .map(|tile| Self::draft_values(tile, cx))
                 .collect(),
-            parked: self.parked_drafts.clone(),
+            parked,
+            board: self.boards.memory(),
         };
+        let store = self.state_store.as_mut().expect("checked above");
         if store.save(state).is_err() {
             self.banner = Some("Native workspace could not be saved".into());
             cx.notify();
@@ -257,6 +265,7 @@ impl Workspace {
                 .filter(|send| send.visible())
                 .cloned(),
             outbox: tile.outbox.clone(),
+            board: false,
         }
     }
 
@@ -328,6 +337,7 @@ impl Workspace {
         let sessions = self
             .tabs
             .iter()
+            .filter(|tile| !self.is_board_tile(tile.key))
             .filter_map(|tile| tile.stored.clone())
             .collect::<Vec<_>>();
         (!sessions.is_empty()).then_some(SavedWorkspace {

@@ -276,6 +276,7 @@ impl Workspace {
                         muted("Added to every chat in this project.", palette).text_size(px(12.)),
                     ),
             )
+            .children(self.board_project_fields(&project.id, palette, cx))
             .child(div().child(delete))
             .into_any_element()
     }
