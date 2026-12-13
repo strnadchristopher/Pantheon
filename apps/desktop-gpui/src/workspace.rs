@@ -17,6 +17,8 @@ mod dictation;
 mod home;
 #[path = "home_ui.rs"]
 mod home_ui;
+#[path = "image_viewer.rs"]
+mod image_viewer;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -64,7 +66,7 @@ mod workflow;
 
 use crate::{
     editor::Editor,
-    transcript_selection::{CopySelection, FetchMedia, Media},
+    transcript_selection::{CopySelection, FetchMedia, Media, ViewImage},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
@@ -231,7 +233,7 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub list: ListState,
     pub(crate) selection: Entity<crate::transcript_selection::Selection>,
-    _selection_subscriptions: [Subscription; 3],
+    _selection_subscriptions: [Subscription; 4],
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
@@ -362,6 +364,10 @@ impl Tile {
         let media = cx.subscribe(&selection, move |app, _, request: &FetchMedia, cx| {
             app.read_transcript_media(key, &request.0, cx);
         });
+        let view = cx.subscribe(&selection, move |app, _, request: &ViewImage, cx| {
+            let ViewImage(name, image, frames) = request;
+            app.open_image_viewer(name.clone(), image.clone(), Some(frames.clone()), cx);
+        });
         let copy = cx.subscribe(&selection, move |app, _, _: &CopySelection, cx| {
             if let Some(tile) = app.tabs.iter().find(|tile| tile.key == key) {
                 let text = app.selected_transcript_text(tile, cx);
@@ -380,7 +386,7 @@ impl Tile {
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             selection,
-            _selection_subscriptions: [subscription, media, copy],
+            _selection_subscriptions: [subscription, media, copy, view],
             editing_message: None,
             pane_focus: cx.focus_handle(),
             pane_focused: false,
@@ -1061,6 +1067,7 @@ pub struct Workspace {
     pub route_back: Vec<u64>,
     pub route_forward: Vec<u64>,
     closed_transcripts: VecDeque<ClosedTranscript>,
+    image_viewer: image_viewer::Viewer,
 }
 
 impl Workspace {
@@ -1212,6 +1219,7 @@ impl Workspace {
             route_back: Vec::new(),
             route_forward: Vec::new(),
             closed_transcripts: VecDeque::new(),
+            image_viewer: image_viewer::Viewer::new(cx),
         };
         app.adopt_cached_look();
         let draft = app.tabs[0].draft.clone();
@@ -1759,10 +1767,11 @@ The quick brown fox jumps over the lazy dog.
                 let task = cx.background_spawn(async move {
                     let preview = reply.decode::<ReadImage>().ok()?;
                     let image = crate::transcript_media::data_image(&preview.data_url)?;
-                    image
+                    let frames = image
                         .to_image_data(renderer)
                         .ok()
-                        .filter(|image| image.frame_count() > 0)
+                        .filter(|frames| frames.frame_count() > 0)?;
+                    Some((frames, image))
                 });
                 let generation = self.connection;
                 cx.spawn(async move |app, cx| {
@@ -1775,7 +1784,7 @@ The quick brown fox jumps over the lazy dog.
                                 &path,
                                 image.map_or_else(
                                     || Media::Failed("Image unavailable".into()),
-                                    Media::Ready,
+                                    |(frames, image)| Media::Ready(frames, image),
                                 ),
                                 cx,
                             );

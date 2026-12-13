@@ -8,7 +8,7 @@
 use crate::{
     probe::Probe,
     theme::Palette,
-    transcript_selection::{Binding, Media, OpenArtifacts},
+    transcript_selection::{Binding, Media, OpenArtifacts, ViewImage},
     transcript_text::TranscriptText,
     ui::{column, row},
 };
@@ -126,12 +126,20 @@ impl RenderOnce for MediaBlock {
         let key = self.binding.as_ref().map_or(0, |binding| binding.key.1);
         let id = ("transcript-media", key);
         match state {
-            Some(Media::Ready(source)) if image => {
+            Some(Media::Ready(source, original)) if image => {
                 let dimensions = source.size(0).map(|value| px(value.0 as f32));
                 let height = dimensions.height.min(px(MAX_HEIGHT));
                 let width = dimensions.width * (height / dimensions.height);
-                let mut frame = div().relative().w_full().children(self.region("image"));
+                let mut frame = div()
+                    .id("image")
+                    .relative()
+                    .w_full()
+                    .cursor_pointer()
+                    .children(self.region("image"));
                 frame.style().aspect_ratio = Some(dimensions.width / dimensions.height);
+                let view = self.binding.clone();
+                let file = name.to_string();
+                let frames = source.clone();
                 column()
                     .id(id)
                     .relative()
@@ -139,24 +147,38 @@ impl RenderOnce for MediaBlock {
                     .max_w_full()
                     .flex_none()
                     .gap(px(6.))
-                    .cursor_pointer()
-                    .tooltip(crate::shell_widgets::tooltip(
-                        "View image in Artifacts",
-                        palette,
-                    ))
-                    .on_click(open_artifacts)
                     .child(
-                        frame.child(
-                            img(source)
-                                .id("image")
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .rounded(px(8.))
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                        frame
+                            .tooltip(crate::shell_widgets::tooltip("View image", palette))
+                            .on_click(move |_, _, cx| {
+                                if let Some(binding) = &view {
+                                    let request =
+                                        ViewImage(file.clone(), original.clone(), frames.clone());
+                                    binding.state.update(cx, |_, cx| cx.emit(request));
+                                }
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                img(source)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .rounded(px(8.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
                     )
-                    .child(caption(name, palette))
+                    // The caption keeps the existing way into Artifacts.
+                    .child(
+                        div()
+                            .id("caption")
+                            .cursor_pointer()
+                            .tooltip(crate::shell_widgets::tooltip(
+                                "View image in Artifacts",
+                                palette,
+                            ))
+                            .on_click(open_artifacts)
+                            .child(caption(name, palette)),
+                    )
                     .into_any_element()
             }
             Some(Media::Loading) if image => column()

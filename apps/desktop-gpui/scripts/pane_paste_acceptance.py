@@ -1,18 +1,18 @@
-"""XTest journey: three side-by-side chats, a quoted reply above GenUI boards, and
-image paste previews in the draft. Synthetic fixture data and a private clipboard only."""
+"""XTest journey: three side-by-side chats, a quoted reply above GenUI boards, image
+paste previews in the draft, and the full-window image viewer for a draft thumbnail
+and a delivered transcript image. Synthetic fixture data, a private clipboard and a
+private Save As manifest only."""
 import json
-import struct
 import subprocess
 import sys
 import time
-import zlib
 
-from fixture import PANE_BOARDS, PANE_FLOW, PANE_LEFT, PANE_MIDDLE, PANE_QUOTE, PANE_RIGHT, PANE_TAIL
+from fixture import (PANE_BOARDS, PANE_FLOW, PANE_LEFT, PANE_MEDIA, PANE_MEDIA_SIZE, PANE_MIDDLE,
+                     PANE_QUOTE, PANE_RIGHT, PANE_TAIL, quadrant_png)
 from parity_driver import apply_rect, require
 from transcript_acceptance import wheel
 
 # The pasted picture: four flat quadrants, so the thumbnail's pixels can be read back.
-QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
 PNG_SIZE = (160, 120)
 
 
@@ -133,17 +133,7 @@ def check_boards(frame, label):
 
 
 def png(path):
-    width, height = PNG_SIZE
-    rows = bytearray()
-    for y in range(height):
-        rows.append(0)
-        for x in range(width):
-            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                     + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+    path.write_bytes(quadrant_png(*PNG_SIZE))
 
 
 def clipboard_png():
@@ -204,6 +194,142 @@ def attachments(frame):
     return frame["state"]["composerAttachments"]
 
 
+def viewer(frame):
+    return frame["state"].get("imageViewer")
+
+
+def click_at(window, x, y):
+    window.ids.move_in_client(window.window, round(x), round(y))
+    window.ids.button(True)
+    window.ids.button(False)
+
+
+def settled(window, seconds=.6):
+    """Give a press or key time to land, then read the frame it produced."""
+    time.sleep(seconds)
+    return window.read()
+
+
+def open_viewer(window, anchor, name, from_edge=None):
+    window.click(anchor, from_edge)
+    return window.wait(lambda f: viewer(f) and viewer(f)["name"] == name and viewer(f)["ready"]
+                       and viewer(f)["focused"] and "image-viewer-picture" in f["anchors"],
+                       f"clicking {anchor} did not open {name} in the viewer")
+
+
+def check_viewer(window, out, label, natural):
+    """Whole-window dark scrim; the picture aspect-fit and centred; controls clear of it."""
+    time.sleep(.3)
+    path, frame = shot(window, out, f"viewer-{label}")
+    width, height = frame["viewport"]
+    scrim = rect(frame, "image-viewer")
+    require(all(abs(a - b) <= 1 for a, b in zip(scrim, (0, 0, width, height))),
+            f"{label}: the scrim {scrim} does not cover the {width}x{height} window")
+    pic = rect(frame, "image-viewer-picture")
+    w, h = pic[2] - pic[0], pic[3] - pic[1]
+    require(abs((pic[0] + pic[2]) / 2 - width / 2) <= 2 and abs((pic[1] + pic[3]) / 2 - height / 2) <= 2,
+            f"{label}: picture {pic} is not centred in {width}x{height}")
+    require(abs(w / h - natural[0] / natural[1]) < .01, f"{label}: picture {pic} lost the {natural} aspect")
+    require(abs(w - (width - 64)) <= 2 or abs(h - (height - 128)) <= 2,
+            f"{label}: picture {pic} is not fitted to the window")
+    check_picture(path, pic)
+    dark = pixel(path, pic[0] / 2, height * .75)
+    require(len(dark) == 3 and max(dark) < 70, f"{label}: the scrim beside the picture is not dark: {dark}")
+    for control in ("image-viewer-download", "image-viewer-close"):
+        box = rect(frame, control)
+        require(box[2] - box[0] >= 24 and box[3] - box[1] >= 24 and inside(box, scrim) and box[3] <= pic[1],
+                f"{label}: {control} {box} is too small, off-window or over the picture {pic}")
+    return frame, pic
+
+
+def composer_viewer(window, out, private, thumbnail, picture):
+    """Open a draft thumbnail, keep presses and keys inside, Save As (cancel, save, fail), Escape."""
+    frame = window.read()
+    draft, kept = frame["state"]["draft"], attachments(frame)
+    active, sidebar = frame["state"]["activeTile"], "show-sidebar" in frame["anchors"]
+    open_viewer(window, thumbnail, "Pasted image.png", from_edge=(14, 42))
+    frame, pic = check_viewer(window, out, "composer", PNG_SIZE)
+    # A press on the picture stays; typing, Tab and workspace shortcuts reach nothing behind.
+    click_at(window, (pic[0] + pic[2]) / 2, (pic[1] + pic[3]) / 2)
+    window.ids.type_ascii("zz")
+    window.ids.key("Tab")
+    window.ids.key("d", "Control_L")
+    window.ids.key("Right", "Control_L", "Alt_L")
+    frame = settled(window)
+    require(viewer(frame) and viewer(frame)["focused"], "a press on the picture or a key closed the viewer")
+    require(frame["state"]["draft"] == draft and frame["state"]["activeTile"] == active
+            and ("show-sidebar" in frame["anchors"]) == sidebar,
+            f"keys reached the workspace behind the viewer: {frame['state']['draft']!r}")
+
+    saves, manifest = private / "saved", private / "image-save.json"
+    saves.mkdir()
+    # Cancel: nothing written, nothing reported, the viewer stays.
+    manifest.write_text("null")
+    window.click("image-viewer-download")
+    frame = settled(window)
+    require(viewer(frame) and not viewer(frame)["saving"] and viewer(frame)["saved"] is None
+            and viewer(frame)["error"] is None and not any(saves.iterdir()),
+            f"cancelling Save As changed something: {viewer(frame)} {list(saves.iterdir())}")
+    # Save: the original pasted bytes, not the cover crop or a re-encode.
+    target = saves / "draft.png"
+    manifest.write_text(json.dumps(str(target)))
+    window.click("image-viewer-download")
+    frame = window.wait(lambda f: viewer(f) and (viewer(f)["saved"] or "").endswith("draft.png"),
+                        "Download did not report the saved file")
+    require(target.read_bytes() == picture.read_bytes(), "the saved file is not the pasted image's bytes")
+    require(sorted(p.name for p in saves.iterdir()) == ["draft.png"], "Save left a partial file behind")
+    shot(window, out, "viewer-saved")
+    # Failure stays visible in the viewer.
+    manifest.write_text(json.dumps(str(private / "missing" / "draft.png")))
+    window.click("image-viewer-download")
+    frame = window.wait(lambda f: viewer(f) and viewer(f)["error"], "a failed save was not reported")
+    require("image-viewer-status" in frame["anchors"] and inside(rect(frame, "image-viewer-status"), rect(frame, "image-viewer")),
+            "the save error did not paint")
+    require(not (private / "missing").exists(), "a failed save created files")
+    shot(window, out, "viewer-error")
+
+    window.ids.key("Escape")
+    frame = window.wait(lambda f: viewer(f) is None and "image-viewer" not in f["anchors"],
+                        "Escape did not close the viewer")
+    require(frame["state"]["draft"] == draft and attachments(frame) == kept
+            and thumbnail in frame["anchors"] and frame["state"]["overlay"] is None,
+            "closing the viewer changed the draft")
+    shot(window, out, "viewer-closed")
+    return manifest
+
+
+def transcript_viewer(window, out, manifest):
+    """A delivered MEDIA image opens the same viewer; its original bytes save; the scrim closes it."""
+    window.ids.key("Right", "Control_L", "Alt_L")
+    window.state(session=PANE_RIGHT)
+
+    def media(f):
+        return next((n for n in f["anchors"] if n.startswith("media-image/")
+                     and inside(rect(f, n), tiles(f)[2])), None)
+    frame = window.wait(media, "the right pane's delivered image did not paint")
+    anchor, active = media(frame), frame["state"]["activeTile"]
+    name = PANE_MEDIA.rsplit("/", 1)[1]
+    open_viewer(window, anchor, name)
+    frame, pic = check_viewer(window, out, "transcript", PANE_MEDIA_SIZE)
+    target = manifest.parent / "saved" / name
+    manifest.write_text(json.dumps(str(target)))
+    window.click("image-viewer-download")
+    window.wait(lambda f: viewer(f) and (viewer(f)["saved"] or "").endswith(name),
+                "Download did not save the transcript image")
+    require(target.read_bytes() == quadrant_png(*PANE_MEDIA_SIZE),
+            "the saved transcript image is not the delivered bytes")
+    # The press lands over the left pane; it must close the viewer and nothing else.
+    width, height = frame["viewport"]
+    require(pic[0] > 120, f"no scrim beside the portrait picture {pic}")
+    click_at(window, pic[0] / 2, height / 2)
+    window.wait(lambda f: viewer(f) is None, "a press on the scrim did not close the viewer")
+    frame = settled(window)
+    require(viewer(frame) is None and frame["state"]["session"] == PANE_RIGHT
+            and frame["state"]["activeTile"] == active and frame["state"]["overlay"] is None,
+            "the scrim press reached the pane behind it")
+    shot(window, out, "viewer-dismissed")
+
+
 def paste_journey(window, out, log, middle):
     private = window.observe.parent
     picture = private / "pasted.png"
@@ -242,6 +368,7 @@ def paste_journey(window, out, log, middle):
                 "the remove control is not on its thumbnail")
         r = rect(frame, remove)
         require(r[2] - r[0] >= 20 and r[3] - r[1] >= 20, f"remove target is smaller than 20px: {r}")
+        manifest = composer_viewer(window, out, private, first, picture)
 
         window.click("draft")
         window.ids.key("v", "Control_L")
@@ -298,6 +425,7 @@ def paste_journey(window, out, log, middle):
     require(any(c["method"] == "prompt.submit" and c["attachments"] == 1 for c in sent),
             f"the prompt was not submitted with exactly the kept image: {sent}")
     shot(window, out, "sent")
+    transcript_viewer(window, out, manifest)
 
 
 def journey(window, out, log):

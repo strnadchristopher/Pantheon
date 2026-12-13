@@ -8,9 +8,11 @@ import base64
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import time
 from typing import Any, cast
+import zlib
 
 # The installed fixture is concatenated by gateway.rs; standalone Python tests
 # import the same helper module through their scripts directory.
@@ -71,6 +73,26 @@ PANE_BOARDS = {
         {"type": "checklist", "items": ["Narrow panes stay readable", "Boards keep their order"]},
     ]},
 }
+# The right pane's reply delivers one portrait image through the gateway file route.
+PANE_MEDIA = "/home/synthetic/.cache/pane/portrait.png"
+PANE_MEDIA_SIZE = (120, 200)
+# Four flat quadrants (top-left, top-right, bottom-left, bottom-right), so painted
+# pixels can be read back.
+QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
+
+
+def quadrant_png(width, height):
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+
 
 def composer_before_request(fixture, method, params):
     if not fixture.quota_log_path:
@@ -629,7 +651,7 @@ class Fixture:
         for row, (sid, title, assistant) in enumerate([
                 (PANE_LEFT, "Pane paste left", "The left chat is ready."),
                 (PANE_MIDDLE, "Pane paste boards", reply),
-                (PANE_RIGHT, "Pane paste right", "The right chat is ready.")]):
+                (PANE_RIGHT, "Pane paste right", f"The right chat is ready.\n\nMEDIA:{PANE_MEDIA}\n")]):
             self.sessions[sid] = {"title": title, "running": False, "seq": 0, "generation": 0,
                                   "prompts": [], "messages": [
                                       {"role": "user", "text": f"Open {title.lower()}.", "row_id": 920001 + 2 * row},
@@ -1201,6 +1223,11 @@ class Fixture:
     def http_get(self, route, params):
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
+        if self.pane_paste and route == "/api/fs/read-data-url":
+            if params.get("session_id") != PANE_RIGHT or params.get("path") != PANE_MEDIA:
+                raise ValueError("synthetic_image_unavailable")
+            return {"dataUrl": "data:image/png;base64," + base64.b64encode(
+                quadrant_png(*PANE_MEDIA_SIZE)).decode()}
         if self.activity and route in {"/api/git/status", "/api/git/review/list"}:
             if route.endswith("status"):
                 return {"branch": "polish/activity", "changed": 3, "added": 84, "removed": 16, "detached": False}

@@ -43,6 +43,19 @@ adds a text file (a named chip, not a thumbnail) and switches panes to check tha
 the other draft has no attachments. It removes one image with its own control and
 sends. The `pane-paste-*.png` frames pair with their observations.
 
+Clicking a draft thumbnail or a delivered `MEDIA:` image opens one full-window viewer:
+a dark scrim over every pane, the picture aspect-fit and centred, and Download and
+Close at the top right. The journey checks the fit, centring, quadrant pixels and
+scrim darkness. It checks that a press on the picture, typing, Tab, Ctrl+D and
+Ctrl+Alt+Right reach nothing behind. Save As reads its choice from the private
+`image-save.json` (`null` cancels): cancel writes nothing, Save writes the original
+bytes byte-for-byte, and a missing folder shows its error in the viewer. Escape closes
+with the draft and attachments intact. In the right pane the delivered portrait opens
+the same way and saves its delivered bytes. A press on the scrim over the left pane
+closes the viewer without activating that pane. The image caption still opens Artifacts.
+The real dialog is the platform's Save As, which confirms replacing an existing file.
+Saves write a sibling temporary file and rename it over the target.
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,

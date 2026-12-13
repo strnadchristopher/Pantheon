@@ -2115,7 +2115,7 @@ impl Workspace {
                     MdBlock::Media { path, .. }
                         if !matches!(
                             selection.media.get(path),
-                            Some(Media::Ready(_) | Media::Loading)
+                            Some(Media::Ready(..) | Media::Loading)
                         ) =>
                     {
                         push(0, path)
@@ -2194,6 +2194,7 @@ impl Workspace {
             .position(|other| other.key == self.active)
             .into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
+        state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["modelPillLabel"] = {
@@ -3519,7 +3520,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.cancel_routine_input(w, cx)
+                if a.close_image_viewer(w, cx) || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
                 {
                     return;
@@ -3853,16 +3854,6 @@ impl Render for Workspace {
                     }
                 },
             )
-            .when_some(observation, |view, (probe, state)| {
-                view.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| probe.publish(state, window),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            })
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(
@@ -3886,28 +3877,34 @@ impl Render for Workspace {
         let artwork = (!self.classic)
             .then(|| crate::portal_background::artwork(self.ui_settings.backdrop, palette))
             .flatten();
-        if let Some(artwork) = artwork {
-            div()
-                .size_full()
-                .relative()
-                .child(artwork)
-                .child(view)
-                .into_any_element()
-        } else if palette.glass
-            && matches!(
-                self.launch.mode,
-                hermes_desktop_gpui::gateway::Mode::Fixture { .. }
-            )
-        {
-            div()
-                .size_full()
-                .relative()
-                .child(crate::shell_widgets::fixture_wallpaper())
-                .child(view)
-                .into_any_element()
-        } else {
-            view
-        }
+        let backdrop = artwork.map(IntoElement::into_any_element).or_else(|| {
+            (palette.glass
+                && matches!(
+                    self.launch.mode,
+                    hermes_desktop_gpui::gateway::Mode::Fixture { .. }
+                ))
+            .then(|| crate::shell_widgets::fixture_wallpaper().into_any_element())
+        });
+        // The image viewer sits above everything, outside the Workspace key context;
+        // the probe publishes last so it sees the viewer's regions too.
+        let viewer = self.image_viewer_layer(palette, window, cx);
+        div()
+            .size_full()
+            .relative()
+            .children(backdrop)
+            .child(view)
+            .children(viewer)
+            .when_some(observation, |root, (probe, state)| {
+                root.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .into_any_element()
     }
 }
 

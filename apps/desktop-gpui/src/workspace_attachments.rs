@@ -410,7 +410,7 @@ impl Workspace {
                     .border_1()
                     .border_color(if failed { palette.error } else { palette.line })
                     .bg(palette.ink.opacity(0.04))
-                    .when(failed, |tile| tile.cursor_pointer())
+                    .cursor_pointer()
                     .hover(move |style| {
                         style.border_color(if failed {
                             palette.error
@@ -445,12 +445,17 @@ impl Workspace {
                     ))
                     .tooltip(move |_, cx| hint(tip.clone(), palette, cx))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        let failed = app
+                        let Some(image) = app
                             .tile_mut(key)
                             .and_then(|tile| tile.images.iter().find(|image| image.id == id))
-                            .is_some_and(|image| image.error.is_some());
-                        if failed {
+                        else {
+                            return;
+                        };
+                        if image.error.is_some() {
                             app.retry_attachment(key, id, cx);
+                        } else if let Some(preview) = image.preview.clone() {
+                            let name = image.name.clone();
+                            app.open_image_viewer(name, preview, None, cx);
                         }
                     })),
             )
