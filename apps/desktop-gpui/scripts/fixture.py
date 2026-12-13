@@ -24,15 +24,21 @@ SEED = "fixture-seed"
 CANVAS_BOT = "canvas-persistent"
 CANVAS_CHAT = "canvas-normal"
 CANVAS_BOARD = "canvas-board"
+CANVAS_HISTORY = "canvas-history"
 CANVAS_BOARD_ID = "cab01234"
 CANVAS_PROMPT = "Show the launcher"
 CANVAS_MEDIA = "/home/synthetic/.cache/praxis/launcher-dark.png"
-CANVAS_MISSING = "/home/synthetic/.cache/praxis/missing.png"
+CANVAS_DENIED = "/home/synthetic/.cache/praxis/denied.png"
 CANVAS_LITERAL = "MEDIA:/synthetic/code-literal.png"
 CANVAS_USER = "Can we review the release?"
 CANVAS_PROSE = "The release is ready. The notes include the UI, the preview and the final verification."
 CANVAS_CODE = "def release_ready():\n    return True"
 CANVAS_TAIL = "The transcript continues below the board."
+# Enough selectable blocks to exhaust the painted-row registry while scrolling.
+CANVAS_HISTORY_TEXT = ["First history message", *[
+    "\n\n".join(f"History message {i:02} paragraph {j}" for j in range(1, 7))
+    for i in range(1, 55)
+], "Last history message"]
 
 
 def composer_before_request(fixture, method, params):
@@ -568,12 +574,22 @@ class Fixture:
              f"```python\n{CANVAS_CODE}\n```")
         seed(CANVAS_BOT, "Release observatory", "Are you available?",
              "I am monitoring the release.", canonical=True)
+        seed(CANVAS_HISTORY, "Long chat history", "", "")
+        self.sessions[CANVAS_HISTORY]["messages"] = [
+            {"role": "assistant" if ix % 2 else "user", "row_id": 910000 + ix,
+             "text": text.replace("History message", "**History message**")}
+            for ix, text in enumerate(CANVAS_HISTORY_TEXT)
+        ]
 
     def session_canvas_board(self, path):
         if path.endswith("/state"):
             return {"state": {}}
         return {"version": 2, "blocks": [
             {"type": "heading", "text": "Launch readiness"},
+            {"type": "form", "id": "notes", "title": "Release notes", "fields": [
+                {"id": "notes", "label": "Notes", "kind": "text", "multiline": True,
+                 "value": "\n".join(f"Note {i:02}" for i in range(1, 35))},
+            ]},
             {"type": "checklist", "items": [f"Review release checkpoint {number:02}"
                                             for number in range(1, 19)]},
             *[{"type": "text", "text": f"Checkpoint {number:02} reviewed by the release team."}
@@ -586,6 +602,8 @@ class Fixture:
         with self.quota_log_path.with_name("session-canvas-media.jsonl").open("a", encoding="utf-8") as audit:
             audit.write(json.dumps({"path": path, "session_id": session,
                                     "running": self.sessions.get(session, {}).get("running", False)}) + "\n")
+        if session == CANVAS_CHAT and path == CANVAS_DENIED:
+            raise ValueError("http_403")
         if session != CANVAS_CHAT or path != CANVAS_MEDIA:
             raise ValueError("synthetic_image_unavailable")
         self.canvas_media_delivered = self.canvas_pending is not None
@@ -1317,7 +1335,7 @@ class Fixture:
             if gate.exists():
                 raise TimeoutError("session canvas stream gate was not released")
             rest = (f"\nThe preview is followed by these notes.\n\n"
-                    f"MEDIA:{CANVAS_MISSING}\n\n```text\n{CANVAS_LITERAL}\n```")
+                    f"MEDIA:{CANVAS_DENIED}\n\n```text\n{CANVAS_LITERAL}\n```")
             text = part + rest
             self.event(sid, "message.delta", {"text": rest, "offset": len(part)})
             final_row_id = self.append_message(sid, "assistant", text)

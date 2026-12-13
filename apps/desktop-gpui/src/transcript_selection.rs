@@ -10,6 +10,7 @@ use std::{
 };
 
 pub type TextKey = (usize, usize);
+pub(crate) const BLOCK_KEY_STRIDE: usize = 1024;
 #[derive(Clone)]
 pub struct Binding {
     pub state: Entity<Selection>,
@@ -22,6 +23,9 @@ pub struct Binding {
 
 pub struct OpenArtifacts;
 impl EventEmitter<OpenArtifacts> for Selection {}
+
+pub struct CopySelection;
+impl EventEmitter<CopySelection> for Selection {}
 
 /// A delivered `MEDIA:` image this tile wants through the gateway's file route.
 pub struct FetchMedia(pub String);
@@ -65,22 +69,33 @@ impl Selection {
     pub fn range(&self, key: TextKey, len: usize) -> Range<usize> {
         selected_range(self.anchor, self.end, key, len)
     }
-    /// The selection in reading order: blocks and messages as paragraphs,
-    /// the cells of one table row separated by tabs.
-    pub fn selected_text(&self) -> String {
-        join_selected(
-            self.texts
-                .iter()
-                .map(|(&key, text)| (key, text.as_str(), self.range(key, text.len()))),
-        )
-    }
-    pub fn copy(&self, cx: &mut App) -> bool {
-        let text = self.selected_text();
-        if text.is_empty() {
-            return false;
+    /// Endpoint rows carry the hit-tested text. Whole rows between them may never
+    /// have been laid out, so the caller supplies them from the transcript model.
+    pub fn selected_text(&self, mut whole_message: impl FnMut(usize) -> String) -> String {
+        let (Some(anchor), Some(end)) = (self.anchor, self.end) else {
+            return String::new();
+        };
+        let first = anchor.0.0.min(end.0.0);
+        let last = anchor.0.0.max(end.0.0);
+        let mut text = String::new();
+        for message in first..=last {
+            let row = if message == first || message == last {
+                join_selected(
+                    self.texts
+                        .range((message, 0)..=(message, usize::MAX))
+                        .map(|(&key, value)| (key, value.as_str(), self.range(key, value.len()))),
+                )
+            } else {
+                whole_message(message)
+            };
+            if !row.is_empty() {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&row);
+            }
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        true
+        text
     }
     pub fn clear(&mut self) {
         self.anchor = None;
@@ -127,7 +142,9 @@ impl Selection {
     }
 }
 
-fn join_selected<'a>(parts: impl Iterator<Item = (TextKey, &'a str, Range<usize>)>) -> String {
+pub(crate) fn join_selected<'a>(
+    parts: impl Iterator<Item = (TextKey, &'a str, Range<usize>)>,
+) -> String {
     let mut out = String::new();
     let mut previous: Option<TextKey> = None;
     for (key, text, range) in parts {
@@ -135,11 +152,13 @@ fn join_selected<'a>(parts: impl Iterator<Item = (TextKey, &'a str, Range<usize>
             continue;
         }
         if let Some(prev) = previous {
-            out.push_str(if prev.0 == key.0 && prev.1 / 1024 == key.1 / 1024 {
-                "\t"
-            } else {
-                "\n\n"
-            });
+            out.push_str(
+                if prev.0 == key.0 && prev.1 / BLOCK_KEY_STRIDE == key.1 / BLOCK_KEY_STRIDE {
+                    "\t"
+                } else {
+                    "\n\n"
+                },
+            );
         }
         out.push_str(&text[range]);
         previous = Some(key);

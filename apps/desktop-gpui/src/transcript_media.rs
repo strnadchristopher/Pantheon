@@ -2,8 +2,8 @@
 //!
 //! Images load through the gateway's authenticated file route for the tile's
 //! stored session (the same route and guards as the Artifacts preview), so a
-//! remote gateway's files arrive without this client reading any disk. Only
-//! absolute image paths are requested; everything else, and any refusal, is a
+//! gateway reads from the session's configured file backend. Only absolute or
+//! home-relative image paths are requested; everything else, and any refusal, is a
 //! quiet file row that keeps the path as a selectable literal.
 use crate::{
     probe::Probe,
@@ -27,7 +27,7 @@ fn is_image(path: &str) -> bool {
         .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// The transcript automatically requests local paths on the gateway machine.
+/// Paths the transcript can ask the gateway's file backend to resolve.
 fn fetchable(path: &str) -> bool {
     if path.contains(char::is_control) {
         return false;

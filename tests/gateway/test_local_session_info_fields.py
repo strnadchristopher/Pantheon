@@ -36,7 +36,7 @@ async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_bot_chat_chrome_uses_the_persistent_owner(tmp_path, monkeypatch):
-    from gateway.session_local import _is_canonical_bot_chat
+    from gateway.session_local import is_canonical_bot_chat
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.test_session_create_tier_cwd import _owner
 
@@ -64,7 +64,7 @@ async def test_bot_chat_chrome_uses_the_persistent_owner(tmp_path, monkeypatch):
         assert response['result']['info']['canonical_bot_chat'] is False
         row = authority.persistence.sessions.get('api_impostor')
         assert row.title == 'Bot Chat'
-        assert _is_canonical_bot_chat(authority, authority.persistence, row) is False
+        assert is_canonical_bot_chat(authority, authority.persistence, row) is False
     finally:
         await owner.close()
         store.close_all_db_handles()

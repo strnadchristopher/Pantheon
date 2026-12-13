@@ -58,8 +58,8 @@ class NativeFixture(unittest.TestCase):
             self.assertTrue(state.http_get("/api/fs/read-data-url", req)["dataUrl"].startswith("data:image/png;"))
             with self.assertRaises(ValueError):
                 state.http_get("/api/fs/read-data-url", {**req, "session_id": fixture.CANVAS_BOT})
-            with self.assertRaises(ValueError):
-                state.http_get("/api/fs/read-data-url", {**req, "path": fixture.CANVAS_MISSING})
+            with self.assertRaisesRegex(ValueError, "^http_403$"):
+                state.http_get("/api/fs/read-data-url", {**req, "path": fixture.CANVAS_DENIED})
 
     def test_session_list_pages_synthetic_history(self):
         state = self.make(PARITY_SESSION_ROWS="96")

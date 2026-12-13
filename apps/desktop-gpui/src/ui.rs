@@ -25,6 +25,7 @@ use crate::{
 use crate::{
     pages::Page,
     probe::{self, Control},
+    transcript_selection::{BLOCK_KEY_STRIDE, CopySelection, Media, join_selected},
     transcript_text,
     workspace::Tile,
 };
@@ -1289,7 +1290,9 @@ impl Workspace {
                 let copy = ((modifiers.control || modifiers.platform)
                     && event.keystroke.key == "c")
                     || (modifiers.control && event.keystroke.key == "insert");
-                if copy && !modifiers.alt && selection.update(cx, |s, cx| s.copy(cx)) {
+                let state = selection.read(cx);
+                if copy && !modifiers.alt && state.anchor != state.end {
+                    selection.update(cx, |_, cx| cx.emit(CopySelection));
                     cx.stop_propagation();
                 }
             })
@@ -2000,6 +2003,59 @@ impl Workspace {
         )
     }
 
+    pub(crate) fn selected_transcript_text(&self, tile: &Tile, cx: &App) -> String {
+        use crate::markdown::MdBlock;
+
+        let selection = tile.selection.read(cx);
+        selection.selected_text(|ix| {
+            let Some(message) = tile.visible_message(ix) else {
+                return String::new();
+            };
+            if !matches!(message.role.as_str(), "user" | "assistant")
+                || transcript::is_machine_notice(message)
+            {
+                return String::new();
+            }
+            let blocks = tile.parsed_blocks(ix);
+            let mut parts = Vec::new();
+            for (block, body) in blocks.iter().enumerate() {
+                let start = block * BLOCK_KEY_STRIDE;
+                let mut push = |cell, text| parts.push(((ix, start + cell), text));
+                match body {
+                    MdBlock::Heading(_, inline)
+                    | MdBlock::Paragraph(inline)
+                    | MdBlock::Quote(inline)
+                    | MdBlock::Item { body: inline, .. } => push(0, &inline.text),
+                    MdBlock::Code { text, .. } => push(0, text),
+                    MdBlock::TableRow { cells, .. } => {
+                        for (cell, inline) in cells.iter().enumerate() {
+                            push(cell, &inline.text);
+                        }
+                    }
+                    MdBlock::NativeDirective {
+                        name,
+                        resource,
+                        literal,
+                    } if !self.native_directive_replaces_text(name, resource) => push(0, literal),
+                    MdBlock::Media { path, .. }
+                        if !matches!(
+                            selection.media.get(path),
+                            Some(Media::Ready(_) | Media::Loading)
+                        ) =>
+                    {
+                        push(0, path)
+                    }
+                    _ => {}
+                }
+            }
+            join_selected(
+                parts
+                    .into_iter()
+                    .map(|(key, text)| (key, text.as_str(), 0..text.len())),
+            )
+        })
+    }
+
     fn render_state(&self, dark: bool, window: &Window, cx: &App) -> serde_json::Value {
         let tile = self.tile();
         let editor = tile.draft.read(cx);
@@ -2008,7 +2064,7 @@ impl Workspace {
         let mut state = json!({"transcriptSelection": {
                 "anchor": transcript_selection.anchor, "end": transcript_selection.end,
                 "focused": transcript_selection.focus.is_focused(window),
-                "text": transcript_selection.selected_text(),
+                "text": self.selected_transcript_text(tile, cx),
             },
             "refreshing": tile.refreshing, "generation": tile.generation,
             "boot": match self.boot {
@@ -2699,7 +2755,7 @@ fn text_binding(
     palette: Palette,
 ) -> Option<crate::transcript_selection::Binding> {
     selection.map(|(state, message, cx)| {
-        let key = (message, block * 1024);
+        let key = (message, block * BLOCK_KEY_STRIDE);
         let s = state.read(cx);
         crate::transcript_selection::Binding {
             state: state.clone(),
@@ -3003,7 +3059,7 @@ pub(crate) fn render_md_block(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     binding.state.update(cx, |s, cx| {
-                        s.copy(cx);
+                        cx.emit(CopySelection);
                         s.menu = None;
                         cx.notify();
                     });

@@ -12,7 +12,7 @@ impl IntoElement for EditorElement {
 
 impl Element for EditorElement {
     type RequestLayoutState = ();
-    type PrepaintState = Layout;
+    type PrepaintState = (Layout, Hitbox);
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -59,7 +59,7 @@ impl Element for EditorElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Layout {
+    ) -> Self::PrepaintState {
         let editor = self.0.read(cx);
         let mut layout = Layout::shape(editor, bounds.size.width, window);
         let viewport = window.viewport_size();
@@ -133,7 +133,7 @@ impl Element for EditorElement {
             window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             window.request_animation_frame();
         }
-        layout
+        (layout, window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -142,7 +142,7 @@ impl Element for EditorElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        layout: &mut Layout,
+        (layout, hitbox): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -187,6 +187,16 @@ impl Element for EditorElement {
                 "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
                 "lineSizes": layout.lines.iter().map(|line| crate::probe::units(line.font_size)).collect::<Vec<_>>()
             })));
+        }
+        if layout.height > bounds.size.height && crate::ui::transcript_edge::in_transcript(cx) {
+            // GPUI's list registers after its rows, so its bubble handler runs first.
+            let wheel_editor = self.0.clone();
+            let wheel_hitbox = hitbox.id;
+            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
+                    wheel_editor.update(cx, |editor, cx| editor.scroll_wheel(event, cx));
+                }
+            });
         }
         let entity = self.0.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {

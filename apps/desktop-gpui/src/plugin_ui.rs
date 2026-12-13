@@ -620,6 +620,15 @@ impl Workspace {
             }
             let editor = cx.new(|cx| {
                 let mut e = Editor::new(cx, "", !multiline);
+                if multiline && key.plugin == "hermes-genui" && key.surface == "blocks" {
+                    e.observation = self.probe.as_ref().map(|probe| {
+                        (
+                            probe.clone(),
+                            format!("board-editor/{}", editor_key.1),
+                            "Board input",
+                        )
+                    });
+                }
                 e.set_text(value, cx);
                 e
             });
@@ -1115,6 +1124,11 @@ impl Workspace {
             .into_iter()
             .find(|(_, contribution)| contribution.id == name)?;
         Some(ViewKey::new(plugin, name, resource, session))
+    }
+
+    pub(crate) fn native_directive_replaces_text(&self, name: &str, resource: &str) -> bool {
+        self.native_directive_key(name, resource, None).is_some()
+            || self.native.host.unavailable_directive(name).is_some()
     }
 
     pub(crate) fn native_directive(

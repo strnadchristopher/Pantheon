@@ -511,6 +511,41 @@ def test_managed_reads_reject_docker_mount_outside_locked_root(
 _PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 16).decode()
 
 
+@pytest.mark.parametrize('managed', [False, True], ids=['local', 'managed-root'])
+def test_transcript_reads_an_absolute_gateway_cache_image_only_when_allowed(
+    local_files_client, monkeypatch, managed,
+):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    client, home = local_files_client
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    profile_home = home / 'isolated-hermes'
+    profile_home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(profile_home))
+    (profile_home / 'config.yaml').write_text('terminal: {backend: local}', encoding='utf-8')
+    project = home / 'project'
+    project.mkdir()
+    with open_persistence(profile_scope(home=profile_home)) as db:
+        seed_session(db, 'canvas-chat', 'gui', cwd=str(project))
+    png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC'
+    image = home / '.cache' / 'praxis-dec12' / 'launcher-dark.png'
+    image.parent.mkdir(parents=True)
+    image.write_bytes(base64.b64decode(png))
+    if managed:
+        monkeypatch.setenv('HERMES_DASHBOARD_FILES_ROOT', str(project))
+
+    route = '/api/fs/read-data-url'
+    for path in (str(image), '~/.cache/praxis-dec12/launcher-dark.png'):
+        query = {'path': path, 'profile': 'default', 'session_id': 'canvas-chat'}
+        response = client.get(route, params=query)
+        assert response.status_code == (403 if managed else 200), response.text
+        if not managed:
+            assert response.json() == {'dataUrl': f'data:image/png;base64,{png}'}
+    del client.headers[web_server._SESSION_HEADER_NAME]
+    assert client.get(route, params=query).status_code == 401
+
+
 def test_a_locked_root_still_reads_back_the_images_the_browser_just_uploaded(
     forced_files_client, monkeypatch, tmp_path,
 ):

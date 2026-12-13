@@ -62,7 +62,7 @@ mod workflow;
 
 use crate::{
     editor::Editor,
-    transcript_selection::{FetchMedia, Media},
+    transcript_selection::{CopySelection, FetchMedia, Media},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
@@ -214,7 +214,7 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub list: ListState,
     pub(crate) selection: Entity<crate::transcript_selection::Selection>,
-    _selection_subscriptions: [Subscription; 2],
+    _selection_subscriptions: [Subscription; 3],
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
@@ -345,6 +345,14 @@ impl Tile {
         let media = cx.subscribe(&selection, move |app, _, request: &FetchMedia, cx| {
             app.read_transcript_media(key, &request.0, cx);
         });
+        let copy = cx.subscribe(&selection, move |app, _, _: &CopySelection, cx| {
+            if let Some(tile) = app.tabs.iter().find(|tile| tile.key == key) {
+                let text = app.selected_transcript_text(tile, cx);
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+        });
         Self {
             artifacts: Vec::new(),
             preview: false,
@@ -355,7 +363,7 @@ impl Tile {
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             selection,
-            _selection_subscriptions: [subscription, media],
+            _selection_subscriptions: [subscription, media, copy],
             editing_message: None,
             pane_focus: cx.focus_handle(),
             pane_focused: false,
@@ -648,6 +656,11 @@ impl Tile {
             self.list.splice(insert_at..insert_at, 1);
             self.list_tail.visible_len = self.visible_messages.len();
         }
+    }
+
+    pub(crate) fn visible_message(&self, msg_ix: usize) -> Option<&Message> {
+        self.visible_messages.binary_search(&msg_ix).ok()?;
+        self.messages.get(msg_ix)
     }
 
     pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
@@ -1707,6 +1720,16 @@ The quick brown fox jumps over the lazy dog.
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
+                if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {
+                    self.finish_transcript_media(
+                        key,
+                        &session,
+                        &path,
+                        Media::Failed("The gateway denied access to this image".into()),
+                        cx,
+                    );
+                    return;
+                }
                 let renderer = cx.svg_renderer();
                 let task = cx.background_spawn(async move {
                     let preview = reply.decode::<ReadImage>().ok()?;

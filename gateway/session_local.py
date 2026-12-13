@@ -672,7 +672,7 @@ def local_session_info(authority, ref):
     return info
 
 
-def _is_canonical_bot_chat(authority, store, row) -> bool:
+def is_canonical_bot_chat(authority, store, row) -> bool:
     """Match the profile's canonical Bot Chat registry and its current compression tip."""
     from bots.roster_probe import BOT_CHAT_TITLE
     from gateway.session_bot import displaceable_bot_chat
@@ -702,7 +702,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     canonical_bot_chat = False
     with contextlib.suppress(Exception):
-        canonical_bot_chat = _is_canonical_bot_chat(authority, store, row)
+        canonical_bot_chat = is_canonical_bot_chat(authority, store, row)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
         from approval.gate import is_session_yolo_enabled

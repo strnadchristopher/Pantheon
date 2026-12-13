@@ -4,8 +4,8 @@ import subprocess
 import time
 
 from fixture import (
-    CANVAS_BOARD, CANVAS_BOARD_ID, CANVAS_BOT, CANVAS_CHAT, CANVAS_CODE,
-    CANVAS_LITERAL, CANVAS_MEDIA, CANVAS_MISSING, CANVAS_PROMPT, CANVAS_PROSE,
+    CANVAS_BOARD, CANVAS_BOARD_ID, CANVAS_BOT, CANVAS_CHAT, CANVAS_CODE, CANVAS_DENIED,
+    CANVAS_HISTORY, CANVAS_HISTORY_TEXT, CANVAS_LITERAL, CANVAS_MEDIA, CANVAS_PROMPT, CANVAS_PROSE,
     CANVAS_TAIL, CANVAS_USER,
 )
 from parity_driver import apply_rect, require
@@ -150,11 +150,70 @@ def show_image(window, out, log):
             "stored media interrupted the authored order")
     image_pixels(shot(window, out, "history-image"), frame, image_anchor(frame))
     reads = [json.loads(line) for line in log.with_name("session-canvas-media.jsonl").read_text().splitlines()]
-    require(all(r["session_id"] == CANVAS_CHAT and r["path"] in (CANVAS_MEDIA, CANVAS_MISSING)
+    require(all(r["session_id"] == CANVAS_CHAT and r["path"] in (CANVAS_MEDIA, CANVAS_DENIED)
                 for r in reads)
             and {r["running"] for r in reads if r["path"] == CANVAS_MEDIA} == {True, False}
-            and any(r["path"] == CANVAS_MISSING for r in reads),
+            and any(r["path"] == CANVAS_DENIED for r in reads),
             f"unexpected gateway media requests: {reads}")
+
+
+def scroll_board_input(window):
+    prefix = "editor-state/board-editor/"
+    frame = window.wait(lambda f: any(n.startswith(prefix) and visible(f, n) for n in f["anchors"]),
+                        "the multiline board input did not paint")
+    name = next(n for n in frame["anchors"] if n.startswith(prefix))
+
+    def offset(f):
+        return f["anchors"][name]["text"]["scroll"]
+
+    frame = window.wait(lambda f: name in f["anchors"]
+                        and abs(round((rect(f, name)[3] - rect(f, name)[1]) * 64) - 288 * 64) <= 1,
+                        "the multiline board input did not reach its scrollable height")
+    left, top, right, bottom = rect(frame, name)
+    height = round((bottom - top) * 64)
+    maximum = frame["anchors"][name]["text"]["contentHeight"] - height
+    require(maximum > 0, "fixture board input has no overflow")
+    _, vt, _, vb = rect(frame, "transcript-viewport")
+    require(min(bottom, vb) - max(top, vt) > 16, "multiline input is clipped out of the transcript")
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((max(top, vt) + min(bottom, vb)) / 2))
+    for _ in range(32):
+        frame = window.read()
+        if offset(frame) == 0:
+            break
+        wheel(window, 1)
+    else:
+        raise RuntimeError("could not reach the top of the board input")
+    # Finish the preceding upward wheel batch before measuring a downward tick.
+    # The list can still settle a few pixels toward the top after the editor hits 0.
+    for _ in range(12):
+        board = rect(frame, "plugin-block")
+        time.sleep(.10)
+        frame = window.read()
+        if rect(frame, "plugin-block") == board and offset(frame) == 0:
+            break
+    else:
+        raise RuntimeError("board did not settle before the editor scroll")
+    # Scroll displacement moves both origins. The virtualized board's lower
+    # boundary can remeasure while its top and the input stay fixed.
+    def stationary(f):
+        return rect(f, "plugin-block")[:3] == board[:3] and rect(f, name)[1] == editor_top
+
+    editor_top = rect(frame, name)[1]
+    wheel(window, 1, up=False)
+    frame = window.wait(lambda f: name in f["anchors"] and offset(f) > 0, "wheel did not scroll the input")
+    require(stationary(frame),
+            f"wheel scrolled the input and transcript together: {board} -> {rect(frame, 'plugin-block')}, offset={offset(frame)}")
+    for _ in range(32):
+        if offset(frame) >= maximum - 1:
+            break
+        wheel(window, 1, up=False)
+        frame = window.read()
+        require(stationary(frame), "transcript moved before the input reached its edge")
+    else:
+        raise RuntimeError("could not reach the bottom of the board input")
+    wheel(window, 1, up=False)
+    return window.wait(lambda f: "plugin-block" in f["anchors"] and rect(f, "plugin-block")[1] < board[1],
+                       "wheel did not pass the input's edge to the transcript")
 
 
 def scroll_board(window, out):
@@ -168,11 +227,11 @@ def scroll_board(window, out):
         "the transcript's scoped GenUI board did not load")
 
     def point_in_board(f):
-        left, top, right, bottom = rect(f, "plugin-block")
+        _, top, right, bottom = rect(f, "plugin-block")
         _, vt, _, vb = rect(f, "transcript-viewport")
         lo, hi = max(top, vt), min(bottom, vb)
         require(hi - lo > 16, "no visible board surface under the pointer")
-        return round(left + (right - left) * .66), round((lo + hi) / 2)
+        return round(right - 5), round((lo + hi) / 2)
 
     board_left, _, board_right, _ = rect(frame, "plugin-block")
     left, _, right, _ = rect(frame, "transcript-viewport")
@@ -191,6 +250,7 @@ def scroll_board(window, out):
         raise RuntimeError("wheel over the board did not reach its top")
     require(not visible(frame, text_anchor(frame, CANVAS_TAIL)), "below-board prose was already visible")
     shot(window, out, "board-top")
+    frame = scroll_board_input(window)
     for _ in range(28):
         window.ids.move_in_client(window.window, *point_in_board(frame))
         wheel(window, 4, up=False)
@@ -200,6 +260,52 @@ def scroll_board(window, out):
     else:
         raise RuntimeError("wheel over the board never reached the transcript below it")
     shot(window, out, "below-board")
+
+
+def copy_virtualized_history(window):
+    open_chat(window, CANVAS_HISTORY)
+    frame, tail = wait_text(window, CANVAS_HISTORY_TEXT[-1])
+    middle = CANVAS_HISTORY_TEXT[len(CANVAS_HISTORY_TEXT) // 2].split("\n\n")[0]
+    require(text_anchor(frame, middle) is None, "middle history row was not virtualized at the tail")
+    line = frame["anchors"][tail]["text"]["lineRects"][0]
+    window.ids.move_in_client(window.window, round(line[2] / 64 + 8), round((line[1] + line[3]) / 128))
+    window.ids.button(True)
+    window.ids.button(False)
+    window.wait(lambda f: f["state"]["transcriptSelection"]["focused"], "history selection did not start")
+
+    left, top, right, bottom = rect(frame, "transcript-viewport")
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    for _ in range(35):
+        wheel(window, 24)
+        frame = window.read()
+        head = text_anchor(frame, CANVAS_HISTORY_TEXT[0])
+        if visible(frame, head):
+            break
+    else:
+        raise RuntimeError("history head did not come into view")
+    require(text_anchor(frame, middle) is None, "middle history row was not virtualized at the head")
+    line = frame["anchors"][head]["text"]["lineRects"][0]
+    window.ids.move_in_client(window.window, round(line[0] / 64 + 1), round((line[1] + line[3]) / 128))
+    shift = window.ids.lib.XKeysymToKeycode(window.ids.display, window.ids.lib.XStringToKeysym(b"Shift_L"))
+    window.ids.xtest.XTestFakeKeyEvent(window.ids.display, shift, True, 0)
+    try:
+        window.ids.button(True)
+        window.ids.button(False)
+    finally:
+        window.ids.xtest.XTestFakeKeyEvent(window.ids.display, shift, False, 0)
+        window.ids.lib.XFlush(window.ids.display)
+    expected = "\n\n".join(CANVAS_HISTORY_TEXT)
+    window.wait(lambda f: f["state"]["transcriptSelection"]["text"] == expected,
+                "shift-click omitted text between virtualized endpoints")
+    window.ids.key("c", "Control_L")
+    window.click("draft")
+    window.ids.key("v", "Control_L")
+    window.state(draft=expected)
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.state(session=CANVAS_BOARD, tabs=1)
 
 
 def journey(window, out, log):
@@ -237,4 +343,5 @@ def journey(window, out, log):
     window.ids.key("w", "Control_L", "Alt_L")
     window.state(session=None, tabs=1)
     scroll_board(window, out)
+    copy_virtualized_history(window)
     print("Session canvas acceptance passed at 1600x1200", flush=True)

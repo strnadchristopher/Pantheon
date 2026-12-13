@@ -1,9 +1,13 @@
 //! Content alpha at the scroll edge. No background is painted over glass.
 use gpui::{prelude::*, *};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Edge(Option<Pixels>);
 impl Global for Edge {}
+
+pub(crate) fn in_transcript(cx: &App) -> bool {
+    cx.try_global::<Edge>().is_some()
+}
 
 pub(super) struct Scope {
     pub content: AnyElement,
@@ -56,10 +60,14 @@ impl Element for Scope {
     ) {
         let offset = self.list.logical_scroll_top();
         let scrolled = offset.item_ix > 0 || offset.offset_in_item > px(0.);
-        let previous = cx.try_global::<Edge>().copied().unwrap_or_default();
+        let previous = cx.try_global::<Edge>().copied();
         cx.set_global(Edge(scrolled.then_some(bounds.top())));
         self.content.paint(window, cx);
-        cx.set_global(previous);
+        if let Some(previous) = previous {
+            cx.set_global(previous);
+        } else {
+            cx.remove_global::<Edge>();
+        }
     }
 }
 
