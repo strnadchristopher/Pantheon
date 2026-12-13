@@ -109,12 +109,17 @@ impl Element for EditorElement {
                         px(0.)
                     }
                 });
+        // Reveal the caret's whole row, at its own height (a heading's row is
+        // taller than the base line), so Up to the first row scrolls it fully in.
+        let caret_row = layout.caret_rect(editor.caret, window.scale_factor());
         let scroll = viewport_scroll(
             editor.scroll + drag_delta,
             layout.height,
             bounds.size.height,
-            editor.reveal_caret.then(|| layout.position(editor.caret).y),
-            layout.line_height,
+            editor
+                .reveal_caret
+                .then(|| layout.position(editor.caret).y),
+            caret_row.size.height.max(layout.line_height),
         );
         // Use one physical-pixel origin for glyphs, IME, selection and hit
         // testing. Keep the fractional scroll offset independent of snapping.

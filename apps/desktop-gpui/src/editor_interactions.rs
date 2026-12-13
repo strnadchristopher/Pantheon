@@ -143,7 +143,14 @@ impl Render for Editor {
                         cx.propagate();
                     }
                 } else if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
-                    this.set_text(this.last_sent.clone(), cx);
+                    // Recall the last message as one undoable edit: Undo
+                    // returns to the empty draft instead of losing history.
+                    let recalled = this.last_sent.clone();
+                    this.history.break_burst();
+                    if this.replace(0..0, &recalled, cx).is_ok() {
+                        this.typed_only = false;
+                    }
+                    this.history.break_burst();
                 } else {
                     this.vertical(false, false, false, cx);
                 }

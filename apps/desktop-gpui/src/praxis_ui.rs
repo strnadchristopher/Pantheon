@@ -23,6 +23,8 @@ pub(crate) struct View {
     pub reveal: Cell<bool>,
     /// The pill track's last laid-out width, for wrapping.
     pub width: Rc<Cell<f32>>,
+    /// The composer dock folded to one thin line (expanded by default).
+    pub collapsed: bool,
 }
 
 const PILL_HEIGHT: f32 = 6.;
@@ -51,6 +53,70 @@ fn breathing<E: IntoElement + Styled + 'static>(
                 |el, t| el.opacity(0.35 + 0.65 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos())),
             )
             .into_any_element()
+    }
+}
+
+/// The live turn's meter, drawn over the composer's top border: an estimate
+/// fills from the left (never to the end while live); without one, a soft
+/// segment sweeps (static under reduced motion).
+pub(crate) fn progress_meter(key: u64, progress: praxis::Progress, palette: Palette) -> AnyElement {
+    let track = div()
+        .absolute()
+        .top(px(-1.))
+        .left_0()
+        .right_0()
+        .h(px(2.))
+        .overflow_hidden()
+        .bg(palette.brand_ink.opacity(0.10));
+    match progress {
+        praxis::Progress::Complete => div().into_any_element(),
+        praxis::Progress::Estimate(fraction) => track
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(fraction.clamp(0., praxis::LIVE_CEILING)))
+                    .rounded_r(px(1.))
+                    .bg(palette.brand_ink.opacity(0.9)),
+            )
+            .into_any_element(),
+        praxis::Progress::Unknown if crate::shell_widgets::reduced_motion() => track
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(relative(0.36))
+                    .w(relative(0.28))
+                    .h_full()
+                    .bg(palette.brand_ink.opacity(0.45)),
+            )
+            .into_any_element(),
+        praxis::Progress::Unknown => {
+            let ink = palette.brand_ink;
+            track
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .w(relative(0.28))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(ink.opacity(0.), 0.),
+                            linear_color_stop(ink.opacity(0.85), 1.),
+                        ))
+                        .with_animation(
+                            ("praxis-sweep", key as usize),
+                            Animation::new(std::time::Duration::from_millis(1600))
+                                .repeat()
+                                .with_easing(ease_in_out),
+                            |bar, t| bar.left(relative(-0.28 + 1.28 * t)),
+                        ),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -89,12 +155,211 @@ impl Workspace {
         self.open_right_sidebar(RightTab::Praxis, cx);
     }
 
-    /// The transcript's stand-in for a run of thinking and tool use.
+    /// One step in the transcript: a quiet, readable line in public words
+    /// ("Read the Home directory"), never the raw command or reasoning.
+    pub(crate) fn praxis_line(
+        &self,
+        key: u64,
+        step: &praxis::Step,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let message = step.message;
+        let active = step.state == State::Active;
+        let failed = step.state == State::Failed;
+        let glyph = div().size(px(5.)).rounded_full().bg(if failed {
+            palette.error
+        } else if active {
+            palette.brand_ink
+        } else {
+            palette.muted.opacity(0.7)
+        });
+        let glyph = if active {
+            breathing(("praxis-line-dot", message), glyph)
+        } else {
+            glyph.into_any_element()
+        };
+        let seconds = step
+            .seconds
+            .filter(|s| *s >= 1. && !active)
+            .map(|s| hermes_desktop_gpui::transcript::elapsed_label(s.round() as u64));
+        let text = if active {
+            format!("{}…", step.line())
+        } else {
+            step.line()
+        };
+        row()
+            .id(SharedString::from(format!("praxis-line-{key}-{message}")))
+            .group("praxis-line")
+            .relative()
+            .w_full()
+            .min_h(px(24.))
+            .gap(px(8.))
+            .px(px(2.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .children(probe::region(
+                &self.probe,
+                format!("praxis-line/{message}"),
+                None,
+            ))
+            .child(
+                div()
+                    .w(px(12.))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(glyph),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(palette.muted)
+                    .group_hover("praxis-line", |s| s.text_color(palette.ink.opacity(0.82)))
+                    .child(text),
+            )
+            .children(seconds.map(|label| {
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(px(11.))
+                    .text_color(palette.muted.opacity(0.8))
+                    .child(label)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(0.)
+                    .group_hover("praxis-line", |s| s.opacity(1.))
+                    .child(crate::icons::icon("chevron-right", palette.muted, 11.)),
+            )
+            .tooltip(tooltip("Show in Praxis", palette))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.open_praxis(key, message, true, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The live run, docked directly atop the composer: the full widget by
+    /// default, or one thin line of the current action when folded.
+    pub(crate) fn praxis_dock(
+        &self,
+        tile: &crate::workspace::Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let run = praxis::current(&tile.messages, tile.running).filter(|run| run.live)?;
+        let key = tile.key;
+        let collapsed = self.right_sidebar.praxis.collapsed;
+        let toggle = div()
+            .id(SharedString::from(format!("praxis-dock-toggle-{key}")))
+            .relative()
+            .size(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .children(probe::region(&self.probe, "praxis-dock-toggle", None))
+            .child(crate::icons::icon(
+                if collapsed { "chevron-up" } else { "chevron-down" },
+                palette.muted,
+                12.,
+            ))
+            .tooltip(tooltip(
+                if collapsed { "Show steps" } else { "Fold to one line" },
+                palette,
+            ))
+            .on_click(cx.listener(|app, _, _, cx| {
+                cx.stop_propagation();
+                app.right_sidebar.praxis.collapsed = !app.right_sidebar.praxis.collapsed;
+                cx.notify();
+            }))
+            .into_any_element();
+        let body = if collapsed {
+            let anchor = run.anchor;
+            let dot = breathing(
+                ("praxis-thin-dot", anchor),
+                div().size(px(6.)).flex_none().rounded_full().bg(palette.brand_ink),
+            );
+            row()
+                .id(SharedString::from(format!("praxis-thin-{key}")))
+                .relative()
+                .w_full()
+                .h(px(28.))
+                .pl(px(12.))
+                .pr(px(4.))
+                .gap(px(8.))
+                .rounded_t(px(8.))
+                .bg(palette.ink.opacity(0.03))
+                .cursor_pointer()
+                .children(probe::region(&self.probe, "praxis-dock-thin", None))
+                .child(dot)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(palette.ink.opacity(0.78))
+                        .child(praxis::status(&run)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child(praxis::meta(&run)),
+                )
+                .child(toggle)
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.open_praxis(key, anchor, false, window, cx);
+                }))
+                .into_any_element()
+        } else {
+            self.praxis_widget(key, &run, palette, Some(toggle), cx)
+        };
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .children(probe::region(&self.probe, "praxis-dock", None))
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    /// The live turn's progress for the composer's top-border meter.
+    pub(crate) fn praxis_progress(&self, tile: &crate::workspace::Tile) -> Option<praxis::Progress> {
+        praxis::current(&tile.messages, tile.running).filter(|run| run.live)?;
+        let todos = &tile.live_activity.todos;
+        let done = todos
+            .iter()
+            .filter(|todo| {
+                matches!(
+                    todo.status.as_str(),
+                    "completed" | "done" | "cancelled" | "canceled" | "skipped"
+                )
+            })
+            .count();
+        Some(praxis::progress(true, done, todos.len()))
+    }
+
+    /// The live run's full widget (status line and a pill per step).
     pub(crate) fn praxis_widget(
         &self,
         key: u64,
         run: &Run,
         palette: Palette,
+        trailing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let anchor = run.anchor;
@@ -204,15 +469,15 @@ impl Workspace {
             .id(SharedString::from(format!("praxis-widget-{key}-{anchor}")))
             .relative()
             .w_full()
-            .my(px(4.))
             .px(px(14.))
-            .pt(px(12.))
+            .pt(px(10.))
             .pb(px(10.))
-            .gap(px(10.))
-            .rounded(px(10.))
-            .bg(palette.ink.opacity(0.04))
+            .gap(px(9.))
+            .rounded_t(px(10.))
+            .bg(palette.ink.opacity(if palette.dark { 0.045 } else { 0.035 }))
             .border_1()
-            .border_color(palette.ink.opacity(0.06))
+            .border_b_0()
+            .border_color(palette.ink.opacity(0.07))
             .cursor_pointer()
             .hover(move |card| card.bg(palette.ink.opacity(0.065)))
             .children(probe::region(
@@ -262,7 +527,8 @@ impl Workspace {
                             .text_color(palette.muted)
                             .child(meta),
                     )
-                    .child(crate::icons::icon("chevron-right", palette.muted, 12.)),
+                    .child(crate::icons::icon("chevron-right", palette.muted, 12.))
+                    .children(trailing),
             )
             .child(
                 column()
