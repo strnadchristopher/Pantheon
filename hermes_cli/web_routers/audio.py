@@ -182,35 +182,79 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live``) and whether GPT-Live
-    can start. Non-secret: the desktop decides which conversation engine to mount from this."""
-    from speech.voice.live import resolve_gpt_live_status
-    with http_failure("GPT-Live status resolution failed", 500, "GPT-Live status failed"):
-        result = await _run_config_scoped(profile, resolve_gpt_live_status)
+    """The profile's voice chat mode (``selected``; ``auto`` resolved into ``mode``) and every
+    live engine's readiness under that profile's keys. Non-secret: the desktop decides which
+    conversation engine to mount, and which engine rows to enable, from this."""
+    from speech.voice.live_engines import resolve_voice_live_status
+    with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
+        result = await _run_config_scoped(profile, resolve_voice_live_status)
     return {"ok": True, **result}
 
 
 @router.post("/api/audio/voice-live/session")
 async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
-    """Exchange the renderer's WebRTC SDP offer for a GPT-Live session answer.
+    """Open a session on one live voice engine with the profile's credentials.
 
-    The project API key stays on this host; the renderer only receives the session id and the
-    SDP answer. Client delegation is fixed at creation: every ``session.delegation.created`` the
-    renderer receives becomes a Hermes turn on the session it belongs to.
+    Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
+    answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
+    persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
+    secret and returns the server-built ``session_update`` (persona + tools), which the renderer
+    sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
+    secret with the whole session (persona + tools) and returns the same ``session_update``. Every
+    answer carries ``greeting`` (``voice.greeting``).
     """
-    from speech.voice.live import create_webrtc_session
-    # Validate emptiness only: the vendor's SDP parser needs the offer byte-exact, including the
-    # trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
-    sdp = payload.sdp or ""
-    if not sdp.strip():
-        raise HTTPException(status_code=400, detail="An SDP offer is required")
+    from speech.voice.live_auth import KeyRejected, LiveAllowance
+    from speech.voice.live_engines import LiveSessionRequest, create_live_session
+    from speech.voice.live_policy import MissingLiveCredential
+    # Keep the offer byte-exact, including the trailing CRLF.
+    request = LiveSessionRequest(
+        engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
+        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
     try:
-        result = await _run_config_scoped(profile, lambda: create_webrtc_session(sdp, payload.history))
-    except ValueError as exc:
-        raise HTTPException(status_code=503, detail=client_error(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=client_error(exc))
+        result = await _run_config_scoped(profile, lambda: create_live_session(request))
+    except HTTPException:
+        raise
+    except MissingLiveCredential:
+        raise HTTPException(status_code=503, detail="The selected voice engine requires a credential") from None
+    except LiveAllowance:
+        raise HTTPException(status_code=429, detail={"kind": "allowance"}) from None
+    except KeyRejected as exc:
+        raise HTTPException(status_code=502, detail={
+            "kind": "api_key_rejected", "message": str(exc), "key": exc.key}) from None
+    except (json.JSONDecodeError, UnicodeError):
+        raise HTTPException(status_code=502, detail="Invalid response from the voice provider") from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid live voice session request") from None
+    except Exception:  # health: allow BLE001 -- never expose untrusted vendor failure payloads
+        raise HTTPException(status_code=502, detail="The selected voice engine could not start") from None
     return {"ok": True, **result}
+
+
+@router.get("/api/audio/voice-live/gemini/models")
+async def get_gemini_live_models(include_all: bool = False, profile: Optional[str] = None):
+    """Return conversational Gemini Live (``bidiGenerateContent``) models for the active profile.
+
+    Only non-secret model metadata is returned; the Gemini API key stays server-side.
+    """
+    from speech.voice.gemini_live import (
+        DEFAULT_GEMINI_LIVE_MODEL,
+        list_gemini_live_models,
+        resolve_gemini_live_api_key,
+    )
+
+    def _resolve():
+        api_key, _source = resolve_gemini_live_api_key()
+        if not api_key:
+            return {"ok": True, "available": False, "models": [], "default": DEFAULT_GEMINI_LIVE_MODEL}
+        models = list_gemini_live_models(api_key, include_all=include_all)
+        return {"ok": True, "available": True, "models": models, "default": DEFAULT_GEMINI_LIVE_MODEL}
+
+    try:
+        return await _run_config_scoped(profile, _resolve)
+    except HTTPException:
+        raise
+    except Exception:  # health: allow BLE001 -- model discovery responses can contain vendor keys
+        raise HTTPException(status_code=502, detail="Could not load Gemini Live models") from None
 
 
 def _elevenlabs_voice_label(voice: dict[str, Any]) -> str:

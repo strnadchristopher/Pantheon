@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
+from agent.secret_scope import (
+    UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active, serves_routed_profile,
+)
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -65,8 +67,6 @@ def has_direct_modal_credentials() -> bool:
     account never selects the direct backend for a multiplexed secondary. The host-wide
     ``~/.modal.toml`` login counts only for the process's own profile: ``ModalEnvironment``
     refuses it for a routed profile, so selection and status must not offer it there."""
-    from agent.secret_scope import UnscopedSecretError, get_secret, serves_routed_profile
-
     names = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
     if serves_routed_profile():
         try:
@@ -158,7 +158,8 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     if not env_suppressed and (key := _scoped_credential(env_var)):
         return key
     multiplexed = is_multiplex_active()
-    if not env_suppressed and not multiplexed:
+    scoped = multiplexed or current_secret_scope() is not None or serves_routed_profile()
+    if not env_suppressed and not scoped:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
     # An unscoped multiplexed read has no owning profile: no pool may answer it.
     if key or not provider_id or (multiplexed and current_secret_scope() is None):
@@ -170,7 +171,7 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
         # the chosen row must be one of the ACTIVE profile's own auth.json rows, checked after
         # selection so a row removed mid-read cannot hand over the global-root fallback.
         for pool_key in (provider_id, f"custom:{provider_id}"):
-            own_ids = _own_pool_row_ids(_load_auth_store(), pool_key) if multiplexed else None
+            own_ids = _own_pool_row_ids(_load_auth_store(), pool_key) if scoped else None
             if own_ids is not None and not own_ids:
                 continue
             pool = load_pool(pool_key)
@@ -181,8 +182,8 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
                       or "").strip()
             if key:
                 return key
-    except Exception as exc:
-        logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
+    except Exception:  # health: allow BLE001 -- pool failures can carry credentials
+        logger.debug("Could not read %s credential pool for %s", provider_id, env_var)
     return ""
 
 
@@ -195,8 +196,16 @@ def resolve_openai_audio_api_key() -> str:
     openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
     The dedicated voice-tools override remains env/scope-only.
     """
-    return (resolve_provider_secret("VOICE_TOOLS_OPENAI_KEY", "")
-            or resolve_provider_secret("OPENAI_API_KEY", "openai-api"))
+    return resolve_openai_audio_api_key_source()[0]
+
+
+def resolve_openai_audio_api_key_source() -> tuple[str, str]:
+    """``resolve_openai_audio_api_key`` plus the env var the key came from (``""`` when none), so a
+    refusal can name the key the user has to replace."""
+    for env_var, provider_id in (("VOICE_TOOLS_OPENAI_KEY", ""), ("OPENAI_API_KEY", "openai-api")):
+        if key := resolve_provider_secret(env_var, provider_id):
+            return key, env_var
+    return "", ""
 
 
 # Provider value the managed "Nous Subscription" picker rows write for every category;

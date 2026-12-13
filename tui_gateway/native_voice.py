@@ -1,27 +1,44 @@
-"""A single GPT-Live audio stream owned by an authenticated gateway connection."""
+"""A single live voice stream owned by an authenticated gateway connection."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
+import logging
 import sqlite3
 from contextlib import suppress
 from pathlib import Path
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosedOK, InvalidStatus
 
 from gateway.session_contract import SessionRef
 from hermes_cli import projects_db
 from hermes_cli.profiles import read_profile_meta
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import AuthorityRefusal
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live_webrtc
 from speech.voice.live import NATIVE_LIVE_URL, NativeLiveOriginError, native_live_config, native_live_credentials
+from speech.voice.live_auth import KeyRejected, LiveAllowance, LiveOriginError
+from speech.voice.live_policy import MissingLiveCredential, voice_section
+from speech.voice.native_gemini import GeminiVoice
+from speech.voice.native_realtime import RealtimeVoice
+from speech.voice.native_vendor import PCM_BYTES
 from tui_gateway.launch_profile_policy import profile_config_scope
 
-_PCM_FRAME = 960  # 20 ms, 24 kHz, mono PCM16LE
+_GPT_LIVE = "gpt-live"
+_CHATGPT_LIVE = "chatgpt-live"
+_GEMINI_LIVE = "gemini-live"
+_GPT_ENGINES = {_GPT_LIVE, _CHATGPT_LIVE}
+_ENGINES = _GPT_ENGINES | {_GEMINI_LIVE, "elevenlabs-live", "grok-live"}
 _APPEND_EVENTS = {"session.thinking.append", "session.commentary.append"}
 _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.delta"}
+# WebSocket DEBUG includes request headers, URLs, and audio payloads.
+_VENDOR_LOG = logging.Logger("hermes.voice.vendor", level=logging.CRITICAL + 1)
+
+
+class MissingWebRTC(RuntimeError):
+    """The optional native media transport is unavailable."""
 
 
 class _FixedOrigin(connect):
@@ -29,15 +46,19 @@ class _FixedOrigin(connect):
         return exc
 
 
-async def _connect(key):
+async def _dial_websocket(url, **options):
     return await _FixedOrigin(
-        NATIVE_LIVE_URL, additional_headers={"Authorization": f"Bearer {key}"},
-        proxy=None, open_timeout=8, close_timeout=1, max_size=128 * 1024, compression=None,
+        url, proxy=None, open_timeout=8, close_timeout=1, max_size=128 * 1024,
+        max_queue=8, compression=None, logger=_VENDOR_LOG, **options,
     )
 
 
+async def _connect(key):
+    return await _dial_websocket(NATIVE_LIVE_URL, additional_headers={"Authorization": f"Bearer {key}"})
+
+
 async def _finish(socket):
-    with suppress(TimeoutError, OSError, ValueError, WebSocketException):
+    with suppress(Exception):
         async with asyncio.timeout(0.75):
             await socket.send('{"type":"session.close"}')
             async for raw in socket:
@@ -46,19 +67,54 @@ async def _finish(socket):
                     break
 
 
-def _startup(home, recent):
-    path = Path(home)
-    with profile_config_scope(path):
-        key = native_live_credentials()
-        name = read_profile_meta(path).get("display_name") or profile_name_for_home(path)
-    identity = name if name and name != "default" else "Hermes"
+def _public_session(path):
+    name = read_profile_meta(path).get("display_name") or profile_name_for_home(path)
+    identity = (name if name and name != "default" else "Hermes")[:120]
     projects = []
     db = path / "projects.db"
     if db.is_file():
         with suppress(sqlite3.Error), projects_db.connect_closing(db) as conn:
             rows = conn.execute("SELECT name FROM projects WHERE archived = 0 ORDER BY created_at LIMIT 12")
             projects = [" ".join(row["name"].split())[:100] for row in rows]
-    return key, native_live_config(identity[:120], recent), {"agent": identity[:120], "projects": projects}
+    return {"agent": identity, "projects": projects}
+
+
+def _startup(home, recent):
+    path = Path(home)
+    with profile_config_scope(path):
+        key = native_live_credentials()
+        public = _public_session(path)
+        return key, native_live_config(public["agent"], recent), public
+
+
+def _provider_startup(home, recent, engine):
+    path = Path(home)
+    with profile_config_scope(path):
+        public = _public_session(path)
+        if engine == _CHATGPT_LIVE:
+            config = live_webrtc.chatgpt_session_config(native_live_config(public["agent"], recent))
+            return config, public
+        history = [{"role": role, "text": body} for role, body in recent]
+        if engine == _GEMINI_LIVE:
+            return gemini_live.create_gemini_session(history, native=True), public
+        start = grok_live.create_grok_session if engine == "grok-live" else elevenlabs_live.create_elevenlabs_session
+        return start(voice_section(), history, native=True), public
+
+
+def _negotiate_chatgpt(home, config, sdp_offer):
+    with profile_config_scope(home):
+        result = live_webrtc.create_chatgpt_webrtc_session(sdp_offer, config=config)
+        return result["transport"]["sdp"]
+
+
+def _provider_audio(value):
+    if not isinstance(value, str) or not 0 < len(value) <= 128 * 1024:
+        return None
+    with suppress(ValueError):
+        size = len(base64.b64decode(value, validate=True))
+        if size and size % 2 == 0:
+            return value
+    return None
 
 
 def _history(value):
@@ -84,7 +140,9 @@ class NativeVoice:
         self.queue = None
         self.socket = None
         self.ready = False
-        self.delegations = set()
+        self.delegations = {}
+        self.engine = _GPT_LIVE
+        self.explicit_engine = False
         self.append_sequence = 0
 
     def _authorize(self, session_id):
@@ -120,6 +178,13 @@ class NativeVoice:
                 self._reset()
                 await self._emit("closed", stream, reason="unauthorized")
                 return
+            engine = frame.get("engine", _GPT_LIVE)
+            if not isinstance(engine, str) or engine not in _ENGINES:
+                self._reset()
+                await self._emit("closed", stream, reason="unsupported_engine")
+                return
+            self.engine = engine
+            self.explicit_engine = "engine" in frame
             self.queue = asyncio.Queue(50)
             self.task = asyncio.create_task(self._run(stream, _history(frame.get("history"))))
             return
@@ -132,12 +197,13 @@ class NativeVoice:
             await self.close()
             await self._emit("closed", stream, reason="unauthorized")
             return
-        if not self.ready:
+        queue = self.queue
+        if not self.ready or queue is None:
             return
         event = self._command(op, frame)
         if event is not None:
             try:
-                self.queue.put_nowait(event)
+                queue.put_nowait(event)
             except asyncio.QueueFull:
                 await self.close()
                 await self._emit("closed", stream, reason="backlog")
@@ -147,31 +213,49 @@ class NativeVoice:
             audio = frame.get("data")
             if isinstance(audio, str) and len(audio) == 1280:
                 with suppress(ValueError):
-                    if len(base64.b64decode(audio, validate=True)) == _PCM_FRAME:
+                    if len(base64.b64decode(audio, validate=True)) == PCM_BYTES:
                         return {"type": "session.input_audio.append", "audio": audio}
+        elif op == "interrupt" and getattr(self.socket, "can_interrupt", False):
+            return {"type": "session.interrupt"}
         elif op == "send":
             message = frame.get("message")
             if not isinstance(message, dict):
                 return None
             kind, task, content = (message.get(k) for k in ("type", "delegation_id", "content"))
-            if isinstance(kind, str) and kind in _APPEND_EVENTS and isinstance(task, str) and task in self.delegations:
+            if isinstance(kind, str) and kind in _APPEND_EVENTS and isinstance(task, str) and self.delegations.get(task) is False:
                 if isinstance(content, str) and content.strip() and len(content.encode("utf-8", "replace")) <= 1200:
+                    # Terminal is a native bridge hint. The streaming APIs consume their normal
+                    # commentary events, and legacy GPT-Live never sees a new wire field.
+                    if (self.engine not in _GPT_ENGINES
+                            and kind == "session.commentary.append" and message.get("final") is True):
+                        self.delegations[task] = True
                     return {"type": kind, "delegation_id": task, "content": content}
         return None
 
     async def _send(self, socket):
+        queue = self.queue
+        if queue is None:
+            return "disconnected"
+        gpt_wire = self.engine in _GPT_ENGINES
+        idle = 8 if gpt_wire else socket.idle_audio
         while True:
             try:
-                command = await asyncio.wait_for(self.queue.get(), 8)
+                async with asyncio.timeout(idle):
+                    command = await queue.get()
+            except TimeoutError:
                 if not self._attached():
                     return "unauthorized"
-                if command["type"] in _APPEND_EVENTS:
-                    self.append_sequence += 1
-                    command["event_id"] = f"append_{self.append_sequence}"
-                async with asyncio.timeout(2):
-                    await socket.send(json.dumps(command, ensure_ascii=True))
-            except TimeoutError:
-                return "disconnected"
+                if gpt_wire:
+                    return "disconnected"
+                await socket.keepalive()
+                continue
+            if not self._attached():
+                return "unauthorized"
+            if gpt_wire and command["type"] in _APPEND_EVENTS:
+                self.append_sequence += 1
+                command["event_id"] = f"append_{self.append_sequence}"
+            async with asyncio.timeout(2):
+                await socket.send(json.dumps(command, ensure_ascii=True))
 
     async def _receive(self, socket, stream):
         async for raw in socket:
@@ -183,11 +267,16 @@ class NativeVoice:
             kind = event.get("type")
             if not isinstance(kind, str):
                 continue
-            if kind == "session.output_audio.delta" and isinstance(event.get("delta"), str):
-                if not await self._emit("pcm", stream, data=event["delta"]):
+            if kind == "session.output_audio.delta":
+                audio = _provider_audio(event.get("delta"))
+                if audio and not await self._emit("pcm", stream, data=audio):
                     break
             elif kind in _TRANSCRIPTS:
-                message = {k: event.get(k) for k in ("type", "delta", "start_ms", "end_ms")}
+                delta, start, end = (event.get(k) for k in ("delta", "start_ms", "end_ms"))
+                if (not isinstance(delta, str) or not 0 < len(delta) <= 2500
+                        or type(start) is not int or type(end) is not int or not 0 <= start <= end < 2**64):
+                    continue
+                message = {"type": kind, "delta": delta, "start_ms": start, "end_ms": end}
                 if not await self._emit("message", stream, message=message):
                     break
             elif kind == "session.delegation.created":
@@ -199,15 +288,20 @@ class NativeVoice:
                     continue
                 if len(self.delegations) == 1024:
                     return "session_limit"
-                self.delegations.add(task)
-                message = {"type": kind, "offset_ms": event.get("offset_ms"), "delegation": {"id": task}}
+                offset = event.get("offset_ms")
+                if type(offset) is not int or not 0 <= offset < 2**64:
+                    continue
+                self.delegations[task] = False
+                message = {"type": kind, "offset_ms": offset, "delegation": {"id": task}}
                 if not await self._emit("message", stream, message=message):
                     break
             elif kind == "error" and not self._append_error(event):
                 return "provider_error"
             elif kind == "session.closed":
                 self.ready = False
-                return "closed"
+                return "allowance" if event.get("reason") == "allowance" else (
+                    "provider_error" if event.get("reason") == "provider_error" else "closed"
+                )
         return "disconnected"
 
     def _append_error(self, event):
@@ -223,24 +317,55 @@ class NativeVoice:
         return (0 < len(number) <= 20 and number.isascii() and number.isdecimal()
                 and 0 < int(number) <= self.append_sequence)
 
+    async def _connect_chatgpt(self, home, config):
+        async def negotiate(sdp_offer):
+            if not self._attached():
+                raise RuntimeError("Voice attachment expired")
+            return await asyncio.to_thread(_negotiate_chatgpt, home, config, sdp_offer)
+
+        try:
+            from speech.voice.native_rtc import connect_rtc  # ty: ignore[import-not-found]
+
+            return await connect_rtc(negotiate)
+        except ImportError:
+            raise MissingWebRTC from None
+
+    async def _open(self, home, recent):
+        if self.engine == _GPT_LIVE:
+            key, config, public = await asyncio.to_thread(self.startup, home, recent)
+            if not key:
+                raise MissingLiveCredential
+            if not self._attached():
+                return None, {}, {}
+            return await self.dial(key), config, public
+        grant, public = await asyncio.to_thread(_provider_startup, home, recent, self.engine)
+        if not self._attached():
+            return None, {}, {}
+        if self.engine == _CHATGPT_LIVE:
+            return await self._connect_chatgpt(home, grant), grant, public
+        if self.engine == _GEMINI_LIVE:
+            return await GeminiVoice.connect(grant, _dial_websocket), {}, public
+        return await RealtimeVoice.connect(self.engine, grant, _dial_websocket), {}, public
+
     async def _exchange(self, stream, recent):
-        key, config, public = await asyncio.to_thread(self.startup, self.connection.actor.profile_id, recent)
-        if not key:
-            return "no_key"
-        if not self._attached():
-            return "unauthorized"
-        socket = await self.dial(key)
-        self.socket = socket
-        if not self._attached():
-            return "unauthorized"
-        await socket.send(json.dumps({"type": "session.start", "session": config}))
-        reply = json.loads(await asyncio.wait_for(socket.recv(), 8))
+        async with asyncio.timeout(40):
+            socket, config, public = await self._open(self.connection.actor.profile_id, recent)
+            self.socket = socket
+            if socket is None or not self._attached():
+                return "unauthorized"
+            async with asyncio.timeout(8):
+                await socket.send(json.dumps({"type": "session.start", "session": config}))
+                reply = json.loads(await socket.recv())
         if not isinstance(reply, dict) or reply.get("type") != "session.started":
+            if isinstance(reply, dict) and reply.get("reason") == "allowance":
+                return "allowance"
             return "provider_error"
         if not self._attached() or not self._authorize(self.session_id):
             return "unauthorized"
         self.ready = True
-        if not await self._emit("message", stream, message={"type": "session.started", **public}):
+        started = {"type": "session.started", **public, "engine": self.engine,
+                   "can_interrupt": bool(getattr(socket, "can_interrupt", False))}
+        if not await self._emit("message", stream, message=started):
             return "disconnected"
         sender = asyncio.create_task(self._send(socket))
         receiver = asyncio.create_task(self._receive(socket, stream))
@@ -256,25 +381,43 @@ class NativeVoice:
     async def _run(self, stream, recent):
         try:
             reason = await self._exchange(stream, recent)
-        except NativeLiveOriginError:
+        except (NativeLiveOriginError, LiveOriginError):
             reason = "custom_origin"
-        except (OSError, RuntimeError, ValueError, WebSocketException):
+        except (MissingLiveCredential, KeyRejected):
+            reason = "missing_credential" if self.explicit_engine else "no_key"
+        except MissingWebRTC:
+            reason = "missing_webrtc"
+        except LiveAllowance:
+            reason = "allowance"
+        except InvalidStatus as exc:
+            reason = "allowance" if exc.response.status_code == 429 else "provider_error"
+        except (ConnectionClosedOK, StopAsyncIteration):
+            reason = "closed"
+        except Exception:  # health: allow BLE001 -- the vendor boundary redacts all exception payloads
+            # Vendor exceptions can contain tokens, SDP, or untrusted response text.
             reason = "provider_error"
         finally:
             socket, ready = self.socket, self.ready
             self.socket, self.ready = None, False
-            if socket is not None:
-                if ready:
-                    await _finish(socket)
-                with suppress(TimeoutError, OSError, WebSocketException):
-                    await socket.close()
-            self._reset()
+            try:
+                if socket is not None:
+                    try:
+                        if ready and self.engine in _GPT_ENGINES:
+                            await _finish(socket)
+                    finally:
+                        with suppress(Exception):
+                            async with asyncio.timeout(2):
+                                await socket.close()
+            finally:
+                self._reset()
         await self._emit("closed", stream, reason=reason)
 
     def _reset(self):
         self.stream = self.session_id = self.subscription = self.queue = self.task = None
         self.delegations.clear()
         self.append_sequence = 0
+        self.engine = _GPT_LIVE
+        self.explicit_engine = False
 
     async def close(self):
         if (task := self.task) is not None:

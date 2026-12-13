@@ -18,7 +18,7 @@ import types
 
 import pytest
 
-from speech.voice import live as voice_live
+from speech.voice import live, live_webrtc as voice_live
 from tui_gateway import server
 
 
@@ -47,7 +47,7 @@ class TestSessionCreation:
             def __init__(self, body):
                 self._body = body
 
-            def read(self):
+            def read(self, *_):
                 return self._body
 
             def __enter__(self):
@@ -60,15 +60,17 @@ class TestSessionCreation:
             captured["url"] = req.full_url
             captured["auth"] = req.get_header("Authorization")
             captured["body"] = json.loads(req.data)
-            return _Resp(json.dumps({"session": {"id": "live_x"}, "transport": {"type": "webrtc", "sdp": "answer"}}).encode())
+            return _Resp(json.dumps({"session": {"id": "live_x"}, "transport": {"type": "webrtc", "sdp": "v=0 answer"}}).encode())
 
-        monkeypatch.setattr(voice_live.urllib.request, "urlopen", fake_urlopen)
-        monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {"voice": "willow", "instructions": "Speak Spanish."})
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("sk-test", "https://api.example/v1"))
+        monkeypatch.setattr(voice_live, "open_credentialed_url", fake_urlopen)
+        monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {
+            "voice": "willow", "instructions": "Speak Spanish.", "api_key": "sk-test",
+            "base_url": "https://api.example/v1",
+        })
 
         result = voice_live.create_webrtc_session("v=0 offer", history=[{"type": "message", "role": "user", "content": []}])
 
-        assert result["transport"]["sdp"] == "answer"
+        assert result["transport"]["sdp"] == "v=0 answer"
         assert captured["url"] == "https://api.example/v1/live/sessions"
         assert captured["auth"] == "Bearer sk-test"
         session = captured["body"]["session"]
@@ -80,12 +82,12 @@ class TestSessionCreation:
         assert "sk-test" not in json.dumps(result)
 
     def test_missing_key_refuses_before_any_network(self, monkeypatch):
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("", voice_live.DEFAULT_LIVE_BASE_URL))
-        monkeypatch.setattr(voice_live.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not call the vendor"))
+        monkeypatch.setattr(voice_live, "_api_key", lambda live: None)
+        monkeypatch.setattr(voice_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call the vendor"))
 
         with pytest.raises(ValueError):
             voice_live.create_webrtc_session("v=0 offer")
-        assert voice_live.resolve_gpt_live_status()["available"] is False
+        assert voice_live.gpt_live_status({})["available"] is False
 
 
 class TestVoiceLiveTurnNote:
@@ -104,7 +106,7 @@ class TestVoiceLiveTurnNote:
 
         assert busy_session["client_surface"] == "voice-live"
         note = server._hud_surface_note(busy_session)
-        assert note.startswith(voice_live.VOICE_LIVE_TURN_NOTE)
+        assert note.startswith(live.VOICE_LIVE_TURN_NOTE)
         assert "User: what's the weather" in note
 
     def test_voice_context_ignored_off_the_live_surface(self, busy_session):
