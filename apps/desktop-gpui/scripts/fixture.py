@@ -1375,6 +1375,11 @@ class Fixture:
             stream_transcript_thinking(self, sid)
         elif text.casefold() == "fixture transcript stream":
             self.held_long = sid, self._long_stream_reply(text) * 3
+        elif text == "Review the release notes today":
+            # Canonical desktop emits session.info before the first turn finishes.
+            row["title"] = "Release notes review"
+            self.event(sid, "session.info", {"title": row["title"], "running": True})
+            self.event(sid, "session.info", {"title": None, "running": True})
         elif self.long_mode and text.casefold() != "fixture hold":
             self.held_long = sid, self._long_stream_reply(text)
         elif text.casefold() != "fixture hold":

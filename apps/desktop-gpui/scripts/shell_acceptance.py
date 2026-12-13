@@ -1064,6 +1064,27 @@ def ux_journey(window, out):
 # --- end ux lane --------------------------------------------------------------
 
 
+def first_title_journey(window, out):
+    reset_journey_chat(window)
+    window.click("draft")
+    window.ids.type_ascii("Review the release notes today")
+    window.state(draft="Review the release notes today")
+    window.click("send")
+    window.state(running=True)
+
+    def named(frame):
+        state = frame["state"]
+        data = state["pantheon"]
+        tile = data["tiles"][0]
+        return (state["running"] and tile["title"] == "Release notes review"
+                and any(row["id"] == tile["sid"] and row["title"] == tile["title"] for row in data["rows"]))
+
+    window.wait(named, "first running turn did not name its header and sidebar")
+    window.png(out / "first-title.png")
+    window.click("stop")
+    window.state(running=False)
+
+
 def send_journey(window, out):
     """Exercise the actual glass controls and hold each Send state for capture."""
     reset_journey_chat(window)
@@ -1171,6 +1192,7 @@ def focused_chat_journey(window, out, log):
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
+        first_title_journey(window, out)
         return True
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         from error_tray_acceptance import journey as error_tray_journey
