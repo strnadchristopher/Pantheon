@@ -12,7 +12,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::project_board::{self as model, Action, CardView, PrMode, Status};
 
 const HEADER: f32 = 52.;
-const COLUMN_W: f32 = 272.;
+const COLUMN_MIN: f32 = 196.;
 const COLUMN_GAP: f32 = 8.;
 const BOARD_PAD: f32 = 16.;
 const PANEL_MIN: f32 = 400.;
@@ -20,6 +20,15 @@ const PANEL_MAX: f32 = 560.;
 /// Below this the panel takes the whole board.
 const NARROW: f32 = 760.;
 const ICON: f32 = 16.;
+
+/// Show whole columns, not the first few letters of the next status.
+fn column_width(room: f32) -> f32 {
+    let usable = room - 2. * BOARD_PAD + COLUMN_GAP;
+    let count = (usable / (COLUMN_MIN + COLUMN_GAP))
+        .floor()
+        .clamp(1., Status::COLUMNS.len() as f32);
+    (usable / count - COLUMN_GAP).max(COLUMN_MIN)
+}
 
 /// Cards sit on their column with one cue: a fill.
 fn card_fill(palette: Palette) -> Hsla {
@@ -270,7 +279,7 @@ impl Workspace {
                             board.track_focus(focus)
                         })
                         .children(probe::region(&self.probe, "project-board", None))
-                        .child(self.board_header(palette, cx))
+                        .child(self.board_header(palette, width, cx))
                         .children(self.board_error(palette, cx))
                         .child(self.board_body(palette, width, cx)),
                 )
@@ -278,7 +287,7 @@ impl Workspace {
         )
     }
 
-    fn board_header(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn board_header(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let project = self
             .boards
             .project
@@ -292,6 +301,10 @@ impl Workspace {
             .and_then(|state| state.ready())
             .map(|settings| settings.repo.clone())
             .filter(|repo| !repo.is_empty());
+        let room = width - self.panel_width(width) * self.boards.panel_progress;
+        let step = self.board_column_width(width) + COLUMN_GAP;
+        let content =
+            (COLUMN_MIN + COLUMN_GAP) * Status::COLUMNS.len() as f32 - COLUMN_GAP + 2. * BOARD_PAD;
         let picker = button("board-picker", "", palette)
             .relative()
             .h(px(32.))
@@ -334,15 +347,38 @@ impl Workspace {
             .border_b_1()
             .border_color(palette.hairline)
             .child(picker)
-            .children(repo.map(|repo| {
+            .children(repo.filter(|_| width >= 600.).map(|repo| {
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font_family("JetBrains Mono")
                     .text_size(px(12.))
                     .text_color(palette.muted)
                     .child(repo)
             }))
             .child(div().flex_1())
+            .when(room > 0. && room < content, |header| {
+                header.children(
+                    [
+                        ("board-prev", "chevron-left", "Previous column", 1.),
+                        ("board-next", "chevron-right", "Next column", -1.),
+                    ]
+                    .into_iter()
+                    .map(|(id, icon, label, direction)| {
+                        icon_button(id, icon, palette)
+                            .children(probe::region(&self.probe, id, None))
+                            .tooltip(tooltip(label, palette))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let scroll = &app.boards.scroll;
+                                let mut offset = scroll.offset();
+                                offset.x = (offset.x + px(direction * step))
+                                    .clamp(-scroll.max_offset().width, px(0.));
+                                scroll.set_offset(offset);
+                                cx.notify();
+                            }))
+                    }),
+                )
+            })
             .child(
                 icon_button("board-settings", "settings", palette)
                     .children(probe::region(&self.probe, "board-settings", None))
@@ -465,6 +501,16 @@ impl Workspace {
         }
     }
 
+    fn board_column_width(&self, width: f32) -> f32 {
+        let full = column_width(width);
+        if width < NARROW {
+            return full;
+        }
+        // Move with the drawer instead of snapping at each column breakpoint.
+        let beside = column_width(width - self.panel_width(width));
+        full + (beside - full) * self.boards.panel_progress
+    }
+
     fn board_body(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
         let narrow = width < NARROW;
         let panel_open = self.boards.panel.is_some();
@@ -476,36 +522,36 @@ impl Workspace {
         let mut body = div().flex().flex_1().min_h_0().relative();
         body.style().align_items = Some(AlignItems::Stretch);
         body.when(!columns_hidden, |body| {
-            body.child(self.board_columns(palette, cx))
+            body.child(self.board_columns(palette, self.board_column_width(width), cx))
         })
         .when(slot > 0., |body| {
             body.child(self.board_panel_slot(palette, slot, panel_width, narrow, cx))
         })
     }
 
-    fn board_columns(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn board_columns(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let views = self
             .boards
             .current()
             .map(|(project, board)| board.views(project))
             .unwrap_or_default();
         let loaded = self.boards.current().is_some_and(|(_, board)| board.loaded);
-        let mut strip = div().flex().gap(px(COLUMN_GAP)).p(px(BOARD_PAD)).h_full();
-        strip.style().align_items = Some(AlignItems::Stretch);
+        // Each column must be a direct child for native scroll bounds and Tab reveal.
         div()
             .id("board-columns")
+            .flex()
+            .gap(px(COLUMN_GAP))
+            .p(px(BOARD_PAD))
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_x_scroll()
             .track_scroll(&self.boards.scroll)
-            .child(
-                strip.children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
-                    let cards: Vec<&CardView> =
-                        views.iter().filter(|view| view.status == *status).collect();
-                    self.board_column(index, *status, &cards, loaded, palette, cx)
-                })),
-            )
+            .children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
+                let cards: Vec<&CardView> =
+                    views.iter().filter(|view| view.status == *status).collect();
+                self.board_column(index, *status, &cards, loaded, width, palette, cx)
+            }))
     }
 
     fn board_column(
@@ -514,6 +560,7 @@ impl Workspace {
         status: Status,
         cards: &[&CardView],
         loaded: bool,
+        width: f32,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -524,7 +571,7 @@ impl Workspace {
         column()
             .id(("board-column", index))
             .relative()
-            .w(px(COLUMN_W))
+            .w(px(width))
             .flex_none()
             .h_full()
             .rounded(px(12.))
@@ -847,7 +894,7 @@ impl Workspace {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .right_0()
+                    .left_0()
                     .w(px(panel_width))
                     .when(!narrow, |panel| {
                         panel.border_l_1().border_color(palette.hairline)

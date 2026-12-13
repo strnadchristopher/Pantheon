@@ -11,7 +11,7 @@ that keeps unsent To Do text.
 import json
 import time
 
-from parity_driver import Window, apply_rect, require
+from parity_driver import apply_rect, require
 
 BOARD_TITLE = "Gimme"
 
@@ -66,24 +66,18 @@ def visible(frame, name):
     return left >= 0 and top >= 0 and right <= width and bottom <= height
 
 
-def wheel_right(window, anchor, clicks):
-    frame = window.read()
-    x, y = center(frame["anchors"][anchor])
-    window.ids.move_in_client(window.window, round(min(x, frame["viewport"][0] - 20)), round(y))
-    for _ in range(clicks):
-        # X11 buttons 6/7 are the horizontal wheel.
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 7, True, 0)
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 7, False, 0)
-        window.ids.lib.XFlush(window.ids.display)
-        time.sleep(0.05)
-
-
 def bring_into_view(window, name):
-    for _ in range(30):
+    for _ in range(8):
         frame = window.read()
-        if visible(frame, name):
-            return frame
-        wheel_right(window, "board-column:todo" if "board-column:todo" in frame["anchors"] else "project-board", 3)
+        left = apply_rect(frame["anchors"]["project-board"])[0]
+        if name in frame["anchors"]:
+            start = apply_rect(frame["anchors"][name])[0]
+            if visible(frame, name) and start >= left:
+                return frame
+            window.click("board-prev" if start < left else "board-next")
+        else:
+            window.click("board-next")
+        time.sleep(0.12)
     raise RuntimeError(f"{name} never scrolled into view")
 
 
@@ -92,7 +86,12 @@ def drag(window, source, target, over, out=None, name=None):
     frame = window.wait(lambda f: source in f["anchors"] and target in f["anchors"],
                         f"{source} or {target} not painted")
     sx, sy = center(frame["anchors"][source])
-    tx, ty = center(frame["anchors"][target])
+    _, ty = center(frame["anchors"][target])
+    # A panel can leave the target partially exposed. Drop inside its visible area.
+    left, _, right, _ = apply_rect(frame["anchors"]["project-board"])
+    x1, _, x2, _ = apply_rect(frame["anchors"][target])
+    require(max(x1, left) < min(x2, right), "drop target is off the board")
+    tx = (max(x1, left) + min(x2, right)) / 2
     ty = min(ty, sy + 40)  # stay over the column's upper half
     ids = window.ids
     ids.move_in_client(window.window, round(sx), round(sy))
@@ -122,10 +121,12 @@ def scroll_into_sheet(window, name, over):
     for _ in range(40):
         frame = window.read()
         if name in frame["anchors"] and visible(frame, name) \
-                and apply_rect(frame["anchors"][name])[3] <= frame["viewport"][1] - 48:
+                and apply_rect(frame["anchors"][name])[3] <= frame["viewport"][1] * 0.84:
             return
-        x, y = center(frame["anchors"][over])
-        window.ids.move_in_client(window.window, round(x), round(y))
+        # The header and the global switch can scroll out of the sheet.
+        # Keep the wheel on the middle of the scrollable content instead.
+        x, _ = center(frame["anchors"][over])
+        window.ids.move_in_client(window.window, round(x), frame["viewport"][1] // 2)
         window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, True, 0)
         window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, False, 0)
         window.ids.lib.XFlush(window.ids.display)
@@ -219,8 +220,16 @@ def journey(window, out, log):
                 and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
                 "the switched-away card's text was not saved")
 
-    # Drag to Triage: the routing agent starts a real chat on the next reads.
+    # Change projects without losing the draft or leaking it across boards.
     close_panel(window)
+    for label, pid in (("Finances", "p_fin"), (BOARD_TITLE, "p_gimme")):
+        window.click("board-picker")
+        window.click(f"board-project:{label}")
+        frame = window.wait(lambda f: board(f)["project"] == pid and board(f)["loaded"]
+                            and not board(f)["picker"], f"project picker did not switch to {label}")
+        require((card(frame, title)[1] is not None) == (pid == "p_gimme"), "wrong project's draft")
+
+    # Drag to Triage: the routing agent starts a real chat on the next reads.
     flag(log, "board-run-hold")
     drag(window, f"board-card:{title}", "board-column:triage", "triage", out, "drag")
     window.wait(lambda f: card(f, title)[0] in ("triage", "running"), "the drop did not start the card")
@@ -255,6 +264,7 @@ def journey(window, out, log):
                         "the card did not stop into To Do")
     require(card(frame, title)[1]["session"] == session, "stopping lost the chat")
     flag(log, "board-run-hold", False)
+    bring_into_view(window, f"board-card:{title}")
     window.click(f"board-card:{title}")
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "todo", "the stopped card's panel is not its text")
     require(f"stored:{session}" not in window.read()["anchors"], "a shelved chat is listed in the sidebar")
@@ -275,6 +285,8 @@ def journey(window, out, log):
     close_panel(window)
     bring_into_view(window, "board-card:Add dark theme tokens")
     window.click("board-card:Add dark theme tokens")
+    window.wait(lambda f: board(f)["panelProgress"] == 1 and f["state"]["session"] == "board-theme"
+                and "board-action:merge" in f["anchors"], "the PR panel did not settle")
     window.click("board-action:merge")
     frame = window.wait(lambda f: board(f)["confirm"] is not None, "Merge did not ask first")
     confirm = board(frame)["confirm"]
@@ -309,7 +321,10 @@ def journey(window, out, log):
     window.wait(lambda f: board(f)["global"].get("openPrs") is False, "Open pull requests did not turn off")
     window.click("setting-open-prs")
     window.wait(lambda f: board(f)["global"].get("openPrs") is True, "Open pull requests did not turn on")
+    window.wait(lambda f: board(f)["global"].get("openPrs") is True and "project-pr-mode-off" in f["anchors"],
+                "the project controls did not return")
     scroll_into_sheet(window, "project-pr-mode-off", "setting-open-prs")
+    time.sleep(0.25)  # let the settings sheet finish scrolling before the click
     window.click("project-pr-mode-off")
     window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("prMode") == "off", "the override did not save")
     shot(window, out, "settings")
@@ -342,7 +357,7 @@ def journey(window, out, log):
     hold.touch()
     try:
         window.click("board-close")
-        window.wait(lambda f: not board(f)["open"] and 0.2 < board(f)["progress"] < 0.8, "the slide did not hold")
+        window.wait(lambda f: not board(f)["open"] and abs(board(f)["progress"] - 0.5 ** 3) < 0.01, "the slide did not hold")
         shot(window, out, "closing")
     finally:
         hold.unlink(missing_ok=True)
@@ -354,8 +369,10 @@ def journey(window, out, log):
 
     # Unsent To Do text survives a relaunch, then reaches the gateway.
     window.click(f"projects-menu-item:{BOARD_TITLE}")
-    window.wait(lambda f: board(f)["open"] and board(f)["loaded"], "the board did not reopen")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"], "the board did not reopen")
+    bring_into_view(window, "board-card:Write release notes")
     window.click("board-card:Write release notes")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("bodyFocused"), "draft did not receive focus")
     flag(log, "board-save-fail")
     window.ids.key("End", "Control_L")
     window.ids.type_ascii(" for beta")
@@ -364,7 +381,8 @@ def journey(window, out, log):
     shot(window, out, "not-saved")
     window.stop()
     flag(log, "board-save-fail", False)
-    with Window(window.runner, private=window.private) as again:
+    # Reuse the runner's capture adapter (e.g. Gamescope), not a raw X11 window.
+    with type(window)(window.runner, private=window.private) as again:
         frame = again.wait(lambda f: f["state"]["boot"] == "ready", "the relaunch did not connect")
         restored = frame["state"]
         require(restored["tabs"] == baseline["tabs"] and restored["draft"] == baseline["draft"],

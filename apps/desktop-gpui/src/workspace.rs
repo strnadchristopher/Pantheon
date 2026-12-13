@@ -3660,6 +3660,10 @@ The quick brown fox jumps over the lazy dog.
         };
         if accepted && let Some(tile) = self.tile_mut(key) {
             tile.answering = Some(prompt_id);
+            // The answer button disappears. Keep keyboard navigation inside the panel.
+            if self.board_open() && self.boards.panel.is_some() {
+                self.focus_board_panel();
+            }
         }
         cx.notify();
     }

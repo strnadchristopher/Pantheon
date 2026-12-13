@@ -928,8 +928,6 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        if method.startswith("projects.board.") and not self.board_on:
-            raise ValueError("unsupported_request")
         for handler in (self.composer_request, self.shell_request, self.r5_request,
                         self.board.request):  # None: not theirs
             handled = handler(method, p)

@@ -1148,11 +1148,15 @@ def send_journey(window, out):
         window.state(draft="")
 
 
-def journey(window, out, log):
+def ready_for_journey(window):
     frame = window.wait(lambda f: f["state"]["boot"] in ("ready", "welcome"), "fixture not ready")
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+
+
+def journey(window, out, log):
+    ready_for_journey(window)
     if os.environ.get("PARITY_SESSION_CANVAS") == "1":
         from session_canvas_acceptance import journey as session_canvas
         session_canvas(window, out, log)

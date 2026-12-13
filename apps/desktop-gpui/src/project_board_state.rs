@@ -455,6 +455,7 @@ impl Workspace {
         }
         if self.boards.project.as_deref() != Some(project.as_str()) {
             self.close_board_panel(window, cx);
+            self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
         }
         self.boards.picker = false;
@@ -589,7 +590,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn focus_board_panel(&mut self) {
+    pub(super) fn focus_board_panel(&mut self) {
         self.boards.focus_next = Some(if self.boards.body.is_some() {
             FocusNext::Body
         } else if self.boards.shown.is_some() {

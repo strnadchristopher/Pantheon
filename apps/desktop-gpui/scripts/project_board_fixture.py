@@ -212,6 +212,8 @@ class ProjectBoardLane:
     def request(self, method, p):
         if not method.startswith("projects.board.") or not getattr(self.fixture, "r5_on", False):
             return None
+        if not getattr(self.fixture, "board_on", True):
+            raise ValueError("unsupported_request")
         self.record(method, p)
         handler = {"projects.board.list": self.list, "projects.board.save": self.save_card,
                    "projects.board.act": self.act, "projects.board.settings": self.read_settings,
