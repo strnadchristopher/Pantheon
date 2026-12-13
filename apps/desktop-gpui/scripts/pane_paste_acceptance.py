@@ -3,6 +3,7 @@ paste previews in the draft, and the full-window image viewer for a draft thumbn
 and a delivered transcript image. Synthetic fixture data, a private clipboard and a
 private Save As manifest only."""
 import json
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -337,7 +338,6 @@ def transcript_viewer(window, out, manifest):
     manifest.write_text(json.dumps(str(target)))
     window.click("image-viewer-download")
     window.wait(lambda f: viewer(f) and viewer(f)["saved"], "Markdown download failed")
-    from pathlib import Path
     require(target.read_bytes() == (Path(__file__).resolve().parents[1] / "tests/fixtures/photo.png").read_bytes(),
             "remote image did not save the bytes used for display")
     window.click("image-viewer-close")

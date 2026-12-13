@@ -3131,7 +3131,7 @@ pub(crate) fn render_md_block(
                         .child(image)
                         .on_click(move |_, window, cx| {
                             if let Some(binding) = &bind {
-                                let picture = crate::plugin_images::loaded(&link,window,cx);
+                                let picture = crate::plugin_images::loaded(&link, window, cx);
                                 binding.state.update(cx, |_, cx| match picture {
                                     Some(picture) => cx.emit(picture),
                                     None => cx.emit(crate::transcript_selection::OpenArtifacts),
@@ -3587,7 +3587,8 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.close_image_viewer(w, cx) || a.cancel_routine_input(w, cx)
+                if a.close_image_viewer(w, cx)
+                    || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
                 {
                     return;
