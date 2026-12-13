@@ -1006,10 +1006,17 @@ class SessionAuthority:
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted)
-                return admission_row(row), created
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
+            if created and resumes_hold and source is not None and source.platform == Platform.LOCAL:
+                from gateway.project_board_sessions import retire_terminal_link
+                try:
+                    retire_terminal_link(self, request.ref.session_id)
+                except sqlite3.Error:
+                    # Admission already committed. The FIFO retries the projection before claiming it.
+                    logger.warning('Deferred project PR retirement until claim', exc_info=True)
+            return admission_row(row), created
 
         def admitted(result):
             row, created = result

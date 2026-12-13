@@ -1,11 +1,14 @@
 """Authoritative GitHub reads for a chat's explicitly linked PR and its confirmed merge."""
 from http.client import HTTPException, HTTPSConnection
 import json
+import logging
 import re
 
 from hermes_cli import github_pr_preview as github
 from hermes_constants import get_hermes_home, get_process_hermes_home
 from persistence.core.errors import AuthorityRefusal
+
+PENDING_VERIFICATION = 'GitHub accepted the merge. Its destination could not be verified.'
 
 _QUERY = """
 query($owner:String!, $repo:String!, $number:Int!) {
@@ -82,14 +85,53 @@ def inspect(repo, number, base_branch):
                 mergeable=mergeable, detail=detail), state
 
 
-def merge(link, config, expected_head, expected_base):
+def stored_state(link):
+    # Persisted links predate a state field. Both legacy confirmed merges ("Merged")
+    # and GitHub observations ("merged, ...") carry their state in the first word.
+    detail = link['detail'].lower()
+    if detail.startswith('merged'):
+        return 'MERGED'
+    if detail.startswith('closed'):
+        return 'CLOSED'
+    if link['detail'] == PENDING_VERIFICATION:
+        return 'VERIFYING'
+    if detail == 'github status unavailable':
+        return 'UNAVAILABLE'
+    return 'OPEN'
+
+
+def terminal_link(stored):
+    return stored_state(json.loads(stored)) in {'MERGED', 'CLOSED', 'VERIFYING'}
+
+
+def merge(link, config, expected_head, expected_base, *, before_write=None):
     if (not link['mergeable'] or config['repo'].lower() != link['repo'].lower() or not expected_head or not expected_base
             or (link['head_sha'], link['base']) != (expected_head, expected_base)):
         raise AuthorityRefusal('revision_conflict', detail='Review the current pull request')
     fresh, _ = inspect(config['repo'], link['number'], config['base_branch'])
     if not fresh['mergeable'] or (fresh['head_sha'], fresh['base']) != (expected_head, expected_base):
         raise AuthorityRefusal('revision_conflict', detail=fresh['detail'])
-    result = _request('PUT', f"/repos/{fresh['repo']}/pulls/{fresh['number']}/merge", {'sha': expected_head})
+    if before_write is not None:
+        before_write()
+    # GitHub compares only the head SHA atomically. Read back the destination after the PUT.
+    result = _request('PUT', f"/repos/{fresh['repo']}/pulls/{fresh['number']}/merge", {'sha': fresh['head_sha']})
     if result.get('merged') is not True:
         raise AuthorityRefusal('merge_refused', detail='GitHub did not merge the pull request')
-    return {**fresh, 'mergeable': False, 'detail': 'Merged'}
+    try:
+        observation = inspect(fresh['repo'], fresh['number'], config['base_branch'])
+    except Exception:
+        # A completed write must remain recorded even if its read-back cannot be decoded.
+        logging.getLogger(__name__).warning('Pull request merge verification deferred', exc_info=True)
+        observation = None
+    return verified_merge(fresh, observation)
+
+
+def verified_merge(reviewed, observation):
+    if not observation or observation[1] != 'MERGED':
+        return dict(reviewed, mergeable=False, detail=PENDING_VERIFICATION)
+    actual, _ = observation
+    detail = 'Merged'
+    if (actual['base'], actual['head_sha']) != (reviewed['base'], reviewed['head_sha']):
+        detail = (f"Merged into {actual['base']} at {actual['head_sha']}. "
+                  f"Confirmed {reviewed['base']} at {reviewed['head_sha']}.")
+    return dict(actual, mergeable=False, detail=detail)

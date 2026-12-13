@@ -7,6 +7,7 @@ import subprocess
 import httpx
 import pytest
 
+from gateway import project_board_inspections
 from gateway.config import GatewayConfig
 from gateway.session_authority import initialize_session_authority
 from gateway.session_controls import AuthorityConnection
@@ -51,6 +52,8 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
     seen, release, writes = threading.Event(), threading.Event(), []
     stop_entered, stop_release = threading.Event(), threading.Event()
     requests = []
+    clock = 0
+    monkeypatch.setattr(project_board_inspections, 'monotonic', lambda: clock)
     state = dict(sha='a' * 40, base='beta', state='OPEN', check='SUCCESS', merge_state='CLEAN')
 
     def provider(_transport, request):
@@ -66,7 +69,18 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
             stop_entered.set()
             assert stop_release.wait(20)
         results = [m for m in messages if m.get('role') == 'tool']
-        if not results and not external:
+        follow_up = external and any(m.get('role') == 'user' and 'Summarize the work' in str(m.get('content'))
+                                     for m in messages)
+        if follow_up and not any(m.get('tool_call_id') == 'next-question' for m in results):
+            message = dict(role='assistant', content=None, tool_calls=[{
+                'id': 'next-question', 'type': 'function', 'function': {
+                    'name': 'clarify', 'arguments': json.dumps({'questions': [
+                        {'question': 'Which follow-up?', 'choices': ['Next PR', 'Summary']}]})}}])
+        elif follow_up and not any(m.get('tool_call_id') == 'next-pr' for m in results):
+            message = dict(role='assistant', content=None, tool_calls=[{
+                'id': 'next-pr', 'type': 'function', 'function': {
+                    'name': 'desktop_project', 'arguments': '{"action":"link_pr","number":8}'}}])
+        elif not results and not external:
             message = dict(role='assistant', content=None, tool_calls=[{
                 'id': 'question', 'type': 'function', 'function': {
                     'name': 'clarify', 'arguments': json.dumps({'questions': [
@@ -91,10 +105,11 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
             state['state'] = 'MERGED'
             return {'merged': True}
         assert (method, path) == ('POST', '/graphql')
-        assert payload['variables'] == dict(owner='example', repo='synthetic', number=7)
+        number = payload['variables']['number']
+        assert number in {7, 8} and payload['variables'] == dict(owner='example', repo='synthetic', number=number)
         return {'data': {'repository': {'nameWithOwner': 'example/synthetic', 'defaultBranchRef': {'name': 'beta'},
-            'pullRequest': {'url': 'https://github.com/example/synthetic/pull/7', 'number': 7,
-                'state': state['state'], 'isDraft': False, 'mergeable': 'MERGEABLE', 'mergeStateStatus': state['merge_state'],
+            'pullRequest': {'url': f'https://github.com/example/synthetic/pull/{number}', 'number': number,
+                'state': state['state'] if number == 7 else 'OPEN', 'isDraft': False, 'mergeable': 'MERGEABLE', 'mergeStateStatus': state['merge_state'],
                 'reviewDecision': None, 'headRefOid': state['sha'], 'baseRefName': state['base'],
                 'commits': {'nodes': [{'commit': {'oid': state['sha'], 'statusCheckRollup': {'state': state['check']}}}]}}}}}
 
@@ -110,6 +125,14 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
         reply = await owner.dispatch({'id': 1, 'method': method, 'params': params})
         assert 'result' in reply, reply
         return reply['result']
+
+    async def observed(predicate, what):
+        async def poll():
+            nonlocal clock
+            clock += project_board_inspections.TTL
+            current, = (await rpc('projects.board.list', project_id=pid))['cards']
+            return current if predicate(current) else None
+        return await async_wait_until(poll, what=what)
 
     try:
         with projects_db.connect_closing(home / 'projects.db') as db:
@@ -141,14 +164,14 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
         assert card['status'] == 'pr_open' and card['pr']['mergeable'], (card, requests[-1][-2:])
         assert (await rpc('projects.board.settings', project_id=pid))['base_branch'] == 'beta'
         state['merge_state'] = 'DIRTY'
-        conflict, = (await rpc('projects.board.list', project_id=pid))['cards']
-        assert not conflict['pr']['mergeable'] and 'merge conflicts' in conflict['detail']
+        conflict = await observed(lambda c: 'merge conflicts' in c['detail'], 'external merge conflicts')
+        assert not conflict['pr']['mergeable']
         state['merge_state'] = 'CLEAN'
         state['check'] = 'FAILURE'
-        card, = (await rpc('projects.board.list', project_id=pid))['cards']
-        assert not card['pr']['mergeable'] and 'failure' in card['detail']
+        card = await observed(lambda c: 'failure' in c['detail'], 'external failing checks')
+        assert not card['pr']['mergeable']
         state['check'] = 'SUCCESS'
-        card, = (await rpc('projects.board.list', project_id=pid))['cards']
+        card = await observed(lambda c: c['pr']['mergeable'], 'external checks recovered')
         confirmed = dict(**args, revision=card['revision'], action='merge', expected_base='beta', expected_head_sha=state['sha'])
         for key, alternate in (('sha', 'b' * 40), ('base', 'other')):
             original = state[key]
@@ -164,21 +187,33 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
             await unprivileged.close()
         if external:
             state['state'] = 'CLOSED'
-            closed, = (await rpc('projects.board.list', project_id=pid))['cards']
-            assert closed['status'] == 'needs_you' and 'closed' in closed['detail']
+            closed = await observed(lambda c: c['status'] == 'needs_you', 'external close')
+            assert 'closed' in closed['detail']
             state['state'] = 'MERGED'
-            done, = (await rpc('projects.board.list', project_id=pid))['cards']
-            assert done['status'] == 'done' and not writes
+            done = await observed(lambda c: c['status'] == 'done', 'external merge')
+            assert done['pr']['detail'].startswith('merged') and not writes
         else:
             done = (await rpc('projects.board.act', **confirmed))['card']
             assert done['status'] == 'done' and writes == [{'sha': 'a' * 40}]
         # The canonical composer continues this exact session.
         await rpc('prompt.submit', session_id=sid, input_id='follow-up', text='Summarize the work')
+        if external:
+            question = await observed(lambda c: c['status'] == 'needs_you', 'regular follow-up needs clarification')
+            assert question['pr'] is None and 'Which follow-up?' in question['detail']
+            snap = await rpc('session.resume', session_id=sid, include_inventory=False)
+            prompt, = snap['prompts']
+            await rpc('clarify.respond', session_id=sid, prompt_id=prompt['prompt_id'],
+                      execution_generation=prompt['execution_generation'], answer='Next PR')
         await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=sid), what='follow-up settled')
+        continued, = (await rpc('projects.board.list', project_id=pid))['cards']
+        if external:
+            assert continued['status'] == 'pr_open' and continued['pr']['number'] == 8
+        else:
+            assert continued['status'] == 'done' and continued['pr'] is None
         snapshot = await rpc('session.resume', session_id=sid, include_inventory=False)
         assert any('Synthetic work complete' in str(row.get('content')) for row in snapshot['messages'])
         if not external:
-            await rpc('projects.board.act', **args, revision=done['revision'], action='reopen')
+            await rpc('projects.board.act', **args, revision=continued['revision'], action='reopen')
             ledger = authority.persistence.admissions
             await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
                                    timeout=25, what='reopened turn settled')

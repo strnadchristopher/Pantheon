@@ -3,20 +3,23 @@ import asyncio
 from functools import partial
 import json
 import logging
+from typing import cast
 import uuid
 from weakref import WeakValueDictionary
 
 from pydantic import ValidationError
 
-from gateway import project_board_sessions as sessions
+from gateway import project_board_inspections, project_board_sessions as sessions
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
+from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
+from tui_gateway.contracts.project_board import BoardActParams, BoardProjectParams, BoardSaveParams, BoardSettingsParams
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
@@ -59,7 +62,8 @@ async def _handle(connection, name, ref, params):
     if not _PURPOSE_CAPABILITIES['interactive'] <= actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     try:
-        request = CANONICAL_METHODS[f'projects.board.{name}'].params.model_validate(params, strict=True)
+        model = cast(type[BoardProjectParams | BoardSettingsParams], CANONICAL_METHODS[f'projects.board.{name}'].params)
+        request = model.model_validate(params, strict=True)
     except ValidationError as exc:
         raise AuthorityRefusal('invalid_params', field=str(exc.errors()[0]['loc'][0])) from exc
     pid = request.project_id if 'project_id' in request.model_fields_set else None
@@ -72,11 +76,20 @@ async def _handle(connection, name, ref, params):
         return await asyncio.to_thread(_read, authority, board.configure, pid, changes)
     if name == 'list':
         return {'cards': await _list(connection, pid)}
-    if name == 'save':
+    if isinstance(request, BoardSaveParams):
         revision = request.revision if 'revision' in request.model_fields_set else None
-        card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
+        async with _lock(authority, (pid, request.id)):
+            card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
         return {'card': card}
-    async with _lock(authority, (pid, request.id)):
+    request = cast(BoardActParams, request)
+    if request.action == 'merge':
+        # A disconnected caller cannot release the card lock while its GitHub write is in flight.
+        return await asyncio.shield(track_mutation(authority, _locked_act(connection, request)))
+    return await _locked_act(connection, request)
+
+
+async def _locked_act(connection, request):
+    async with _lock(connection.authority, (request.project_id, request.id)):
         return {'card': await _act(connection, request)}
 
 
@@ -99,10 +112,29 @@ async def _list(connection, pid):
                     continue
                 if exc.reason != 'not_found':
                     raise
-        current = await asyncio.to_thread(sessions.refresh, authority, row, config)
+        current = await _listed_card(authority, row, config)
         if current is not None:
             cards.append(current)
     return cards
+
+
+async def _listed_card(authority, row, config):
+    lock = _lock(authority, (row['project_id'], row['id']))
+    try:
+        # Even a queued merge that is next to acquire this lock must not hold up a poll.
+        async with asyncio.timeout(0):
+            await lock.acquire()
+    except TimeoutError:
+        return board.card(row)
+    try:
+        observation = None
+        if row['pr'] and row['status'] not in {'todo', 'triage'}:
+            link = json.loads(row['pr'])
+            if project_pull_request.stored_state(link) != 'MERGED':
+                observation = project_board_inspections.observe(authority, link, config['base_branch'])
+        return await asyncio.to_thread(sessions.refresh, authority, row, config, observation)
+    finally:
+        lock.release()
 
 
 async def _act(connection, request):
@@ -119,11 +151,15 @@ async def _act(connection, request):
     if ref:
         authority.authorize(actor, ref, 'session:control')
     if action == 'merge':
+        if ref is None:
+            raise AuthorityRefusal('revision_conflict', detail='The linked chat is no longer available')
         if not request.expected_head_sha or not request.expected_base:
             raise AuthorityRefusal('invalid_params', detail='Confirm the reviewed head and base')
-        if authority._handle(ref).execution_state != 'idle':
-            raise AuthorityRefusal('session_busy')
-        return await asyncio.to_thread(_merge, authority, row, request)
+        live = authority.sessions[ref.session_id]
+        async with live.claim_gate, live.mutation_lock:
+            if authority._pending_rows(ref):
+                raise AuthorityRefusal('session_busy')
+            return await asyncio.to_thread(_merge, authority, row, request)
     if action == 'shelve':
         pending = getattr(authority, '_board_jobs', {}).get(row['attempt'])
         if pending is not None:
@@ -138,6 +174,12 @@ async def _act(connection, request):
         handle = authority._handle(ref)
         if handle.execution_state == 'running':
             raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
+        if action == 'triage' and row['attempt']:
+            # Stop may have committed To Do just before its owner exited. The durable
+            # pause still fences claims and submits until this action replaces the attempt.
+            live = authority.sessions[ref.session_id]
+            async with live.claim_gate, live.mutation_lock:
+                await _cancel_board_input(connection, ref, row['attempt'])
         prior = await asyncio.to_thread(authority_persistence(authority).admissions.latest_admission,
                                         session_id=ref.session_id, payload_marker='text')
     attempt = f'project-{uuid.uuid4().hex}'
@@ -149,20 +191,44 @@ async def _act(connection, request):
     jobs[attempt] = task
     task.add_done_callback(lambda done: jobs.pop(attempt, None))
     changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0)
-    if row['pr'] and (action == 'reopen' or json.loads(row['pr'])['detail'].lower().startswith(('closed', 'merged'))):
+    if row['pr'] and (action == 'reopen' or project_pull_request.terminal_link(row['pr'])):
         changes['pr'] = None
     row = await asyncio.to_thread(read, _change, row, changes)
     return board.card(row)
 
 
 def _merge(authority, row, request):
-    # Pin both project configuration and the card revision across the remote compare-and-merge.
-    with sessions.database(authority) as db, write_txn(db):
+    def confirmed_config(db):
         board.require_revision(board.get(db, row['project_id'], row['id']), request.revision)
-        link = json.loads(row['pr'])
-        merged = project_pull_request.merge(link, board.settings(db, row['project_id']),
-                                            request.expected_head_sha, request.expected_base)
-        return board.card(board.update(db, row, status='done', detail='Merged', pr=json.dumps(merged)))
+        return board.settings(db, row['project_id'])
+
+    config = _read(authority, confirmed_config)
+
+    def before_write():
+        # Config and membership may change during preflight. No SQLite transaction spans a network call.
+        if _read(authority, confirmed_config) != config:
+            raise AuthorityRefusal('revision_conflict', detail='Project settings changed while checking the pull request')
+
+    merged = project_pull_request.merge(json.loads(row['pr']), config, request.expected_head_sha,
+                                        request.expected_base, before_write=before_write)
+    verifying = merged['detail'] == project_pull_request.PENDING_VERIFICATION
+    current = _read(authority, _change, row, dict(status='needs_you' if verifying else 'done',
+                                                  detail=merged['detail'], pr=json.dumps(merged)))
+    if verifying:
+        raise AuthorityRefusal('github_unavailable', detail=merged['detail'])
+    if (merged['base'], merged['head_sha']) != (request.expected_base, request.expected_head_sha):
+        raise AuthorityRefusal('revision_conflict', detail=merged['detail'])
+    return board.card(current)
+
+
+async def _cancel_board_input(connection, ref, attempt):
+    if attempt:
+        ledger = authority_persistence(connection.authority).admissions
+        # This UUID is private until the board admits it. A later submitter can
+        # copy the visible request ID, but only the first matching receipt belongs to the board.
+        matches = await asyncio.to_thread(ledger.match, request_id=attempt, session_id=ref.session_id)
+        if matches and matches[0].status == 'queued':
+            await connection.authority.cancel_queued(connection.actor, ref, matches[0].admission_id)
 
 
 async def _shelve(connection, ref, row):
@@ -181,10 +247,7 @@ async def _shelve(connection, ref, row):
                     raise
         # A queued board submission can be replaced by the edited draft. Preserve ordinary
         # queued follow-ups in the FIFO behind the durable Stop.
-        if row['attempt']:
-            for admission in await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=ref.session_id):
-                if admission.request_id == row['attempt'] and admission.status == 'queued':
-                    await authority.cancel_queued(connection.actor, ref, admission.admission_id)
+        await _cancel_board_input(connection, ref, row['attempt'])
     return board.card(row)
 
 

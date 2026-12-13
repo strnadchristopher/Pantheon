@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 from gateway.session_persistence import authority_persistence
-from hermes_cli import project_board as board, projects_db
+from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
 
@@ -40,9 +40,14 @@ def paused(authority, sid, *, routing=False, pending=None):
     if not path.is_file():
         return False
     with projects_db.connect_closing(path) as db:
-        row = db.execute("SELECT status, attempt FROM project_cards WHERE session_id=? AND status IN ('todo','triage')",
+        row = db.execute("SELECT status, attempt, pr FROM project_cards WHERE session_id=?",
                          (sid,)).fetchone()
         if row is None:
+            return False
+        if row['status'] not in {'todo', 'triage'}:
+            if pending:
+                # Recovery may claim an input committed just before its owner's projection write.
+                _retire_if_terminal(db, sid, row['pr'])
             return False
         if row['status'] == 'todo' or routing:
             return True
@@ -96,6 +101,23 @@ def sync_membership(authority, sid, text=''):
             board.update(db, row, project_id=pid, **changes)
 
 
+def retire_terminal_link(authority, sid):
+    """A newly admitted chat turn can link its own PR. An exact admission replay keeps its link."""
+    if not (Path(authority_persistence(authority).scope.profile_dir) / 'projects.db').is_file():
+        return
+    with database(authority) as db:
+        row = db.execute('SELECT pr FROM project_cards WHERE session_id=? AND pr IS NOT NULL', (sid,)).fetchone()
+        if row:
+            _retire_if_terminal(db, sid, row['pr'])
+
+
+def _retire_if_terminal(db, sid, value):
+    if value and project_pull_request.terminal_link(value):
+        with write_txn(db):
+            db.execute('UPDATE project_cards SET pr=NULL, revision=revision+1 WHERE session_id=? AND pr=?',
+                       (sid, value))
+
+
 def project_guidance(authority, sid):
     """Repo policy belongs on the current user turn, including regular chats and queued replies."""
     from gateway.session_assist import session_project
@@ -119,10 +141,10 @@ def session_projection(authority, row):
     admission = next((a for a in pending if a.status in {'started', 'unknown'}), None)
     if admission is None:
         admission = store.admissions.latest_admission(session_id=sid, payload_marker='text')
-    if admission is None:
+    if admission is None or (row['attempt'] and admission.seq <= row['prior_seq']):
+        if row['attempt'] and row['status'] == 'needs_you':
+            return dict(status='needs_you', detail=row['detail'])  # routing failed before admission
         return {}
-    if row['attempt'] and admission.seq <= row['prior_seq']:
-        return {}  # a failed triage has no newer admission
     live = authority.sessions.get(sid)
     if live and admission.status == 'started':
         prompt = live.controls.first_waiting(admission.generation)
@@ -138,8 +160,36 @@ def session_projection(authority, row):
     return dict(status='done' if successful else 'needs_you', detail=str(summary)[:240])
 
 
-def refresh(authority, row, config):
-    from hermes_cli import project_pull_request
+def _project_pr(link, config, observation, changes):
+    stored = project_pull_request.stored_state(link)
+    if stored == 'VERIFYING':
+        # The PUT was accepted. A stale OPEN sample must never offer another write.
+        fresh = project_pull_request.verified_merge(link, observation)
+        state = project_pull_request.stored_state(fresh)
+    else:
+        fresh, state = observation or (link, stored)
+    status = {'MERGED': 'done', 'OPEN': 'pr_open'}.get(state, 'needs_you')
+    if state == 'UNAVAILABLE':
+        detail = 'GitHub status unavailable'
+        # A transient error cannot erase a known close. A new input still retires its link.
+        fresh = dict(link, mergeable=False, detail=link['detail'] if stored == 'CLOSED' else detail)
+    elif config['repo'].lower() != fresh['repo'].lower():
+        detail = 'Project repository changed'
+        fresh = dict(fresh, mergeable=False, detail=detail if state == 'OPEN' else fresh['detail'])
+    elif state == 'OPEN' and config['base_branch'] and fresh['base'] != config['base_branch']:
+        detail = fresh['detail']
+        if 'base changed to ' not in detail:
+            detail += f", base changed to {fresh['base']}"
+        fresh = dict(fresh, mergeable=False, detail=detail)
+    else:
+        detail = fresh['detail']
+    # The active control or failed admission is what the person needs to respond to.
+    if changes.get('status') not in {'needs_you', 'running'}:
+        changes.update(status=status, detail=detail)
+    changes['pr'] = json.dumps(fresh)
+
+
+def refresh(authority, row, config, observation=None):
     if row['session_id'] and authority_persistence(authority).sessions.get(row['session_id']) is None:
         with database(authority) as db, write_txn(db):
             current = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?',
@@ -156,20 +206,8 @@ def refresh(authority, row, config):
         return board.card(row)
     changes = session_projection(authority, row)
     link = json.loads(row['pr']) if row['pr'] else None
-    if link and link['detail'].lower().startswith('merged') and changes.get('status') == 'done':
-        changes['detail'] = link['detail']
-    elif link and row['status'] != 'triage' and changes.get('status') != 'running':
-        try:
-            fresh, state = project_pull_request.inspect(link['repo'], link['number'], config['base_branch'])
-            if config['repo'].lower() != fresh['repo'].lower():
-                fresh.update(mergeable=False, detail='Project repository changed')
-            status = {'MERGED': 'done', 'CLOSED': 'needs_you', 'OPEN': 'pr_open'}[state]
-            if changes.get('status') != 'needs_you' or state != 'OPEN':
-                changes.update(status=status, detail=fresh['detail'])
-            changes['pr'] = json.dumps(fresh)
-        except (AuthorityRefusal, OSError, ValueError):
-            link.update(mergeable=False, detail='GitHub status unavailable')
-            changes.update(pr=json.dumps(link), detail=link['detail'], status='needs_you')
+    if link and row['status'] != 'triage':
+        _project_pr(link, config, observation, changes)
     with database(authority) as db, write_txn(db):
         try:
             return board.card(board.update(db, row, **changes))

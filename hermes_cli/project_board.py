@@ -122,19 +122,30 @@ def link_pull_request(db, pid, sid, number):
     link, state = project_pull_request.inspect(config['repo'], number, config['base_branch'])
     if state != 'OPEN' or (config['base_branch'] and link['base'] != config['base_branch']):
         raise ValueError('The pull request must be open against the project base branch')
-    with write_txn(db):
-        if settings(db, pid) != config:
-            raise ValueError('Project settings changed while checking the pull request')
-        # This is an agent path: read only the existing link, never a user's draft or its title.
+
+    def current_link():
+        # This is an agent path: never read a user's draft or its title.
         row = db.execute("SELECT pr FROM project_cards WHERE session_id=? AND project_id=? AND status!='todo'",
                          (sid, pid)).fetchone()
         if row is None:
             raise ValueError('Project chat was moved or stopped')
-        if row['pr']:
-            old = json.loads(row['pr'])
-            if (old['repo'], old['number']) != (link['repo'], number):
+        return row['pr']
+
+    previous = current_link()
+    if previous:
+        old = json.loads(previous)
+        if (old['repo'], old['number']) != (link['repo'], number):
+            # A regular follow-up may beat the first board poll after an external close or merge.
+            _, old_state = project_pull_request.inspect(old['repo'], old['number'], config['base_branch'])
+            if old_state not in {'CLOSED', 'MERGED'}:
                 raise ValueError('The chat already has a linked pull request')
+    with write_txn(db):
+        if settings(db, pid) != config:
+            raise ValueError('Project settings changed while checking the pull request')
         value = json.dumps(link)
-        if value != row['pr']:
+        current = current_link()
+        if current and current not in (previous, value):
+            raise ValueError('The linked pull request changed while checking it')
+        if value != current:
             db.execute('UPDATE project_cards SET pr=?, revision=revision+1 WHERE session_id=?', (value, sid))
     return link
