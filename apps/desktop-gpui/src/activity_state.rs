@@ -19,6 +19,12 @@ pub struct Subagent {
     pub subagent_id: String,
     #[serde(deserialize_with = "null_string")]
     pub goal: String,
+    /// The child's own stored session, once it exists.
+    #[serde(deserialize_with = "null_string")]
+    pub child_session_id: String,
+    /// The child session's stored title, when the roster carries one.
+    #[serde(deserialize_with = "null_string")]
+    pub title: String,
     #[serde(deserialize_with = "null_string")]
     pub model: String,
     #[serde(deserialize_with = "null_string")]
@@ -38,8 +44,6 @@ pub struct Subagent {
     pub observed_at: Option<std::time::Instant>,
     #[serde(skip)]
     pub lines: Vec<String>,
-    #[serde(skip)]
-    pub tail: Option<String>,
     #[serde(skip)]
     pub stopping: bool,
     #[serde(skip)]
@@ -160,6 +164,15 @@ impl Activity {
         if !incoming.model.is_empty() {
             previous.model = incoming.model;
         }
+        if !incoming.child_session_id.is_empty()
+            && incoming.child_session_id != previous.child_session_id
+        {
+            previous.child_session_id = incoming.child_session_id;
+            previous.title.clear();
+        }
+        if !incoming.title.is_empty() || (kind == "snapshot" && payload.get("title").is_some()) {
+            previous.title = incoming.title;
+        }
         if !incoming.status.is_empty() {
             previous.status = incoming.status;
         }
@@ -213,6 +226,17 @@ impl Activity {
         }
     }
 
+    /// The session cards over the composer: live workers, plus ones still
+    /// fading out, in one stable order so a leaving card keeps its place.
+    pub fn session_cards(&self) -> Vec<&Subagent> {
+        self.subagents
+            .values()
+            .filter(|child| {
+                !child.terminal() || child.leaving_at.is_some_and(|at| at.elapsed() < CARD_LEAVE)
+            })
+            .collect()
+    }
+
     pub fn todos_event(&mut self, payload: &Value) {
         let revision = payload["revision"].as_u64().unwrap_or(0);
         if revision < self.todo_revision {
@@ -231,13 +255,53 @@ impl Activity {
     }
 }
 
+/// How long a finished worker's card fades before it leaves the row.
+pub const CARD_LEAVE: std::time::Duration = std::time::Duration::from_millis(180);
+/// Longest fallback label on a session card, in characters.
+pub const CARD_FALLBACK_CHARS: usize = 36;
+
+/// A session card's one-line label: the session's own title when it has one,
+/// else a short cut of the task's first line, never the whole prompt.
+pub fn card_title(title: Option<&str>, goal: &str) -> String {
+    fn first_line(text: &str) -> Option<&str> {
+        text.lines().map(str::trim).find(|line| !line.is_empty())
+    }
+    if let Some(title) = title.and_then(first_line) {
+        return title.into();
+    }
+    let Some(line) = first_line(goal) else {
+        return "Subagent".into();
+    };
+    let Some((end, next)) = line.char_indices().nth(CARD_FALLBACK_CHARS) else {
+        return line.into();
+    };
+    let prefix = &line[..end];
+    let cut = if next.is_whitespace() {
+        prefix
+    } else {
+        prefix
+            .rfind(char::is_whitespace)
+            .filter(|&space| prefix[..space].chars().count() > CARD_FALLBACK_CHARS / 2)
+            .map_or(prefix, |space| &prefix[..space])
+    };
+    format!(
+        "{}…",
+        cut.trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
+    )
+}
+
+/// Which top corners of card `index` (of `count`) are rounded: only the
+/// row's two outer ends. Cards meet each other and the input square.
+pub fn card_corners(index: usize, count: usize) -> (bool, bool) {
+    (index == 0, index + 1 == count)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadKind {
     Subagents,
     Processes,
     Git,
     Review,
-    Tail,
 }
 
 macro_rules! read {
@@ -249,7 +313,6 @@ macro_rules! read {
 }
 read!(ReadSubagents, "subagent.list", SubagentSnapshot, { pub session_id: String });
 read!(ReadProcesses, "process.list", ProcessSnapshot, { pub session_id: String });
-read!(ReadTail, "subagent.tail", Tail, { pub session_id: String, pub subagent_id: String });
 read!(StopSubagent, "subagent.interrupt", StopReceipt, { pub session_id: String, pub subagent_id: String });
 read!(StopProcess, "process.kill", StopReceipt, { pub session_id: String, pub process_id: String });
 
@@ -260,11 +323,6 @@ pub struct SubagentSnapshot {
 #[derive(Deserialize)]
 pub struct ProcessSnapshot {
     pub processes: Vec<Process>,
-}
-#[derive(Deserialize)]
-pub struct Tail {
-    pub available: bool,
-    pub text: String,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -534,6 +592,70 @@ mod tests {
         assert_eq!(visible_indices(&messages, true), [0, 1, 3, 4, 5]);
         assert!(group_tools(&messages, 1, true));
         assert!(!group_tools(&messages, 4, true));
+    }
+
+    #[test]
+    fn session_cards_keep_child_session_and_title_across_patches() {
+        let mut state = Activity::default();
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id":"b", "goal":"Second", "child_session_id":"s-b", "title":"Lint pass"}),
+        );
+        state.subagent_event(
+            "subagent.tool",
+            &json!({"subagent_id":"b", "tool_name":"read_file", "child_session_id":null}),
+        );
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id":"a", "goal":"First"}),
+        );
+        state.subagent_event(
+            "subagent.complete",
+            &json!({"subagent_id":"c", "goal":"Done", "status":"completed"}),
+        );
+        state.subagents.get_mut("c").unwrap().leaving_at =
+            Some(std::time::Instant::now() - CARD_LEAVE * 2);
+        let ids: Vec<_> = state
+            .session_cards()
+            .iter()
+            .map(|card| card.subagent_id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b"], "a long-finished worker leaves the row");
+        assert_eq!(state.subagents["b"].child_session_id, "s-b");
+        assert_eq!(state.subagents["b"].title, "Lint pass");
+    }
+
+    #[test]
+    fn card_title_prefers_the_session_title_and_never_shows_the_whole_prompt() {
+        let prompt =
+            "Review the activity lifecycle across every surface and report\n\nContext: moved.";
+        assert_eq!(
+            card_title(Some("Lifecycle review\nmore"), prompt),
+            "Lifecycle review"
+        );
+        assert_eq!(card_title(Some("  "), "Verify recovery"), "Verify recovery");
+        assert_eq!(
+            card_title(None, prompt),
+            "Review the activity lifecycle across…"
+        );
+        assert_eq!(
+            card_title(None, "Check the session boundary, then summarize it all"),
+            "Check the session boundary, then…"
+        );
+        assert_eq!(card_title(None, "\n  \n"), "Subagent");
+        let unbroken = "é".repeat(80);
+        assert_eq!(
+            card_title(None, &unbroken).chars().count(),
+            CARD_FALLBACK_CHARS + 1
+        );
+    }
+
+    #[test]
+    fn only_the_rows_outer_top_corners_are_rounded() {
+        assert_eq!(card_corners(0, 1), (true, true));
+        assert_eq!(card_corners(0, 2), (true, false));
+        assert_eq!(card_corners(1, 2), (false, true));
+        assert_eq!(card_corners(1, 3), (false, false));
     }
 
     #[test]

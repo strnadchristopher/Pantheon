@@ -10,7 +10,6 @@ pub(super) enum Request {
         session: String,
         revision: u64,
         kind: ReadKind,
-        child: String,
         path: Option<String>,
     },
     Stop {
@@ -33,30 +32,15 @@ impl Workspace {
         let revision = tile.live_activity.revision;
         let cwd = tile.cwd.clone();
         let unsupported = tile.live_activity.unsupported.clone();
-        let children: Vec<_> = tile
-            .live_activity
-            .subagents
-            .values()
-            .filter(|child| {
-                !child.terminal()
-                    && tile
-                        .live_activity
-                        .expanded
-                        .contains(&format!("child:{}", child.subagent_id))
-            })
-            .map(|child| child.subagent_id.clone())
-            .collect();
         let review_open = tile.live_activity.expanded.contains("review");
-        for (kind, child) in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
+        for kind in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
             .into_iter()
-            .map(|kind| (kind, String::new()))
-            .chain(children.into_iter().map(|child| (ReadKind::Tail, child)))
-            .chain(review_open.then(|| (ReadKind::Review, String::new())))
+            .chain(review_open.then_some(ReadKind::Review))
         {
             if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
             }
-            if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, child: pending_child, .. }) if *tile == key && *pending == kind && *pending_child == child)) { continue; }
+            if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, .. }) if *tile == key && *pending == kind)) { continue; }
             // One git read per working directory: a sibling tile's read in flight answers this tile too.
             if kind == ReadKind::Git && self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { kind: ReadKind::Git, path: pending, .. }) if *pending == cwd)) { continue; }
             let operation = Operation::StatusStack(Request::Read {
@@ -64,7 +48,6 @@ impl Workspace {
                 session: session.clone(),
                 revision,
                 kind,
-                child: child.clone(),
                 path: cwd.clone(),
             });
             match kind {
@@ -91,16 +74,6 @@ impl Workspace {
                         operation,
                         ReadGit {
                             path: cwd.clone().unwrap_or_default(),
-                        },
-                        cx,
-                    );
-                }
-                ReadKind::Tail => {
-                    self.call(
-                        operation,
-                        ReadTail {
-                            session_id: session.clone(),
-                            subagent_id: child,
                         },
                         cx,
                     );
@@ -140,7 +113,6 @@ impl Workspace {
                     session,
                     revision,
                     kind: ReadKind::Review,
-                    child: String::new(),
                     path: Some(path.clone()),
                 }),
                 ReadReview {
@@ -149,8 +121,6 @@ impl Workspace {
                 },
                 cx,
             );
-        } else if id.starts_with("child:") {
-            self.refresh_status_stack(key, cx);
         }
         cx.notify();
     }
@@ -235,7 +205,6 @@ impl Workspace {
                 session,
                 revision,
                 kind,
-                child,
                 path,
             } => {
                 let Some(tile) = self.tile_mut(key).filter(|tile| {
@@ -313,26 +282,6 @@ impl Workspace {
                         }
                         Err(_) => tile.live_activity.review_error = true,
                     },
-                    ReadKind::Tail => {
-                        if let Some(item) = tile.live_activity.subagents.get_mut(&child) {
-                            item.tail = Some(
-                                reply
-                                    .decode::<ReadTail>()
-                                    .ok()
-                                    .filter(|tail| tail.available)
-                                    .map(|tail| {
-                                        let start = tail
-                                            .text
-                                            .char_indices()
-                                            .rev()
-                                            .nth(16_383)
-                                            .map_or(0, |(index, _)| index);
-                                        tail.text[start..].to_owned()
-                                    })
-                                    .unwrap_or_default(),
-                            );
-                        }
-                    }
                 }
             }
             Request::Stop {

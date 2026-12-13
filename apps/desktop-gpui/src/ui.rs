@@ -2278,6 +2278,11 @@ impl Workspace {
         state["activityStack"] = json!({
             "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
+            "cards": tile.live_activity.session_cards().into_iter().map(|child| json!({
+                "id": child.subagent_id,
+                "title": self.session_card_title(child),
+                "session": child.child_session_id,
+            })).collect::<Vec<_>>(),
             "todos": tile.live_activity.todos.len(),
             "processes": tile.live_activity.processes.len(),
             "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),
