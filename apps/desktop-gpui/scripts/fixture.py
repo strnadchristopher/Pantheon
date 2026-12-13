@@ -19,7 +19,7 @@ import zlib
 if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
 if "VoiceFixture" not in globals():
-    from voice_fixture import VoiceFixture
+    from voice_fixture import CONTINUITY_RESULT, VoiceFixture
 if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 
@@ -155,6 +155,7 @@ class Fixture:
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
                       if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+        self.held_voice_task = None
         self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
@@ -1109,7 +1110,7 @@ class Fixture:
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1"] if self.board_on else [])
-                    + (["native-live-voice-v1"] if self.voice else []),
+                    + (["native-live-voice-v1", "native-live-voice-engines-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -1296,6 +1297,8 @@ class Fixture:
                 return {"status": "rejected", "execution_generation": row["generation"], "authority_epoch": 1}
             if not row["running"] or p["execution_generation"] != row["generation"]:
                 raise ValueError("stale generation")
+            if self.voice and self.voice.session == sid and self.held_voice_task == sid:
+                self.voice.record("steer", generation=row["generation"], text=p["text"])
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
@@ -1512,6 +1515,9 @@ class Fixture:
             self.append_message(sid, "assistant", "Voice receipt recovered.")
             row["running"] = False
             receipt.update(status="terminal", outcome="completed", admission_id=p["input_id"])
+        elif spoken and text == "Fixture continuity":
+            self.held_voice_task = sid
+            self.event(sid, "tool.start", {"name": "fixture_check", "args": "fixture private tool arguments"})
         elif text.casefold() == "fixture approval":
             prompt = {"kind": "approval", "prompt_id": p["input_id"],
                       "command": "Render synthetic release notes", "choices": ["once", "deny"],
@@ -1538,6 +1544,17 @@ class Fixture:
         elif text.casefold() != "fixture hold":
             self.complete(sid, f"Fixture reply: {text}")
         return receipt
+
+    def release_voice_task(self):
+        if self.held_voice_task is None:
+            return
+        release = self.voice.log.with_name("voice-finish-task")
+        if release.exists():
+            release.unlink()
+            sid = self.held_voice_task
+            self.held_voice_task = None
+            self.complete(sid, CONTINUITY_RESULT)
+            self.voice.record("fixture_task_finished")
 
     def release_stream(self):
         if self.canvas_pending is not None and self.canvas_media_delivered:
@@ -1706,6 +1723,10 @@ class Fixture:
         if p["execution_generation"] != row["generation"]:
             raise ValueError("stale_generation")
         if method == "session.interrupt":
+            if self.voice and self.voice.session == sid:
+                self.voice.record("agent_interrupt", generation=row["generation"])
+                if self.held_voice_task == sid:
+                    self.held_voice_task = None
             row["prompts"].clear()
             if self.quota_log_path:
                 gate = self.quota_log_path.with_name("composer-stop-terminal.hold")
@@ -1721,6 +1742,8 @@ class Fixture:
         if value not in prompt["choices"]:
             raise ValueError("invalid_params")
         row["prompts"].remove(prompt)
+        if self.voice and self.voice.session == sid:
+            self.voice.record("prompt_answer", prompt_kind=prompt["kind"], value=value)
         self.event(sid, prompt["kind"] + ".settled", {"prompt_id": prompt["prompt_id"]})
         self.complete(sid, f"Fixture response recorded: {value}")
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
@@ -1734,6 +1757,7 @@ def dispatch(fixture, request):
     if "voice_live" in request:
         if fixture.voice is not None:
             fixture.voice.request(request, fixture.subscriptions)
+            fixture.release_voice_task()
         return
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
         return

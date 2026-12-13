@@ -1,9 +1,11 @@
-//! Native GPT-Live transport and device-independent audio processing.
+//! Native Live voice transport and device-independent audio processing.
+mod continuity;
 use crate::wire::{Message, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub use continuity::*;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -11,35 +13,125 @@ pub const UPLOAD_RATE: u32 = 24_000;
 pub const FRAME_MS: u32 = 20;
 pub const FRAME_SAMPLES: usize = (UPLOAD_RATE * FRAME_MS / 1000) as usize;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineChoice {
+    #[default]
+    Gpt,
+    ChatGpt,
+    ElevenLabs,
+    Grok,
+    Gemini,
+}
+
+impl EngineChoice {
+    pub const ALL: [Self; 5] = [
+        Self::Gpt,
+        Self::ChatGpt,
+        Self::ElevenLabs,
+        Self::Grok,
+        Self::Gemini,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Gpt => "gpt-live",
+            Self::ChatGpt => "chatgpt-live",
+            Self::ElevenLabs => "elevenlabs-live",
+            Self::Grok => "grok-live",
+            Self::Gemini => "gemini-live",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gpt => "GPT-Live API",
+            Self::ChatGpt => "ChatGPT plan",
+            Self::ElevenLabs => "ElevenLabs",
+            Self::Grok => "Grok",
+            Self::Gemini => "Gemini",
+        }
+    }
+
+    pub fn disclosure(self) -> &'static str {
+        match self {
+            Self::Gpt => {
+                "OpenAI receives the audio and text. Usage is billed to the gateway profile’s OpenAI API account."
+            }
+            Self::ChatGpt => {
+                "OpenAI receives the audio and text. This uses the gateway profile’s ChatGPT subscription allowance only."
+            }
+            Self::ElevenLabs => {
+                "ElevenLabs receives the audio and text. This uses the gateway profile’s ElevenLabs account and its plan or usage billing."
+            }
+            Self::Grok => {
+                "xAI receives the audio and text. Usage is billed to the gateway profile’s xAI API account."
+            }
+            Self::Gemini => {
+                "Google receives the audio and text. Usage counts toward the gateway profile’s Gemini API quota and billing plan."
+            }
+        }
+    }
+
+    pub fn uses_gpt_live(self) -> bool {
+        matches!(self, Self::Gpt | Self::ChatGpt)
+    }
+}
+
 pub fn open_frame(
     stream: u64,
     session_id: &str,
     subscription_id: &str,
     history: &[(String, String)],
+    engine: Option<EngineChoice>,
 ) -> Value {
-    json!({"voice_live": "open", "stream": stream, "session_id": session_id,
-           "subscription_id": subscription_id, "history": history})
+    let mut frame = json!({"voice_live": "open", "stream": stream, "session_id": session_id,
+                           "subscription_id": subscription_id, "history": history});
+    if let Some(engine) = engine {
+        frame["engine"] = json!(engine.wire());
+    }
+    frame
+}
+
+pub fn started_engine(requested: Option<EngineChoice>, message: &Value) -> Option<EngineChoice> {
+    let expected = requested.unwrap_or_default();
+    match message.get("engine") {
+        Some(engine) if engine.as_str() == Some(expected.wire()) => Some(expected),
+        None if requested.is_none() => Some(expected),
+        _ => None,
+    }
 }
 
 pub fn pcm_frame(stream: u64, samples: &[i16]) -> Value {
     json!({"voice_live": "pcm", "stream": stream, "data": STANDARD.encode(pcm_bytes(samples))})
 }
 
-pub fn update_frame(stream: u64, delegation: &str, content: &str, spoken: bool) -> Value {
-    let kind = if spoken {
-        "session.commentary.append"
-    } else {
-        "session.thinking.append"
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Update {
+    Thinking,
+    Commentary,
+    Result,
+}
+
+pub fn update_frame(
+    stream: u64,
+    delegation: &str,
+    content: &str,
+    kind: Update,
+    engine: EngineChoice,
+) -> Value {
+    let event = match kind {
+        Update::Thinking => "session.thinking.append",
+        Update::Commentary | Update::Result => "session.commentary.append",
     };
-    let content: String = content
-        .chars()
-        .scan(0, |bytes, ch| {
-            *bytes += ch.len_utf8();
-            (*bytes <= 1000).then_some(ch)
-        })
-        .collect();
-    json!({"voice_live": "send", "stream": stream,
-           "message": {"type": kind, "delegation_id": delegation, "content": content}})
+    let mut message = json!({"type": event, "delegation_id": delegation, "content": content});
+    if kind == Update::Result && !engine.uses_gpt_live() {
+        message["final"] = json!(true);
+    }
+    json!({"voice_live": "send", "stream": stream, "message": message})
+}
+
+pub fn interrupt_frame(stream: u64) -> Value {
+    json!({"voice_live": "interrupt", "stream": stream})
 }
 
 pub fn close_frame(stream: u64) -> Value {
@@ -91,7 +183,6 @@ pub struct Delegation {
     pub id: String,
     pub offset: u64,
     pub heard_at: Instant,
-    pub revision: u64,
 }
 
 #[derive(Debug, Default)]
@@ -100,6 +191,7 @@ pub struct Conversation {
     consumed: Option<u64>,
     discarded_through: Option<u64>,
     last_input: Option<Instant>,
+    seen: HashSet<String>,
     pub pending: VecDeque<Delegation>,
 }
 
@@ -111,6 +203,9 @@ impl Conversation {
             message["delta"].as_str(),
         ) && start <= end
             && !text.is_empty()
+            && !self.fragments.iter().any(|item| {
+                item.user == user && item.start == start && item.end == end && item.text == text
+            })
         {
             if user {
                 self.last_input = Some(now);
@@ -129,17 +224,111 @@ impl Conversation {
         }
     }
 
+    pub fn delegate(&mut self, id: &str, offset: u64, now: Instant) {
+        if id.is_empty()
+            || id.len() > 128
+            || self.seen.len() == 1024
+            || !self.seen.insert(id.into())
+            || self.pending.len() >= 8
+        {
+            return;
+        }
+        self.pending.push_back(Delegation {
+            id: id.into(),
+            offset,
+            heard_at: now,
+        });
+    }
+
+    pub fn caption(&self, user: bool) -> String {
+        let Some(latest) = self.fragments.iter().rev().find(|item| item.user == user) else {
+            return String::new();
+        };
+        let mut start = latest.start;
+        let mut parts = Vec::new();
+        for item in self
+            .fragments
+            .iter()
+            .rev()
+            .filter(|item| item.user == user)
+            .take(12)
+        {
+            if start.saturating_sub(item.end) > u64::from(END_MS) {
+                break;
+            }
+            start = start.min(item.start);
+            parts.push(item);
+        }
+        parts.sort_by_key(|item| (item.start, item.end));
+        let caption: String = parts
+            .into_iter()
+            .flat_map(|item| item.text.chars())
+            .take(240)
+            .collect();
+        if private_text(&caption) {
+            String::new()
+        } else {
+            caption
+        }
+    }
+
     /// The Live transcript is a stream of timed deltas. Wait for the captured utterance to
     /// end, for the deltas to settle, and for them to cover its voiced audio before acting.
+    #[cfg(test)]
     pub fn take_utterance(&mut self, offset: u64, speech: &Speech, now: Instant) -> Option<String> {
+        let text = self.utterance(Some(offset), speech, now)?;
+        self.consume(speech);
+        Some(text)
+    }
+
+    /// Output only. The caller has already matched the settled transcript to
+    /// speech; this cannot authorize a new task or change a running one.
+    pub fn question_route(&self, stream: u64, intent: Intent, speech: &Speech) -> Option<Route> {
+        if !matches!(intent, Intent::Replay | Intent::Status) {
+            return None;
+        }
         let (start, end) = speech.finalized()?;
-        if offset < start
-            || offset.saturating_sub(end) > 4000
-            || self
-                .consumed
-                .max(self.discarded_through)
-                .is_some_and(|floor| floor > start)
-            || now.duration_since(self.last_input?) < Duration::from_millis(1500)
+        let last = self
+            .fragments
+            .iter()
+            .filter(|part| part.user && part.end > start && part.start < end)
+            .map(|part| part.end)
+            .max()?;
+        Some(Route {
+            stream,
+            target: ReplyTarget::Transcript(last),
+        })
+    }
+
+    pub fn consume(&mut self, speech: &Speech) {
+        self.consumed = speech.finalized().map(|(_, end)| end);
+    }
+
+    pub fn settling(&self, now: Instant) -> bool {
+        self.last_input
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(1500))
+    }
+
+    pub fn superseded(&self, offset: u64, speech: &Speech) -> bool {
+        self.consumed.is_some_and(|end| offset <= end)
+            || speech
+                .voiced
+                .first()
+                .is_some_and(|(start, _)| offset < *start)
+    }
+
+    pub fn utterance(&self, offset: Option<u64>, speech: &Speech, now: Instant) -> Option<String> {
+        let (start, end) = speech.finalized()?;
+        if offset.is_some_and(|offset| {
+            offset < start
+                || offset > speech.uploaded + u64::from(FRAME_MS)
+                || offset.saturating_sub(end) > 4000
+        }) || self
+            .consumed
+            .max(self.discarded_through)
+            .is_some_and(|floor| floor > start)
+            || self.last_input.is_none()
+            || self.settling(now)
         {
             return None;
         }
@@ -151,6 +340,9 @@ impl Conversation {
         fragments.sort_by_key(|item| (item.start, item.end));
         if fragments.first()?.start.saturating_add(END_MS.into()) < start
             || fragments.last()?.end > end.saturating_add(END_MS.into())
+            || fragments
+                .windows(2)
+                .any(|pair| pair[0].end > pair[1].start.saturating_add(FRAME_MS.into()))
             || !speech.covered_by(&fragments)
         {
             return None;
@@ -164,11 +356,10 @@ impl Conversation {
         if text.is_empty() || text.chars().count() > 2500 {
             return None;
         }
-        self.consumed = Some(end);
         Some(text.to_owned())
     }
 
-    pub fn context(&self, projects: &[String], current: Option<&str>, offset: u64) -> String {
+    pub fn context(&self, projects: &[String], current: Option<&str>) -> String {
         let mut lines = vec![
             "Answer for this chat and profile only. Use the agent's tools for requested project details. Ask before a project is ambiguous.".to_owned(),
         ];
@@ -186,21 +377,7 @@ impl Conversation {
                     .join(", ")
             ));
         }
-        for item in self
-            .fragments
-            .iter()
-            .rev()
-            .filter(|item| item.start <= offset)
-            .take(8)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
-            let role = if item.user { "User" } else { "Voice" };
-            let text: String = item.text.chars().take(500).collect();
-            lines.push(format!("{role}: {}", text.trim()));
-        }
-        lines.join("\n").chars().take(6000).collect()
+        lines.join("\n")
     }
 }
 
@@ -299,10 +476,20 @@ pub struct Speech {
     voiced: Vec<(u64, u64)>,
     ended: bool,
     incomplete: bool,
+    pub started_at: Option<Instant>,
 }
 
 impl Speech {
+    #[cfg(test)]
     pub fn upload(&mut self, frame: &[i16], speaking: bool) {
+        self.upload_at(frame, speaking, Instant::now());
+    }
+
+    pub fn active(&self) -> bool {
+        !self.voiced.is_empty() && !self.ended
+    }
+
+    pub fn upload_at(&mut self, frame: &[i16], speaking: bool, now: Instant) {
         let start = self.uploaded;
         self.uploaded += u64::from(FRAME_MS);
         let level = rms(frame);
@@ -313,6 +500,9 @@ impl Speech {
                 self.voiced.clear();
                 self.ended = false;
                 self.incomplete = false;
+            }
+            if self.voiced.is_empty() {
+                self.started_at = Some(now);
             }
             if self
                 .voiced
@@ -333,7 +523,7 @@ impl Speech {
     }
 
     pub fn invalidate(&mut self) {
-        self.incomplete = true;
+        self.incomplete = !self.voiced.is_empty();
     }
 
     fn finalized(&self) -> Option<(u64, u64)> {
@@ -655,13 +845,19 @@ pub fn parse(value: &Value) -> Option<Incoming> {
 pub fn failure_label(reason: &str) -> &'static str {
     match reason {
         "no_key" => "The gateway profile needs an OpenAI API key for GPT-Live.",
+        "missing_credential" => {
+            "The gateway profile needs credentials for the selected voice provider."
+        }
+        "missing_webrtc" => "The gateway needs WebRTC support for the selected voice provider.",
+        "allowance" => "The selected voice account’s allowance is unavailable or exhausted.",
+        "unsupported_engine" => "This gateway does not support the selected voice provider.",
         "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
         "disconnected" | "gateway_closed" => {
             "Voice disconnected. Start again when the chat reconnects."
         }
         "provider_error" => {
-            "GPT-Live could not continue. Check the gateway's OpenAI access and try again."
+            "The selected voice provider could not continue. Check the gateway profile and try again."
         }
         _ => "Voice ended. Start again to reconnect.",
     }
@@ -670,6 +866,41 @@ pub fn failure_label(reason: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_open_omits_engine_and_explicit_subscription_is_never_rewritten() {
+        assert!(
+            open_frame(1, "chat", "sub", &[], None)
+                .get("engine")
+                .is_none()
+        );
+        assert_eq!(
+            open_frame(2, "chat", "sub", &[], Some(EngineChoice::ChatGpt))["engine"],
+            "chatgpt-live"
+        );
+        assert!(
+            started_engine(Some(EngineChoice::ChatGpt), &json!({"engine":"gpt-live"})).is_none()
+        );
+        assert!(started_engine(Some(EngineChoice::ChatGpt), &json!({})).is_none());
+        assert_eq!(started_engine(None, &json!({})), Some(EngineChoice::Gpt));
+    }
+
+    #[test]
+    fn only_non_gpt_terminal_commentary_uses_the_final_field() {
+        for engine in EngineChoice::ALL {
+            for kind in [Update::Thinking, Update::Commentary, Update::Result] {
+                let frame = update_frame(1, "work", "A short result.", kind, engine);
+                assert_eq!(
+                    frame["message"].get("final").and_then(Value::as_bool),
+                    (kind == Update::Result && !engine.uses_gpt_live()).then_some(true)
+                );
+            }
+        }
+        assert_eq!(
+            interrupt_frame(17),
+            json!({"voice_live":"interrupt","stream":17})
+        );
+    }
 
     #[test]
     fn downsampling_mixes_resamples_and_frames() {
@@ -784,6 +1015,42 @@ mod tests {
             conversation.take_utterance(610, &speech, now + Duration::from_secs(3)),
             None
         );
+    }
+
+    #[test]
+    fn duplicate_transcript_and_delegations_cannot_route_twice_or_replace_the_utterance() {
+        let mut conversation = Conversation::default();
+        let mut speech = Speech::default();
+        let now = Instant::now();
+        for _ in 0..10 {
+            speech.upload(&[10000; FRAME_SAMPLES], false);
+        }
+        for _ in 0..35 {
+            speech.upload(&[0; FRAME_SAMPLES], false);
+        }
+        for _ in 0..2 {
+            conversation.transcript(
+                &json!({"start_ms":0,"end_ms":200,"delta":"Cancel that task"}),
+                true,
+                now,
+            );
+            conversation.delegate("work", 200, now);
+        }
+        let settled = now + Duration::from_secs(2);
+        assert_eq!(conversation.pending.len(), 1);
+        assert_eq!(
+            conversation
+                .utterance(Some(200), &speech, settled)
+                .as_deref(),
+            Some("Cancel that task")
+        );
+        assert_eq!(conversation.utterance(Some(2000), &speech, settled), None);
+        conversation.transcript(
+            &json!({"start_ms":20,"end_ms":200,"delta":"Use the draft"}),
+            true,
+            now,
+        );
+        assert_eq!(conversation.utterance(Some(200), &speech, settled), None);
     }
 
     #[test]

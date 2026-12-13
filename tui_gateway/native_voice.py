@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import sqlite3
+from time import monotonic
 from contextlib import suppress
 from pathlib import Path
 
@@ -127,6 +128,12 @@ def _history(value):
     ]
 
 
+_LOCAL_QUESTIONS = {
+    "repeat the result", "what was the result", "read the result", "status", "what's the status",
+    "what is the status", "how far along are you", "how is it going", "are you done", "is it done", "any progress",
+}
+
+
 class NativeVoice:
     def __init__(self, connection, write, *, dial=_connect, startup=_startup):
         self.connection = connection
@@ -141,6 +148,9 @@ class NativeVoice:
         self.socket = None
         self.ready = False
         self.delegations = {}
+        self.reply_window = None
+        self.input_tail = ""
+        self.input_end = -1
         self.engine = _GPT_LIVE
         self.explicit_engine = False
         self.append_sequence = 0
@@ -208,6 +218,20 @@ class NativeVoice:
                 await self.close()
                 await self._emit("closed", stream, reason="backlog")
 
+    def _track_question(self, start, end, delta):
+        # A provider can transcribe a question without issuing a delegation.
+        # Only the latest matching input may receive one spoken response. The
+        # native client also checks the complete utterance against mic audio.
+        if end <= self.input_end:
+            return
+        if self.input_end < 0 or start - self.input_end > 500:
+            self.input_tail = ""
+        self.input_tail = (self.input_tail + delta)[-100:]
+        self.input_end = end
+        text = self.input_tail.lower().strip().rstrip(".!?,").removeprefix("please ")
+        text = text.removesuffix(" please").rstrip(",")
+        self.reply_window = (end, monotonic() + 10) if text in _LOCAL_QUESTIONS else None
+
     def _command(self, op, frame):
         if op == "pcm":
             audio = frame.get("data")
@@ -222,6 +246,15 @@ class NativeVoice:
             if not isinstance(message, dict):
                 return None
             kind, task, content = (message.get(k) for k in ("type", "delegation_id", "content"))
+            if "reply_to_ms" in message:
+                offset = message["reply_to_ms"]
+                if (self.reply_window and type(offset) is int and offset == self.reply_window[0]
+                        and monotonic() < self.reply_window[1] and "delegation_id" not in message
+                        and kind == "session.commentary.append" and isinstance(content, str)
+                        and content.strip() and len(content.encode("utf-8", "replace")) <= 1200):
+                    self.reply_window = None
+                    return {"type": kind, "delegation_id": None, "content": content}
+                return None
             if isinstance(kind, str) and kind in _APPEND_EVENTS and isinstance(task, str) and self.delegations.get(task) is False:
                 if isinstance(content, str) and content.strip() and len(content.encode("utf-8", "replace")) <= 1200:
                     # Terminal is a native bridge hint. The streaming APIs consume their normal
@@ -276,6 +309,8 @@ class NativeVoice:
                 if (not isinstance(delta, str) or not 0 < len(delta) <= 2500
                         or type(start) is not int or type(end) is not int or not 0 <= start <= end < 2**64):
                     continue
+                if kind == "session.input_transcript.delta":
+                    self._track_question(start, end, delta)
                 message = {"type": kind, "delta": delta, "start_ms": start, "end_ms": end}
                 if not await self._emit("message", stream, message=message):
                     break
@@ -415,6 +450,9 @@ class NativeVoice:
     def _reset(self):
         self.stream = self.session_id = self.subscription = self.queue = self.task = None
         self.delegations.clear()
+        self.reply_window = None
+        self.input_tail = ""
+        self.input_end = -1
         self.append_sequence = 0
         self.engine = _GPT_LIVE
         self.explicit_engine = False
