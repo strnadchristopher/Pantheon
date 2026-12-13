@@ -66,8 +66,9 @@ def journey(window, out, _log):
         blank = next((name for name in initial["anchors"] if name.startswith("tile-close-")), None)
     open_chat(window, source)
     if blank is not None:
-        window.click(blank)
-        window.state(session=source, tabs=1)
+        # Opening a chat from the sidebar replaces the sole empty tab.
+        frame = window.state(session=source, tabs=1)
+        require(blank not in frame["anchors"], "opening a chat kept the empty tab")
     window.click("layout-columns")
     window.state(layout="columns")
     open_chat(window, target)
