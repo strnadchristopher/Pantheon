@@ -143,7 +143,7 @@ def test_live_audio_and_delegation_share_a_scoped_gateway_connection(monkeypatch
             assert provider.outbound.empty()
             await provider.inbound.put({"type": "session.started", "session": {"id": "private-provider-id"}})
             ready = (await peer.frame())["message"]
-            assert ready == {"type": "session.started", "agent": "Served bot", "projects": ["Scoped project"]}
+            assert ready == {"type": "session.started", "agent": "Served bot", "projects": ["Scoped project"], "engine": "gpt-live", "can_interrupt": False}
             await peer.inbound.put({"voice_live": "pcm", "stream": 2, "data": pcm})
             assert await provider.command() == {"type": "session.input_audio.append", "audio": pcm}
 

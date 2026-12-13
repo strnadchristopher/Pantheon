@@ -8,8 +8,8 @@ VOICE_DEFAULTS = {
     #              selected); needs an OpenAI API key. $0.05/min voice layer billing.
     "voice_chat_mode": "chained",
     "gpt_live": {
-        "model": "gpt-live-1",
-        "voice": "marin",  # marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
+        "model": "gpt-live-1.1",
+        "voice": "marin",  # marin | cedar | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
