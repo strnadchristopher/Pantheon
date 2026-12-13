@@ -151,6 +151,34 @@ def test_rtc_requires_provider_started_and_preserves_the_live_dialect(rtc):
     asyncio.run(exercise())
 
 
+def test_microphone_burst_preserves_first_and_last_frames(rtc):
+    from speech.voice import native_rtc
+
+    async def exercise():
+        from collections import deque
+        from types import SimpleNamespace
+
+        queue = deque(maxlen=native_rtc._AUDIO_FRAMES)
+        socket = SimpleNamespace(_input=queue, _closing=False, _close_task=None, _loop=asyncio.get_running_loop())
+        mic = native_rtc._microphone_track(queue, socket._loop)
+
+        async def burst():
+            for index in range(1, 17):
+                audio = base64.b64encode(struct.pack("<h", index) * 480).decode()
+                await native_rtc._RTCSocket._append_audio(socket, audio)
+
+        async with asyncio.timeout(3):
+            producer = asyncio.create_task(burst())
+            await asyncio.sleep(.2)  # longer than the disposable speaker queue
+            assert not producer.done()
+            for index in range(1, 17):
+                frame = await mic.recv()
+                assert struct.unpack_from("=h", frame.planes[0])[0] == index
+            await producer
+
+    asyncio.run(exercise())
+
+
 def test_rtc_converts_duplex_audio_and_discards_idle_and_stale_output(rtc):
     from speech.voice.native_rtc import connect_rtc
 

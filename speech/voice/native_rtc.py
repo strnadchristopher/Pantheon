@@ -61,7 +61,9 @@ def _microphone_track(queue, loop):
             await asyncio.sleep(max(0, self.deadline - now))
             self.deadline += _FRAME_TIME
 
-            pcm = _fresh_audio(queue, loop.time()) or _SILENCE
+            # Capture is ordered speech, not replaceable speaker output. Backpressure
+            # the producer instead of losing the first words after a reconnect.
+            pcm = queue.popleft() if queue else _SILENCE
             frame = AudioFrame(format="s16", layout="mono", samples=_SAMPLES)
             frame.planes[0].update(_pcm_order(pcm))
             frame.sample_rate = _RATE
@@ -219,19 +221,25 @@ class _RTCSocket:
         if not self._started or self._closing:
             raise ConnectionError("WebRTC session is unavailable")
         if kind == "session.input_audio.append":
-            self._append_audio(event.get("audio"))
+            await self._append_audio(event.get("audio"))
         elif kind in _APPENDS:
             self._append_context(event)
         else:
             raise ValueError("Unsupported WebRTC voice command")
 
-    def _append_audio(self, audio):
+    async def _append_audio(self, audio):
         if not isinstance(audio, str) or len(audio) != _BASE64_FRAME_SIZE:
             raise ValueError("Expected one 20 ms PCM16 frame")
         pcm = base64.b64decode(audio, validate=True)
         if len(pcm) != len(_SILENCE):
             raise ValueError("Expected one 20 ms PCM16 frame")
-        self._input.append((self._loop.time(), pcm))
+        # The gateway bounds send time. A stalled peer fails the call rather
+        # than admitting a truncated utterance as a complete instruction.
+        while len(self._input) >= _AUDIO_FRAMES:
+            await asyncio.sleep(_FRAME_TIME / 2)
+            if self._closing or self._close_task is not None:
+                raise ConnectionError("WebRTC socket is closed")
+        self._input.append(pcm)
 
     def _append_context(self, event):
         content = event.get("content")

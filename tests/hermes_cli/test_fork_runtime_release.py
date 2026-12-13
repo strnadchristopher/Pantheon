@@ -28,6 +28,11 @@ def test_beta_plugin_selection_covers_messaging_and_memory():
         assert f"{req.name}=={packages[req.name]}" in selected
 
 
+def test_old_candidate_does_not_request_unknown_voice_extra(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
+    assert release._rtc_extras(tmp_path) == []
+
+
 def test_native_voice_runtime_locks_webrtc_and_safe_audio_decoder():
     import tomllib
     from pathlib import Path
@@ -98,6 +103,8 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
         if argv[1] == "fetch":
             assert argv[-2:] == ["https://github.com/strnadchristopher/Pantheon.git",
                                  f"refs/tags/fork-{candidate.build}"]
+        if argv[1:2] == ["checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
         if argv[1:2] == ["rev-parse"]:
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
@@ -144,6 +151,8 @@ def test_stage_installs_enabled_plugin_dependencies_before_publication(tmp_path,
         assert env["HERMES_HOME"] != str(home)
         assert env["HERMES_RUNTIME_DIR"] == str(directory / "tools")
         assert not (directory / "verified.json").exists()
+        if argv[1:2] == ["checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
         if argv[1:2] == ["rev-parse"]:
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
@@ -456,6 +465,8 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
         if argv[:2] == ["git", "fetch"]:
             assert argv[-2:] == [release.FORK + ".git", "refs/heads/beta"]
             fetched.append(cwd)
+        if argv[:2] == ["git", "checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\npantheon-rtc=[]\n")
         if argv[:2] == ["git", "rev-parse"]:
             if cwd.parent == old_dir:
                 return old.commit
