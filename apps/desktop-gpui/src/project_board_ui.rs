@@ -85,7 +85,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // Classic keeps its own single-chat layout; the board lives in the Portal shell.
-        if !self.pantheon_supported() || self.classic {
+        if !self.board_supported() || self.classic {
             return None;
         }
         let open = self.boards.menu_open;
@@ -222,7 +222,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let boards = &self.boards;
-        if !boards.open && !boards.moving && boards.progress <= 0. {
+        if !self.board_supported() || (!boards.open && !boards.moving && boards.progress <= 0.) {
             return None;
         }
         let width = width.max(320.);
@@ -1283,7 +1283,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if !self.pantheon_supported() {
+        if !self.board_supported() {
             return Vec::new();
         }
         let mut rows = Vec::new();
@@ -1337,6 +1337,9 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.board_supported() {
+            return None;
+        }
         let fields = self
             .boards
             .fields

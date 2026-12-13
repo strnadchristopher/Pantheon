@@ -168,7 +168,7 @@ pub(crate) struct Boards {
     /// Panel tiles whose parked draft was listed in the sidebar before the board
     /// took it: parked again, it is listed again.
     listed: Vec<u64>,
-    /// Earlier panel tiles still finishing a request.
+    /// Earlier panel tiles still holding attachments or waiting to park.
     retired: Vec<u64>,
     /// The tile the panel shows: its own, or a workspace tile already showing that chat.
     pub shown: Option<u64>,
@@ -323,6 +323,15 @@ impl Boards {
 }
 
 impl Workspace {
+    pub(crate) fn board_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == "project-board-v1")
+        })
+    }
+
     pub(crate) fn board_open(&self) -> bool {
         self.boards.open
     }
@@ -330,7 +339,10 @@ impl Workspace {
     /// The board covers the sessions entirely and has stopped moving: the
     /// sessions underneath need not be drawn.
     pub(crate) fn board_covers(&self) -> bool {
-        self.boards.open && !self.boards.moving && self.boards.progress >= 1.
+        self.board_supported()
+            && self.boards.open
+            && !self.boards.moving
+            && self.boards.progress >= 1.
     }
 
     pub(crate) fn is_board_tile(&self, key: u64) -> bool {
@@ -338,12 +350,23 @@ impl Workspace {
     }
 
     /// The tiles the layout arranges: the board's own chat is never one.
-    pub(crate) fn layout_keys(&self) -> Vec<u64> {
+    fn layout_tiles(&self) -> impl Iterator<Item = &Tile> {
         self.tabs
             .iter()
-            .map(|tile| tile.key)
-            .filter(|key| !self.is_board_tile(*key))
-            .collect()
+            .filter(|tile| !self.is_board_tile(tile.key))
+    }
+
+    pub(crate) fn layout_count(&self) -> usize {
+        self.layout_tiles().count()
+    }
+
+    pub(super) fn claim_retired_tile(&mut self, key: u64) {
+        self.boards.retired.retain(|other| *other != key);
+        self.boards.listed.retain(|other| *other != key);
+    }
+
+    pub(crate) fn layout_keys(&self) -> Vec<u64> {
+        self.layout_tiles().map(|tile| tile.key).collect()
     }
 
     /// The tile the sessions area shows. While the board's own chat is the
@@ -403,7 +426,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.boot != Boot::Ready || self.classic || self.pantheon.project(&project).is_none() {
+        if !self.board_supported()
+            || self.boot != Boot::Ready
+            || self.classic
+            || self.pantheon.project(&project).is_none()
+        {
             return;
         }
         if self.current_overlay().is_some() {
@@ -480,26 +507,44 @@ impl Workspace {
                 .filter(|key| exists(self, *key))
                 .collect();
             let focus = saved.focus.unwrap_or_else(|| self.focus.clone());
-            window.on_next_frame(move |window, _| focus.focus(window));
+            self.focus_board_next_frame(focus, window, cx);
         }
         self.settle_active();
         self.schedule_save(cx);
         cx.notify();
     }
 
-    /// The active tile went away with the board's chat: back to the sessions'.
-    fn settle_active(&mut self) {
-        let alive = self
-            .tabs
-            .iter()
-            .any(|tile| tile.key == self.active && !self.is_board_tile(tile.key));
-        if !alive || (!self.boards.open && self.is_board_tile(self.active)) {
-            self.active = self.stage_key();
-            if self.is_board_tile(self.active)
-                && let Some(key) = self.layout_keys().first()
+    fn focus_board_next_frame(&self, focus: FocusHandle, window: &mut Window, cx: &Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let generation = self.connection;
+        window.on_next_frame(move |window, cx| {
+            if workspace
+                .upgrade()
+                .is_some_and(|app| app.read(cx).connection == generation)
             {
-                self.active = *key;
+                focus.focus(window);
             }
+        });
+    }
+
+    /// Keep the current panel or layout tile active if it still exists.
+    fn settle_active(&mut self) {
+        if self.tabs.iter().any(|tile| {
+            tile.key == self.active
+                && (!self.is_board_tile(tile.key) || self.boards.shown == Some(tile.key))
+        }) {
+            return;
+        }
+        let keys = self.layout_keys();
+        if let Some(key) = self
+            .boards
+            .saved
+            .as_ref()
+            .map(|saved| saved.active)
+            .filter(|key| keys.contains(key))
+            .or_else(|| keys.first().copied())
+        {
+            self.active = key;
         }
     }
 
@@ -705,11 +750,12 @@ impl Workspace {
         board.edit(&panel.card, &text);
         self.boards.save_token += 1;
         let token = self.boards.save_token;
+        let generation = self.connection;
         let (project, id) = (panel.project.clone(), panel.card.clone());
         cx.spawn(async move |app, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = app.update(cx, |app, cx| {
-                if app.boards.save_token == token {
+                if app.connection == generation && app.boards.save_token == token {
                     app.send_board_save(project, id, cx);
                 }
             });
@@ -719,8 +765,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Take the To Do editor's text now and send it (switching, closing, Start).
-    fn flush_board_body(&mut self, cx: &mut Context<Self>) {
+    /// Capture the latest committed words before saving the owning profile.
+    pub(super) fn capture_board_body(&mut self, cx: &mut Context<Self>) {
         let Some((panel, editor)) = self.boards.body.clone() else {
             return;
         };
@@ -729,8 +775,14 @@ impl Workspace {
             let text = editor.text.clone();
             self.boards.board(&panel.project).edit(&panel.card, &text);
         }
-        self.boards.save_token += 1;
-        self.send_board_save(panel.project, panel.card, cx);
+    }
+
+    fn flush_board_body(&mut self, cx: &mut Context<Self>) {
+        self.capture_board_body(cx);
+        if let Some((panel, _)) = &self.boards.body {
+            self.boards.save_token += 1;
+            self.send_board_save(panel.project.clone(), panel.card.clone(), cx);
+        }
     }
 
     /// Enter in the To Do editor writes a new line; it never sends anything.
@@ -754,22 +806,25 @@ impl Workspace {
     /// Show the card's chat in the panel: the very tile already showing it, else
     /// the panel's own tile with the chat's saved draft.
     fn board_show_session(&mut self, sid: String, title: String, cx: &mut Context<Self>) {
-        let open_elsewhere = self
+        let existing = self
             .tabs
             .iter()
-            .find(|tile| {
-                tile.stored.as_deref() == Some(sid.as_str()) && !self.is_board_tile(tile.key)
-            })
-            .map(|tile| tile.key);
-        if let Some(key) = open_elsewhere {
-            self.drop_board_tile(cx);
+            .find(|tile| tile.stored.as_deref() == Some(&sid))
+            .map(|tile| (tile.key, tile.session.is_none()));
+        if let Some((key, needs_resume)) = existing {
+            if self.boards.tile != Some(key) {
+                // Reclaim the retained owner before retiring the current panel.
+                let retained = self.boards.retired.contains(&key);
+                self.boards.retired.retain(|other| *other != key);
+                self.drop_board_tile(cx);
+                if retained {
+                    self.boards.tile = Some(key);
+                    if needs_resume {
+                        self.resume(key, cx);
+                    }
+                }
+            }
             self.boards.shown = Some(key);
-        } else if self.boards.tile.is_some_and(|key| {
-            self.tabs
-                .iter()
-                .any(|tile| tile.key == key && tile.stored.as_deref() == Some(sid.as_str()))
-        }) {
-            self.boards.shown = self.boards.tile;
         } else {
             self.drop_board_tile(cx);
             let parked = self
@@ -839,7 +894,7 @@ impl Workspace {
         self.retire_board_tiles(cx);
     }
 
-    /// Park finished panel tiles. One still waiting on a request stays until it settles.
+    /// Keep attachments on their live tile. Only text and sends can be parked.
     fn retire_board_tiles(&mut self, cx: &mut Context<Self>) {
         let retired = std::mem::take(&mut self.boards.retired);
         let mut changed = false;
@@ -848,7 +903,11 @@ impl Workspace {
                 continue;
             };
             let tile = &self.tabs[index];
-            let busy = tile.submission.pending().is_some()
+            let busy = tile.picking_attachments
+                || tile.staging
+                || !tile.images.is_empty()
+                || !tile.draft.read(cx).pasted.is_empty()
+                || tile.submission.pending().is_some()
                 || tile.refreshing
                 || tile.creating.is_some()
                 || tile.outbox.first().is_some_and(|entry| {
@@ -914,11 +973,13 @@ impl Workspace {
         if self.parked_drafts.len() < 32 {
             return true;
         }
-        if let Some(index) = self
-            .parked_drafts
-            .iter()
-            .position(|draft| draft.board && draft.text.is_empty())
-        {
+        if let Some(index) = self.parked_drafts.iter().position(|draft| {
+            draft.board
+                && draft.text.is_empty()
+                && draft.unsettled.is_none()
+                && draft.optimistic.is_none()
+                && draft.outbox.is_empty()
+        }) {
             self.parked_drafts.remove(index);
             return true;
         }
@@ -1106,6 +1167,9 @@ impl Workspace {
     // --- reads -----------------------------------------------------------------------
 
     pub(crate) fn list_board(&mut self, cx: &mut Context<Self>) {
+        if !self.board_supported() {
+            return;
+        }
         let Some(project) = self.boards.project.clone() else {
             return;
         };
@@ -1138,7 +1202,7 @@ impl Workspace {
     }
 
     pub(crate) fn read_board_settings(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        if !self.pantheon_supported() {
+        if !self.board_supported() {
             return;
         }
         let reading = self.requests.values().any(|op| {
@@ -1176,6 +1240,9 @@ impl Workspace {
         change: model::ConfigureBoard,
         cx: &mut Context<Self>,
     ) {
+        if !self.board_supported() {
+            return;
+        }
         let key = change.project_id.clone().unwrap_or_default();
         let slot = match &change.project_id {
             None => &mut self.boards.global,
@@ -1289,6 +1356,9 @@ impl Workspace {
 
     /// The project editor opened: its repository and base branch fields.
     pub(crate) fn open_board_fields(&mut self, project: String, cx: &mut Context<Self>) {
+        if !self.board_supported() {
+            return;
+        }
         if self
             .boards
             .fields
@@ -1304,8 +1374,17 @@ impl Workspace {
         let repo = field("owner/repo", cx);
         let branch = field("main", cx);
         for editor in [&repo, &branch] {
-            cx.observe(editor, |app, _, cx| app.schedule_board_fields(cx))
-                .detach();
+            cx.observe(editor, |app, editor, cx| {
+                if app
+                    .boards
+                    .fields
+                    .as_ref()
+                    .is_some_and(|f| f.repo == editor || f.branch == editor)
+                {
+                    app.schedule_board_fields(cx);
+                }
+            })
+            .detach();
         }
         self.boards.fields = Some(Fields {
             project: project.clone(),
@@ -1357,10 +1436,16 @@ impl Workspace {
         }
         fields.token += 1;
         let token = fields.token;
+        let editor = fields.repo.entity_id();
         cx.spawn(async move |app, cx| {
             cx.background_executor().timer(FIELDS_AFTER).await;
             let _ = app.update(cx, |app, cx| {
-                if app.boards.fields.as_ref().is_some_and(|f| f.token == token) {
+                if app
+                    .boards
+                    .fields
+                    .as_ref()
+                    .is_some_and(|f| f.repo.entity_id() == editor && f.token == token)
+                {
                     app.save_board_fields(cx);
                 }
             });
@@ -1583,7 +1668,12 @@ impl Workspace {
         // Its project was deleted, Classic took over, or the gateway is gone
         // (a brief reconnect keeps the board).
         let gone = !matches!(self.boot, Boot::Ready | Boot::Reconnecting);
-        if self.boards.open && (deleted || self.classic || gone) {
+        if self.boards.open
+            && (deleted
+                || self.classic
+                || gone
+                || (self.boot == Boot::Ready && !self.board_supported()))
+        {
             self.close_board(window, cx);
         }
         let now = Instant::now();
@@ -1625,7 +1715,7 @@ impl Workspace {
         }
         for handle in [&mut self.boards.picker_focus, &mut self.boards.new_focus] {
             if handle.is_none() {
-                *handle = Some(cx.focus_handle());
+                *handle = Some(cx.focus_handle().tab_stop(true));
             }
         }
         if let Some((project, board)) = self
@@ -1644,7 +1734,7 @@ impl Workspace {
                 self.boards
                     .card_focus
                     .entry(id)
-                    .or_insert_with(|| cx.focus_handle());
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true));
             }
         }
         if let Some(next) = self.boards.focus_next.take() {
@@ -1664,7 +1754,7 @@ impl Workspace {
             }
             .or_else(|| self.boards.focus.clone());
             if let Some(handle) = handle {
-                window.on_next_frame(move |window, _| handle.focus(window));
+                self.focus_board_next_frame(handle, window, cx);
             }
         }
         // Tab onto a card in a column out of view: bring the column in.
@@ -1693,6 +1783,8 @@ impl Workspace {
 
     /// A press on a card: a drag if it travels, a click if it doesn't.
     pub(crate) fn board_press(&mut self, card: String, from: Status, position: Point<Pixels>) {
+        // Suppress only the drag's own release, never a fresh click on the moved card.
+        self.boards.dropped_at = None;
         let Some(bounds) = self.boards.card_bounds.borrow().get(&card).copied() else {
             return;
         };

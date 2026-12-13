@@ -516,7 +516,7 @@ impl Workspace {
         self.fullscreen = if self.fullscreen.is_some() {
             None
         } else {
-            Some(self.active)
+            Some(self.stage_key())
         };
         cx.notify();
     }
@@ -722,7 +722,8 @@ impl Workspace {
     }
 
     pub(super) fn promote_tile(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.iter().position(|tile| tile.key == self.active) {
+        let key = self.stage_key();
+        if let Some(index) = self.tabs.iter().position(|tile| tile.key == key) {
             self.tabs[..=index].rotate_right(1);
             self.fullscreen = None;
             self.schedule_save(cx);

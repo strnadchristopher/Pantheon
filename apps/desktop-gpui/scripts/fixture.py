@@ -296,6 +296,7 @@ class Fixture:
 
     def r5_seed(self, count):
         self.r5_on = True
+        self.board_on = True
         self.projects: dict[str, dict[str, Any]] = {}
         self.helper = {"provider": "auto", "model": ""}
         if not count:
@@ -927,6 +928,8 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
+        if method.startswith("projects.board.") and not self.board_on:
+            raise ValueError("unsupported_request")
         for handler in (self.composer_request, self.shell_request, self.r5_request,
                         self.board.request):  # None: not theirs
             handled = handler(method, p)
@@ -938,9 +941,11 @@ class Fixture:
             return {}
         if method == "runtime.describe":
             self.r5_on = not self.r5_flag("r5-legacy")
+            self.board_on = self.r5_on and not self.r5_flag("board-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
+                    + (["project-board-v1"] if self.board_on else [])
                     + (["native-live-voice-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}

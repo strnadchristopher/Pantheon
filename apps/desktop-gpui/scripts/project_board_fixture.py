@@ -162,7 +162,8 @@ class ProjectBoardLane:
                     row.update(running=True, generation=row["generation"] + 1)
                     self.fixture.event(sid, "message.start", {"text": "Continue."})
                 self.bump(card, status="running", session_id=sid, model="mock-model", detail=None)
-            elif card["status"] == "running" and row is not None and not card.get("hold"):
+            elif (card["status"] == "running" and row is not None and not card.get("hold")
+                  and not self.flag("board-run-hold")):
                 text = card["body"].casefold()
                 if "question" in text and not card.get("asked"):
                     prompt = {"kind": "clarify", "prompt_id": "board-q-" + cid, "question": "Which option should I use?",

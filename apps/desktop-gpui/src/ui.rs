@@ -568,7 +568,7 @@ impl Workspace {
                         if let Some(key) = app
                             .tabs
                             .iter()
-                            .find(|tile| !tile.is_updates())
+                            .find(|tile| !app.is_board_tile(tile.key) && !tile.is_updates())
                             .map(|tile| tile.key)
                         {
                             app.select(key, window, cx);
@@ -799,6 +799,7 @@ impl Workspace {
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
         let open = self.open_chats();
+        let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
             .filter(|session| {
@@ -808,6 +809,7 @@ impl Workspace {
             // A chat parked in a board's To Do is the person's own list item.
             .filter(|session| {
                 history
+                    || !board_supported
                     || !(self
                         .boards
                         .shelved(&crate::workspace::shell_state::session_id(session))

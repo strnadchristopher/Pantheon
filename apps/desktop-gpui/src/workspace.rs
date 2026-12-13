@@ -210,6 +210,7 @@ pub struct Tile {
     pub next_image: u64,
     /// Images are uploading ahead of a submit; further sends wait.
     pub staging: bool,
+    picking_attachments: bool,
     pub title: String,
     pub draft: Entity<Editor>,
     pub pane_focus: FocusHandle,
@@ -366,6 +367,7 @@ impl Tile {
             images: Vec::new(),
             next_image: 0,
             staging: false,
+            picking_attachments: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             selection,
@@ -1281,6 +1283,7 @@ The quick brown fox jumps over the lazy dog.
         self.routines.disconnect();
         self.home_disconnected();
         self.gateway = None;
+        self.runtime = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.native.host.disconnect();
@@ -1545,6 +1548,9 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
+        if matches!(operation, Operation::Board(_)) && !self.board_supported() {
+            return false;
+        }
         self.call_with(operation, params, false, cx)
     }
 
@@ -3048,7 +3054,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+        if self.boot != Boot::Ready || self.layout_count() >= 8 {
             return;
         }
         let key = self.blank_tile(cx);
@@ -3075,6 +3081,9 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.board_open() {
+            self.claim_retired_tile(key);
+        }
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
             self.end_voice(None);
             let mut to_resume = Vec::new();
@@ -3092,7 +3101,7 @@ The quick brown fox jumps over the lazy dog.
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
-            if self.fullscreen.is_some() {
+            if self.fullscreen.is_some() && !self.is_board_tile(key) {
                 self.fullscreen = Some(key);
             }
         }
@@ -3140,11 +3149,11 @@ The quick brown fox jumps over the lazy dog.
         // A chat opened from the sidebar opens in the workspace, not the board's panel.
         self.close_board(window, cx);
         // Never open a new session beyond the workspace restoration limit.
-        if self.tabs.len() >= 16
+        if self.layout_count() >= 16
             && !self
                 .tabs
                 .iter()
-                .any(|tile| tile.stored.as_deref() == Some(&id))
+                .any(|tile| !self.is_board_tile(tile.key) && tile.stored.as_deref() == Some(&id))
         {
             self.banner = Some("Close a tile to open another session.".into());
             cx.notify();
@@ -3187,7 +3196,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.tabs.len() >= 8 {
+        if self.boot != Boot::Ready || self.layout_count() >= 8 {
             return;
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
@@ -3268,13 +3277,13 @@ The quick brown fox jumps over the lazy dog.
         self.route_back.retain(|id| *id != key);
         self.route_forward.retain(|id| *id != key);
         if key == self.active {
-            if self.tabs.is_empty() {
-                self.next_tile += 1;
-                let tile = Tile::new(self.next_tile, cx);
-                Self::watch_draft(&tile.draft, cx);
-                self.tabs.push(tile);
-            }
-            self.active = self.tabs[index.saturating_sub(1).min(self.tabs.len() - 1)].key;
+            self.active = self.tabs[..index]
+                .iter()
+                .rev()
+                .chain(&self.tabs[index..])
+                .find(|tile| !self.is_board_tile(tile.key))
+                .map(|tile| tile.key)
+                .unwrap_or_else(|| self.blank_tile(cx));
             self.resume_active(cx);
             self.focus.focus(window);
         }

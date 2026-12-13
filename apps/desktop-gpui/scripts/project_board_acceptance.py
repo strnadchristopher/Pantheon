@@ -141,10 +141,14 @@ def type_into_board_body(window, text):
 def journey(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
-    window.click("stored:synthetic-096")
-    window.state(session="synthetic-096")
+    frame = window.wait(lambda f: any(k.startswith("stored:") and visible(f, k) for k in f["anchors"]),
+                        "no chat in the visible sidebar")
+    initial = next(k for k in frame["anchors"] if k.startswith("stored:") and visible(frame, k))
+    window.click(initial, from_edge=(18, 18))
+    previous = window.state(session=initial.removeprefix("stored:"), refreshing=False)["state"]["tabs"]
     window.ids.key("Return", "Control_L", "Alt_L")
-    window.wait(lambda f: f["state"]["tabs"] == 2 and f["state"]["session"] is None, "a second tile did not open")
+    window.wait(lambda f: f["state"]["tabs"] == previous + 1 and f["state"]["session"] is None,
+                "an additional tile did not open")
     window.click("draft")
     window.ids.type_ascii("workspace words")
     before = window.state(draft="workspace words")["state"]
@@ -186,7 +190,7 @@ def journey(window, out, log):
         window.ids.type_ascii(" now")
         window.wait(lambda f: any(c["method"] == "projects.board.save" and c["params"].get("body", "").endswith(" now")
                                   for c in calls(log)), "the edit was not sent")
-        window.ids.type_ascii("!")
+        window.ids.key("1", "Shift_L")
         time.sleep(0.3)
     finally:
         flag(log, "board-save-hold", False)
@@ -217,9 +221,10 @@ def journey(window, out, log):
 
     # Drag to Triage: the routing agent starts a real chat on the next reads.
     close_panel(window)
+    flag(log, "board-run-hold")
     drag(window, f"board-card:{title}", "board-column:triage", "triage", out, "drag")
-    window.click(f"board-card:{title}")
     window.wait(lambda f: card(f, title)[0] in ("triage", "running"), "the drop did not start the card")
+    window.click(f"board-card:{title}")
     require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage" for c in calls(log)),
             "no triage action was sent")
     frame = window.wait(lambda f: card(f, title)[0] == "running" and card(f, title)[1]["session"], "no chat started")
@@ -249,6 +254,7 @@ def journey(window, out, log):
     frame = window.wait(lambda f: card(f, title)[0] == "todo" and card(f, title)[1]["pending"] is None,
                         "the card did not stop into To Do")
     require(card(frame, title)[1]["session"] == session, "stopping lost the chat")
+    flag(log, "board-run-hold", False)
     window.click(f"board-card:{title}")
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "todo", "the stopped card's panel is not its text")
     require(f"stored:{session}" not in window.read()["anchors"], "a shelved chat is listed in the sidebar")

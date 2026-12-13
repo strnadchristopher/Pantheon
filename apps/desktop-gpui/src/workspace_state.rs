@@ -358,6 +358,7 @@ impl Workspace {
         let Some(saved) = self.workspaces.get(index).cloned() else {
             return;
         };
+        self.close_board(window, cx);
         if self.tiling_preferences.layouts.contains(&saved.layout) {
             self.layout = saved.layout;
         }
@@ -365,21 +366,14 @@ impl Workspace {
         self.master_ratio = saved.master_ratio;
         let mut front = Vec::new();
         for sid in saved.sessions {
-            if let Some(tile) = self
+            let already_in_layout = self
                 .tabs
                 .iter()
-                .find(|tile| tile.stored.as_deref() == Some(&sid))
-            {
-                front.push(tile.key);
-            } else if self.tabs.len() < 16 {
-                self.next_tile += 1;
-                let mut tile = Tile::new(self.next_tile, cx);
-                tile.draft_model = self.models.selections.get(&sid).cloned();
-                tile.subscription_pinned = self.models.pins.contains(&sid);
-                tile.stored = Some(sid);
-                Self::watch_draft(&tile.draft, cx);
-                front.push(tile.key);
-                self.tabs.push(tile);
+                .any(|tile| !self.is_board_tile(tile.key) && tile.stored.as_deref() == Some(&sid));
+            if already_in_layout || self.layout_count() < 16 {
+                let key = self.stored_tile(sid, "New chat".into(), cx);
+                self.claim_retired_tile(key);
+                front.push(key);
             }
         }
         self.tabs.sort_by_key(|tile| {

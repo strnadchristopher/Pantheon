@@ -335,6 +335,14 @@ pub(crate) struct Pantheon {
 }
 
 impl Pantheon {
+    pub(super) fn reset_profile(&mut self) {
+        // Delayed edit and delete callbacks must never match the new profile.
+        *self = Self {
+            token: self.token,
+            ..Self::default()
+        };
+    }
+
     fn next_token(&mut self) -> u64 {
         self.token += 1;
         self.token
@@ -545,7 +553,14 @@ impl Workspace {
     fn visible_chats(&self) -> Vec<String> {
         self.tabs
             .iter()
-            .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| {
+                if self.board_open() {
+                    self.boards.shown == Some(tile.key)
+                } else {
+                    !self.is_board_tile(tile.key)
+                        && self.fullscreen.is_none_or(|key| key == tile.key)
+                }
+            })
             .filter_map(|tile| tile.stored.clone())
             .collect()
     }
