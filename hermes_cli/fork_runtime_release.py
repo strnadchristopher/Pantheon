@@ -269,6 +269,13 @@ def stage(root, release):
         return _stage_candidate(directory, release)
 
 
+def _rtc_extras(source: Path) -> list[str]:
+    # An update or rollback can stage a tag predating subscription voice.
+    with (source / "pyproject.toml").open("rb") as manifest:
+        extras = tomllib.load(manifest).get("project", {}).get("optional-dependencies", {})
+    return ["--extra", "pantheon-rtc"] if "pantheon-rtc" in extras else []
+
+
 def _stage_candidate(directory, release):
     directory.mkdir(parents=True, mode=0o700)
     with tempfile.TemporaryDirectory() as scratch:
@@ -292,7 +299,7 @@ def _stage_candidate(directory, release):
         _run([*git, "checkout", "--quiet", "--detach", commit], source, env)
         cache = directory.parent.parent / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
-              "--out", str(directory / "venv"), "--extra", "web",
+              "--out", str(directory / "venv"), "--extra", "web", *_rtc_extras(source),
               *(["--extra", "pantheon-plugins"] if release.is_beta else []),
               "--cache", str(cache)], source, env)
         if release.is_beta:
