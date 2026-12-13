@@ -103,7 +103,7 @@ impl Workspace {
             + usize::from(self.updates.badge().is_some())
     }
 
-    pub(super) fn check_backend_update(&mut self, _force: bool, cx: &mut Context<Self>) {
+    pub(crate) fn check_backend_update(&mut self, _force: bool, cx: &mut Context<Self>) {
         if self.backend_update.connection != self.connection {
             self.backend_update = State {
                 connection: self.connection,
@@ -259,6 +259,7 @@ impl Workspace {
         let beta = channel == Channel::Beta;
         let backend_status = state.status_for(self.connection, channel);
         let checking = state.checking(self.connection);
+        let refreshing = checking || self.native_update.checking;
         let card = || {
             column()
                 .gap(px(6.))
@@ -368,17 +369,19 @@ impl Workspace {
                         .child(
                             button(
                                 "update-recheck",
-                                if checking {
+                                if refreshing {
                                     "Checking…"
                                 } else {
                                     "Check again"
                                 },
                                 palette,
                             )
-                            .when(checking || state.applying, |b| b.opacity(0.5))
-                            .when(!checking && !state.applying, |b| {
+                            .relative()
+                            .children(crate::probe::region(&self.probe, "update-recheck", None))
+                            .when(refreshing || state.applying, |b| b.opacity(0.5))
+                            .when(!refreshing && !state.applying, |b| {
                                 b.on_click(cx.listener(|app, _, _, cx| {
-                                    app.check_backend_update(true, cx);
+                                    app.refresh_updates(cx);
                                     cx.notify();
                                 }))
                             }),
@@ -420,6 +423,7 @@ impl Workspace {
                         Some(release) => {
                             format!("Build {} is available.", release.identity.build_id)
                         }
+                        None if app.checking => "Checking…".into(),
                         None if app.check_error.is_some() => "Update status unavailable.".into(),
                         None => "Up to date.".into(),
                     },

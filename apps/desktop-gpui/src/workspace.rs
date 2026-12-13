@@ -3857,7 +3857,7 @@ The quick brown fox jumps over the lazy dog.
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
-            Overlay::Updates => self.check_backend_update(true, cx),
+            Overlay::Updates => self.refresh_updates(cx),
             Overlay::Palette => {
                 self.reset_palette(cx);
                 self.palette_input.read(cx).focus.focus(window);

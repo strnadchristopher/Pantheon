@@ -116,8 +116,11 @@ pub fn valid_build(build: &str, commit: &str) -> bool {
 
 /// How long to wait before the next release check. A failed check (offline at launch, DNS not
 /// ready, captive portal) is retried quickly instead of hiding a new release for a full poll.
-pub fn next_check_delay(failed: bool) -> Duration {
-    Duration::from_secs(if failed { 60 } else { 10 * 60 })
+pub fn next_check_delay(channel: Channel, failed: bool) -> Duration {
+    match (channel, failed) {
+        (Channel::Stable, false) => Duration::from_secs(10 * 60),
+        _ => Duration::from_secs(60),
+    }
 }
 
 pub fn newer(candidate: &str, installed: Option<&str>) -> bool {

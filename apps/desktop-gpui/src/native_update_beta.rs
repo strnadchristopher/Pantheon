@@ -19,11 +19,27 @@ pub(super) fn check(installed: Option<&str>) -> Result<Option<Release>> {
         .max_redirects(0)
         .build()
         .into();
-    let body = client
+    let response = client
         .get(TIP)
         .header("User-Agent", "Pantheon-GPUI")
         .header("Cache-Control", "no-cache")
-        .call()
+        .call();
+    // A minute per desktop can exhaust GitHub's shared anonymous REST quota.
+    // Read the same public ref via Git discovery, without fetching a checkout.
+    if matches!(response, Err(ureq::Error::StatusCode(403 | 429))) {
+        let refs = client
+            .get(format!("{SOURCE}/info/refs?service=git-upload-pack"))
+            .header("User-Agent", "Pantheon-GPUI")
+            .call()
+            .map_err(|e| format!("Could not check Pantheon beta refs: {e}"))?
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| "Could not read Pantheon beta refs")?;
+        return git_offer(&refs, installed);
+    }
+    let body = response
         .map_err(|e| format!("Could not check the Pantheon beta branch: {e}"))?
         .body_mut()
         .with_config()
@@ -50,15 +66,41 @@ pub(super) fn offer(body: &[u8], installed: Option<&str>) -> Result<Option<Relea
     if tip.name != REF || tip.object.kind != "commit" || !valid_sha(&tip.object.sha) {
         return Err("Invalid Pantheon beta branch commit".into());
     }
-    Ok(
-        (installed != Some(tip.object.sha.as_str())).then(|| Release {
-            identity: BuildIdentity {
-                build_id: format!("beta-{}", tip.object.sha),
-                commit: tip.object.sha,
-            },
-            asset: None,
-        }),
-    )
+    Ok(commit_offer(tip.object.sha, installed))
+}
+
+pub(super) fn git_offer(body: &[u8], installed: Option<&str>) -> Result<Option<Release>> {
+    // Git v0 pkt-lines include a four-byte hex length (including newline).
+    for line in body.split(|&b| b == b'\n') {
+        let Some((len, entry)) = line.split_at_checked(4) else {
+            continue;
+        };
+        let Ok(len) = std::str::from_utf8(len) else {
+            continue;
+        };
+        if usize::from_str_radix(len, 16) != Ok(line.len() + 1) {
+            continue;
+        }
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        if let Some((sha, REF)) = entry.split_once(' ')
+            && valid_sha(sha)
+        {
+            return Ok(commit_offer(sha.into(), installed));
+        }
+    }
+    Err("Invalid Pantheon beta branch advertisement".into())
+}
+
+fn commit_offer(commit: String, installed: Option<&str>) -> Option<Release> {
+    (installed != Some(commit.as_str())).then(|| Release {
+        identity: BuildIdentity {
+            build_id: format!("beta-{commit}"),
+            commit,
+        },
+        asset: None,
+    })
 }
 
 fn tool(program: &str, cwd: &Path) -> Command {

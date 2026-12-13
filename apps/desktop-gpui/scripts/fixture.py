@@ -1301,6 +1301,9 @@ class Fixture:
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/fork-runtime/check":
+            if log := os.environ.get("PARITY_REFRESH_LOG"):
+                with Path(log).open("a", encoding="utf-8") as stream:
+                    print(params["channel"], file=stream)
             stable = "20261211.0715-" + "b" * 12
             channel = params["channel"]
             if channel == "stable" and self.update_polls > 2:

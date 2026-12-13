@@ -11,6 +11,7 @@ pub struct NativeUpdate {
     pub release: Option<Release>,
     pub ready: Option<PreparedUpdate>,
     pub busy: bool,
+    pub checking: bool,
     pub error: Option<String>,
     /// Last failed check, shown in the Updates panel instead of a silent "Up to date".
     pub check_error: Option<String>,
@@ -64,6 +65,21 @@ impl Workspace {
             self.native_update.check_error = None;
             self.release_available = None;
         }
+        self.restart_release_watch(cx);
+    }
+
+    /// Explicit refresh keeps the last offer until a successful response replaces it.
+    pub fn refresh_updates(&mut self, cx: &mut Context<Self>) {
+        self.check_backend_update(true, cx);
+        if !self.native_update.checking
+            && !self.native_update.busy
+            && self.native_update.ready.is_none()
+        {
+            self.restart_release_watch(cx);
+        }
+    }
+
+    fn restart_release_watch(&mut self, cx: &mut Context<Self>) {
         self.release_watch += 1;
         self.watch_release_status(cx);
     }
@@ -97,8 +113,15 @@ impl Workspace {
         let generation = self.release_watch;
         cx.spawn(async move |app, cx| {
             loop {
-                let Ok(Some(channel)) = app.update(cx, |app, _| {
-                    (app.release_watch == generation).then(|| app.update_channel())
+                let Ok(Some(channel)) = app.update(cx, |app, cx| {
+                    if app.release_watch != generation {
+                        return None;
+                    }
+                    app.native_update.checking = true;
+                    if app.current_overlay() == Some(crate::workspace::Overlay::Updates) {
+                        cx.notify();
+                    }
+                    Some(app.update_channel())
                 }) else {
                     return;
                 };
@@ -115,6 +138,7 @@ impl Workspace {
                         if app.release_watch != generation {
                             return false;
                         }
+                        app.native_update.checking = false;
                         // A transient check failure keeps the last known offer.
                         if !app.native_update.busy && app.native_update.ready.is_none() {
                             match release {
@@ -136,7 +160,7 @@ impl Workspace {
                     return;
                 }
                 cx.background_executor()
-                    .timer(next_check_delay(failed))
+                    .timer(next_check_delay(channel, failed))
                     .await;
             }
         })
