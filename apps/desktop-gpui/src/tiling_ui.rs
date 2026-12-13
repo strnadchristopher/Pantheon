@@ -339,8 +339,14 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::brand::eye(palette.dark, 24.))
-                        .child(crate::cut_metal::title("HOME", palette.ink))
+                        .child(crate::brand::eye(palette.ink, 24.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink)
+                                .child("Home"),
+                        )
                         .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
                             90.,
                             linear_color_stop(palette.ink.opacity(0.42), 0.),

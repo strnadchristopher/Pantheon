@@ -408,15 +408,7 @@ impl Workspace {
                                     } else {
                                         "Stop"
                                     };
-                                    let finish = crate::cut_metal::Finish {
-                                        tone: crate::cut_metal::Tone::Stop,
-                                        charged: 0.,
-                                        pressed: false,
-                                        focused: false,
-                                        release: None,
-                                    };
-                                    let ink = crate::cut_metal::ink(&finish);
-                                    let stop_focus = tile.stop_focus.clone();
+                                    let ink = palette.error;
                                     footer.child(
                                         div()
                                             .id("interrupt")
@@ -424,11 +416,14 @@ impl Workspace {
                                             .items_center()
                                             .cursor_pointer()
                                             .rounded(px(8.))
-                                            .shadow(crate::cut_metal::glow(&finish))
-                                            .hover(|style| style.opacity(0.9))
-                                            .active(|style| style.opacity(0.78))
+                                            .bg(ink.opacity(0.09))
+                                            .hover(move |s| s.bg(ink.opacity(0.15)))
+                                            .active(move |s| s.bg(ink.opacity(0.22)))
+                                            .border_1()
+                                            .border_color(gpui::transparent_black())
+                                            .focus(move |s| s.border_color(ink))
                                             .h(px(32.))
-                                            .w(px(if compact { 32. } else { 90. }))
+                                            .w(px(if compact { 32. } else { 76. }))
                                             .flex_none()
                                             .px_0()
                                             .justify_center()
@@ -436,26 +431,11 @@ impl Workspace {
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ink)
-                                            .child(
-                                                canvas(
-                                                    |_, _, _| (),
-                                                    move |bounds, _, window, _| {
-                                                        crate::cut_metal::paint(
-                                                            bounds,
-                                                            &crate::cut_metal::Finish {
-                                                                focused: stop_focus
-                                                                    .is_focused(window),
-                                                                ..finish
-                                                            },
-                                                            window,
-                                                        )
-                                                    },
-                                                )
-                                                .absolute()
-                                                .inset_0(),
-                                            )
                                             .when(!compact && !tile.interrupting, |key| {
-                                                key.child(crate::cut_metal::title("STOP", ink))
+                                                key.child(
+                                                    div().size(px(9.)).rounded(px(2.)).bg(ink),
+                                                )
+                                                .child("Stop")
                                             })
                                             .when(compact || tile.interrupting, |key| {
                                                 key.child(div().relative().child(

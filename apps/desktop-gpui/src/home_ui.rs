@@ -55,7 +55,7 @@ impl Workspace {
                 .gap(px(12.))
                 .px(px(10.))
                 .when(current, |entry| entry.bg(palette.selected))
-                .child(crate::brand::eye(palette.dark, 20.))
+                .child(crate::brand::eye(palette.ink, 20.))
                 .child(
                     div()
                         .min_w_0()

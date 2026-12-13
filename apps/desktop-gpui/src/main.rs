@@ -9,7 +9,6 @@ mod boot_recovery;
 mod brand;
 mod classic;
 mod composer_ui;
-mod cut_metal;
 mod discovery;
 mod editor;
 mod highlighting;
@@ -107,8 +106,6 @@ impl AssetSource for DesktopAssets {
             brand::MARK_ASSET => brand::MARK_BYTES,
             brand::WORDMARK_ON_LIGHT => brand::WORDMARK_ON_LIGHT_BYTES,
             brand::WORDMARK_ON_DARK => brand::WORDMARK_ON_DARK_BYTES,
-            brand::EYE_DARK => include_bytes!("../assets/brand/pantheon-eye-on-dark.png"),
-            brand::EYE_LIGHT => include_bytes!("../assets/brand/pantheon-eye-on-light.png"),
             "hermes.png" => include_bytes!("../assets/brand/hermes-frame-0.png"),
             "sidebar-noise-dark.png" => {
                 include_bytes!("../assets/textures/portal-noise-dark.png")
@@ -140,8 +137,6 @@ impl AssetSource for DesktopAssets {
             brand::MARK_ASSET,
             brand::WORDMARK_ON_LIGHT,
             brand::WORDMARK_ON_DARK,
-            brand::EYE_DARK,
-            brand::EYE_LIGHT,
             "hermes.png",
             "sidebar-noise-dark.png",
             "sidebar-noise-light.png",
