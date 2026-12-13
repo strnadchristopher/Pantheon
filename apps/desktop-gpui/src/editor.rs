@@ -141,6 +141,7 @@ pub struct Editor {
     dragging: bool,
     focus_pointer: Option<Point<Pixels>>,
     focus_listener: Option<Subscription>,
+    preserve_caret_on_focus: bool,
     pub observation: Option<(crate::probe::Probe, String, &'static str)>,
     scroll: Pixels,
     reveal_caret: bool,
@@ -248,6 +249,7 @@ impl Editor {
             dragging: false,
             focus_pointer: None,
             focus_listener: None,
+            preserve_caret_on_focus: false,
             observation: None,
             scroll: px(0.),
             reveal_caret: true,
@@ -291,8 +293,24 @@ impl Editor {
         }
     }
 
+    /// Insert a dropped `@session:` reference at the caret as its own word.
+    pub fn insert_reference(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection();
+        let text = hermes_desktop_gpui::session_ref::padded(
+            &self.text[..range.start],
+            &self.text[range.end..],
+            token,
+        );
+        self.insert(&text, cx);
+        // A drop can focus a different pane. Keep the caret beside the inserted token.
+        if !self.focus.is_focused(window) {
+            self.focus.focus(window);
+            self.preserve_caret_on_focus = self.focus.is_focused(window);
+        }
+    }
+
     pub fn finish_focus(&mut self, cx: &mut Context<Self>) {
-        if !self.single_line {
+        if !self.single_line && !std::mem::take(&mut self.preserve_caret_on_focus) {
             self.move_to(self.text.len(), false, cx);
         }
     }

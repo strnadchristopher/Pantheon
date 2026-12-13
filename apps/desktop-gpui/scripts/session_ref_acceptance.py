@@ -1,0 +1,106 @@
+"""Drag a synthetic sidebar row and a neighboring chat header with XTest."""
+import json
+import time
+
+from parity_driver import apply_rect, require
+
+
+def shot(window, out, name, *, dragging=False):
+    path = out / f"session-ref-{name}.png"
+    if not dragging:
+        window.ids.move(0, 0)
+    time.sleep(.4)
+    frame = window.read()
+    window.png(path)
+    path.with_suffix(".json").write_text(json.dumps(frame, indent=2), encoding="utf-8")
+
+
+def drag(window, out, start, end, name):
+    """Press at `start`, travel to `end` in steps, capture mid-drop, release."""
+    window.ids.move_in_client(window.window, round(start[0]), round(start[1]))
+    window.ids.button(True)
+    try:
+        time.sleep(.1)
+        steps = 12
+        for i in range(1, steps + 1):
+            x = start[0] + (end[0] - start[0]) * i / steps
+            y = start[1] + (end[1] - start[1]) * i / steps
+            window.ids.move_in_client(window.window, round(x), round(y))
+            time.sleep(.03)
+        shot(window, out, f"dragging-{name}", dragging=True)
+    finally:
+        window.ids.button(False)
+
+
+def rows(frame):
+    anchors = frame["anchors"]
+    if "sidebar" not in anchors:
+        return []
+    _, sidebar_top, _, sidebar_bottom = apply_rect(anchors["sidebar"])
+    visible = []
+    for name, anchor in anchors.items():
+        if name.startswith("stored:synthetic-"):
+            _, top, _, bottom = apply_rect(anchor)
+            if sidebar_top <= top and bottom <= sidebar_bottom:
+                visible.append((top, name.removeprefix("stored:")))
+    return [session for _, session in sorted(visible)]
+
+
+def open_chat(window, session):
+    window.click(f"stored:{session}", from_edge=(18, 18))
+    return window.state(session=session, refreshing=False)
+
+
+def centre(anchor):
+    left, top, right, bottom = apply_rect(anchor)
+    return (left + right) / 2, (top + bottom) / 2
+
+
+def journey(window, out, _log):
+    window.runner.contract["viewports"]["session-ref"] = [1600, 1200]
+    window.resize("session-ref")
+    initial = window.wait(lambda f: len(rows(f)) >= 3, "three fixture rows did not paint")
+    source, target, row = rows(initial)[:3]
+    blank = None
+    if initial["state"]["session"] is None:
+        blank = next((name for name in initial["anchors"] if name.startswith("tile-close-")), None)
+    open_chat(window, source)
+    if blank is not None:
+        window.click(blank)
+        window.state(session=source, tabs=1)
+    window.click("layout-columns")
+    window.state(layout="columns")
+    open_chat(window, target)
+
+    frame = open_chat(window, source)
+    source_x, _ = centre(frame["anchors"]["draft"])
+    source_header = next(
+        name for name, anchor in frame["anchors"].items()
+        if name.startswith("chat-header/") and apply_rect(anchor)[0] <= source_x < apply_rect(anchor)[2]
+    )
+
+    open_chat(window, target)
+    window.click("draft")
+    window.state(draftFocused=True)
+    prefix, suffix = "Compare with", " details"
+    window.ids.type_ascii(prefix + suffix)
+    window.state(draft=prefix + suffix)
+    for _ in suffix:
+        window.ids.key("Left")
+    frame = window.state(draftSelectionBytes=[len(prefix)] * 2)
+    left, top, _, bottom = apply_rect(frame["anchors"][f"stored:{row}"])
+    drag(window, out, (left + 40, (top + bottom) / 2), centre(frame["anchors"]["draft"]), "row")
+    first = f"{prefix} @session:default/{row}"
+    frame = window.state(session=target, draft=first + suffix, draftFocused=True,
+                         draftSelectionBytes=[len(first)] * 2)
+    shot(window, out, "dropped-row")
+
+    start = centre(frame["anchors"][source_header])
+    end = centre(frame["anchors"]["draft"])
+    require(abs(start[0] - end[0]) > 100, "source and target must be in separate columns")
+    drag(window, out, start, end, "header")
+    second = f"{first} @session:default/{source}"
+    window.state(session=target, draft=second + suffix, draftFocused=True,
+                 draftSelectionBytes=[len(second)] * 2)
+    shot(window, out, "dropped-header")
+    print("Session reference drag acceptance passed", flush=True)

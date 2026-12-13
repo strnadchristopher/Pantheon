@@ -55,6 +55,20 @@ the same way and saves its delivered bytes. A press on the scrim over the left p
 closes the viewer without activating that pane. The image caption still opens Artifacts.
 The real dialog is the platform's Save As, which confirms replacing an existing file.
 Saves write a sibling temporary file and rename it over the target.
+
+## Session reference drag
+
+Run `bash apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_REF=1`
+after the native build. The journey uses XTest to drag a synthetic sidebar
+row and a neighboring chat header into the same draft. Both drops must
+insert the profile-qualified reference at the caret in the middle of the
+draft and leave the caret after the inserted token.
+
+`session-ref-dragging-row.png` and `session-ref-dragging-header.png` capture
+the preview chip and the highlighted composer before release.
+`session-ref-dropped-row.png` and `session-ref-dropped-header.png` capture
+the inserted references. Each PNG has a matching JSON observation.
+
 ## Project boards
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`

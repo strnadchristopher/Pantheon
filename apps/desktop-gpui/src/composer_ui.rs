@@ -12,7 +12,112 @@ mod strike;
 pub(crate) use strike::Strike;
 const COMPACT_TOOLBAR_WIDTH: f32 = 610.;
 
+/// A session picked up by its chat header or sidebar row. Dropped on a
+/// composer it inserts `reference`.
+#[derive(Clone)]
+pub(crate) struct SessionDrag {
+    reference: String,
+    title: String,
+    palette: Palette,
+}
+
+/// The chip that follows the pointer. GPUI paints a drag view at the pointer
+/// less the grab offset, so the offset is padded back in to keep it at the pointer.
+pub(crate) struct SessionDragPreview {
+    drag: SessionDrag,
+    grab: Point<Pixels>,
+}
+
+pub(crate) fn session_drag_preview(
+    drag: &SessionDrag,
+    grab: Point<Pixels>,
+    _: &mut Window,
+    cx: &mut App,
+) -> Entity<SessionDragPreview> {
+    let drag = drag.clone();
+    cx.new(|_| SessionDragPreview { drag, grab })
+}
+
+impl Render for SessionDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.drag.palette;
+        let chip = row()
+            .gap(px(6.))
+            .h(px(28.))
+            .max_w(px(280.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.brand_ink.opacity(0.5))
+            .shadow_md()
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.brand_ink)
+                    .child("@"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.ink)
+                    .child(self.drag.title.clone()),
+            );
+        div()
+            .pl(self.grab.x + px(10.))
+            .pt(self.grab.y + px(10.))
+            .child(chip)
+    }
+}
+
 impl Workspace {
+    /// The drag payload for a stored session, when it can be referenced.
+    pub(crate) fn session_drag(
+        &self,
+        session_id: &str,
+        title: &str,
+        profile: Option<&str>,
+        palette: Palette,
+    ) -> Option<SessionDrag> {
+        let profile = profile
+            .filter(|name| !name.trim().is_empty())
+            .or(self.profile_name.as_deref());
+        let reference = hermes_desktop_gpui::session_ref::token(profile, session_id)?;
+        let title = match title.trim() {
+            "" => "Untitled chat".to_owned(),
+            title => title.to_owned(),
+        };
+        Some(SessionDrag {
+            reference,
+            title,
+            palette,
+        })
+    }
+
+    fn drop_session(
+        &mut self,
+        key: u64,
+        drag: &SessionDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .map(|tile| tile.draft.clone())
+        else {
+            return;
+        };
+        self.activate_tile(key, cx);
+        draft.update(cx, |editor, cx| {
+            editor.insert_reference(&drag.reference, window, cx);
+        });
+    }
+
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
         let cwd = tile.cwd.as_deref()?;
         let name = cwd
@@ -316,10 +421,19 @@ impl Workspace {
                             app.attach_paths(key, paths.paths().to_vec(), cx);
                             cx.stop_propagation();
                         }))
+                        .on_drop(cx.listener(move |app, drag: &SessionDrag, window, cx| {
+                            app.drop_session(key, drag, window, cx);
+                            cx.stop_propagation();
+                        }))
                         .border_t_1()
                         .border_color(palette.line.opacity(0.55))
                         .when(palette.glass, |card| {
                             card.bg(palette.elevated.opacity(0.28))
+                        })
+                        .drag_over::<SessionDrag>(move |style, _, _, _| {
+                            style
+                                .bg(palette.brand_ink.opacity(0.08))
+                                .border_color(palette.brand_ink.opacity(0.7))
                         })
                         .children(progress.map(|progress| {
                             crate::workspace::praxis_ui::progress_meter(

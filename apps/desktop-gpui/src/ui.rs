@@ -1123,15 +1123,16 @@ impl Workspace {
             .when(!header_only, |view| view.child(body))
     }
 
-    fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn band(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.stage_tile();
         if self.classic {
-            return self.classic_band(tile, palette, cx);
+            return self.classic_band(tile, palette, cx).into_any_element();
         }
         // One header for a lone chat and for every tile: transparent, the
         // chat's name and a close button (no back/forward, no tab strip).
         self.shell.leading_tile.set(Some(tile.key));
         self.chat_header(tile, landing::CHAT_BAR_HEIGHT, true, palette, cx)
+            .into_any_element()
     }
 
     fn startup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {

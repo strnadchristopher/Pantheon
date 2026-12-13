@@ -544,7 +544,13 @@ impl Workspace {
         let hovered = self.pantheon.hovered.as_deref() == Some(sid.as_str());
         let fade = (!renaming && (hovered || menu_open)).then_some(clear);
         let hover_sid = sid.clone();
+        let drag = (!renaming && !busy && archive)
+            .then(|| self.session_drag(&sid, &view.title, None, palette))
+            .flatten();
         let row = button(SharedString::from(format!("stored:{sid}")), "", palette)
+            .when_some(drag, |item, drag| {
+                item.on_drag(drag, crate::composer_ui::session_drag_preview)
+            })
             // A scroll column has a definite height, so shrinkable rows with
             // overflow (min-height 0) collapsed once history outgrew it.
             .h(px(SESSION_ROW_HEIGHT))
