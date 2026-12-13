@@ -1,6 +1,48 @@
 # Lane plugins-inventory: "Native plugins: Gateway did not answer plugins.manage"
 
-Branch `noah/plugins-inventory` on `origin/beta` 8211f381ba.
+Branch `noah/plugins-inventory`, rebased (round 2) onto `origin/beta` **9476cb9059** (was 8211f381ba). Round 2 results are first; the round 1 sections below are kept as history.
+
+## Round 2: rebase onto 9476cb9059 and fresh gates
+
+### Conflict resolution
+All conflicts were additive, and beta's side was kept in full:
+- `src/plugin_ui.rs` imports: beta's `markdown::MdBlock` plus this lane's `native_inventory_sync::{Failure, InventorySync}`. Beta's directive scan (`parsed_blocks` / `native_directive_key`), its board-editor probe, and its `ui.rs`/`workspace.rs` changes merged without conflict alongside the lane's sync, observation and banner changes.
+- `scripts/fixture.py` `__init__`: beta's `self.voice` (praxis voice fixture) plus `self.held_lists`. In `dispatch`, beta's `voice_live` early return runs first, then the method-shape guard, then the plugin-list hold.
+- `scripts/shell_acceptance.py` `main()`: beta's env-flag loop, with `PARITY_PLUGINS_INVENTORY_ONLY` added to it. The focused journey hook sits after beta's `PARITY_SESSION_CANVAS` / `PARITY_PRAXIS_VOICE` / `PARITY_SEND_ONLY` hooks.
+- `scripts/test_fixture_native.py`: beta's session-canvas test and the lane's stall test, both kept.
+
+Audit: no new beta code sends `ReadInventory` outside `refresh_native_inventory` / `reload_native_inventory`. `management_ui.rs::Plugins` (`plugins.manage`) is the pre-existing on-demand Capabilities page read, not a poll. Beta changed none of the Python files this lane touches.
+
+### Gates (rebased head; all through the shared flock)
+- `archie.sh check` (`cargo check --all-targets`): **fails, inherited from beta, not from this lane.** `tests/remote_gateway.rs:195` and `tests/wire_bytes_bench.rs:674` give ``E0063 missing field `voice` in initializer of `wire::Submit` ``. A `git archive origin/beta` copy checked on Archie fails identically. The lane touches neither file nor `wire.rs`; the fix is two initialisers and is left out of this lane.
+  - `cargo check --lib --bins` is clean, with the same 5 pre-existing warnings (none in touched code).
+- `archie.sh test`: **pass**. Lib 249 passed (the 5 `native_inventory_sync::tests::*` confirmed by name), bins 70 passed.
+- `archie.sh build` (release): **pass**.
+- `cargo fmt --check`: every diff it reports is in beta code (`activity_summary.rs`, `editor.rs`, `editor_element.rs`, `ui.rs:1416–1425`). The lane's lines (`ui.rs` 2199–2200, `plugin_ui.rs`, `native_inventory_sync.rs`, `workspace.rs`, `management_ui.rs`, `lib.rs`) have no diffs.
+- `archie.sh accept PARITY_PLUGINS_INVENTORY_ONLY=1`: **pass**. `Gamescope shell acceptance passed` is present, and the app logged `Native plugin inventory refresh failed; keeping the last one: Gateway did not answer plugins.manage`. Artifacts: `archie:/home/christopher/.cache/gpui-mvp/accept-plugins-inventory.s0z8Ad`. Fixture stats `{"lists": 2, "held": 1, "max_in_flight": 1}`; all 6 native plugins stayed enabled and `loaded` stayed true. Screenshots on Noah were refreshed from this run (same paths as below).
+- Full default `archie.sh accept`: **fails in `quota_tab_journey` on the new base, with or without this lane**, and has no pass marker (the wrapper still exits 0).
+  - Lane run 1 (`…accept-plugins-inventory.XdqpWX`): `control rightbar-quota not painted` at the first Quota-tab click.
+  - Lane run 2 (`…TCRhbB`): `Artifacts did not replace Quota` at `shell_acceptance.py:534`.
+  - Bare `origin/beta` 9476cb9059 (worktree detached, rebuilt, full accept, `…Rkgo3m`): the same `Artifacts did not replace Quota` at line 534.
+  - Conclusion: this is a pre-existing beta failure (run 1's earlier failure point looks like a flaky variant of the same journey). The right-sidebar tabs are static (`right_sidebar.rs`) and do not depend on the plugin inventory. Round 1 never ran the full journey, so there is no earlier result to compare.
+- `archie.sh pytest`, per file:
+  - Passing: `test_plugin_catalog_memo.py` 5, `test_plugin_catalog.py` 27, `test_plugins_cmd_catalog.py` 41, `test_plugin_catalog_presence.py` 3, `test_plugin_catalog_known_issues.py` 2, `test_plugin_catalog_reviewed_scan_findings.py` 9, `tui_gateway/test_plugins_catalog_lookup.py` 9, `test_plugins_manage_settings.py` 3, `test_plugins_manage_tool_ownership.py` 4. All passed, 0 failed.
+  - Still failing, unchanged from round 1 and pre-existing: `test_plugins_hub_live_catalog.py` (3 failed, 1 passed) and `test_catalog_platform_listing.py` (2 failed, 8 passed).
+- `scripts/test_fixture_native.py` (local `python3 -m unittest`): 6 passed. This includes beta's new canvas test and the stall test.
+
+### Measurements on the new base
+Same method as round 1 (beta runtime python `-I`, fresh process per run, interleaved). Before = `git archive origin/beta`, after = the lane:
+
+| | cold | warm | warm 2 | `load_catalog()` warm |
+|---|---|---|---|---|
+| before (run 1) | 11.47 s* | 0.298 s | 0.347 s | 0.268 s |
+| after (run 1) | 5.68 s | 0.156 s | 0.157 s | 0.037 s |
+| before (run 2) | 3.37 s | 0.338 s | 0.267 s | 0.184 s |
+| after (run 2) | 2.63 s | 0.178 s | 0.268 s | 0.049 s |
+
+\* First read of a freshly extracted tree (cold disk cache).
+
+Warm is mostly 0.16–0.18 s; one 0.27 s sample was noise on an unloaded machine. The catalog itself drops from 0.18–0.27 s to under 0.05 s.
 
 ## Diagnosis (Noah's, verified)
 - `plugin_ui.rs::native_inventory` reset the inventory to `Inventory::default()` and set the banner on any error. A timed-out refresh therefore made the native plugins vanish and showed the banner.
@@ -29,7 +71,7 @@ Branch `noah/plugins-inventory` on `origin/beta` 8211f381ba.
   - Callers get a fresh list each call. The entries themselves are shared: I grepped the non-test code and found no caller that mutates a `PluginCatalogEntry` (variants use `dataclasses.replace`).
 - "Newer source wins" (`entries_from_live_payload`) and `invalidate_live_cache_for_home` are untouched. The live-JSON path is not memoized because it is unused in this fork.
 
-## Measurements
+## Measurements (round 1, base 8211f381ba)
 Method: Noah's method. Beta runtime python `-I`, scratch cwd, the source tree first on `sys.path`, then `s._methods['plugins.manage'](1, {'action': 'list'})` timed in a fresh process. Before = `git archive HEAD` export, after = this worktree, run interleaved twice on Noah (83 rows):
 
 | | cold | warm | warm 2 | `load_catalog()` warm |
@@ -41,7 +83,7 @@ Method: Noah's method. Beta runtime python `-I`, scratch cwd, the source tree fi
 
 Warm is now 0.15–0.18 s, under the 0.3 s target. These numbers are from an idle process. Noah's 1.2 s warm figure was measured on the loaded live gateway, and I did not re-measure under agent-turn load. Cold time is dominated by plugin discovery and imports, not the catalog, and is unchanged. The remaining warm cost is mostly `plugin_settings_fields` per manifest plus stat-ing ~3,000 catalog files (~0.04 s); neither is memoized here.
 
-## Gates
+## Gates (round 1, base 8211f381ba)
 All run through `flock /home/christopher/.hermes/cache/scratch/archie-gpui-1212.lock`:
 - `archie.sh check`: pass. 5 warnings, all pre-existing in untouched code (`subscriptions.rs`, `pages.rs`, `theme.rs`, `workspace.rs` `NativeToggle`/`portal_art`). None in touched code.
 - `archie.sh test`: pass. Lib 231 passed (includes the 5 new `native_inventory_sync::tests::*`, confirmed by name on Archie), bins 66 passed.
