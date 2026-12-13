@@ -1,6 +1,24 @@
 //! Keyboard and pointer interactions; all edits return to the editor model.
 use super::*;
 
+impl Editor {
+    pub(super) fn scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let maximum = (layout.height - layout.viewport.size.height).max(px(0.));
+        let next =
+            (self.scroll - event.delta.pixel_delta(layout.line_height).y).clamp(px(0.), maximum);
+        // At an edge the enclosing scroller handles the tick.
+        if next != self.scroll {
+            self.scroll = next;
+            self.reveal_caret = false;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.focus_listener.is_none() && !self.single_line {
@@ -21,16 +39,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                if let Some(layout) = &this.layout {
-                    let maximum = (layout.height - layout.viewport.size.height).max(px(0.));
-                    if maximum > px(0.) {
-                        this.scroll = (this.scroll - event.delta.pixel_delta(layout.line_height).y)
-                            .clamp(px(0.), maximum);
-                        this.reveal_caret = false;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }
+                this.scroll_wheel(event, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,

@@ -9,9 +9,8 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
+    markdown::MdBlock,
     native_plugins::{self as plugins, *},
-    transcript::{self, Block},
-    wire::Message,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,26 +377,16 @@ impl Workspace {
         }
         let mut keys = vec![];
         for tile in &self.tabs {
-            let sid = tile
-                .session
-                .as_ref()
-                .map(|s| s.session_id.clone())
-                .or_else(|| tile.stored.clone());
-            for message in &tile.messages {
-                if message.role != "assistant" {
+            for (ix, message) in tile.messages.iter().enumerate() {
+                if message.role != "assistant" || !message.text_str().contains("::") {
                     continue;
                 }
-                for block in transcript::blocks(&message.text()) {
-                    if let Block::Paragraph(text) = block {
-                        for line in text.lines() {
-                            if let Some((name, id)) = plugins::directive(line) {
-                                for (plugin, c) in self.native.host.contributions(Area::Directive) {
-                                    if c.id == name {
-                                        keys.push(ViewKey::new(plugin, name, &id, sid.clone()));
-                                    }
-                                }
-                            }
-                        }
+                for block in tile.parsed_blocks(ix).iter() {
+                    if let MdBlock::NativeDirective { name, resource, .. } = block
+                        && let Some(key) =
+                            self.native_directive_key(name, resource, tile.stored.clone())
+                    {
+                        keys.push(key);
                     }
                 }
             }
@@ -631,6 +620,15 @@ impl Workspace {
             }
             let editor = cx.new(|cx| {
                 let mut e = Editor::new(cx, "", !multiline);
+                if multiline && key.plugin == "hermes-genui" && key.surface == "blocks" {
+                    e.observation = self.probe.as_ref().map(|probe| {
+                        (
+                            probe.clone(),
+                            format!("board-editor/{}", editor_key.1),
+                            "Board input",
+                        )
+                    });
+                }
                 e.set_text(value, cx);
                 e
             });
@@ -1113,116 +1111,57 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+    fn native_directive_key(
+        &self,
+        name: &str,
+        resource: &str,
+        session: Option<String>,
+    ) -> Option<ViewKey> {
+        let (plugin, _) = self
+            .native
+            .host
+            .contributions(Area::Directive)
+            .into_iter()
+            .find(|(_, contribution)| contribution.id == name)?;
+        Some(ViewKey::new(plugin, name, resource, session))
+    }
+
+    pub(crate) fn native_directive_replaces_text(&self, name: &str, resource: &str) -> bool {
+        self.native_directive_key(name, resource, None).is_some()
+            || self.native.host.unavailable_directive(name).is_some()
+    }
+
     pub(crate) fn native_directive(
         &self,
-        message: &Message,
-        tile: u64,
+        name: &str,
+        resource: &str,
+        session: Option<String>,
         palette: Palette,
+        probe: Option<&probe::Probe>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if message.role != "assistant" {
-            return None;
-        }
-        let sid = self.tabs.iter().find(|t| t.key == tile)?.stored.clone();
-        let text = message.text();
-        let mut found = false;
-        let mut nodes = vec![];
-        let normal = |block, cx: &Context<Self>| {
-            let highlighting = self.highlighting.as_ref().map(|model| (model, &**cx));
-            match block {
-                // Prose around a block is markdown, same as any other reply.
-                Block::Paragraph(prose) => {
-                    crate::ui::render_markdown(prose, palette, self.probe.as_ref(), highlighting)
-                        .into_any_element()
-                }
-                code => crate::ui::render_transcript_block(
-                    code,
-                    palette,
-                    self.probe.as_ref(),
-                    highlighting,
-                )
-                .into_any_element(),
-            }
+        let Some(key) = self.native_directive_key(name, resource, session) else {
+            return self
+                .native
+                .host
+                .unavailable_directive(name)
+                .map(|reason| muted(reason, palette));
         };
-        for block in transcript::blocks(&text) {
-            match block {
-                Block::Paragraph(prose) => {
-                    let mut remaining = prose;
-                    for segment in prose.split_inclusive('\n') {
-                        let line = segment.trim_end_matches('\n');
-                        if let Some((name, id)) = plugins::directive(line) {
-                            if let Some((plugin, _)) = self
-                                .native
-                                .host
-                                .contributions(Area::Directive)
-                                .iter()
-                                .find(|(_, c)| c.id == name)
-                            {
-                                let before_len = remaining.find(segment).unwrap_or(0);
-                                if before_len > 0 {
-                                    nodes.push(normal(
-                                        Block::Paragraph(&remaining[..before_len]),
-                                        cx,
-                                    ));
-                                }
-                                remaining = &remaining[before_len + segment.len()..];
-                                let key = ViewKey::new(plugin, name, &id, sid.clone());
-                                let panel = key.plugin == "hermes-genui";
-                                nodes.push(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .when(panel, |board| gimme_panel(board, palette))
-                                        .children(probe::region(&self.probe, "plugin-block", None))
-                                        .when(key.plugin == "parity-block", |node| {
-                                            node.children(probe::region(&self.probe, "block", None))
-                                        })
-                                        .child(self.render_native(&key, palette, cx))
-                                        .into_any_element(),
-                                );
-                                found = true;
-                                continue;
-                            }
-                            if let Some(reason) = self.native.host.unavailable_directive(name) {
-                                let before_len = remaining.find(segment).unwrap_or(0);
-                                if before_len > 0 {
-                                    nodes.push(normal(
-                                        Block::Paragraph(&remaining[..before_len]),
-                                        cx,
-                                    ));
-                                }
-                                remaining = &remaining[before_len + segment.len()..];
-                                nodes.push(muted(reason, palette).into_any_element());
-                                found = true;
-                                continue;
-                            }
-                        }
-                    }
-                    if !remaining.is_empty() {
-                        nodes.push(normal(Block::Paragraph(remaining), cx));
-                    }
-                }
-                block @ Block::Code { .. } => nodes.push(normal(block, cx)),
-            }
-        }
-        found.then(|| {
-            column().w_full().gap(px(12.)).children(nodes).when_some(
-                message.duration_s,
-                |turn, duration| {
-                    turn.child(
-                        row()
-                            .h(px(26.))
-                            .px(px(2.))
-                            .text_size(px(12.))
-                            .line_height(px(20.))
-                            .text_color(palette.muted)
-                            .gap(px(5.))
-                            .child(crate::icons::icon("clock", palette.muted, 12.))
-                            .child(transcript::elapsed_label(duration)),
-                    )
-                },
-            )
-        })
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .when(key.plugin == "hermes-genui", |board| {
+                    gimme_panel(board, palette)
+                })
+                .children(probe.map(|p| p.region("plugin-block", None)))
+                .when(key.plugin == "parity-block", |node| {
+                    node.children(probe.map(|p| p.region("block", None)))
+                })
+                .child(self.render_native(&key, palette, cx)),
+        )
     }
     pub(crate) fn render_native(
         &self,
@@ -1307,11 +1246,9 @@ fn gimme_panel(board: Div, palette: Palette) -> Div {
         palette.elevated
     };
     board
-        .max_w(px(520.))
         .px(px(18.))
         .py(px(16.))
         .rounded(px(18.))
-        .overflow_hidden()
         .border_1()
         .border_color(palette.ink.opacity(if palette.glass { 0.12 } else { 0.10 }))
         .bg(fill)

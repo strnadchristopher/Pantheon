@@ -15,7 +15,6 @@ use crate::{
     ui::{button, column, muted, row, row_title},
 };
 use artifacts::{data_image, text_preview};
-use base64::Engine;
 use gpui::{prelude::*, *};
 pub use hermes_desktop_gpui::right_sidebar::RightTab;
 use hermes_desktop_gpui::{gateway::Reply, right_sidebar::*};

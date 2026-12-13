@@ -154,6 +154,7 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     title: str | None = None
     # SQLite stores 0/1; the wire is a JSON boolean so Desktop's ``archived === true`` probe matches.
     archived: bool | None = None
+    canonical_bot_chat: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None

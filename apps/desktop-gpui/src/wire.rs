@@ -830,6 +830,8 @@ pub struct Replay {
 #[derive(Debug, Deserialize)]
 pub struct SessionInfo {
     #[serde(default)]
+    pub canonical_bot_chat: Option<bool>,
+    #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub profile_id: Option<String>,

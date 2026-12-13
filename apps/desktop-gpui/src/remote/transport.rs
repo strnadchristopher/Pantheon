@@ -711,6 +711,7 @@ async fn workflow(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message": match error {
                 Failure::Http(404 | 405) if frame["http_get"] == crate::routines::SNAPSHOT_ROUTE => "routines_unsupported",
                 Failure::Http(400 | 409 | 422) if frame["http_post"] == crate::routines::ACTION_ROUTE => "routine_action_rejected",
+                Failure::ImageAccessDenied => "http_403",
                 Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
             }}})
         }

@@ -47,6 +47,20 @@ class NativeFixture(unittest.TestCase):
                 self.assertTrue(diagnostic and "providers" in json.loads(payload))
             self.assertEqual(json.loads(log.read_text()), ["cached", "refresh", "cached"])
 
+    def test_session_canvas_fixture_is_opt_in_and_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "quota.json"
+            self.assertNotIn(fixture.CANVAS_CHAT, self.make(PARITY_NATIVE_QUOTA_LOG=str(log)).sessions)
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log), PARITY_SESSION_CANVAS="1")
+            self.assertTrue(state.snapshot(fixture.CANVAS_BOT)["info"]["canonical_bot_chat"])
+            self.assertFalse(state.snapshot(fixture.CANVAS_CHAT)["info"]["canonical_bot_chat"])
+            req = {"session_id": fixture.CANVAS_CHAT, "path": fixture.CANVAS_MEDIA}
+            self.assertTrue(state.http_get("/api/fs/read-data-url", req)["dataUrl"].startswith("data:image/png;"))
+            with self.assertRaises(ValueError):
+                state.http_get("/api/fs/read-data-url", {**req, "session_id": fixture.CANVAS_BOT})
+            with self.assertRaisesRegex(ValueError, "^http_403$"):
+                state.http_get("/api/fs/read-data-url", {**req, "path": fixture.CANVAS_DENIED})
+
     def test_session_list_pages_synthetic_history(self):
         state = self.make(PARITY_SESSION_ROWS="96")
         first = state.request("session.list", {"scope": "stored", "limit": 80})

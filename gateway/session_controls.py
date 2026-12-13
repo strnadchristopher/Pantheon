@@ -875,8 +875,18 @@ class AuthorityConnection:
         return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            from gateway.session_local import is_canonical_bot_chat
+
+            def bot_identity():
+                store = authority_persistence(self.authority)
+                row = store.sessions.get(self.authority.physical_target(ref))
+                return is_canonical_bot_chat(self.authority, store, row)
+
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
+                    'canonical_bot_chat': await asyncio.to_thread(bot_identity)}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:

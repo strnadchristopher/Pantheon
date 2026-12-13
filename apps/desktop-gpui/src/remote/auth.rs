@@ -24,6 +24,7 @@ pub enum Failure {
     SignInRequired,
     Network,
     Http(u16),
+    ImageAccessDenied,
     InvalidResponse,
     CredentialStore,
     LoginTimeout,
@@ -37,6 +38,7 @@ impl Failure {
                 "Could not reach the remote gateway. Check the URL and network/VPN, then reconnect."
             }
             Self::Http(_) => "The remote gateway returned an HTTP error",
+            Self::ImageAccessDenied => "The gateway denied access to this image",
             Self::InvalidResponse => "The remote gateway returned an invalid response",
             Self::CredentialStore => {
                 "The OS credential store is unavailable. Unlock it and try again."
@@ -214,6 +216,8 @@ impl Session {
         force: bool,
     ) -> Result<Value, Failure> {
         let tokens = self.access(force).await?;
+        let image_read = method == reqwest::Method::GET
+            && path.split('?').next() == Some("/api/fs/read-data-url");
         let mut request = self
             .http
             .request(method, self.endpoint(path))
@@ -221,7 +225,12 @@ impl Session {
         if let Some(body) = body {
             request = request.json(body);
         }
-        response_json(request.send().await.map_err(|_| Failure::Network)?).await
+        let result = response_json(request.send().await.map_err(|_| Failure::Network)?).await;
+        // A file-route 403 can come from the filesystem policy after authentication.
+        if image_read && result == Err(Failure::Http(403)) {
+            return Err(Failure::ImageAccessDenied);
+        }
+        result
     }
     pub async fn request(
         &mut self,
@@ -531,9 +540,27 @@ pub mod tests {
         assert!(!backoff.blocked(now));
     }
     #[tokio::test]
+    async fn a_denied_image_read_keeps_account_tokens() {
+        let path = "/api/fs/read-data-url?path=%2Fhome%2Fcache%2Flauncher.png&session_id=chat";
+        let (base, peer) = http_sequence("GET", vec![(path, 403, json!({}))]).await;
+        let store = Arc::new(MemoryStore::default());
+        store.save(&base, &fixture_tokens(false)).unwrap();
+        let mut session = Session::new(base.clone(), store.clone()).unwrap();
+        assert_eq!(
+            session.request(reqwest::Method::GET, path, None).await,
+            Err(Failure::ImageAccessDenied)
+        );
+        assert!(store.load(&base).unwrap().is_some());
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn plugin_consent_refusal_keeps_account_tokens() {
-        let (base, peer) =
-            http_sequence(vec![("/api/native-plugins/example/call", 403, json!({}))]).await;
+        let (base, peer) = http_sequence(
+            "POST",
+            vec![("/api/native-plugins/example/call", 403, json!({}))],
+        )
+        .await;
         let store = Arc::new(MemoryStore::default());
         store.save(&base, &fixture_tokens(false)).unwrap();
         let session = Arc::new(Mutex::new(
@@ -627,6 +654,7 @@ pub mod tests {
         }
     }
     async fn http_sequence(
+        method: &'static str,
         replies: Vec<(&'static str, u16, Value)>,
     ) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -639,7 +667,7 @@ pub mod tests {
                     bytes.push(socket.read_u8().await.unwrap());
                 }
                 let head = String::from_utf8(bytes).unwrap();
-                assert!(head.starts_with(&format!("POST {path} HTTP/1.1")));
+                assert!(head.starts_with(&format!("{method} {path} HTTP/1.1")));
                 let length: usize = head
                     .lines()
                     .find_map(|line| {
@@ -666,15 +694,18 @@ pub mod tests {
     #[tokio::test]
     async fn rejected_bearer_rotates_once_before_mint_and_persists_rotation() {
         let fresh = json!({"access_token":"new-fixture-access","refresh_token":"rotated-fixture-refresh","expires_at":now_seconds()+600.,"provider":"fixture","user_id":"owner"});
-        let (base, peer) = http_sequence(vec![
-            ("/api/auth/ws-ticket", 401, json!({})),
-            ("/auth/native/refresh", 200, fresh),
-            (
-                "/api/auth/ws-ticket",
-                200,
-                json!({"ticket":"single-use-fixture"}),
-            ),
-        ])
+        let (base, peer) = http_sequence(
+            "POST",
+            vec![
+                ("/api/auth/ws-ticket", 401, json!({})),
+                ("/auth/native/refresh", 200, fresh),
+                (
+                    "/api/auth/ws-ticket",
+                    200,
+                    json!({"ticket":"single-use-fixture"}),
+                ),
+            ],
+        )
         .await;
         let store = Arc::new(MemoryStore::default());
         store.save(&base, &fixture_tokens(false)).unwrap();
@@ -688,10 +719,13 @@ pub mod tests {
     }
     #[tokio::test]
     async fn refresh_outage_retains_credentials_but_terminal_rejection_deletes_and_backs_off() {
-        let (base, peer) = http_sequence(vec![
-            ("/auth/native/refresh", 503, json!({})),
-            ("/auth/native/refresh", 401, json!({})),
-        ])
+        let (base, peer) = http_sequence(
+            "POST",
+            vec![
+                ("/auth/native/refresh", 503, json!({})),
+                ("/auth/native/refresh", 401, json!({})),
+            ],
+        )
         .await;
         let store = Arc::new(MemoryStore::default());
         store.save(&base, &fixture_tokens(true)).unwrap();
@@ -715,7 +749,7 @@ pub mod tests {
     }
     #[tokio::test]
     async fn concurrent_ticket_callers_share_one_refresh_but_get_separate_tickets() {
-        let (base, peer) = http_sequence(vec![
+        let (base, peer) = http_sequence("POST", vec![
             ("/auth/native/refresh", 200, json!({"access_token":"fresh","refresh_token":"rotated","expires_at":now_seconds()+600.,"provider":"fixture"})),
             ("/api/auth/ws-ticket", 200, json!({"ticket":"one"})),
             ("/api/auth/ws-ticket", 200, json!({"ticket":"two"})),

@@ -5297,6 +5297,7 @@ export interface CanonicalSessionInfo {
   fast?: boolean | null
   title?: string | null
   archived?: boolean | null
+  canonical_bot_chat?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
@@ -5763,6 +5764,7 @@ export interface CanonicalSnapshotInfo {
   fast?: boolean | null
   title?: string | null
   archived?: boolean | null
+  canonical_bot_chat?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null

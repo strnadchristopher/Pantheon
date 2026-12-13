@@ -1,6 +1,7 @@
 """WA-5 part 4: an SSH profile's audio/video streams from the SSH workspace with HTTP Range, behind
 the same ticket, profile and file checks as the host path. Fake SSH adapters only."""
 
+import base64
 import shlex
 from pathlib import Path
 
@@ -89,6 +90,25 @@ def ssh(monkeypatch, tmp_path):
 def _stream(client, *, headers=None, method="GET", **params):
     return client.request(method, "/api/files/stream", params={"path": CLIP, "profile": "remote-dev", **params},
                           headers=headers or {})
+
+
+def test_transcript_image_reads_the_ssh_workspace_even_if_the_gateway_has_the_same_path(client, ssh, tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    profile, workspace = ssh
+    with open_persistence(profile_scope(home=profile)) as db:
+        seed_session(db, 'canvas-chat', 'gui')
+    image = tmp_path / '.cache' / 'praxis-dec12' / 'launcher-dark.png'
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b'gateway image')
+    workspace.files[str(image)] = b'terminal image'
+    response = client.get('/api/fs/read-data-url', params={
+        'path': str(image), 'profile': 'remote-dev', 'session_id': 'canvas-chat',
+    })
+    assert response.status_code == 200, response.text
+    encoded = base64.b64encode(b'terminal image').decode('ascii')
+    assert response.json() == {'dataUrl': f'data:image/png;base64,{encoded}'}
 
 
 def test_ssh_stream_serves_the_whole_clip_inline(client, ssh):
