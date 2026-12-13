@@ -292,7 +292,7 @@ def _stage_candidate(directory, release):
         _run([*git, "checkout", "--quiet", "--detach", commit], source, env)
         cache = directory.parent.parent / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
-              "--out", str(directory / "venv"), "--extra", "web",
+              "--out", str(directory / "venv"), "--extra", "web", "--extra", "pantheon-rtc",
               *(["--extra", "pantheon-plugins"] if release.is_beta else []),
               "--cache", str(cache)], source, env)
         if release.is_beta:

@@ -28,6 +28,23 @@ def test_beta_plugin_selection_covers_messaging_and_memory():
         assert f"{req.name}=={packages[req.name]}" in selected
 
 
+def test_native_voice_runtime_locks_webrtc_and_safe_audio_decoder():
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    extras = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    packages = tomllib.loads((root / "uv.lock").read_text())["package"]
+    selected = {req.name: req for req in map(Requirement, extras["pantheon-rtc"])}
+    assert {"aiortc", "av"} <= selected.keys()
+    for name, requirement in selected.items():
+        versions = {p["version"] for p in packages if p["name"] == name}
+        assert versions and all(version in requirement.specifier for version in versions)
+    assert "18.1.0" not in selected["av"].specifier  # yanked: custom-layout audio double free
+
+
 def test_release_rejects_commit_mismatch():
     with pytest.raises(ValueError, match="identity"):
         release.Release.parse("20261206.1200-aaaaaaaaaaaa", "b" * 40)
@@ -449,7 +466,7 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
             if outcome == "compiler-failed":
                 raise subprocess.CalledProcessError(1, argv)
             assert "--resolve" not in argv
-            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-plugins"]
+            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-rtc", "pantheon-plugins"]
             executable = release._entry(cwd.parent, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()
