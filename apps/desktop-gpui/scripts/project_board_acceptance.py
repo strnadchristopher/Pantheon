@@ -247,7 +247,6 @@ def journey(window, out, log):
                             "the card did not paint the current session name")
         require(card(frame, title)[1]["body"] == original_title, "naming rewrote the original task")
         bring_into_view(window, f"board-card:{title}")
-    shot(window, out, "session-named-card")
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "chat" and board(f)["panel"]["session"] == session,
                 "the panel did not show the card's chat")
     frame = window.wait(lambda f: f["state"]["session"] == session and any(
@@ -264,6 +263,7 @@ def journey(window, out, log):
     window.wait(lambda f: (board(f)["panel"] or {}).get("mode") == "todo"
                 and f["state"]["draft"] == baseline["draft"], "the workspace's chat did not get the keys back")
     close_panel(window)
+    shot(window, out, "session-named-card")
     window.click(f"board-card:{title}")
     window.state(session=session, draft="hold this thought")
 
