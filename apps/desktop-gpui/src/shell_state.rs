@@ -317,7 +317,7 @@ impl Workspace {
         self.shell.auto_archive.saving = sent;
         if !sent {
             self.shell.auto_archive.value = Some(previous);
-            self.banner = Some("Gateway disconnected".into());
+            self.report_error("Gateway disconnected".into());
         }
     }
 
@@ -407,7 +407,7 @@ impl Workspace {
         );
         if !sent {
             self.shell.archived.busy.remove(&session_id);
-            self.banner = Some("Gateway disconnected".into());
+            self.report_error("Gateway disconnected".into());
         }
         cx.notify();
     }
@@ -439,7 +439,7 @@ impl Workspace {
                 Err(reason) => {
                     self.shell.auto_archive.saving = false;
                     self.shell.auto_archive.value = Some(previous);
-                    self.banner = Some(format!("Could not change Auto Archive: {reason}"));
+                    self.report_error(format!("Could not change Auto Archive: {reason}"));
                 }
             },
             ShellOp::ListArchived { append } => {
@@ -493,7 +493,7 @@ impl Workspace {
                         self.refresh_list(false, cx);
                     }
                     Err(reason) => {
-                        self.banner = Some(format!(
+                        self.report_error(format!(
                             "Could not {} the chat: {reason}",
                             if archived { "archive" } else { "restore" }
                         ));

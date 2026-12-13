@@ -562,7 +562,9 @@ def click_setting(window, name):
     for _ in range(20):
         frame = window.wait(lambda f: name in f["anchors"] and "dialog" in f["anchors"], f"{name} not painted")
         left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
-        if "settings-tab-0" in frame["anchors"]:
+        if "settings-content" in frame["anchors"]:
+            top = apply_rect(frame["anchors"]["settings-content"])[1]
+        elif "settings-tab-0" in frame["anchors"]:
             top = apply_rect(frame["anchors"]["settings-tab-0"])[3]
         rect = apply_rect(frame["anchors"][name])
         if top <= rect[1] and rect[3] <= bottom - 4:
@@ -1169,6 +1171,11 @@ def journey(window, out, log):
         return
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
+        window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
+        from error_tray_acceptance import journey as error_tray_journey
+        error_tray_journey(window, out, os.environ["PARITY_ERROR_TRAY_ONLY"])
         window.png(out / "shell-quota-refreshed.png")
         return
     if os.environ.get("PARITY_ROUTINES_ONLY"):

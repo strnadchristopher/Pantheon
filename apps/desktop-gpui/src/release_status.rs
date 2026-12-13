@@ -150,14 +150,14 @@ impl Workspace {
         let layout = match Layout::current() {
             Ok(layout) => layout,
             Err(error) => {
-                self.banner = Some(error);
+                self.report_error(error);
                 cx.notify();
                 return;
             }
         };
         if !layout.electron_installed() {
             cx.open_url(native_update::RELEASE_PAGE);
-            self.banner = Some(
+            self.report_error(
                 "The Electron app is not installed. Opened the release page: download the Electron archive for your system and extract it, then try again."
                     .into(),
             );
@@ -165,12 +165,12 @@ impl Workspace {
             return;
         }
         if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
-            self.banner = Some("Wait for active work and queued prompts before switching.".into());
+            self.report_error("Wait for active work and queued prompts before switching.".into());
             cx.notify();
             return;
         }
         if !self.flush_workspace(cx) {
-            self.banner = Some("Save the native workspace before switching.".into());
+            self.report_error("Save the native workspace before switching.".into());
             cx.notify();
             return;
         }
@@ -182,7 +182,7 @@ impl Workspace {
             let _ = app.update(cx, |app, cx| match result {
                 Ok(()) => cx.quit(),
                 Err(error) => {
-                    app.banner = Some(error);
+                    app.report_error(error);
                     cx.notify();
                 }
             });

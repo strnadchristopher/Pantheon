@@ -9,6 +9,7 @@ pub mod wire;
 pub mod workflow_reads;
 
 pub mod drafts;
+pub mod error_log;
 pub mod tiling;
 
 pub mod frame_stats;

@@ -92,7 +92,7 @@ impl Workspace {
                 self.refresh_upstream(cx);
             }
             Ok(_) => {}
-            Err(error) => self.banner = Some(error),
+            Err(error) => self.report_error(error),
         }
     }
 
