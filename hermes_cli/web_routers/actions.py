@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -470,6 +471,23 @@ async def check_fork_runtime_update(channel: Literal["stable", "beta"]):
     from hermes_cli.fork_runtime_release import runtime_update_status
 
     return await asyncio.to_thread(runtime_update_status, channel)
+
+
+class ForkRuntimeUpdateRequest(BaseModel):
+    channel: Literal["stable", "beta"]
+    build: str
+
+
+@router.post("/api/hermes/fork-runtime/update")
+async def update_fork_runtime(request: ForkRuntimeUpdateRequest):
+    """Cut the backend's user services over to the staged Pantheon release (Update backend).
+
+    Refuses while turns are active (``waiting``). The detached job stops and restarts this
+    backend; the desktop reconnects and reads its result from the check's ``job``.
+    """
+    from hermes_cli.fork_runtime_update import start_update
+
+    return await asyncio.to_thread(start_update, request.channel, request.build)
 
 
 @router.get("/api/hermes/update/check")

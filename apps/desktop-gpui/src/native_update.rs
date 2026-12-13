@@ -721,6 +721,21 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
     apply_in(&root(platform)?, platform, release)
 }
 
+/// Download and verify a release for the native UI before it is ready to restart.
+pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
+    prepare(&root(platform)?, platform, release)
+}
+
+/// Activate the prepared release and launch it when the user requests an update.
+pub fn install_and_restart(prepared: &mut PreparedUpdate) -> Result<()> {
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
+    switch(&root(platform)?, platform, prepared)?;
+    restart(prepared)
+}
+
 pub fn apply_in(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare(root, platform, release)?;
     switch(root, platform, &mut prepared)?;

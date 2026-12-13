@@ -20,13 +20,13 @@ def workflow_request(frame, profile):
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
     route = frame.get("http_post")
-    if route not in ("/api/routines/action", "/api/cron/jobs", "/api/audio/transcribe",
+    if route not in ("/api/routines/action", "/api/cron/jobs", "/api/audio/transcribe", "/api/hermes/fork-runtime/update",
                      "/api/git/review/stage", "/api/git/review/revert", "/api/git/review/commit"):
         raise ValueError("unsupported_request")
     params = dict(frame["params"])
     if route == "/api/cron/jobs" and params.get("routine_lifetime"):
         route = "/api/routines/create"
-    if route in ("/api/routines/action", "/api/routines/create"):
+    if route in ("/api/routines/action", "/api/routines/create", "/api/hermes/fork-runtime/update"):
         params.pop("profile", None)
     return "POST", route + "?" + urlencode({"profile": profile}), json.dumps(params).encode()
 

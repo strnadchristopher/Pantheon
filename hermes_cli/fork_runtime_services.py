@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from hermes_cli._launchers import runtime_command
@@ -216,14 +218,22 @@ def _running_argv(pid):
         return []
 
 
-def services(root, action, build=None):
+@contextmanager
+def service_session(root, *, interactive=True):
+    """Serialize unit changes even when callers use different staging stores."""
     if os_family() != "linux":
         raise ValueError("Fork runtime service integration requires Linux systemd")
     directory = _systemd_dir()
     paths = [directory / f"{name}.d" / DROPIN for name in UNITS]
-    # Serialize even when callers use different staging stores.
-    with locked(directory / ".hermes-fork-runtime"):
-        return _service_transaction(root, action, build, directory / ".hermes-fork-runtime/services.json", paths)
+    state = directory / ".hermes-fork-runtime"
+    with locked(state):
+        yield partial(_service_transaction, root, journal=state / "services.json", paths=paths,
+                      interactive=interactive)
+
+
+def services(root, action, build=None):
+    with service_session(root) as change:
+        return change(action, build)
 
 
 def _record_matches(record, dropins, argv):
@@ -252,7 +262,7 @@ def _plan_apply(root, build, units, record, before, before_argv):
     }, receipt
 
 
-def _service_transaction(root, action, build, journal, paths):
+def _service_transaction(root, action, build=None, *, journal, paths, interactive):
     allow_dirty = action == "rollback"
     units = [_snapshot(name, allow_dirty=allow_dirty) for name in UNITS]
     record = json.loads(journal.read_text(encoding="utf-8-sig")) if journal.exists() else None
@@ -278,17 +288,32 @@ def _service_transaction(root, action, build, journal, paths):
         planned, receipt = _plan_apply(root, build, units, record, before, before_argv)
         after, after_argv = planned["after"], planned["after_argv"]
 
-    _confirm(units, action, receipt)
+    if interactive:
+        _confirm(units, action, receipt)
     if ([_snapshot(name, allow_dirty=allow_dirty) for name in UNITS] != units
             or [_read_dropin(path) for path in paths] != before):
         raise ValueError("Service definitions or activity changed during confirmation")
     if action == "apply":
         # Commit rollback evidence before changing either effective unit definition.
         _atomic_json(journal, planned)
-    _apply(paths, before, after, after_argv)
+    try:
+        _apply(paths, before, after, after_argv)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if action == "apply" and not interactive:
+            # If _apply restored the old definitions, allow a fresh attempt. Keep the
+            # recovery journal when any part of the original service change remains.
+            with suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+                if ([_read_dropin(path) for path in paths] == before
+                        and [list(_snapshot(name).argv) for name in UNITS] == before_argv):
+                    _restore_record(journal, record)
+        raise
     if action == "rollback":
-        if record["previous"] is None:
-            journal.unlink()
-        else:
-            _atomic_json(journal, record["previous"])
+        _restore_record(journal, record["previous"])
     return {"services": list(UNITS), "release": receipt, "state": "stopped"}
+
+
+def _restore_record(journal, previous):
+    if previous is None:
+        journal.unlink()
+    else:
+        _atomic_json(journal, previous)

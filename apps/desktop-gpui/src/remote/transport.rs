@@ -658,6 +658,7 @@ fn workflow_route(
             true,
             "/api/cron/jobs"
             | "/api/audio/transcribe"
+            | "/api/hermes/fork-runtime/update"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",
@@ -835,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_updates_read_either_channel_through_the_scoped_fork_route() {
+    fn runtime_updates_use_scoped_check_and_cutover_routes() {
         for channel in ["stable", "beta"] {
             let (method, path, body) = workflow_route(
                 &json!({"http_get":"/api/hermes/fork-runtime/check","params":{"channel":channel,"profile":"foreign"}}),
@@ -849,6 +850,16 @@ mod tests {
             );
             assert!(body.is_none());
         }
+        let update = json!({"http_post":"/api/hermes/fork-runtime/update","params":{
+            "channel":"beta", "build":"a".repeat(40), "profile":"foreign"
+        }});
+        let (method, path, body) = workflow_route(&update, "owner").unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, "/api/hermes/fork-runtime/update?profile=owner");
+        assert_eq!(
+            body,
+            Some(json!({"channel":"beta", "build":"a".repeat(40)}))
+        );
         assert!(
             workflow_route(
                 &json!({"http_post":"/api/hermes/update","params":{}}),
