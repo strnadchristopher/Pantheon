@@ -328,6 +328,20 @@ def transcript_viewer(window, out, manifest):
             and frame["state"]["activeTile"] == active and frame["state"]["overlay"] is None,
             "the scrim press reached the pane behind it")
     shot(window, out, "viewer-dismissed")
+    window.click("tileHeader1")
+    window.state(session=PANE_LEFT)
+    window.click("chat-web-image")
+    window.wait(lambda f: viewer(f) and viewer(f)["ready"], "Markdown image did not open")
+    shot(window, out, "viewer-markdown")
+    target = manifest.parent / "saved" / "remote.png"
+    manifest.write_text(json.dumps(str(target)))
+    window.click("image-viewer-download")
+    window.wait(lambda f: viewer(f) and viewer(f)["saved"], "Markdown download failed")
+    from pathlib import Path
+    require(target.read_bytes() == (Path(__file__).resolve().parents[1] / "tests/fixtures/photo.png").read_bytes(),
+            "remote image did not save the bytes used for display")
+    window.click("image-viewer-close")
+    window.wait(lambda f: viewer(f) is None, "Close did not dismiss the viewer")
 
 
 def paste_journey(window, out, log, middle):

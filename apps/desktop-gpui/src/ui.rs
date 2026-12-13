@@ -3109,7 +3109,7 @@ pub(crate) fn render_md_block(
         crate::markdown::MdBlock::Image { url, alt } => {
             let link = url.clone();
             let bind = selection.clone();
-            let image = img(SharedString::from(url.clone()))
+            let image = img(crate::plugin_images::source(url.clone().into()))
                 .w_full()
                 .h(px(220.))
                 .object_fit(ObjectFit::Contain)
@@ -3125,15 +3125,16 @@ pub(crate) fn render_md_block(
                         .id(SharedString::from(format!("image-{url}")))
                         .w_full()
                         .cursor_pointer()
-                        .tooltip(crate::shell_widgets::tooltip(
-                            "View image in Artifacts",
-                            palette,
-                        ))
+                        .relative()
+                        .children(probe::region(&probe.cloned(), "chat-web-image", None))
+                        .tooltip(crate::shell_widgets::tooltip("View image", palette))
                         .child(image)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             if let Some(binding) = &bind {
-                                binding.state.update(cx, |_, cx| {
-                                    cx.emit(crate::transcript_selection::OpenArtifacts)
+                                let picture = crate::plugin_images::loaded(&link,window,cx);
+                                binding.state.update(cx, |_, cx| match picture {
+                                    Some(picture) => cx.emit(picture),
+                                    None => cx.emit(crate::transcript_selection::OpenArtifacts),
                                 });
                             } else if link.starts_with("https://") {
                                 cx.open_url(&link);

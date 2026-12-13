@@ -251,20 +251,46 @@ impl Workspace {
                 .p(px(20.))
                 .children(probe::region(&self.probe, "rightbar-image", None))
                 .child(
-                    img(image.clone())
-                        .w_full()
-                        .object_fit(ObjectFit::Contain)
-                        .with_loading(move || {
-                            muted("Loading image…", palette)
-                                .text_size(px(12.))
-                                .into_any_element()
-                        })
-                        .with_fallback(move || {
-                            muted("Image unavailable. Select the artifact to retry.", palette)
-                                .text_size(px(12.))
-                                .into_any_element()
-                        })
-                        .rounded(px(8.)),
+                    img(match image {
+                        ImageSource::Resource(Resource::Uri(uri)) => {
+                            crate::plugin_images::source(uri.to_string().into())
+                        }
+                        _ => image.clone(),
+                    })
+                    .id("artifact-picture")
+                    .cursor_pointer()
+                    .on_click(cx.listener({
+                        let source = image.clone();
+                        move |app, _, window, cx| match &source {
+                            ImageSource::Image(bytes) => {
+                                app.open_image_viewer("Image".into(), bytes.clone(), None, cx)
+                            }
+                            ImageSource::Resource(Resource::Uri(url)) => {
+                                if let Some(crate::transcript_selection::ViewImage(
+                                    name,
+                                    image,
+                                    frames,
+                                )) = crate::plugin_images::loaded(url.as_ref(), window, cx)
+                                {
+                                    app.open_image_viewer(name, image, Some(frames), cx);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .w_full()
+                    .object_fit(ObjectFit::Contain)
+                    .with_loading(move || {
+                        muted("Loading image…", palette)
+                            .text_size(px(12.))
+                            .into_any_element()
+                    })
+                    .with_fallback(move || {
+                        muted("Image unavailable. Select the artifact to retry.", palette)
+                            .text_size(px(12.))
+                            .into_any_element()
+                    })
+                    .rounded(px(8.)),
                 )
                 .into_any_element(),
             Preview::Metric { value, .. } => div()

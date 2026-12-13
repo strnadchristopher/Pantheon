@@ -666,7 +666,7 @@ class Fixture:
                  + "".join(f"::blocks{{id={board}}}\n\n" for board in PANE_BOARDS)
                  + PANE_TAIL)
         for row, (sid, title, assistant) in enumerate([
-                (PANE_LEFT, "Pane paste left", "The left chat is ready."),
+                (PANE_LEFT, "Pane paste left", "The left chat is ready.\n\n![Coast](https://example.com/coast.png)"),
                 (PANE_MIDDLE, "Pane paste boards", reply),
                 (PANE_RIGHT, "Pane paste right", f"The right chat is ready.\n\nMEDIA:{PANE_MEDIA}\n")]):
             self.sessions[sid] = {"title": title, "running": False, "seq": 0, "generation": 0,
