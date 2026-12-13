@@ -59,7 +59,12 @@ fn breathing<E: IntoElement + Styled + 'static>(
 /// The live turn's meter, drawn over the composer's top border: an estimate
 /// fills from the left (never to the end while live); without one, a soft
 /// segment sweeps (static under reduced motion).
-pub(crate) fn progress_meter(key: u64, progress: praxis::Progress, palette: Palette) -> AnyElement {
+pub(crate) fn progress_meter(
+    key: u64,
+    progress: praxis::Progress,
+    palette: Palette,
+    probe: &Option<probe::Probe>,
+) -> AnyElement {
     let track = div()
         .absolute()
         .top(px(-1.))
@@ -67,7 +72,8 @@ pub(crate) fn progress_meter(key: u64, progress: praxis::Progress, palette: Pale
         .right_0()
         .h(px(2.))
         .overflow_hidden()
-        .bg(palette.brand_ink.opacity(0.10));
+        .bg(palette.brand_ink.opacity(0.10))
+        .children(probe::region(probe, "praxis-progress", None));
     match progress {
         praxis::Progress::Complete => div().into_any_element(),
         praxis::Progress::Estimate(fraction) => track
@@ -78,6 +84,7 @@ pub(crate) fn progress_meter(key: u64, progress: praxis::Progress, palette: Pale
                     .left_0()
                     .h_full()
                     .w(relative(fraction.clamp(0., praxis::LIVE_CEILING)))
+                    .children(probe::region(probe, "praxis-progress-estimate", None))
                     .rounded_r(px(1.))
                     .bg(palette.brand_ink.opacity(0.9)),
             )
@@ -188,6 +195,22 @@ impl Workspace {
         } else {
             step.line()
         };
+        let observed = self.probe.clone().map(|probe| {
+            let body = text.clone();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    probe.record(
+                        format!("praxis-line/{message}"),
+                        bounds,
+                        None,
+                        Some(serde_json::json!({"summary": body})),
+                    )
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
         row()
             .id(SharedString::from(format!("praxis-line-{key}-{message}")))
             .group("praxis-line")
@@ -198,11 +221,7 @@ impl Workspace {
             .px(px(2.))
             .rounded(px(6.))
             .cursor_pointer()
-            .children(probe::region(
-                &self.probe,
-                format!("praxis-line/{message}"),
-                None,
-            ))
+            .children(observed)
             .child(
                 div()
                     .w(px(12.))
@@ -269,12 +288,20 @@ impl Workspace {
             .hover(move |s| s.bg(palette.hover))
             .children(probe::region(&self.probe, "praxis-dock-toggle", None))
             .child(crate::icons::icon(
-                if collapsed { "chevron-up" } else { "chevron-down" },
+                if collapsed {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
                 palette.muted,
                 12.,
             ))
             .tooltip(tooltip(
-                if collapsed { "Show steps" } else { "Fold to one line" },
+                if collapsed {
+                    "Show steps"
+                } else {
+                    "Fold to one line"
+                },
                 palette,
             ))
             .on_click(cx.listener(|app, _, _, cx| {
@@ -287,7 +314,11 @@ impl Workspace {
             let anchor = run.anchor;
             let dot = breathing(
                 ("praxis-thin-dot", anchor),
-                div().size(px(6.)).flex_none().rounded_full().bg(palette.brand_ink),
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(palette.brand_ink),
             );
             row()
                 .id(SharedString::from(format!("praxis-thin-{key}")))
@@ -338,7 +369,10 @@ impl Workspace {
     }
 
     /// The live turn's progress for the composer's top-border meter.
-    pub(crate) fn praxis_progress(&self, tile: &crate::workspace::Tile) -> Option<praxis::Progress> {
+    pub(crate) fn praxis_progress(
+        &self,
+        tile: &crate::workspace::Tile,
+    ) -> Option<praxis::Progress> {
         praxis::current(&tile.messages, tile.running).filter(|run| run.live)?;
         let todos = &tile.live_activity.todos;
         let done = todos
@@ -474,7 +508,9 @@ impl Workspace {
             .pb(px(10.))
             .gap(px(9.))
             .rounded_t(px(10.))
-            .bg(palette.ink.opacity(if palette.dark { 0.045 } else { 0.035 }))
+            .bg(palette
+                .ink
+                .opacity(if palette.dark { 0.045 } else { 0.035 }))
             .border_1()
             .border_b_0()
             .border_color(palette.ink.opacity(0.07))

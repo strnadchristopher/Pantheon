@@ -27,6 +27,8 @@ const BRIDGE: &str = concat!(
 const FIXTURE: &str = concat!(
     include_str!("../scripts/transcript_fixture.py"),
     "\n",
+    include_str!("../scripts/voice_fixture.py"),
+    "\n",
     include_str!("../scripts/plugin_routes.py"),
     "\n",
     include_str!("../scripts/workflow_routes.py"),
@@ -51,10 +53,18 @@ pub struct Launch {
 pub enum Incoming {
     Connected(Identity),
     Event(Event, Instant),
-    Reply { id: u64, reply: Reply },
-    ServerRequest { id: String, method: String },
+    Reply {
+        id: u64,
+        reply: Reply,
+    },
+    ServerRequest {
+        id: String,
+        method: String,
+    },
     Disconnected(String),
     SignInRequired,
+    /// A frame from a voice stream (the private audio channel).
+    Audio(crate::voice::Incoming),
 }
 
 const PREPARSE_TAIL_COUNT: usize = 24;
@@ -288,6 +298,15 @@ impl Gateway {
         Ok(id)
     }
 
+    /// A frame on the private audio channel (see `voice::open_frame`). The
+    /// transport, not the UI, owns the gateway's audio sockets.
+    pub fn audio(&self, frame: Value) -> Result<(), String> {
+        if frame.get("voice_live").and_then(Value::as_str).is_none() {
+            return Err("Not an audio frame".into());
+        }
+        self.send(frame)
+    }
+
     pub fn unsupported_request(&self, id: &str) -> Result<(), String> {
         self.send(json!({
             "jsonrpc": "2.0", "id": id,
@@ -330,6 +349,7 @@ struct Frame {
     result: Option<Value>,
     error: Option<Value>,
     reason: Option<String>,
+    audio_in: Option<String>,
 }
 
 fn reason_code(value: &Value) -> Option<&str> {
@@ -489,6 +509,10 @@ fn decode_with_hints(
             )));
         }
         _ => {}
+    }
+    if frame.audio_in.is_some() {
+        let value: Value = serde_json::from_slice(line)?;
+        return Ok(crate::voice::parse(&value).map(Incoming::Audio));
     }
     if frame.jsonrpc.as_deref() != Some("2.0") {
         return Ok(None);
@@ -678,6 +702,7 @@ mod tests {
                 queued: None,
                 attachments: Vec::new(),
                 enhance: None,
+                voice: None,
             },
         );
         let SubmitReply::Admission(receipt) = receipt.unwrap() else {
@@ -712,6 +737,7 @@ mod tests {
                 queued: None,
                 attachments: Vec::new(),
                 enhance: None,
+                voice: None,
             },
         );
         assert!(replay.0.is_ok() && replay.1.is_empty());
@@ -772,6 +798,7 @@ mod tests {
                     queued: None,
                     attachments: Vec::new(),
                     enhance: None,
+                    voice: None,
                 }
             )
             .0
@@ -1044,6 +1071,7 @@ mod tests {
                 queued: None,
                 attachments: Vec::new(),
                 enhance: None,
+                voice: None,
             },
         );
         let prompt: PendingPrompt = serde_json::from_value(
@@ -1093,6 +1121,7 @@ mod tests {
                 queued: None,
                 attachments: Vec::new(),
                 enhance: None,
+                voice: None,
             },
         );
         let clarification: PendingPrompt = serde_json::from_value(
@@ -1132,6 +1161,7 @@ mod tests {
                 queued: None,
                 attachments: Vec::new(),
                 enhance: None,
+                voice: None,
             },
         )
         .0

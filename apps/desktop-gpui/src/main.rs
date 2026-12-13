@@ -9,6 +9,7 @@ mod boot_recovery;
 mod brand;
 mod classic;
 mod composer_ui;
+mod cut_metal;
 mod discovery;
 mod editor;
 mod highlighting;
@@ -388,7 +389,10 @@ fn main() -> ExitCode {
                     });
                     window.on_window_should_close(cx, |window, cx| {
                         if let Some(Some(app)) = window.root::<Workspace>() {
-                            app.update(cx, |app, cx| app.flush_workspace(cx));
+                            app.update(cx, |app, cx| {
+                                app.end_voice(None);
+                                app.flush_workspace(cx);
+                            });
                         }
                         true
                     });
@@ -412,7 +416,10 @@ fn main() -> ExitCode {
             }
             let window = _window;
             cx.on_app_quit(move |cx| {
-                let _ = window.update(cx, |app, _, cx| app.flush_workspace(cx));
+                let _ = window.update(cx, |app, _, cx| {
+                    app.end_voice(None);
+                    app.flush_workspace(cx);
+                });
                 std::future::ready(())
             })
             .detach();

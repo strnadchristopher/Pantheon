@@ -22,8 +22,6 @@ from types import SimpleNamespace
 from parity_driver import USAGE_OFFER_ANCHORS, X11, Window, apply_rect, require
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
-if os.environ.get("PARITY_PROCESS_SPILL"):
-    VIEWPORTS["wide"] = [1600, 1160]
 SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
@@ -32,6 +30,12 @@ ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities"
 MVP_ICON_ANCHORS = ("sidebar-settings", "sidebar-update", "layout-grid", "layout-master",
                     "layout-dwindle", "layout-columns", "flip")
 QUOTA_CHIPS = ("plugin-control/quota-status/anthropic", "plugin-control/quota-status/openai-codex")
+
+
+def viewports():
+    if os.environ.get("PARITY_PROCESS_SPILL"):
+        return {**VIEWPORTS, "wide": [1600, 1160]}
+    return VIEWPORTS
 
 
 def rows(frame):
@@ -512,7 +516,7 @@ def quota_tab_journey(window, out, log):
         window.ids.move(0, 0)
         # At the 1024px floor the panel narrows: the header must keep Close inside it.
         window.resize("narrow")
-        frame = window.wait(lambda f: f["viewport"][0] == VIEWPORTS["narrow"][0] and "rightbar-close" in f["anchors"],
+        frame = window.wait(lambda f: f["viewport"][0] == viewports()["narrow"][0] and "rightbar-close" in f["anchors"],
                             "narrow quota tab did not repaint")
         time.sleep(0.3)
         frame = window.read()
@@ -520,7 +524,7 @@ def quota_tab_journey(window, out, log):
         require(apply_rect(frame["anchors"]["rightbar-close"])[2] <= frame["viewport"][0], "Close is outside the window")
         window.png(out / "shell-quota-tab-narrow.png")
         window.resize("wide")
-        window.wait(lambda f: f["viewport"][0] == VIEWPORTS["wide"][0], "wide viewport did not return")
+        window.wait(lambda f: f["viewport"][0] == viewports()["wide"][0], "wide viewport did not return")
         # Closing and reopening returns to the saved Quota tab.
         window.click("rightbar-close")
         window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close")
@@ -1149,6 +1153,11 @@ def journey(window, out, log):
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
+        from praxis_voice_acceptance import journey as praxis_voice
+        praxis_voice(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
@@ -1536,10 +1545,9 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
-    if os.environ.get("PARITY_STUDIO_ONLY") == "1":
-        env["PARITY_STUDIO_ONLY"] = "1"
-    if os.environ.get("PARITY_SEND_ONLY") == "1":
-        env["PARITY_SEND_ONLY"] = "1"
+    for flag in ("PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE"):
+        if os.environ.get(flag) == "1":
+            env[flag] = "1"
     os.environ.clear()
     os.environ.update(env)
     x11 = None
@@ -1547,7 +1555,7 @@ def main():
         x11 = X11()
         runner = SimpleNamespace(binary=args.binary.resolve(), extra=["--python", str(args.python.resolve())],
                                  x11=x11, private=private, compositor=None,
-                                 contract={"viewports": {"wide": VIEWPORTS["wide"], "narrow": VIEWPORTS["narrow"]}})
+                                 contract={"viewports": {"wide": viewports()["wide"], "narrow": viewports()["narrow"]}})
         with Window(runner) as window:
             journey(window, out, log)
         print("Shell acceptance passed at 1280x860 and 1024x720 without Portal assets", flush=True)

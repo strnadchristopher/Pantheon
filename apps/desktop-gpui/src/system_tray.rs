@@ -60,7 +60,10 @@ pub fn install(window: WindowHandle<Workspace>, cx: &mut App) -> gpui::Result<()
     window.update(cx, move |_, native, cx| {
         native.on_window_should_close(cx, move |window, cx| {
             if let Some(Some(app)) = window.root::<Workspace>() {
-                app.update(cx, |workspace, cx| workspace.flush_workspace(cx));
+                app.update(cx, |workspace, cx| {
+                    workspace.end_voice(None);
+                    workspace.flush_workspace(cx);
+                });
             }
             #[cfg(target_os = "macos")]
             {

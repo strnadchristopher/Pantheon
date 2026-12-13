@@ -15,6 +15,9 @@ use std::time::Duration;
 
 impl Workspace {
     pub(crate) fn toggle_dictation(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.voice.has_call(key) {
+            return;
+        }
         let fixture = matches!(self.launch.mode, Mode::Fixture { .. })
             && self
                 .state_dir
@@ -144,6 +147,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = tile.key;
+        let in_voice = self.voice.has_call(key);
         let recording = tile.recorder.is_some() && !tile.transcribing;
         let working = tile.transcribing;
         let level = tile.recorder.as_ref().map_or(0., Recorder::level);
@@ -191,7 +195,8 @@ impl Workspace {
             .when(working, |button| {
                 button.child(crate::ui::muted("Transcribing…", palette))
             })
-            .when(!working, |button| {
+            .when(in_voice, |button| button.opacity(0.45))
+            .when(!working && !in_voice, |button| {
                 button.on_click(cx.listener(move |app, _, _, cx| app.toggle_dictation(key, cx)))
             })
     }
