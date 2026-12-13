@@ -3190,10 +3190,13 @@ The quick brown fox jumps over the lazy dog.
         }
     }
 
-    /// Only discard a sole, fully known empty session. A stored id without a
-    /// hydrated snapshot is unknown history, even when its current view is empty.
+    /// Only discard a sole, fully known empty layout session. A stored id without
+    /// a hydrated snapshot is unknown history, even when its current view is empty.
     pub(super) fn navigation_replacement(&self, cx: &App) -> Option<u64> {
-        let tile = self.tabs.first()?;
+        let tile = self
+            .tabs
+            .iter()
+            .find(|tile| !self.is_board_tile(tile.key))?;
         let state = hermes_desktop_gpui::workspace_lifecycle::EmptyNavigationTab {
             draft: &tile.draft.read(cx).text,
             messages: tile.messages.len(),
@@ -3234,10 +3237,9 @@ The quick brown fox jumps over the lazy dog.
                 || self.home_creating(tile.key)
                 || self.is_home(tile)
                 || tile.canonical_bot_chat
-                || tile.is_updates()
-                || self.is_board_tile(tile.key),
+                || tile.is_updates(),
         };
-        state.replaceable(self.tabs.len()).then_some(tile.key)
+        state.replaceable(self.layout_count()).then_some(tile.key)
     }
 
     pub(super) fn select_navigation(
