@@ -3,6 +3,8 @@
 #[path = "editor_fonts.rs"]
 mod fonts;
 pub use fonts::register as register_fonts;
+#[path = "editor_caret.rs"]
+mod caret;
 #[path = "editor_element.rs"]
 mod element;
 #[path = "editor_history.rs"]
@@ -148,6 +150,7 @@ pub struct Editor {
     preferred_x: Option<Pixels>,
     shape_cache: RefCell<Vec<CachedLine>>,
     probe_frame: Cell<u64>,
+    caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
 }
@@ -254,6 +257,7 @@ impl Editor {
             preferred_x: None,
             shape_cache: RefCell::new(Vec::new()),
             probe_frame: Cell::new(0),
+            caret_motion: Cell::default(),
             pasted: Vec::new(),
         }
     }
@@ -268,6 +272,8 @@ impl Editor {
         self.marked = None;
         self.scroll = px(0.);
         self.reveal_caret = true;
+        // Replaced wholesale (send, draft switch): land, don't travel.
+        self.caret_motion.set(Default::default());
         cx.notify();
     }
 
