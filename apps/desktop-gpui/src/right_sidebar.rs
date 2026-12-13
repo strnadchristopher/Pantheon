@@ -20,6 +20,48 @@ pub enum RightTab {
     Routines,
     /// A chat's thinking and tool use, gathered out of the transcript.
     Praxis,
+    /// Subscription quota from `fork.subscriptions`; not tied to the active chat.
+    Quota,
+}
+
+impl RightTab {
+    /// Strip order, with each tab's label, icon and probe id.
+    pub const ALL: [(Self, &'static str, &'static str, &'static str); 5] = [
+        (Self::Artifacts, "Artifacts", "file", "rightbar-artifacts"),
+        (Self::Changes, "Changes", "branch", "rightbar-changes"),
+        (Self::Routines, "Routines", "clock", "rightbar-routines"),
+        (Self::Praxis, "Praxis", "lightbulb", "rightbar-praxis"),
+        (Self::Quota, "Quota", "chart", "rightbar-quota"),
+    ];
+}
+
+/// How the tab strip fits the panel: one rule for the whole header, from the
+/// panel's width (280–640px). Tabs, the Refresh control and Close must stay
+/// inside the panel at every width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderFit {
+    /// 14px labels and a text Refresh.
+    Labels,
+    /// "Tight": 12px labels, tighter padding, an icon Refresh.
+    Tight,
+    /// Icon tabs with tooltips, for the narrowest panels.
+    Icons,
+}
+impl HeaderFit {
+    /// Measured by the shell acceptance (`rightbar-header-fit.json`, tabs + controls +
+    /// padding): 14px labels with Changes' text Refresh 485px, 12px labels 347px,
+    /// icons 231px. Each step starts a few px above its need.
+    pub const LABELS_FROM: f32 = 492.;
+    pub const TIGHT_FROM: f32 = 352.;
+    pub fn for_width(width: f32) -> Self {
+        if width >= Self::LABELS_FROM {
+            Self::Labels
+        } else if width >= Self::TIGHT_FROM {
+            Self::Tight
+        } else {
+            Self::Icons
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -507,6 +549,26 @@ mod tests {
         assert_eq!(items[0].title, "Checks");
     }
     #[test]
+    fn the_header_steps_down_to_icons_before_the_width_floor() {
+        assert_eq!(HeaderFit::for_width(640.), HeaderFit::Labels);
+        assert_eq!(
+            HeaderFit::for_width(HeaderFit::LABELS_FROM),
+            HeaderFit::Labels
+        );
+        assert_eq!(HeaderFit::for_width(354.), HeaderFit::Tight);
+        assert_eq!(
+            HeaderFit::for_width(HeaderFit::TIGHT_FROM),
+            HeaderFit::Tight
+        );
+        assert_eq!(HeaderFit::for_width(491.), HeaderFit::Tight);
+        assert_eq!(HeaderFit::for_width(351.), HeaderFit::Icons);
+        assert_eq!(HeaderFit::for_width(280.), HeaderFit::Icons);
+        let tabs: Vec<_> = RightTab::ALL.iter().map(|(tab, ..)| *tab).collect();
+        assert_eq!(tabs.last(), Some(&RightTab::Quota));
+        assert_eq!(tabs.len(), 5);
+    }
+
+    #[test]
     fn prefs_are_isolated_and_clamped_without_touching_shared_settings() {
         let dir = std::env::temp_dir().join(format!("pantheon-rightbar-{}", std::process::id()));
         let path = Preferences::path(&dir, "connection-a\nprofile-a");
@@ -522,6 +584,19 @@ mod tests {
         assert!(prefs.open);
         assert_eq!(prefs.width, 640.);
         assert_eq!(prefs.tab, RightTab::Changes);
+        Preferences {
+            tab: RightTab::Quota,
+            ..prefs
+        }
+        .save(&path)
+        .unwrap();
+        assert!(
+            String::from_utf8(std::fs::read(&path).unwrap())
+                .unwrap()
+                .contains("\"tab\":\"Quota\"")
+        );
+        let prefs = Preferences::load(&path);
+        assert_eq!((prefs.tab, prefs.open), (RightTab::Quota, true));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

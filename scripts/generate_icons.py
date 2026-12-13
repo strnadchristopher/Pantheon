@@ -1,57 +1,4 @@
-#!/usr/bin/env python3
-"""Generate the dashboard and website icons from the Nous artwork and backgrounds.
-
-Usage (from repo root):
-    node scripts/generate-icons.mjs           # write
-    node scripts/generate-icons.mjs --check   # verify structure
-
-Sources of truth — two axes, composed per target:
-  Girl art (vector):  assets/nous-girl-black.svg  (black positive space)
-                      assets/nous-girl-white.svg  (white positive space)
-                      straight from the Nous brand kit (Inkscape exports,
-                      5487^2 viewBox, one path each).
-
-  Backgrounds (light/dark):
-                      assets/backgrounds/squircle-light.svg   white rounded
-                      assets/backgrounds/squircle-dark.svg    #0d1117 rounded
-
-  The master SVGs (assets/icon-master.svg light, assets/icon-master-dark.svg
-  dark) are GENERATED artifacts — squircle background + scaled girl artwork.
-  The light master drives every squircle target; the dark master drives the
-  dark-appearance targets.
-
-The girl's position and uniform scale are registered to the reference artwork.
-She is clipped only to the outer rounded silhouette. Only nodes near her bottom
-edge are dragged down (past the edge, or to the ring when BORDER_ENABLED); the
-fitted face and hair stay fixed. Standalone wordmarks remain centered.
-
-GENERATED OUTPUTS ARE COMMITTED. Regular builds and installs consume them and
-never render. The icon step of repo-guards.yml regenerates, runs --check, and
-fails on any diff. The native GPUI client renders its own icons
-(apps/desktop-gpui/scripts/pantheon_icons.py).
-
-Rendering: resvg (resvg-py) for SVG -> PNG fidelity at every size.
-Containers: Pillow for multi-size .ico.
-
-Dependencies:
-    Pillow and resvg-py are core runtime dependencies; run this file with a
-    Hermes runtime interpreter (scripts/generate-icons.mjs uses HERMES_PYTHON).
-
-Outputs (12 files):
-  assets/icon-master.svg                          generated light master
-  assets/icon-master-dark.svg                     generated dark master
-  website/static/img/logo.png                     1772x1799 girl alone, transparent (light)
-  website/static/img/logo-dark.png                1772x1799 girl alone, transparent (dark)
-  website/static/img/nous-logo.png                150x150 on white (opaque)
-  website/static/img/nous-logo-dark.png           150x150 on #0d1117 (opaque)
-  website/static/img/favicon-16x16.png            16x16
-  website/static/img/favicon-32x32.png            32x32
-  website/static/img/apple-touch-icon.png         180x180
-  website/static/img/favicon.ico                  16,32,48
-  website/static/img/favicon.svg                  copy of the light master
-  web/public/favicon.ico                          16,32,48
-"""
-
+"""Generate Pantheon square icons from the Home eye in desktop-gpui/src/brand.rs."""
 from __future__ import annotations
 
 import argparse
@@ -95,6 +42,7 @@ GIRL_VIEWBOX = 5487.0615
 
 # Target sizes for --check's structural verification: relpath -> (format, size)
 CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
+    "apps/desktop-gpui/assets/brand/icon.png": ("PNG", (1024, 1024)),
     "website/static/img/logo.png": ("PNG", (1772, 1799)),
     "website/static/img/logo-dark.png": ("PNG", (1772, 1799)),
     "website/static/img/nous-logo.png": ("PNG", (150, 150)),
@@ -106,6 +54,7 @@ CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
 
 # (relpath, kind, arg)
 TARGETS: list[tuple[str, str, object]] = [
+    ("apps/desktop-gpui/assets/brand/icon.png", "png", 1024),
     ("assets/icon-master.svg", "svg", None),
     ("assets/icon-master-dark.svg", "svg_dark", None),
     ("website/static/img/logo.png", "logo", None),
@@ -132,8 +81,21 @@ class IconArt:
         self.backgrounds = assets / "backgrounds"
         self.paths: dict[str, str] = {}
         self.bboxes: dict[str, tuple[float, float, float, float]] = {}
-        self.master = compose_svg(self, "black", "squircle-light.svg")
-        self.master_dark = compose_svg(self, "white", "squircle-dark.svg")
+        self.master = eye_svg(False)
+        self.master_dark = eye_svg(True)
+
+
+def eye_svg(dark: bool, plate: bool = True) -> str:
+    # Same 20-unit cubic paths as brand::eye. SVG orders control points first.
+    ink, paper = ("#ffffff", DARK_HEX) if dark else ("#000000", "#ffffff")
+    tile = f'<rect width="20" height="20" rx="4.8" fill="{paper}"/>' if plate else ""
+    half = "M0 -9 C3 -6.4 5.9 -3.9 7 0 C5.9 3.9 3 6.4 0 9 L0 7.1 C2.2 5 4.3 2.5 5 0 C4.3 -2.5 2.2 -5 0 -7.1 Z"
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">'
+        f'{tile}<g transform="translate(10 10) scale(.88)" fill="{ink}">'
+        f'<path d="{half}"/><path transform="scale(-1 1)" d="{half}"/>'
+        '<path d="M0 -5.4 C1.35 -1 1.35 1 0 5.4 C-1.35 1 -1.35 -1 0 -5.4 Z"/></g></svg>\n'
+    )
 
 
 def girl_path(art: IconArt, girl: str) -> str:
@@ -310,12 +272,10 @@ def save_png(img: Image.Image, buf: io.BytesIO) -> None:
 
 
 def build_logo_image(art: IconArt, dark: bool = False) -> Image.Image:
-    """1772x1799 wordmark: the girl alone on transparency (no frame), centered.
-    Light = black girl, dark = white girl — the consuming surface's background
-    (navbar light/dark) shows through."""
-    W, H = 1772, 1799
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}">\n  {girl_layer(art, "white" if dark else "black", (0, 0, W, H))}\n</svg>\n'
-    return render_svg(svg, (W, H))
+    # Preserve the site's existing canvas without stretching the eye.
+    image = Image.new("RGBA", (1772, 1799))
+    image.paste(render_svg(eye_svg(dark, plate=False), 1772), (0, 13))
+    return image
 
 
 def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:

@@ -12,7 +12,7 @@ impl IntoElement for EditorElement {
 
 impl Element for EditorElement {
     type RequestLayoutState = ();
-    type PrepaintState = Layout;
+    type PrepaintState = (Layout, Hitbox);
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -59,7 +59,7 @@ impl Element for EditorElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Layout {
+    ) -> Self::PrepaintState {
         let editor = self.0.read(cx);
         let mut layout = Layout::shape(editor, bounds.size.width, window);
         let viewport = window.viewport_size();
@@ -109,12 +109,17 @@ impl Element for EditorElement {
                         px(0.)
                     }
                 });
+        // Reveal the caret's whole row, at its own height (a heading's row is
+        // taller than the base line), so Up to the first row scrolls it fully in.
+        let caret_row = layout.caret_rect(editor.caret, window.scale_factor());
         let scroll = viewport_scroll(
             editor.scroll + drag_delta,
             layout.height,
             bounds.size.height,
-            editor.reveal_caret.then(|| layout.position(editor.caret).y),
-            layout.line_height,
+            editor
+                .reveal_caret
+                .then(|| layout.position(editor.caret).y),
+            caret_row.size.height.max(layout.line_height),
         );
         // Use one physical-pixel origin for glyphs, IME, selection and hit
         // testing. Keep the fractional scroll offset independent of snapping.
@@ -133,7 +138,7 @@ impl Element for EditorElement {
             window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             window.request_animation_frame();
         }
-        layout
+        (layout, window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -142,7 +147,7 @@ impl Element for EditorElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        layout: &mut Layout,
+        (layout, hitbox): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -153,6 +158,17 @@ impl Element for EditorElement {
         let accent = editor.accent;
         let muted = editor.muted;
         let observing = editor.observation.is_some();
+        let shows_caret = (!observing || caret::observed_caret())
+            && focus.is_focused(window)
+            && window.is_window_active();
+        let (painted_caret, gliding) =
+            editor.painted_caret(caret_rect, layout, shows_caret, window.scale_factor());
+        if gliding {
+            // Frames only while the caret travels; a settled caret costs nothing.
+            let entity = self.0.clone();
+            window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            window.request_animation_frame();
+        }
         if let Some((probe, key, name)) = &editor.observation {
             let frame = editor.probe_frame.get().wrapping_add(1);
             editor.probe_frame.set(frame);
@@ -182,11 +198,22 @@ impl Element for EditorElement {
             probe.record(format!("editor-state/{key}"), bounds, None, Some(serde_json::json!({
                 "frame": frame, "scale": window.scale_factor(), "family": editor.text_family(),
                 "caretXY": crate::probe::rect(caret_rect),
+                "caretPainted": crate::probe::rect(painted_caret), "caretGliding": gliding,
                 "scroll": crate::probe::units(layout.scroll),
                 "contentHeight": crate::probe::units(layout.height), "caret": caret,
                 "shapedLines": layout.shaped_count, "shapeMicros": layout.shape_micros,
                 "lineSizes": layout.lines.iter().map(|line| crate::probe::units(line.font_size)).collect::<Vec<_>>()
             })));
+        }
+        if layout.height > bounds.size.height && crate::ui::transcript_edge::in_transcript(cx) {
+            // GPUI's list registers after its rows, so its bubble handler runs first.
+            let wheel_editor = self.0.clone();
+            let wheel_hitbox = hitbox.id;
+            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
+                    wheel_editor.update(cx, |editor, cx| editor.scroll_wheel(event, cx));
+                }
+            });
         }
         let entity = self.0.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -335,11 +362,8 @@ impl Element for EditorElement {
                 ));
             }
         });
-        if (!observing || std::env::var_os("PARITY_TYPE_FACE").is_some())
-            && focus.is_focused(window)
-            && window.is_window_active()
-        {
-            window.paint_quad(fill(caret_rect, accent));
+        if shows_caret {
+            window.paint_quad(fill(painted_caret, accent));
         }
         self.0.update(cx, |editor, _| {
             editor.scroll = layout.scroll;

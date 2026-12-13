@@ -473,8 +473,43 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
     let (old, new) = ("20261209.1636-b942c66385a1", "20261209.1719-afa6f5b48716");
     assert!(newer(new, Some(old)));
     assert!(!newer(old, Some(new)));
-    assert!(next_check_delay(true) <= Duration::from_secs(120));
-    assert!(next_check_delay(false) <= Duration::from_secs(15 * 60));
+    for channel in [Channel::Stable, Channel::Beta] {
+        assert_eq!(next_check_delay(channel, true), Duration::from_secs(60));
+    }
+    assert_eq!(
+        next_check_delay(Channel::Beta, false),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        next_check_delay(Channel::Stable, false),
+        Duration::from_secs(600)
+    );
+}
+
+#[test]
+fn beta_git_discovery_requires_the_exact_branch_and_full_sha() {
+    let sha = "a".repeat(40);
+    let refs = format!("003d{sha} refs/heads/main\n003d{sha} refs/heads/beta\n0000");
+    assert_eq!(
+        beta::git_offer(refs.as_bytes(), None)
+            .unwrap()
+            .unwrap()
+            .identity
+            .commit,
+        sha
+    );
+    assert!(
+        beta::git_offer(refs.as_bytes(), Some(&sha))
+            .unwrap()
+            .is_none()
+    );
+    for bad in [
+        refs.replace("beta", "test"),
+        refs.replace("003d", "0000"),
+        refs.replace(&sha, &"z".repeat(40)),
+    ] {
+        assert!(beta::git_offer(bad.as_bytes(), None).is_err());
+    }
 }
 
 #[test]

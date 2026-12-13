@@ -3,6 +3,8 @@
 #[path = "editor_fonts.rs"]
 mod fonts;
 pub use fonts::register as register_fonts;
+#[path = "editor_caret.rs"]
+mod caret;
 #[path = "editor_element.rs"]
 mod element;
 #[path = "editor_history.rs"]
@@ -148,6 +150,7 @@ pub struct Editor {
     preferred_x: Option<Pixels>,
     shape_cache: RefCell<Vec<CachedLine>>,
     probe_frame: Cell<u64>,
+    caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
 }
@@ -254,6 +257,7 @@ impl Editor {
             preferred_x: None,
             shape_cache: RefCell::new(Vec::new()),
             probe_frame: Cell::new(0),
+            caret_motion: Cell::default(),
             pasted: Vec::new(),
         }
     }
@@ -268,6 +272,8 @@ impl Editor {
         self.marked = None;
         self.scroll = px(0.);
         self.reveal_caret = true;
+        // Replaced wholesale (send, draft switch): land, don't travel.
+        self.caret_motion.set(Default::default());
         cx.notify();
     }
 
@@ -338,54 +344,104 @@ impl Editor {
     }
 
     fn vertical(&mut self, down: bool, extend: bool, page: bool, cx: &mut Context<Self>) {
-        if let Some(layout) = &self.layout {
-            let local = layout.position(self.caret);
-            let x = self.preferred_x.unwrap_or(local.x);
-            let row_height = layout
-                .lines
-                .iter()
-                .rev()
-                .find(|line| line.start <= self.caret)
-                .map_or(layout.line_height, |line| line.line_height);
-            let distance = if page {
-                layout.viewport.size.height.max(layout.line_height) - layout.line_height
-            } else if down {
-                row_height
-            } else {
-                layout.line_height
-            };
-            let next = local + point(px(0.), if down { distance } else { -distance });
-            // Past the first or last visual row, as in every text editor: Up
-            // goes to the start of the text and Down to its end (aiming below
-            // the last row used to land on that row's start).
-            let target = match vertical_target(next.y, layout.height) {
-                Edge::Start => 0,
-                Edge::End => self.text.len(),
-                Edge::Inside => layout.index(point(x, next.y)),
-            };
-            self.move_to(target, extend, cx);
-            self.preferred_x = Some(x);
-        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        // A plain arrow over a selection leaves from the edge it points at.
+        let selection = self.selection();
+        let from = if extend || selection.is_empty() {
+            self.caret
+        } else if down {
+            selection.end
+        } else {
+            selection.start
+        };
+        let local = layout.position(from);
+        let x = self.preferred_x.unwrap_or(local.x);
+        let rows = visual_rows(layout);
+        let page_height = layout.viewport.size.height.max(layout.line_height) - layout.line_height;
+        // Past the first or last visual row, as in every text editor: Up goes
+        // to the start of the text and Down to its end.
+        let target = match row_step(&rows, local.y, down, page.then_some(page_height)) {
+            Edge::Start => 0,
+            Edge::End => self.text.len(),
+            Edge::Row(row) => {
+                let (top, height) = rows[row];
+                layout.index(point(x, top + height * 0.5))
+            }
+        };
+        self.move_to(target, extend, cx);
+        self.preferred_x = Some(x);
     }
 }
 
-/// Where a caret moved vertically to height `y` lands.
+/// Every visual row as (top, height), top to bottom. A shaped line can still
+/// hold more than one wrapped row, so each is split by its own line height.
+fn visual_rows(layout: &Layout) -> Vec<(Pixels, Pixels)> {
+    let mut rows = Vec::with_capacity(layout.lines.len());
+    for line in &layout.lines {
+        let height = line
+            .shaped
+            .size(line.line_height)
+            .height
+            .max(line.line_height);
+        let count = (f32::from(height) / f32::from(line.line_height))
+            .round()
+            .max(1.) as usize;
+        let each = height / count as f32;
+        for index in 0..count {
+            rows.push((line.top + each * index as f32, each));
+        }
+    }
+    rows
+}
+
+/// The row a vertical move from height `y` lands on. Moves by whole rows (by
+/// index, not by a pixel delta), so rounded row tops, tall headings and short
+/// fence rows can never skip or repeat a row.
+fn row_step(rows: &[(Pixels, Pixels)], y: Pixels, down: bool, page: Option<Pixels>) -> Edge {
+    if rows.is_empty() {
+        return if down { Edge::End } else { Edge::Start };
+    }
+    // Half a pixel of slack: row tops are snapped to device pixels.
+    let current = rows
+        .iter()
+        .rposition(|(top, _)| *top <= y + px(0.5))
+        .unwrap_or(0);
+    if let Some(distance) = page {
+        let aim = if down { y + distance } else { y - distance };
+        let last = rows.len() - 1;
+        if !down && (current == 0 || aim < rows[0].0 - px(0.5)) {
+            return Edge::Start;
+        }
+        if down && (current == last || aim >= rows[last].0 + rows[last].1) {
+            return Edge::End;
+        }
+        let landed = rows
+            .iter()
+            .rposition(|(top, _)| *top <= aim + px(0.5))
+            .unwrap_or(0);
+        // A page always moves at least one row.
+        return Edge::Row(if down {
+            landed.max(current + 1)
+        } else {
+            landed.min(current - 1)
+        });
+    }
+    match (down, current) {
+        (false, 0) => Edge::Start,
+        (false, row) => Edge::Row(row - 1),
+        (true, row) if row + 1 >= rows.len() => Edge::End,
+        (true, row) => Edge::Row(row + 1),
+    }
+}
+
+/// Where a caret moved vertically lands.
 #[derive(Debug, PartialEq)]
 enum Edge {
     Start,
     End,
-    Inside,
-}
-
-fn vertical_target(y: Pixels, height: Pixels) -> Edge {
-    // Half a pixel of slack: row tops are sums of fractional heights.
-    if y < px(-0.5) {
-        Edge::Start
-    } else if y > height - px(0.5) {
-        Edge::End
-    } else {
-        Edge::Inside
-    }
+    Row(usize),
 }
 
 impl Editor {
@@ -691,21 +747,66 @@ mod tests {
 
 #[cfg(test)]
 mod vertical_tests {
-    use super::{Edge, vertical_target};
-    use gpui::px;
+    use super::{Edge, row_step};
+    use gpui::{Pixels, px};
+
+    /// `count` rows of `height`, with tops snapped to whole pixels as on a 1x display.
+    fn rows(heights: &[f32]) -> Vec<(Pixels, Pixels)> {
+        let mut top = 0.;
+        heights
+            .iter()
+            .map(|h| {
+                let row = (px((top as f32).round()), px(*h));
+                top += h;
+                row
+            })
+            .collect()
+    }
 
     #[test]
-    fn down_past_the_last_row_ends_the_text_and_up_past_the_first_starts_it() {
-        // Three 26px rows: 78px of text.
-        let height = px(78.);
-        assert_eq!(vertical_target(px(78.), height), Edge::End);
-        assert_eq!(vertical_target(px(104.), height), Edge::End);
-        assert_eq!(vertical_target(px(-26.), height), Edge::Start);
-        // Between rows, and on fractional row tops, the caret stays in the text.
-        assert_eq!(vertical_target(px(52.), height), Edge::Inside);
-        assert_eq!(vertical_target(px(77.4), height), Edge::Inside);
-        assert_eq!(vertical_target(px(0.), height), Edge::Inside);
-        assert_eq!(vertical_target(px(-0.3), height), Edge::Inside);
+    fn up_walks_every_row_of_a_long_wrapped_draft_to_the_first_and_then_the_start() {
+        // 400 wrapped 22.4px rows: tops round to 0, 22, 45, 67, …
+        let rows = rows(&[22.4; 400]);
+        let mut row = rows.len() - 1;
+        let mut visited = vec![row];
+        while let Edge::Row(next) = row_step(&rows, rows[row].0, false, None) {
+            assert_eq!(next + 1, row, "Up must move exactly one visual row");
+            row = next;
+            visited.push(row);
+        }
+        assert_eq!(row, 0, "Up reaches the first visual row");
+        assert_eq!(visited.len(), 400);
+        assert_eq!(row_step(&rows, rows[0].0, false, None), Edge::Start);
+        // And Down walks back to the end.
+        assert_eq!(row_step(&rows, rows[0].0, true, None), Edge::Row(1));
+        assert_eq!(row_step(&rows, rows[399].0, true, None), Edge::End);
+    }
+
+    #[test]
+    fn tall_headings_and_short_fence_rows_are_neither_skipped_nor_repeated() {
+        // heading (32.5), prose (22.4), fence edge (6), prose (22.4)
+        let rows = rows(&[32.5, 22.4, 6., 22.4]);
+        assert_eq!(row_step(&rows, rows[3].0, false, None), Edge::Row(2));
+        assert_eq!(row_step(&rows, rows[2].0, false, None), Edge::Row(1));
+        assert_eq!(row_step(&rows, rows[1].0, false, None), Edge::Row(0));
+        // A caret painted half a pixel above its snapped row still counts as on it.
+        assert_eq!(
+            row_step(&rows, rows[1].0 - px(0.4), false, None),
+            Edge::Row(0)
+        );
+    }
+
+    #[test]
+    fn page_moves_at_least_a_row_and_clamps_to_the_ends() {
+        let rows = rows(&[20.; 50]);
+        let page = Some(px(100.));
+        assert_eq!(row_step(&rows, rows[20].0, false, page), Edge::Row(15));
+        assert_eq!(row_step(&rows, rows[20].0, true, page), Edge::Row(25));
+        assert_eq!(row_step(&rows, rows[2].0, false, page), Edge::Start);
+        assert_eq!(row_step(&rows, rows[48].0, true, page), Edge::End);
+        // A viewport smaller than a row still moves.
+        assert_eq!(row_step(&rows, rows[20].0, false, Some(px(1.))), Edge::Row(19));
+        assert_eq!(row_step(&[], px(0.), false, None), Edge::Start);
     }
 }
 

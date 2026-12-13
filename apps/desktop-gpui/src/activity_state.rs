@@ -297,21 +297,7 @@ impl Method for ReadReview {
     type Reply = Review;
 }
 
-pub fn machine_notice(message: &Message) -> bool {
-    matches!(
-        message.display_kind.as_deref(),
-        Some(
-            "async_delegation_complete"
-                | "process_complete"
-                | "model_switch"
-                | "auto_continue"
-                | "personality_switch"
-                | "failed_turn"
-                | "content_refused"
-                | "plugin_card"
-        )
-    )
-}
+pub use crate::transcript::is_machine_notice as machine_notice;
 
 pub fn metadata(message: &Message) -> Value {
     match &message.display_metadata {
@@ -330,30 +316,44 @@ pub struct ToolCall {
     pub duration_s: Option<f64>,
 }
 
+/// The dock needs a label, not the (possibly multi-megabyte) formatted output.
+pub(crate) fn tool_input<'a>(
+    messages: &'a [Message],
+    index: usize,
+    id: &str,
+) -> (&'a str, Option<&'a Value>) {
+    let message = &messages[index];
+    let source = if message.tool_args.is_some() && message.name.is_some() {
+        None
+    } else {
+        messages[..index]
+            .iter()
+            .rev()
+            .flat_map(|row| row.tool_calls.iter())
+            .find(|call| call["id"].as_str() == Some(id))
+    };
+    let name = message
+        .name
+        .as_deref()
+        .or_else(|| source?.get("function")?.get("name")?.as_str())
+        .unwrap_or("Tool");
+    let args = message
+        .tool_args
+        .as_ref()
+        .or_else(|| source.map(|call| &call["function"]["arguments"]));
+    (name, args)
+}
+
 pub fn tool_call(messages: &[Message], index: usize) -> ToolCall {
     let message = &messages[index];
     let id = message
         .tool_call_id
         .clone()
         .unwrap_or_else(|| format!("row-{index}"));
-    let source = messages[..index]
-        .iter()
-        .rev()
-        .flat_map(|row| row.tool_calls.iter())
-        .find(|call| call["id"].as_str() == Some(&id));
-    let args = message
-        .tool_args
-        .as_ref()
-        .or_else(|| source.map(|call| &call["function"]["arguments"]));
+    let (name, args) = tool_input(messages, index, &id);
     ToolCall {
         id,
-        name: message
-            .name
-            .clone()
-            .or_else(|| {
-                source.and_then(|call| call["function"]["name"].as_str().map(str::to_owned))
-            })
-            .unwrap_or_else(|| "Tool".into()),
+        name: name.to_owned(),
         args: args.map(pretty).unwrap_or_default(),
         result: {
             let text = message.text();

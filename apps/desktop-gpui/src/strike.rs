@@ -62,7 +62,7 @@ impl Strike {
 impl Render for Strike {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let f = self.face.as_ref().expect("configured before layout");
-        let p = f.palette;
+
         let active = !f.disabled;
         let gather = active && (self.hover || f.focus.is_focused(w));
         let motion = !reduced_motion();
@@ -71,12 +71,12 @@ impl Render for Strike {
             self.changed = motion.then(Instant::now);
             self.gather = gather;
         }
-        let charged = self.progress();
+        let charged = if active { self.progress() } else { 0. };
         let pressed = self.pressed && active;
         let held = f.accepted.and_then(|_| f.probe.as_ref()?.release_frame());
         let age = held.unwrap_or_else(|| {
             f.accepted
-                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.26)
+                .map_or(1., |at| at.elapsed().as_secs_f32() / 0.40)
         });
         let releasing = motion && age < 1.;
         if (releasing && held.is_none())
@@ -87,88 +87,84 @@ impl Render for Strike {
         {
             w.request_animation_frame();
         }
-        let accent = p.brand_ink;
-        let tint = |l: f32, a: f32| Hsla {
-            l,
-            a,
-            s: if accent.s < 0.08 { 0. } else { accent.s },
-            ..accent
+        let palette = f.palette;
+        let light = palette.brand_ink;
+        let pulse = if releasing { (1. - age).powi(2) } else { 0. };
+        let power = if pressed {
+            0.
+        } else {
+            charged * 0.24 + pulse * 0.46
         };
-        let light = tint(if p.dark { 0.74 } else { 0.38 }, 1.);
-        // Keep type on whole logical pixels. Even a keyboard admission
-        // gets a short return through the same one-pixel travel.
-        let drop = if motion && (pressed || age < 0.105) {
-            1.
+        let ink = if active {
+            // Glass clears canvas; use opaque ink against the inverted face.
+            rgb(if palette.ink.l > 0.5 {
+                0x10101c
+            } else {
+                0xffffff
+            })
+            .into()
+        } else {
+            palette.muted
+        };
+        let fill = if active {
+            palette.ink
+        } else {
+            palette.ink.opacity(0.07)
+        };
+        // Keep the hit target stationary. Only the surface seats and the arrow lifts.
+        let inset = if pressed { 1. } else { 0. };
+        let lift = if releasing {
+            16. * ease(age * 1.8)
+        } else if motion && !pressed {
+            charged
         } else {
             0.
         };
-        let length = if pressed { 24. } else { 46. + 20. * charged };
-        let strength = if !active {
-            1. - ease(age * 2.5)
-        } else if pressed {
-            0.6
-        } else {
-            0.85 + 0.15 * charged
-        };
-        let ink = if active { p.ink } else { p.muted.opacity(0.72) };
         let face = row()
             .absolute()
-            .left_0()
-            .right_0()
-            .top(px(drop))
-            .h(px(31.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if active {
-                light.opacity(0.32 + 0.22 * charged)
-            } else {
-                p.ink.opacity(0.07)
+            .left(px(inset))
+            .right(px(inset))
+            .top(px(inset * 2.))
+            .h(px(32. - inset * 2.))
+            .rounded(px(9.))
+            .bg(fill)
+            .when(power > 0., |key| {
+                key.shadow(vec![BoxShadow {
+                    color: light.opacity(power),
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(14.),
+                    spread_radius: px(-1.),
+                }])
             })
-            .bg(p.ink.opacity(0.035))
-            .when(active, |d| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(tint(if p.dark { 0.14 } else { 0.96 }, 0.98), 0.),
-                    linear_color_stop(
-                        tint(
-                            if p.dark {
-                                0.20 + 0.02 * charged
-                            } else {
-                                0.84 - 0.02 * charged
-                            },
-                            0.98,
-                        ),
-                        1.,
-                    ),
-                ))
+            .when(active && f.focus.is_focused(w), |key| {
+                key.border_2().border_color(light)
             })
             .justify_center()
-            .gap(px(10.))
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .gap(px(6.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink)
             .child(if f.steer { "Steer" } else { "Send" })
-            .child(crate::icons::icon("enter", ink, 14.))
-            .when(active || (releasing && strength > 0.), |face| {
-                face.children(
-                    [(9., 0.08), (5., 0.16), (2., 0.34), (1., 1.)]
-                        .into_iter()
-                        .map(|(height, a)| {
+            .child(
+                div()
+                    .relative()
+                    .size(px(16.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-lift))
+                            .child(crate::icons::icon("arrow-up", ink, 16.)),
+                    )
+                    .when(releasing, |slot| {
+                        slot.child(
                             div()
                                 .absolute()
-                                .right(px(16.))
-                                .bottom(px(1. - height * 0.5))
-                                .w(px(length))
-                                .h(px(height))
-                                .rounded_full()
-                                .bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(light.opacity(0.), 0.),
-                                    linear_color_stop(light.opacity(a * strength), 1.),
-                                ))
-                        }),
-                )
-            });
+                                .top(px(16. - lift))
+                                .child(crate::icons::icon("arrow-up", ink, 16.)),
+                        )
+                    }),
+            );
         div()
             .relative()
             .size_full()
@@ -206,7 +202,7 @@ impl Render for Strike {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn release_moves_left_then_stops() {
+    fn release_eases_out_then_stops() {
         assert_eq!(super::ease(0.), 0.);
         assert_eq!(super::ease(0.5), 0.875);
         assert_eq!(super::ease(1.1), 1.);

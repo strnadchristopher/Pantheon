@@ -12,7 +12,6 @@ pub const RAIL_NAV_TOP: f32 = 79.;
 pub const ARCHIE_RAIL: f32 = RAIL_BUTTON + 8.;
 pub const SIDEBAR: f32 = 340.;
 pub const FRAME_RADIUS: f32 = 15.;
-pub const CHAT_WIDTH: f32 = hermes_desktop_gpui::landing::CONVERSATION_WIDTH;
 pub const LANDING_WIDTH: f32 = 640.;
 pub const CONTENT_PAD: f32 = hermes_desktop_gpui::landing::COMPOSER_INSET;
 pub const COMPOSER_FLOOR: f32 = hermes_desktop_gpui::landing::COMPOSER_FLOOR;
@@ -118,6 +117,14 @@ impl Palette {
             ..base
         };
         self
+    }
+
+    /// Keep the original midpoint for both dark and pale wallpapers.
+    pub fn walglass(self, level: u8) -> Self {
+        let mut palette = self.glass();
+        let default = hermes_desktop_gpui::ui_settings::GLASS_DEFAULT;
+        palette.backdrop.a += (f32::from(default) - f32::from(level.clamp(1, 5))) * 0.05;
+        palette
     }
 
     /// Over a painted backdrop: glass surfaces, with the window's veil at
@@ -341,6 +348,21 @@ mod tests {
                 .a,
             1.
         );
+    }
+
+    #[test]
+    fn transparency_changes_only_the_window_veil() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let base = Palette::new(theme, WindowAppearance::Dark);
+            assert_eq!(base.walglass(3).backdrop, base.glass().backdrop);
+            let dense = base.walglass(0);
+            let clear = base.walglass(255);
+            assert!(dense.backdrop.a < 0.93 && clear.backdrop.a >= 0.69);
+            assert!(dense.backdrop.a > base.glass().backdrop.a);
+            assert!(clear.backdrop.a < base.glass().backdrop.a);
+            assert_eq!(clear.elevated, base.elevated);
+            assert_eq!(dense.sidebar, clear.sidebar);
+        }
     }
 
     #[test]

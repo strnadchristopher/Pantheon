@@ -52,6 +52,11 @@ case "$cmd" in
       sed -i "s|^def capture|sys.path.insert(0, '$r')\ndef capture|" "$runner"
       export PARITY_LONG=1 PANTHEON_FRAME_LOG=1
     fi
+    # The cached runner predates the parity fixtures moving into this app.
+    lane_runner="$HOME/.cache/gpui-mvp/runner-$lane-$cmd.py"
+    sed -e "s|tools/gpui-parity/fixtures/|apps/desktop-gpui/tests/fixtures/parity/|" \
+      -e "s|^def capture|sys.path.insert(0, '$r')\ndef capture|" "$runner" > "$lane_runner"
+    runner="$lane_runner"
     tools=("$r"/tools.*/xwininfo); export PATH="${tools[0]%/*}:$PATH"
     bin="$CARGO_TARGET_DIR/release/hermes-desktop-gpui"
     out=$(mktemp -d "$HOME/.cache/gpui-mvp/accept-$lane.XXXXXX")
@@ -68,7 +73,12 @@ case "$cmd" in
     export PYTHONPATH="$r${PYTHONPATH:+:$PYTHONPATH}"
     runner="$out/runner.py"
     rc=0
-    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland \
+    # Optional high-refresh perf run: archie.sh perf PARITY_REFRESH=144
+    refresh=()
+    if [[ $cmd = perf && ${PARITY_REFRESH:-} =~ ^[1-9][0-9]{1,2}$ ]]; then
+      refresh=(-r "$PARITY_REFRESH")
+    fi
+    timeout 150s dbus-run-session -- gamescope --backend headless --expose-wayland "${refresh[@]}" \
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"

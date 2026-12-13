@@ -126,7 +126,7 @@ impl Workspace {
     }
 
     fn tile_arrangement(&self, size: Size<Pixels>) -> (tiling::Node, Area) {
-        let ids = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
+        let ids = self.layout_keys();
         let shell = self.shell_geometry(size);
         let area = Area {
             width: shell.stage_width.max(1.),
@@ -233,7 +233,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = tile.key;
-        let active = key == self.active || self.tabs.len() == 1;
+        let title = self.tile_title(tile);
+        let bot = tile.canonical_bot_chat || self.is_home(tile);
+        let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
@@ -260,6 +262,27 @@ impl Workspace {
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
             .pr(px(8.))
+            .when(bot, |header| {
+                let ink = palette.brand_ink;
+                header
+                    .children(probe::region(
+                        &self.probe,
+                        format!("bot-chat-header/{key}"),
+                        None,
+                    ))
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(ink.opacity(if palette.dark { 0.12 } else { 0.09 }), 0.),
+                        linear_color_stop(ink.opacity(0.0), 1.),
+                    )))
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(
+                        linear_gradient(
+                            90.,
+                            linear_color_stop(ink.opacity(0.28), 0.),
+                            linear_color_stop(ink.opacity(0.025), 1.),
+                        ),
+                    ))
+            })
             .when(leading, |header| {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
@@ -288,27 +311,40 @@ impl Workspace {
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
-            .when(
-                active && self.is_home(tile) && !self.home_has_room(),
-                |header| {
-                    header.child(
-                        button("home-expand", "Catch up", palette)
-                            .relative()
-                            .flex_none()
-                            .h(px(28.))
-                            .text_size(px(12.))
-                            .children(probe::region(&self.probe, "home-expand", None))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.fullscreen_tile(cx);
-                                app.home_mark_seen(cx);
-                            })),
-                    )
-                },
-            )
+            .when(bot, |header| {
+                header.child(
+                    row()
+                        .relative()
+                        .flex_none()
+                        .gap(px(7.))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("bot-chat-identity/{key}"),
+                            None,
+                        ))
+                        .child(crate::brand::eye(palette.ink, 24.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink)
+                                .child("Home"),
+                        )
+                        .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
+                            90.,
+                            linear_color_stop(palette.ink.opacity(0.42), 0.),
+                            linear_color_stop(palette.ink.opacity(0.), 1.),
+                        ))),
+                )
+            })
             .child(
                 crate::ui::pantheon_ui::chat_name(
                     self.tile_project(tile).as_ref(),
-                    self.tile_title(tile),
+                    if bot && (self.is_home(tile) || title == "Bot Chat") {
+                        String::new()
+                    } else {
+                        title
+                    },
                     if active { palette.ink } else { palette.muted },
                     palette,
                 )
@@ -470,7 +506,7 @@ impl Workspace {
         self.fullscreen = if self.fullscreen.is_some() {
             None
         } else {
-            Some(self.active)
+            Some(self.stage_key())
         };
         cx.notify();
     }
@@ -624,7 +660,7 @@ impl Workspace {
         let target = if swap {
             tiling::neighbor(&rects, self.active, direction)
         } else {
-            let order = self.tabs.iter().map(|tile| tile.key).collect::<Vec<_>>();
+            let order = self.layout_keys();
             tiling::step(&rects, &order, self.active, direction)
         };
         let Some(target) = target else {
@@ -676,7 +712,8 @@ impl Workspace {
     }
 
     pub(super) fn promote_tile(&mut self, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.iter().position(|tile| tile.key == self.active) {
+        let key = self.stage_key();
+        if let Some(index) = self.tabs.iter().position(|tile| tile.key == key) {
             self.tabs[..=index].rotate_right(1);
             self.fullscreen = None;
             self.schedule_save(cx);

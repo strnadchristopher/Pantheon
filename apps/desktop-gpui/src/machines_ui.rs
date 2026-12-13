@@ -233,11 +233,13 @@ impl Workspace {
         }
         // Everything saved here belongs to the old machine and profile. Never
         // replay its input IDs, drafts or session IDs on the next gateway.
+        self.capture_board_body(cx);
         if self.state_store.is_none()
-            && self
-                .tabs
-                .iter()
-                .any(|tile| !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty())
+            && (!self.boards.memory().drafts.is_empty()
+                || self
+                    .tabs
+                    .iter()
+                    .any(|tile| !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty()))
         {
             self.machines.error =
                 Some("Reconnect this machine to save its drafts before switching.".into());
@@ -262,6 +264,9 @@ impl Workspace {
         self.connection += 1;
         self.gateway = None;
         self.state_store = None;
+        self.boards = super::board::Boards::new();
+        self.pantheon.reset_profile();
+        self.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
         self.home = Default::default();
         self.agent_name = None;
@@ -315,6 +320,7 @@ impl Workspace {
                 "Signed out"
             }
             .into(),
+            cx,
         );
         self.boot_recovery.reset();
         let task = cx.background_spawn(async move {

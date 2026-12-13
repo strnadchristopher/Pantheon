@@ -11,6 +11,23 @@ from hermes_cli import fork_runtime_services as services
 from hermes_cli._launchers import runtime_command
 
 
+def test_beta_plugin_selection_covers_messaging_and_memory():
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    packages = {p["name"]: p["version"] for p in locked["package"]}
+    selected = project["project"]["optional-dependencies"]["pantheon-plugins"]
+    for spec in ("agentchatme>=1.0.3211,<2", "honcho-ai>=2.2.0,<3"):
+        req = Requirement(spec)
+        assert packages[req.name] in req.specifier
+        assert f"{req.name}=={packages[req.name]}" in selected
+
+
 def test_release_rejects_commit_mismatch():
     with pytest.raises(ValueError, match="identity"):
         release.Release.parse("20261206.1200-aaaaaaaaaaaa", "b" * 40)
@@ -363,6 +380,7 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
             if outcome == "compiler-failed":
                 raise subprocess.CalledProcessError(1, argv)
             assert "--resolve" not in argv
+            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-plugins"]
             executable = release._entry(cwd.parent, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()

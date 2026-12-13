@@ -361,6 +361,12 @@ async fn run(
                         for line in payload_text.lines() {
                             if line.is_empty() { continue; }
                             let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
+                            if identity && value.get("audio_in").is_some() {
+                                if let Some(audio) = crate::voice::parse(&value) {
+                                    enqueue(Incoming::Audio(audio), line.len())?;
+                                }
+                                continue;
+                            }
                             if value["jsonrpc"] != "2.0" { return Err(Failure::InvalidResponse); }
                             stats.lock().unwrap().observe(&value);
                             if value["id"] == 0 && !identity {
@@ -711,6 +717,7 @@ async fn workflow(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message": match error {
                 Failure::Http(404 | 405) if frame["http_get"] == crate::routines::SNAPSHOT_ROUTE => "routines_unsupported",
                 Failure::Http(400 | 409 | 422) if frame["http_post"] == crate::routines::ACTION_ROUTE => "routine_action_rejected",
+                Failure::ImageAccessDenied => "http_403",
                 Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
             }}})
         }
@@ -1010,6 +1017,13 @@ mod tests {
                 matches!(timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap(), Message::Pong(data) if data.as_ref() == b"health")
             );
             ws.send(Message::Text(
+                json!({"audio_in": "pcm", "stream": 7, "data": "AgA="})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            ws.send(Message::Text(
                 json!({"jsonrpc":"2.0","id":"srq-1","method":"secret","params":{}})
                     .to_string()
                     .into(),
@@ -1042,6 +1056,10 @@ mod tests {
         assert!(
             matches!(inbox.recv().await.unwrap(), Incoming::Event(event, _) if event.kind == "fixture.ready")
         );
+        assert!(matches!(
+            timeout(Duration::from_secs(5), inbox.recv()).await.unwrap().unwrap(),
+            Incoming::Audio(crate::voice::Incoming::Pcm { stream: 7, data }) if data == [2, 0]
+        ));
         match timeout(Duration::from_secs(5), inbox.recv())
             .await
             .unwrap()

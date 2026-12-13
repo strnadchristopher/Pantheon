@@ -148,6 +148,7 @@ impl Workspace {
             queued: None,
             attachments,
             enhance: self.enhance_flag(),
+            voice: None,
         };
         if self.call(Operation::DeliverOutbox(key, id), submit, cx)
             && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())
@@ -390,6 +391,7 @@ fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wi
             error: None,
             uploading: false,
             source: None,
+            preview: None,
         });
     }
 }

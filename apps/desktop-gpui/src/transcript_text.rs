@@ -344,11 +344,7 @@ impl Element for TranscriptText {
         let selected = if let Some(binding) = &self.selection {
             binding.state.update(cx, |s, _| {
                 // Only visible fragments are registered; no history-wide shaping.
-                if s.texts.len() > 256 {
-                    let selected = s.anchor.map(|(key, _)| key.0);
-                    s.texts
-                        .retain(|key, _| Some(key.0) == selected || key.0 == binding.key.0);
-                }
+                s.prune(binding.key.0);
                 if s.texts.get(&binding.key) != Some(&self.value) {
                     s.texts.insert(binding.key, self.value.clone());
                 }
@@ -446,7 +442,10 @@ impl Element for TranscriptText {
             let down = binding.clone();
             let hit = hitbox.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if !phase.bubble() || !hit.is_hovered(window) {
+                if !phase.bubble()
+                    || !hit.is_hovered(window)
+                    || !matches!(event.button, MouseButton::Left | MouseButton::Right)
+                {
                     return;
                 }
                 let index = down_index(event.position);
@@ -454,25 +453,31 @@ impl Element for TranscriptText {
                     s.focus.focus(window);
                     if event.button == MouseButton::Right {
                         s.menu = Some(down.key);
-                    } else if event.button == MouseButton::Left {
+                    } else {
                         s.start(down.key, index, event.click_count, event.modifiers.shift);
                     }
                     cx.notify();
                 });
+                window.prevent_default();
                 cx.stop_propagation();
             });
             let moved = binding.clone();
             let move_index = index.clone();
-            let move_links = self.links.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            let move_hit = hitbox.clone();
+            let clip = window.content_mask().bounds;
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
                 }
-                let inside = bounds.contains(&event.position);
-                moved.state.update(cx, |s, cx| {
+                let inside = move_hit.is_hovered(window);
+                let beside = !bounds.contains(&event.position)
+                    && clip.contains(&event.position)
+                    && event.position.y >= bounds.top()
+                    && event.position.y < bounds.bottom();
+                let exact_drag = moved.state.update(cx, |s, cx| {
                     let hovered = if inside {
                         let i = move_index(event.position);
-                        move_links
+                        links
                             .iter()
                             .find(|(range, _)| range.contains(&i))
                             .map(|(range, _)| (moved.key, range.clone()))
@@ -488,43 +493,50 @@ impl Element for TranscriptText {
                         s.hovered_link = hovered;
                         cx.notify();
                     }
-                    if inside
-                        && s.dragging
-                        && event.pressed_button == Some(MouseButton::Left)
-                        && s.anchor.is_some_and(|(key, _)| key.0 == moved.key.0)
-                    {
-                        let end = (moved.key, move_index(event.position));
-                        if s.end != Some(end) {
-                            s.end = Some(end);
-                            cx.notify();
-                        }
+                    if !s.dragging || !(inside || beside) {
+                        return false;
                     }
+                    let position = point(
+                        event.position.x.min(bounds.right()).max(bounds.left()),
+                        event.position.y,
+                    );
+                    let end = (moved.key, move_index(position));
+                    if s.end != Some(end) {
+                        s.end = Some(end);
+                        cx.notify();
+                    }
+                    inside
                 });
+                // A text hit wins over a neighboring block's horizontal gutter.
+                if exact_drag {
+                    cx.stop_propagation();
+                }
             });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            let links = self.links.clone();
+            let up_hit = hitbox.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if !phase.bubble()
                     || event.button != MouseButton::Left
-                    || !bounds.contains(&event.position)
+                    || !up_hit.is_hovered(window)
                 {
                     return;
                 }
                 binding.state.update(cx, |s, cx| {
-                    if s.dragging && bounds.contains(&event.position) {
-                        let i = index(event.position);
-                        if s.anchor == Some((binding.key, i)) && s.end == s.anchor {
-                            if let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i)) {
-                                if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
-                                    cx.emit(crate::transcript_selection::OpenArtifacts);
-                                } else if url.starts_with("https://")
-                                    || url.starts_with("http://")
-                                    || url.starts_with("mailto:")
-                                {
-                                    cx.open_url(url);
-                                }
-                            }
+                    let i = index(event.position);
+                    if s.dragging
+                        && s.anchor == Some((binding.key, i))
+                        && s.end == s.anchor
+                        && let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i))
+                    {
+                        if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
+                            cx.emit(crate::transcript_selection::OpenArtifacts);
+                        } else if url.starts_with("https://")
+                            || url.starts_with("http://")
+                            || url.starts_with("mailto:")
+                        {
+                            cx.open_url(url);
                         }
                     }
-                    s.dragging = false;
                 });
             });
         }

@@ -126,7 +126,9 @@ impl Workspace {
                 !shell_state::is_blank(row) && !self.home_session(&shell_state::session_id(row))
             })
             .count();
-        let no_chats = !self.listing && visible_rows == 0 && self.parked_drafts.is_empty();
+        let no_chats = !self.listing
+            && visible_rows == 0
+            && self.parked_drafts.iter().all(|draft| draft.board);
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
         // stage (the window blur softens what is under it). Portal keeps its
         // painted veil.
@@ -157,11 +159,7 @@ impl Workspace {
                 .pl(px(16.))
                 .pr(px(12.))
                 .gap(px(10.))
-                .child(crate::brand::mark(palette.dark, 28.))
-                .child(crate::brand::wordmark(
-                    palette.dark,
-                    crate::brand::WORDMARK_HEIGHT,
-                ))
+                .child(crate::brand::wordmark(palette.dark, 28.))
                 .child(div().flex_1())
                 .child(
                     row().gap(px(2.)).flex_none().child(
@@ -218,6 +216,7 @@ impl Workspace {
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
                 .children(self.home_sidebar(palette, cx))
+                .children(self.projects_menu(palette, cx))
                 .when(!online, |column| {
                     column.child(
                         row()
@@ -363,7 +362,22 @@ impl Workspace {
                     palette.ink.opacity(0.75),
                     palette,
                 )
-                .tooltip(tooltip_with("Settings", Some(shortcut(",")), palette))
+                .when(self.errors.has_unread(), |gear| {
+                    gear.child(error_dot(palette).children(probe::region(
+                        &self.probe,
+                        "settings-error-dot",
+                        None,
+                    )))
+                })
+                .tooltip(tooltip_with(
+                    if self.errors.has_unread() {
+                        "Settings · new errors"
+                    } else {
+                        "Settings"
+                    },
+                    Some(shortcut(",")),
+                    palette,
+                ))
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -770,4 +784,17 @@ fn update_key(palette: Palette) -> Div {
                 .border_2()
                 .border_color(palette.backdrop.opacity(1.)),
         )
+}
+
+/// Unread errors: the update key's corner dot, on the gear, in the error ink.
+fn error_dot(palette: Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(3.))
+        .right(px(3.))
+        .size(px(8.))
+        .rounded_full()
+        .bg(palette.error)
+        .border_2()
+        .border_color(palette.backdrop.opacity(1.))
 }

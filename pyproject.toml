@@ -538,6 +538,9 @@ youtube = [
 # uvicorn pin without [standard] — httptools / watchfiles are now core deps,
 # and uvloop is gated behind the [uvloop] extra.  This keeps [web] safe for
 # termux-all which includes it.
+# The beta backend stages offline from the lock, including the gateway's
+# messaging and memory integrations. Keep them out of ordinary web installs.
+pantheon-plugins = ["agentchatme==1.12.0", "honcho-ai==2.11.0"]
 web = [
   "fastapi==0.133.1",
   "uvicorn==0.54.0",
@@ -616,7 +619,7 @@ hermes-acp = "acp_adapter.entry:main"
 # build with --all-extras and pass --no-extra for each of these, so their
 # closures never ship. KittenTTS pulls torch, transformers and spaCy through
 # misaki[en]: installed when the user picks it, not preinstalled.
-opt-in-extras = ["kittentts"]
+opt-in-extras = ["kittentts", "pantheon-plugins"]
 
 # What `hermes update` compiles before it moves the checkout to this tree, and again after: the
 # launcher and `hermes_bootstrap` import closure plus the CLI entry modules. Every file listed here

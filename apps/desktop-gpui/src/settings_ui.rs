@@ -1,6 +1,6 @@
 //! Settings → General: appearance, chats, status bar, connection, about.
 //! Every boolean is a `Switch`; the color scheme is one segmented choice.
-use super::{button, column, muted, row};
+use super::{ERRORS_TAB, button, column, muted, row};
 use crate::{
     probe,
     shell_widgets::{section, segmented, switch},
@@ -10,8 +10,14 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     native_update::Channel,
-    ui_settings::{Appearance, Backdrop, StatusItem, WindowLook},
+    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
 };
+
+/// The widest a settings tab's column grows. Grids (background thumbnails,
+/// the error list) use all of it; a label and its control stay within
+/// `SETTINGS_ROW` so they never drift far apart.
+const SETTINGS_COLUMN: f32 = 880.;
+const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
@@ -26,24 +32,81 @@ impl Workspace {
         }
     }
 
+    /// Settings at its full size: a tab rail on the left and the chosen tab
+    /// in a readable column that scrolls on its own.
+    pub(super) fn settings_body(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.settings_tabs(p, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(probe::region(&self.probe, "settings-content", None))
+                    .child(
+                        column()
+                            .id(("overlay-content", 1 + self.settings_tab))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .child(
+                                column()
+                                    .w_full()
+                                    .max_w(px(SETTINGS_COLUMN))
+                                    .px(px(28.))
+                                    .pt(px(14.))
+                                    .pb(px(28.))
+                                    .gap(px(4.))
+                                    // Errors fills the pane; its list scrolls inside.
+                                    .when(self.settings_tab == ERRORS_TAB, |column| column.h_full())
+                                    .children(self.settings_rows(p, cx)),
+                            ),
+                    ),
+            )
+    }
+
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let labels = ["Appearance", "Chats", "Status bar", "System", "About"];
-        row()
+        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "About"];
+        if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
+            labels.push("Errors");
+        }
+        let count = labels.len();
+        column()
             .flex_none()
-            .px(px(16.))
-            .justify_between()
-            .border_b_1()
+            .w(px(184.))
+            .p(px(10.))
+            .gap(px(2.))
+            .border_r_1()
             .border_color(p.hairline)
             .children(labels.into_iter().enumerate().map(|(index, label)| {
                 let selected = index == self.settings_tab;
-                button(("settings-tab", index), label, p)
+                let errors = index == ERRORS_TAB;
+                button(("settings-tab", index), "", p)
                     .relative()
-                    .h(px(38.))
-                    .px(px(4.))
+                    .flex_none()
+                    .h(px(34.))
+                    .px(px(12.))
+                    .rounded(px(7.))
                     .text_size(px(13.))
+                    .justify_between()
+                    .when(errors, |tab| tab.mt(px(10.)))
                     .track_focus(&self.settings_focus[index])
                     .tab_stop(selected)
+                    .when(selected, |tab| tab.bg(p.selected))
                     .text_color(if selected { p.ink } else { p.muted })
+                    .child(label)
+                    .when(errors, |tab| {
+                        tab.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(self.errors.len().to_string()),
+                        )
+                    })
                     .children(probe::region(
                         &self.probe,
                         format!("settings-tab-{index}"),
@@ -54,27 +117,15 @@ impl Workspace {
                             disabled: false,
                         }),
                     ))
-                    .when(selected, |b| {
-                        b.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(4.))
-                                .right(px(4.))
-                                .h(px(2.))
-                                .bg(p.brand_ink),
-                        )
-                    })
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.settings_tab = index;
                         app.settings_focus[index].focus(w);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
-                        let count = app.settings_focus.len();
                         let next = match event.keystroke.key.as_str() {
-                            "left" => super::step_cursor(index, -1, count),
-                            "right" => super::step_cursor(index, 1, count),
+                            "up" | "left" => super::step_cursor(index, -1, count),
+                            "down" | "right" => super::step_cursor(index, 1, count),
                             "home" => 0,
                             "end" => count - 1,
                             _ => return,
@@ -93,7 +144,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        // Rows that span the full column; every other row stays row-width.
+        let mut wide = Vec::new();
         match self.settings_tab {
+            ERRORS_TAB => {
+                wide.push(rows.len());
+                rows.push(self.error_rows(palette, cx));
+            }
             0 => {
                 let look = self.ui_settings.look();
                 let this = cx.entity().downgrade();
@@ -141,10 +198,12 @@ impl Workspace {
                         .into_any_element(),
                     );
                 }
+                // The heading, then the thumbnail grid.
+                wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
                 let painted = look.backdrop.artwork().is_some();
                 if painted {
-                    rows.push(self.veil_row(look.backdrop_veil, palette, cx));
+                    rows.push(self.background_slider(look, palette, cx));
                 }
                 // Transparent and Blur shape the window look; a painting replaces it.
                 if !painted {
@@ -169,6 +228,13 @@ impl Workspace {
                         }))
                         .into_any_element(),
                     );
+                    if look.appearance == Appearance::Walglass
+                        && look.transparent
+                        && self.archie.is_some()
+                        && !self.classic
+                    {
+                        rows.push(self.background_slider(look, palette, cx));
+                    }
                     rows.push(
                         switch(
                             "setting-blur",
@@ -220,7 +286,38 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                let this = cx.entity().downgrade();
+                rows.push(
+                    row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .child(div().text_size(px(13.)).child("Group chats by"))
+                        .child(div().w(px(180.)).child(segmented(
+                            "session-grouping",
+                            &SessionGrouping::ALL.map(|choice| (choice, choice.label())),
+                            self.ui_settings.session_grouping,
+                            palette,
+                            |label| {
+                                probe::region(
+                                    &self.probe,
+                                    format!("session-grouping-{}", label.to_lowercase()),
+                                    None,
+                                )
+                            },
+                            move |grouping, _, cx| {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.ui_settings.session_grouping = grouping;
+                                    app.save_ui_settings(cx);
+                                    cx.notify();
+                                });
+                            },
+                        )))
+                        .into_any_element(),
+                );
                 rows.push(self.writing_style_rows(palette, cx));
+                rows.extend(self.board_settings_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
             }
             2 => {
@@ -329,7 +426,20 @@ impl Workspace {
                 rows.push(muted("Pantheon is an independent fork of Hermes Agent by Nous Research and contributors. It is not affiliated with or endorsed by Nous Research.",palette).px(px(10.)).into_any_element());
             }
         }
-        rows
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                if wide.contains(&index) {
+                    row
+                } else {
+                    div()
+                        .w_full()
+                        .max_w(px(SETTINGS_ROW))
+                        .child(row)
+                        .into_any_element()
+                }
+            })
+            .collect()
     }
 }
 
@@ -494,35 +604,37 @@ impl Workspace {
         ]
     }
 
-    /// How strongly the theme veils the painting: five stops on a short
-    /// track, clickable and stepped with the arrow keys.
-    fn veil_row(&self, veil: u8, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let current = VEIL_STOPS
+    fn set_backdrop_veil(&mut self, level: u8, cx: &mut Context<Self>) {
+        let mut look = self.ui_settings.look();
+        look.backdrop_veil = level;
+        self.set_look(look, cx);
+    }
+
+    fn background_slider(
+        &self,
+        look: WindowLook,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let glass = look.backdrop == Backdrop::Window;
+        let (id, label, stops, value) = if glass {
+            (
+                "walglass-transparency",
+                "Transparency",
+                [1, 2, 3, 4, 5],
+                look.walglass_transparency,
+            )
+        } else {
+            ("backdrop-veil", "Veil", VEIL_STOPS, look.backdrop_veil)
+        };
+        let current = stops
             .iter()
             .enumerate()
-            .min_by_key(|(_, stop)| stop.abs_diff(veil))
+            .min_by_key(|(_, stop)| stop.abs_diff(value))
             .map_or(2, |(index, _)| index);
-        let this = cx.entity().downgrade();
-        let set = |index: usize| {
-            let this = this.clone();
-            move |_: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |app, cx| {
-                    let look = app.ui_settings.look();
-                    app.set_look(
-                        WindowLook {
-                            backdrop_veil: VEIL_STOPS[index],
-                            ..look
-                        },
-                        cx,
-                    );
-                });
-            }
-        };
-        let step_back = set(current.saturating_sub(1));
-        let step_on = set((current + 1).min(VEIL_STOPS.len() - 1));
         const STOP: f32 = 24.;
         let track = div()
-            .id("backdrop-veil")
+            .id(id)
             .relative()
             .flex()
             .items_center()
@@ -532,7 +644,7 @@ impl Workspace {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus(move |track| track.border_color(palette.ink.opacity(0.28)))
-            .children(probe::region(&self.probe, "backdrop-veil", None))
+            .children(probe::region(&self.probe, id, None))
             .child(
                 // The rail between the first and last stop.
                 div()
@@ -544,22 +656,18 @@ impl Workspace {
                     .rounded_full()
                     .bg(palette.ink.opacity(0.14)),
             )
-            .children(VEIL_STOPS.iter().enumerate().map(|(index, stop)| {
-                let pick = set(index);
+            .children(stops.iter().enumerate().map(|(index, stop)| {
+                let level = *stop;
                 let on = index == current;
                 div()
-                    .id(("backdrop-veil-stop", index))
+                    .id((id, index))
                     .relative()
                     .size(px(STOP))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .children(probe::region(
-                        &self.probe,
-                        format!("backdrop-veil-{stop}"),
-                        None,
-                    ))
+                    .children(probe::region(&self.probe, format!("{id}-{stop}"), None))
                     .child(
                         div()
                             .rounded_full()
@@ -577,16 +685,54 @@ impl Workspace {
                                 }))
                             }),
                     )
-                    .on_click(move |_, window, cx| pick(window, cx))
+                    .when(glass, |dot| {
+                        dot.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, _, cx| {
+                                app.shell.dragging_transparency = true;
+                                app.set_transparency(level, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(
+                            move |app, event: &MouseMoveEvent, _, cx| {
+                                if event.dragging() && app.shell.dragging_transparency {
+                                    app.set_transparency(level, cx);
+                                }
+                            },
+                        ))
+                    })
+                    .when(!glass, |dot| {
+                        dot.on_click(cx.listener(move |app, _, _, cx| {
+                            app.set_backdrop_veil(level, cx);
+                        }))
+                    })
             }))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" | "down" => step_back(window, cx),
-                    "right" | "up" => step_on(window, cx),
+            .when(glass, |track| {
+                track
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, _| app.shell.dragging_transparency = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|app, _, _, _| app.shell.dragging_transparency = false),
+                    )
+            })
+            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
+                let index = match event.keystroke.key.as_str() {
+                    "home" if glass => 0,
+                    "end" if glass => stops.len() - 1,
+                    "left" | "down" => current.saturating_sub(1),
+                    "right" | "up" => (current + 1).min(stops.len() - 1),
                     _ => return,
+                };
+                if glass {
+                    app.set_transparency(stops[index], cx);
+                } else {
+                    app.set_backdrop_veil(stops[index], cx);
                 }
                 cx.stop_propagation();
-            });
+            }));
         row()
             .px(px(10.))
             .py(px(8.))
@@ -596,11 +742,13 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(px(14.)).child("Veil"))
-                    .child(
-                        muted("Dims the painting so text stays easy to read.", palette)
-                            .text_size(px(12.)),
-                    ),
+                    .child(div().text_size(px(14.)).child(label))
+                    .when(!glass, |column| {
+                        column.child(
+                            muted("Dims the painting so text stays easy to read.", palette)
+                                .text_size(px(12.)),
+                        )
+                    }),
             )
             .child(track)
             .into_any_element()

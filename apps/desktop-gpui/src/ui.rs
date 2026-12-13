@@ -4,6 +4,8 @@ mod palette_ui;
 pub(crate) use palette_ui::step_cursor;
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
+#[path = "settings_errors.rs"]
+mod settings_errors;
 #[path = "settings_projects.rs"]
 mod settings_projects;
 #[path = "settings_ui.rs"]
@@ -25,6 +27,7 @@ use crate::{
 use crate::{
     pages::Page,
     probe::{self, Control},
+    transcript_selection::{BLOCK_KEY_STRIDE, CopySelection, Media, join_selected},
     transcript_text,
     workspace::Tile,
 };
@@ -32,6 +35,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
+use hermes_desktop_gpui::ui_settings::SessionGrouping;
 use hermes_desktop_gpui::window_chrome;
 use hermes_desktop_gpui::wire::{ActivityState, Message, SessionRow};
 use serde_json::json;
@@ -194,6 +198,13 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// Settings takes about three quarters of the window on each axis.
+fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
+    (f32::from(window) * 0.75).clamp(min, max)
+}
+
+/// Settings' Errors tab: after the five fixed tabs, shown while the tray holds any.
+pub(crate) const ERRORS_TAB: usize = 5;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
@@ -333,13 +344,15 @@ impl Workspace {
         if self.current_overlay().is_some() {
             return;
         }
-        let index = self
-            .tabs
+        let keys = self.layout_keys();
+        let index = keys
             .iter()
-            .position(|tile| tile.key == self.active)
+            .position(|key| *key == self.stage_key())
             .unwrap_or(0);
-        let next = (index as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
-        self.select(self.tabs[next].key, window, cx);
+        let next = (index as isize + direction).rem_euclid(keys.len().max(1) as isize) as usize;
+        if let Some(key) = keys.get(next) {
+            self.select(*key, window, cx);
+        }
     }
 
     fn workspace(&self, palette: Palette, size: Size<Pixels>, cx: &mut Context<Self>) -> Div {
@@ -399,9 +412,25 @@ impl Workspace {
                             })
                     })
                     .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
-                    .child(self.stage(palette, size, cx))
+                    // Under a settled board the sessions are not drawn (nothing
+                    // about them changes); while it slides they fade beneath it.
+                    .child(if self.board_covers() {
+                        div().flex_1().min_w_0().into_any_element()
+                    } else if self.boards.open || self.boards.moving {
+                        self.stage(palette, size, cx)
+                            .opacity(1. - self.boards.progress)
+                            .into_any_element()
+                    } else {
+                        self.stage(palette, size, cx).into_any_element()
+                    })
                     .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
+                    .children(self.board_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        right_available,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -548,7 +577,7 @@ impl Workspace {
                         if let Some(key) = app
                             .tabs
                             .iter()
-                            .find(|tile| !tile.is_updates())
+                            .find(|tile| !app.is_board_tile(tile.key) && !tile.is_updates())
                             .map(|tile| tile.key)
                         {
                             app.select(key, window, cx);
@@ -713,6 +742,18 @@ impl Workspace {
                     false,
                 )
                 .children(probe::region(&self.probe, "rail-settings", None))
+                .when(self.errors.has_unread(), |gear| {
+                    gear.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(5.))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(palette.error)
+                            .children(probe::region(&self.probe, "settings-error-dot", None)),
+                    )
+                })
                 .on_click(
                     cx.listener(|app, _, window, cx| app.show(Overlay::Appearance, window, cx)),
                 ),
@@ -740,6 +781,8 @@ impl Workspace {
                 self.parked_drafts
                     .iter()
                     .rev()
+                    // A board chat's words wait for that chat, not in the list.
+                    .filter(|draft| !draft.board)
                     .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
                     .filter(|draft| {
                         draft
@@ -777,28 +820,54 @@ impl Workspace {
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
         let open = self.open_chats();
+        let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
             })
+            // A chat parked in a board's To Do is the person's own list item.
+            .filter(|session| {
+                history
+                    || !board_supported
+                    || !(self
+                        .boards
+                        .shelved(&crate::workspace::shell_state::session_id(session))
+                        || self.boards.shelved(&session.session_id))
+            })
             .map(|session| (session, self.row_view(session)))
             .collect();
+        let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
         if !history {
-            ordered.sort_by_key(|(session, view)| {
-                let sid = crate::workspace::shell_state::session_id(session);
-                if view.pinned {
-                    0
-                } else if open.contains(&sid) || open.contains(&session.session_id) {
-                    1
-                } else {
-                    2
-                }
-            });
+            if by_project {
+                // The list is in activity order: rank each project by its latest chat.
+                let ranks = hermes_desktop_gpui::ui_settings::project_ranks(
+                    &ordered
+                        .iter()
+                        .map(|(_, view)| {
+                            (view.pinned, view.project.as_ref().map(|p| p.id.as_str()))
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                let mut ranked: Vec<_> = ranks.into_iter().zip(ordered).collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                ordered = ranked.into_iter().map(|(_, item)| item).collect();
+            } else {
+                ordered.sort_by_key(|(session, view)| {
+                    let sid = crate::workspace::shell_state::session_id(session);
+                    if view.pinned {
+                        0
+                    } else if open.contains(&sid) || open.contains(&session.session_id) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            }
             rows.extend(self.undo_row(palette, cx));
         }
-        let mut group = "";
+        let mut group = String::new();
         for (session, view) in ordered {
             // Chats with no title and no preview are noise ("Untitled"). Keep
             // one only while it is the chat on screen.
@@ -811,13 +880,24 @@ impl Workspace {
             if !history {
                 let sid = crate::workspace::shell_state::session_id(session);
                 let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let label = session_group(session, view.pinned, is_open, now);
-                if label != group {
+                let (key, label) = if by_project {
+                    match (&view.project, view.pinned) {
+                        (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
+                        (Some(project), _) => {
+                            (format!("project:{}", project.id), project.name.clone())
+                        }
+                        (None, _) => ("none".to_owned(), "No project".to_owned()),
+                    }
+                } else {
+                    let label = session_group(session, view.pinned, is_open, now);
+                    (label.to_owned(), label.to_owned())
+                };
+                if key != group {
                     let first = group.is_empty();
-                    group = label;
+                    group = key;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
-                        muted(label, palette)
+                        muted(label.clone(), palette)
                             .relative()
                             .children(probe::region(&self.probe, format!("group-{label}"), None))
                             .flex_none()
@@ -923,8 +1003,10 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tile = self.tile();
-        let tiled = self.tabs.len() > 1;
+        // While the board's panel holds the keys, the sessions keep showing
+        // the chat the board set aside.
+        let tile = self.stage_tile();
+        let tiled = self.layout_keys().len() > 1;
         column()
             .relative()
             .min_w_0()
@@ -943,14 +1025,6 @@ impl Workspace {
             )
             .when(!tiled || self.classic, |stage| {
                 stage.child(self.band(palette, cx))
-            })
-            .when_some(self.banner.clone(), |stage, banner| {
-                stage.child(
-                    muted(banner, palette)
-                        .px(px(CONTENT_PAD))
-                        .py(px(6.))
-                        .text_color(palette.error),
-                )
             })
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
@@ -980,9 +1054,10 @@ impl Workspace {
             .min_h_0()
             .overflow_hidden()
             .when(has_thread, |body| body.bg(palette.stage))
-            .when(!has_thread && self.tabs.len() > 1, |body| {
-                body.bg(palette.landing)
-            })
+            .when(
+                !has_thread && self.layout_keys().len() > 1 && !self.is_board_tile(key),
+                |body| body.bg(palette.landing),
+            )
             .when(
                 self.outage_since
                     .is_some_and(|at| at.elapsed().as_secs() >= 15),
@@ -1049,7 +1124,7 @@ impl Workspace {
     }
 
     fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let tile = self.tile();
+        let tile = self.stage_tile();
         if self.classic {
             return self.classic_band(tile, palette, cx);
         }
@@ -1139,7 +1214,7 @@ impl Workspace {
         } else if tiled {
             (
                 landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN,
-                landing::conversation_dock_width(f32::MAX),
+                f32::MAX,
             )
         } else {
             (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
@@ -1158,7 +1233,7 @@ impl Workspace {
                 column()
                     .relative()
                     .w_full()
-                    .when(!crate::mvp::MVP, |dock| dock.max_w(px(width)))
+                    .when(!crate::mvp::MVP && !tiled, |dock| dock.max_w(px(width)))
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
@@ -1248,24 +1323,75 @@ impl Workspace {
         let offset = list_state.logical_scroll_top();
         let faded = list_state.max_offset_for_scrollbar().height > px(0.)
             && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
+        let blank = selection.clone();
+        let release = selection.clone();
+        let release_outside = selection.clone();
+        let keys = list_state.clone();
         div()
             .id(("thread", key as usize))
             .relative()
             .overflow_hidden()
             .track_focus(&focus)
-            .on_key_down(move |event, _, cx| {
-                if (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
-                    && event.keystroke.key == "c"
-                {
-                    selection.update(cx, |s, cx| s.copy(cx));
+            .on_key_down(move |event, window, cx| {
+                let keystroke = &event.keystroke;
+                let modifiers = &event.keystroke.modifiers;
+                let copy = ((modifiers.control || modifiers.platform)
+                    && event.keystroke.key == "c")
+                    || (modifiers.control && event.keystroke.key == "insert");
+                let state = selection.read(cx);
+                if copy && !modifiers.alt && state.anchor != state.end {
+                    selection.update(cx, |_, cx| cx.emit(CopySelection));
                     cx.stop_propagation();
+                    return;
                 }
+                // A focused transcript reads from the keyboard, to its very top.
+                let page = (window.viewport_size().height * 0.8).max(px(40.));
+                match keystroke.key.as_str() {
+                    "home" => keys.scroll_to(ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.),
+                    }),
+                    "end" => keys.scroll_to(ListOffset {
+                        item_ix: keys.item_count(),
+                        offset_in_item: px(0.),
+                    }),
+                    "pageup" => keys.scroll_by(-page),
+                    "pagedown" => keys.scroll_by(page),
+                    "up" => keys.scroll_by(px(-48.)),
+                    "down" => keys.scroll_by(px(48.)),
+                    _ => return,
+                }
+                window.refresh();
+                cx.stop_propagation();
             })
             .w_full()
             .flex_1()
             .min_h_0()
-            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            // Text blocks claim their own presses; a press on blank transcript
+            // space drops a stale selection and keeps the pane's shortcuts.
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                if !event.modifiers.shift {
+                    blank.update(cx, |s, cx| {
+                        if s.anchor.is_some() || s.menu.is_some() {
+                            s.clear();
+                            cx.notify();
+                        }
+                    });
+                }
                 pane_focus.focus(window)
+            })
+            .capture_any_mouse_up(move |event, _, cx| {
+                if event.button == MouseButton::Left && release.read(cx).dragging {
+                    let release = release.clone();
+                    // Complete after child dispatch so text links still receive their click.
+                    cx.defer(move |cx| release.update(cx, |s, _| s.dragging = false));
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                release_outside.update(cx, |s, _| s.dragging = false);
+            })
+            .when(self.active == key, |thread| {
+                thread.children(probe::region(&self.probe, "transcript-viewport", None))
             })
             .child(transcript_edge::Scope {
                 content: gpui::list(
@@ -1298,11 +1424,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = self.palette_for(window.appearance());
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(entry) = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .and_then(|tile| tile.thread_item_at(ix))
+        else {
             return div().into_any_element();
         };
-        let Some(entry) = tile.thread_item_at(ix) else {
+        if ix == 0 {
+            // The first item keeps clear of the stage's top edge (and its
+            // scroll fade), so the transcript's top reads in full.
+            let inner = self.render_thread_entry(key, entry, window, cx);
+            return div().w_full().pt(px(14.)).child(inner).into_any_element();
+        }
+        self.render_thread_entry(key, entry, window, cx)
+    }
+
+    fn render_thread_entry(
+        &mut self,
+        key: u64,
+        entry: crate::workspace::ThreadItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette_for(window.appearance());
+        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return div().into_any_element();
         };
         let probe = (tile.key == self.active)
@@ -1312,27 +1459,32 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
-                // Praxis: a turn's thinking and tool use show as one widget at
-                // its first step; the rows themselves live in the Praxis view.
-                let run =
-                    hermes_desktop_gpui::praxis::anchored_at(&tile.messages, msg_ix, tile.running);
-                let step_only = item.role == "tool"
-                    || (item.text().trim().is_empty()
-                        && hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix));
+                // Praxis: each step of thinking or tool use reads as one quiet
+                // line ("Read the Home directory"); the live run's widget docks
+                // atop the composer and the full rows live in the Praxis view.
+                let step =
+                    hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
+                let step_only =
+                    item.role == "tool" || (item.text_str().trim().is_empty() && step.is_some());
                 if step_only {
-                    return match run {
-                        Some(run) => {
-                            let widget = self.praxis_widget(key, &run, palette, cx);
-                            self.thread_row(widget)
+                    return match step {
+                        Some(step) => {
+                            let line = self.praxis_line(key, &step, palette, cx);
+                            // The run's last line keeps the turn gap before the reply.
+                            let last =
+                                !hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix + 1);
+                            if last {
+                                self.thread_row(line)
+                            } else {
+                                self.thread_row_tight(line)
+                            }
                         }
                         None => div().into_any_element(),
                     };
                 }
                 let animate = msg_ix >= tile.animated_from
                     && matches!(item.role.as_str(), "user" | "assistant");
-                if transcript::is_machine_notice(item)
-                    || hermes_desktop_gpui::activity_state::machine_notice(item)
-                {
+                if transcript::is_machine_notice(item) {
                     // Same inset as tool rows: activity lines share one left edge.
                     return column()
                         .w_full()
@@ -1345,21 +1497,39 @@ impl Workspace {
                         ))
                         .into_any_element();
                 }
-                let rendered = self
-                    .native_directive(item, key, palette, cx)
-                    .unwrap_or_else(|| {
-                        let cached = matches!(item.role.as_str(), "assistant" | "user")
-                            .then(|| tile.parsed_blocks(msg_ix));
-                        render_message(
-                            item,
-                            cached.as_deref().map(Vec::as_slice),
+                let cached = matches!(item.role.as_str(), "assistant" | "user")
+                    .then(|| tile.parsed_blocks(msg_ix));
+                let native = cached
+                    .iter()
+                    .flat_map(|blocks| blocks.iter())
+                    .enumerate()
+                    .filter_map(|(ix, block)| {
+                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
+                            block
+                        else {
+                            return None;
+                        };
+                        self.native_directive(
+                            name,
+                            resource,
+                            tile.stored.clone(),
                             palette,
                             probe,
-                            self.highlighting.as_ref().map(|model| (model, &**cx)),
-                            tile.running,
-                            Some((&tile.selection, msg_ix, &**cx)),
+                            cx,
                         )
-                    });
+                        .map(|board| (ix, board))
+                    })
+                    .collect();
+                let rendered = render_message(
+                    item,
+                    cached.as_deref().map(Vec::as_slice),
+                    palette,
+                    probe,
+                    self.highlighting.as_ref().map(|model| (model, &**cx)),
+                    tile.running,
+                    Some((&tile.selection, msg_ix, &**cx)),
+                    native,
+                );
                 let actions = (matches!(item.role.as_str(), "user" | "assistant")
                     && !item.text_str().is_empty())
                 .then(|| {
@@ -1459,7 +1629,8 @@ impl Workspace {
                 let sent_panel = enhanced.clone().filter(|_| enhanced_open).map(|sent| {
                     row().w_full().justify_end().child(
                         column()
-                            .max_w(relative(0.85))
+                            .min_w_0()
+                            .max_w_full()
                             .gap(px(4.))
                             .mt(px(6.))
                             .px(px(12.))
@@ -1532,7 +1703,11 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
-                let reasoning = run.map(|run| self.praxis_widget(key, &run, palette, cx));
+                let reasoning = step.map(|step| {
+                    div()
+                        .pb(px(6.))
+                        .child(self.praxis_line(key, &step, palette, cx))
+                });
                 let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
@@ -1596,6 +1771,7 @@ impl Workspace {
                             None,
                             tile.running,
                             None,
+                            Default::default(),
                         )
                         .w_full(),
                     )
@@ -1695,6 +1871,7 @@ impl Workspace {
                         None,
                         false,
                         None,
+                        Default::default(),
                     ))
                     .child(
                         row()
@@ -1734,9 +1911,7 @@ impl Workspace {
             }
             crate::workspace::ThreadItem::Working => {
                 // Once the turn has thinking or tool use, its widget says it.
-                if !tile.interrupting
-                    && hermes_desktop_gpui::praxis::current(&tile.messages, tile.running).is_some()
-                {
+                if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
                     return div().into_any_element();
                 }
                 let label = muted(
@@ -1755,37 +1930,44 @@ impl Workspace {
                 } else {
                     palette.brand_ink
                 });
-                // A slow breath so a long wait still reads as alive; static
-                // under reduced motion.
-                if tile.interrupting || crate::shell_widgets::reduced_motion() {
-                    div().child(label)
-                } else {
-                    div().child(label.with_animation(
-                        ("working-breath", key as usize),
-                        Animation::new(std::time::Duration::from_millis(1800)).repeat(),
-                        |label, t| {
-                            label.opacity(
-                                0.55 + 0.45 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()),
-                            )
-                        },
-                    ))
-                }
+                // A pending turn has no new pixels until the next event.
+                div().child(label)
             }
         };
         self.thread_row(inner.into_any_element())
     }
 
-    /// A transcript row's frame: centred at chat width, with the turn gap.
-    fn thread_row(&self, inner: AnyElement) -> AnyElement {
-        column()
+    /// A step line's frame: the chat column, without the turn gap, so a run's
+    /// lines stack as one quiet block.
+    fn thread_row_tight(&self, inner: AnyElement) -> AnyElement {
+        row()
             .w_full()
-            .items_center()
+            .justify_center()
+            .items_start()
+            .px(px(if self.classic { 4. } else { 16. }))
+            .pb(px(2.))
+            .child(
+                column()
+                    .min_w_0()
+                    .flex_1()
+                    .px(px(if self.classic { 19. } else { CONTENT_PAD }))
+                    .child(inner),
+            )
+            .into_any_element()
+    }
+
+    /// A transcript row uses the pane width with its usual text gutters.
+    fn thread_row(&self, inner: AnyElement) -> AnyElement {
+        row()
+            .w_full()
+            .justify_center()
+            .items_start()
             .px(px(if self.classic { 4. } else { 16. }))
             .pb(px(if self.classic { 12. } else { landing::TURN_GAP }))
             .child(
                 column()
-                    .w_full()
-                    .max_w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                    .min_w_0()
+                    .flex_1()
                     .px(px(if self.classic { 19. } else { CONTENT_PAD }))
                     .child(inner),
             )
@@ -1862,9 +2044,6 @@ impl Workspace {
                         column()
                             .relative()
                             .w_full()
-                            .when(!self.classic && !crate::mvp::MVP, |dock| {
-                                dock.max_w(px(landing::conversation_dock_width(f32::MAX)))
-                            })
                             .px(px(if crate::mvp::MVP {
                                 0.
                             } else {
@@ -1928,12 +2107,69 @@ impl Workspace {
         )
     }
 
+    pub(crate) fn selected_transcript_text(&self, tile: &Tile, cx: &App) -> String {
+        use crate::markdown::MdBlock;
+
+        let selection = tile.selection.read(cx);
+        selection.selected_text(|ix| {
+            let Some(message) = tile.visible_message(ix) else {
+                return String::new();
+            };
+            if !matches!(message.role.as_str(), "user" | "assistant")
+                || transcript::is_machine_notice(message)
+            {
+                return String::new();
+            }
+            let blocks = tile.parsed_blocks(ix);
+            let mut parts = Vec::new();
+            for (block, body) in blocks.iter().enumerate() {
+                let start = block * BLOCK_KEY_STRIDE;
+                let mut push = |cell, text| parts.push(((ix, start + cell), text));
+                match body {
+                    MdBlock::Heading(_, inline)
+                    | MdBlock::Paragraph(inline)
+                    | MdBlock::Quote(inline)
+                    | MdBlock::Item { body: inline, .. } => push(0, &inline.text),
+                    MdBlock::Code { text, .. } => push(0, text),
+                    MdBlock::TableRow { cells, .. } => {
+                        for (cell, inline) in cells.iter().enumerate() {
+                            push(cell, &inline.text);
+                        }
+                    }
+                    MdBlock::NativeDirective {
+                        name,
+                        resource,
+                        literal,
+                    } if !self.native_directive_replaces_text(name, resource) => push(0, literal),
+                    MdBlock::Media { path, .. }
+                        if !matches!(
+                            selection.media.get(path),
+                            Some(Media::Ready(..) | Media::Loading)
+                        ) =>
+                    {
+                        push(0, path)
+                    }
+                    _ => {}
+                }
+            }
+            join_selected(
+                parts
+                    .into_iter()
+                    .map(|(key, text)| (key, text.as_str(), 0..text.len())),
+            )
+        })
+    }
+
     fn render_state(&self, dark: bool, window: &Window, cx: &App) -> serde_json::Value {
         let tile = self.tile();
         let editor = tile.draft.read(cx);
         let selection = editor.selection();
         let transcript_selection = tile.selection.read(cx);
-        let mut state = json!({"transcriptSelection": {"anchor": transcript_selection.anchor, "end": transcript_selection.end},
+        let mut state = json!({"transcriptSelection": {
+                "anchor": transcript_selection.anchor, "end": transcript_selection.end,
+                "focused": transcript_selection.focus.is_focused(window),
+                "text": self.selected_transcript_text(tile, cx),
+            },
             "refreshing": tile.refreshing, "generation": tile.generation,
             "boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
@@ -1950,7 +2186,7 @@ impl Workspace {
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
@@ -1980,6 +2216,21 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        state["errors"] = self.errors.len().into();
+        state["errorsUnread"] = self.errors.has_unread().into();
+        state["errorLatest"] = self
+            .errors
+            .newest_first()
+            .next()
+            .map(|entry| entry.message.as_str())
+            .into();
+        state["errorRepeats"] = self
+            .errors
+            .newest_first()
+            .map(|entry| entry.count)
+            .max()
+            .unwrap_or(0)
+            .into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
@@ -1987,8 +2238,12 @@ impl Workspace {
             .position(|other| other.key == self.active)
             .into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
+        state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
+        state["board"] = self.board_observation(window, cx);
+        state["banner"] = self.banner.as_deref().into();
+        state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
             let routed = tile.draft_model.is_none()
@@ -2140,7 +2395,8 @@ impl Workspace {
             .min_h_0()
             .w(px(match mode {
                 Overlay::NativePlugin => 920.,
-                Overlay::Palette | Overlay::Appearance => 544.,
+                Overlay::Appearance => settings_extent(size.width, 640., 1240.),
+                Overlay::Palette => 544.,
                 Overlay::Tray => 344.,
                 _ => 520.,
             }))
@@ -2151,12 +2407,13 @@ impl Workspace {
             })
             .bg(palette.elevated)
             .when(mode == Overlay::Appearance, |card| {
-                card.h(px(556.))
-                    .bg(if self.ui_settings.look().transparent && palette.glass {
+                card.h(px(settings_extent(size.height, 480., 940.))).bg(
+                    if self.ui_settings.look().transparent && palette.glass {
                         palette.elevated.opacity(0.965)
                     } else {
                         palette.elevated.opacity(1.)
-                    })
+                    },
+                )
             })
             .border_1()
             .border_color(palette.line)
@@ -2217,7 +2474,7 @@ impl Workspace {
                 },
             )
             .when(mode == Overlay::Appearance, |card| {
-                card.child(self.settings_tabs(palette, cx))
+                card.child(self.settings_body(palette, cx))
             })
             .when(mode == Overlay::Palette, |card| {
                 card.child(search_strip(self.palette_input.clone(), palette))
@@ -2240,50 +2497,44 @@ impl Workspace {
                         ),
                 )
             })
-            .child(
-                column()
-                    .id((
-                        "overlay-content",
-                        if mode == Overlay::Appearance {
-                            1 + self.settings_tab
-                        } else {
-                            0
-                        },
-                    ))
-                    .when(mode == Overlay::Appearance, |list| list.flex_1())
-                    .min_h_0()
-                    .when(mode == Overlay::NativePlugin, |list| list.flex_1())
-                    .when(mode != Overlay::NativePlugin, |list| {
-                        list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
-                    })
-                    .when(mode == Overlay::Tray, |list| {
-                        list.px(px(12.)).pt(px(12.)).pb(px(12.))
-                    })
-                    .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
-                    .when(mode == Overlay::Palette, |list| {
-                        list.max_h(px(360.))
-                            .px(px(6.))
-                            .pt(px(2.))
-                            .pb(px(6.))
-                            .track_scroll(&self.palette_scroll)
-                    })
-                    .children(match mode {
-                        Overlay::NativePlugin => vec![self.native_page(palette, cx)],
-                        Overlay::Palette => self.palette_rows(palette, cx),
-                        Overlay::History => self.session_rows(true, palette, cx),
-                        Overlay::Appearance => self.appearance_rows(palette, cx),
-                        Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                        Overlay::Updates => self.update_rows(palette, cx),
-                        Overlay::Tray => self.tray_rows(palette, cx),
-                        Overlay::Workspaces => self.workspace_rows(palette, cx),
-                        Overlay::Approval
-                        | Overlay::FooterApproval
-                        | Overlay::Reasoning
-                        | Overlay::TilingMenu
-                        | Overlay::ModelPicker
-                        | Overlay::Page(_) => Vec::new(),
-                    }),
-            )
+            .when(mode != Overlay::Appearance, |card| {
+                card.child(
+                    column()
+                        .id(("overlay-content", 0usize))
+                        .min_h_0()
+                        .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                        .when(mode != Overlay::NativePlugin, |list| {
+                            list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
+                        })
+                        .when(mode == Overlay::Tray, |list| {
+                            list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                        })
+                        .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
+                        .when(mode == Overlay::Palette, |list| {
+                            list.max_h(px(360.))
+                                .px(px(6.))
+                                .pt(px(2.))
+                                .pb(px(6.))
+                                .track_scroll(&self.palette_scroll)
+                        })
+                        .children(match mode {
+                            Overlay::NativePlugin => vec![self.native_page(palette, cx)],
+                            Overlay::Palette => self.palette_rows(palette, cx),
+                            Overlay::History => self.session_rows(true, palette, cx),
+                            Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                            Overlay::Updates => self.update_rows(palette, cx),
+                            Overlay::Tray => self.tray_rows(palette, cx),
+                            Overlay::Workspaces => self.workspace_rows(palette, cx),
+                            Overlay::Approval
+                            | Overlay::FooterApproval
+                            | Overlay::Reasoning
+                            | Overlay::TilingMenu
+                            | Overlay::ModelPicker
+                            | Overlay::Appearance
+                            | Overlay::Page(_) => Vec::new(),
+                        }),
+                )
+            })
             // A long sheet cut by the card's edge read as clipped. A soft
             // fade says "more below"; at the end it only covers padding.
             .when(
@@ -2342,10 +2593,6 @@ impl Workspace {
             .child(card)
     }
 
-    fn appearance_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.settings_rows(palette, cx)
-    }
-
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = Vec::new();
         if self.inbox_loading {
@@ -2391,15 +2638,6 @@ impl Workspace {
         }
         items
     }
-}
-
-pub(crate) fn render_transcript_block(
-    block: Block<'_>,
-    palette: Palette,
-    probe: Option<&probe::Probe>,
-    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
-) -> Div {
-    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new(), None)
 }
 
 fn render_transcript_block_with_fade(
@@ -2632,7 +2870,7 @@ fn text_binding(
     palette: Palette,
 ) -> Option<crate::transcript_selection::Binding> {
     selection.map(|(state, message, cx)| {
-        let key = (message, block * 1024);
+        let key = (message, block * BLOCK_KEY_STRIDE);
         let s = state.read(cx);
         crate::transcript_selection::Binding {
             state: state.clone(),
@@ -2854,7 +3092,7 @@ pub(crate) fn render_md_block(
         crate::markdown::MdBlock::Image { url, alt } => {
             let link = url.clone();
             let bind = selection.clone();
-            let image = img(SharedString::from(url.clone()))
+            let image = img(crate::plugin_images::source(url.clone().into()))
                 .w_full()
                 .h(px(220.))
                 .object_fit(ObjectFit::Contain)
@@ -2870,15 +3108,16 @@ pub(crate) fn render_md_block(
                         .id(SharedString::from(format!("image-{url}")))
                         .w_full()
                         .cursor_pointer()
-                        .tooltip(crate::shell_widgets::tooltip(
-                            "View image in Artifacts",
-                            palette,
-                        ))
+                        .relative()
+                        .children(probe::region(&probe.cloned(), "chat-web-image", None))
+                        .tooltip(crate::shell_widgets::tooltip("View image", palette))
                         .child(image)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             if let Some(binding) = &bind {
-                                binding.state.update(cx, |_, cx| {
-                                    cx.emit(crate::transcript_selection::OpenArtifacts)
+                                let picture = crate::plugin_images::loaded(&link, window, cx);
+                                binding.state.update(cx, |_, cx| match picture {
+                                    Some(picture) => cx.emit(picture),
+                                    None => cx.emit(crate::transcript_selection::OpenArtifacts),
                                 });
                             } else if link.starts_with("https://") {
                                 cx.open_url(&link);
@@ -2888,6 +3127,29 @@ pub(crate) fn render_md_block(
                 .when(!alt.is_empty(), |v| {
                     v.child(muted(alt.clone(), palette).text_size(px(12.)))
                 })
+        }
+        crate::markdown::MdBlock::Media { path, settled } => {
+            div().w_full().child(crate::transcript_media::MediaBlock {
+                path: path.clone(),
+                settled: *settled,
+                binding: selection.clone(),
+                palette,
+                probe: probe.cloned(),
+            })
+        }
+        crate::markdown::MdBlock::NativeDirective { literal, .. } => {
+            return render_md_block(
+                &crate::markdown::MdBlock::Paragraph(crate::markdown::Inline {
+                    text: literal.clone(),
+                    spans: Vec::new(),
+                    links: Vec::new(),
+                }),
+                palette,
+                probe,
+                highlighting,
+                fade_tail,
+                selection,
+            );
         }
         crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
     }
@@ -2909,9 +3171,11 @@ pub(crate) fn render_md_block(
                 .cursor_pointer()
                 .children(probe.map(|p| p.region("selection-copy", None)))
                 .child("Copy")
+                // The transcript drops a selection on a blank press; this is not one.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     binding.state.update(cx, |s, cx| {
-                        s.copy(cx);
+                        cx.emit(CopySelection);
                         s.menu = None;
                         cx.notify();
                     });
@@ -2934,7 +3198,7 @@ fn render_stream_message(
     if visible.is_empty() {
         return div();
     }
-    let blocks = crate::markdown::parse(visible);
+    let blocks = crate::markdown::parse_live(visible, !fade);
     if blocks.is_empty() {
         return div();
     }
@@ -2968,6 +3232,7 @@ fn render_message(
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     running: bool,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
     let text = if cached_blocks.is_some() {
         String::new()
@@ -2999,7 +3264,8 @@ fn render_message(
                 }))
                 .child(
                     column()
-                        .max_w(relative(0.60))
+                        .min_w_0()
+                        .max_w_full()
                         .when(palette.classic, |bubble| {
                             bubble
                                 .w_full()
@@ -3047,7 +3313,7 @@ fn render_message(
             let blocks = match cached_blocks {
                 Some(blocks) => blocks,
                 None => {
-                    owned = crate::markdown::parse(&text);
+                    owned = crate::markdown::parse_assistant(&text);
                     &owned
                 }
             };
@@ -3058,14 +3324,16 @@ fn render_message(
                 .w_full()
                 .gap(px(10.))
                 .children(blocks.iter().enumerate().map(|(ix, block)| {
-                    render_md_block(
-                        block,
-                        palette,
-                        probe,
-                        highlighting,
-                        false,
-                        text_binding(selection, ix, palette),
-                    )
+                    native.remove(&ix).unwrap_or_else(|| {
+                        render_md_block(
+                            block,
+                            palette,
+                            probe,
+                            highlighting,
+                            false,
+                            text_binding(selection, ix, palette),
+                        )
+                    })
                 }));
             column()
                 .w_full()
@@ -3118,6 +3386,8 @@ impl Workspace {
             palette
         } else if self.ui_settings.backdrop.artwork().is_some() {
             palette.veiled(f32::from(self.ui_settings.backdrop_veil) / 100.)
+        } else if self.ui_settings.window_transparent && self.archie.is_some() {
+            palette.walglass(self.ui_settings.walglass_transparency)
         } else if self.ui_settings.window_transparent {
             palette.glass()
         } else {
@@ -3131,6 +3401,9 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
+        // A status line set directly (`banner = Some(..)`) still reaches the tray.
+        self.errors
+            .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
@@ -3152,6 +3425,7 @@ impl Render for Workspace {
             }
         }
         self.advance_sidebar(size, window);
+        self.advance_board(window, cx);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -3234,6 +3508,9 @@ impl Render for Workspace {
         if self.current_overlay() == Some(Overlay::Page(Page::Machines)) {
             tint_editor(&self.machines.url.clone(), palette, cx);
         }
+        for editor in self.board_editors() {
+            tint_editor(&editor, palette, cx);
+        }
         if self.current_overlay() == Some(Overlay::Palette) {
             tint_editor(&self.palette_input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
@@ -3272,6 +3549,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
                 if a.current_overlay().is_some() {
                     a.dismiss(w, cx);
+                } else if a.board_open() {
+                    // Never a workspace tile from under the board: its panel, then the board.
+                    a.board_escape(w, cx);
                 } else {
                     a.close_tile(a.active, w, cx);
                 }
@@ -3290,8 +3570,16 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
-                if a.cancel_routine_input(w, cx)
+                if a.close_image_viewer(w, cx)
+                    || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
+                {
+                    return;
+                }
+                if a.current_overlay().is_none()
+                    && a.pantheon.menu.is_none()
+                    && a.pantheon.renaming.is_none()
+                    && a.board_escape(w, cx)
                 {
                     return;
                 }
@@ -3320,7 +3608,11 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                if a.pantheon.renaming.is_some() {
+                // To Do text is never sent from its editor (Start is explicit), and
+                // Enter in a project field saves that field.
+                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                    cx.notify();
+                } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
                 } else if a
                     .pantheon
@@ -3375,6 +3667,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_next();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3387,6 +3680,7 @@ impl Render for Workspace {
                     return;
                 }
                 set_keyboard_focus(true);
+                a.board_take_tab(w, cx);
                 w.focus_prev();
                 if a.current_overlay().is_some() && !a.overlay_focus.contains_focused(w, cx) {
                     a.overlay_focus.focus(w);
@@ -3442,6 +3736,9 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_cancel_drag(cx);
+                } else {
+                    app.board_pointer(event.position, cx);
                 }
                 app.drag_effort(event.position.x, cx);
                 app.drag_sidebar(event.position.x, cx);
@@ -3464,6 +3761,7 @@ impl Render for Workspace {
                         app.schedule_save(cx);
                         cx.notify();
                     }
+                    app.board_release(cx);
                 }),
             )
             .when(!self.classic, |root| {
@@ -3624,16 +3922,7 @@ impl Render for Workspace {
                     }
                 },
             )
-            .when_some(observation, |view, (probe, state)| {
-                view.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| probe.publish(state, window),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            })
+            .children(self.board_ghost(palette))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(
@@ -3657,28 +3946,34 @@ impl Render for Workspace {
         let artwork = (!self.classic)
             .then(|| crate::portal_background::artwork(self.ui_settings.backdrop, palette))
             .flatten();
-        if let Some(artwork) = artwork {
-            div()
-                .size_full()
-                .relative()
-                .child(artwork)
-                .child(view)
-                .into_any_element()
-        } else if palette.glass
-            && matches!(
-                self.launch.mode,
-                hermes_desktop_gpui::gateway::Mode::Fixture { .. }
-            )
-        {
-            div()
-                .size_full()
-                .relative()
-                .child(crate::shell_widgets::fixture_wallpaper())
-                .child(view)
-                .into_any_element()
-        } else {
-            view
-        }
+        let backdrop = artwork.map(IntoElement::into_any_element).or_else(|| {
+            (palette.glass
+                && matches!(
+                    self.launch.mode,
+                    hermes_desktop_gpui::gateway::Mode::Fixture { .. }
+                ))
+            .then(|| crate::shell_widgets::fixture_wallpaper().into_any_element())
+        });
+        // The image viewer sits above everything, outside the Workspace key context;
+        // the probe publishes last so it sees the viewer's regions too.
+        let viewer = self.image_viewer_layer(palette, window, cx);
+        div()
+            .size_full()
+            .relative()
+            .children(backdrop)
+            .child(view)
+            .children(viewer)
+            .when_some(observation, |root, (probe, state)| {
+                root.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| probe.publish(state, window),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .into_any_element()
     }
 }
 

@@ -61,6 +61,12 @@ impl Probe {
             .is_file()
     }
 
+    /// Freeze each caret glide this many ms after it starts, for a mid-glide capture.
+    pub(crate) fn hold_caret_motion(&self) -> Option<std::time::Duration> {
+        let ms = std::fs::read_to_string(self.path.with_extension("caret-animation-hold")).ok()?;
+        ms.trim().parse().ok().map(std::time::Duration::from_millis)
+    }
+
     /// Show Pantheon's icon contact sheet over the window.
     pub(crate) fn show_icon_sheet(&self) -> bool {
         self.path.with_extension("icon-sheet").is_file()
@@ -77,7 +83,7 @@ impl Probe {
             .trim()
             .parse::<u16>()
             .ok()?;
-        (ms < 260).then_some(ms as f32 / 260.)
+        (ms < 400).then_some(ms as f32 / 400.)
     }
 
     pub fn reply_target(&self, text: &str) -> bool {

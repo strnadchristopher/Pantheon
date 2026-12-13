@@ -71,7 +71,23 @@ pub fn render_background_result(
     let palette = *palette;
     let metadata = metadata(msg);
     let kind = msg.display_kind.as_deref().unwrap_or("");
-    let failed = metadata["failed_count"]
+    // The gateway already supplies a status followed by the raw command.
+    // Keep that command inside the report, not in a second copy of the title.
+    let process_status = (kind == "process_complete")
+        .then(|| metadata["display_text"].as_str())
+        .flatten()
+        .map(|text| text.split(": ").next().unwrap_or_default())
+        .filter(|text| {
+            text.starts_with("Background Process ")
+                || text.ends_with(" Background Processes Finished")
+        });
+    let failed = process_status.is_some_and(|status| {
+        status.starts_with("Background Process Failed")
+            || matches!(
+                status,
+                "Background Process Lost" | "Background Process Terminated"
+            )
+    }) || metadata["failed_count"]
         .as_u64()
         .is_some_and(|count| count > 0)
         || matches!(
@@ -96,7 +112,9 @@ pub fn render_background_result(
         .or_else(|| metadata["goal"].as_str())
         .or_else(|| metadata["display_text"].as_str())
         .unwrap_or("");
-    let title = if title.is_empty() {
+    let title = if let Some(status) = process_status {
+        status.to_owned()
+    } else if title.is_empty() {
         label.to_owned()
     } else {
         format!("{label} · {title}")
@@ -257,24 +275,7 @@ fn tool_row(
                             &call.result,
                         )),
                 )
-                .child(if running && !reduced_motion() {
-                    div()
-                        .text_size(px(13.))
-                        .text_color(status_ink)
-                        .child(crate::icons::icon(status, status_ink, 13.))
-                        .with_animation(
-                            SharedString::from(format!("{id}-running")),
-                            Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                            |view, t| view.opacity(0.5 + 0.5 * (1. - (2. * t - 1.).abs())),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(13.))
-                        .text_color(status_ink)
-                        .child(crate::icons::icon(status, status_ink, 13.))
-                        .into_any_element()
-                })
+                .child(crate::icons::icon(status, status_ink, 13.))
                 .when_some(stopped, |view, label| {
                     view.child(muted(label, palette).text_size(px(11.)))
                 })

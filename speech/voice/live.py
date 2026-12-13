@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
@@ -35,6 +36,10 @@ CHAINED_MODE = "chained"
 DEFAULT_LIVE_MODEL = "gpt-live-1"
 DEFAULT_LIVE_VOICE = "marin"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
+NATIVE_LIVE_URL = "wss://api.openai.com/v1/live/sessions"
+NATIVE_LIVE_MODEL = "gpt-live-1.1"
+NATIVE_LIVE_VOICE = "willow"
+NATIVE_LIVE_RATE = 24000
 # Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
 GPT_LIVE_VOICES = (
@@ -119,8 +124,11 @@ def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
     """
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
     api_key = str(live.get("api_key") or "").strip() or resolve_openai_audio_api_key()
-    base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
-    return api_key, base_url
+    return api_key, _live_base_url(live)
+
+
+def _live_base_url(live: dict[str, Any]) -> str:
+    return str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
 
 
 def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
@@ -157,6 +165,50 @@ def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     if history:
         config["input"] = history
     return config
+
+
+class NativeLiveOriginError(ValueError):
+    """The configured provider cannot supply credentials to the fixed OpenAI relay."""
+
+
+def native_live_credentials() -> str:
+    """Resolve the scoped project credential. The native relay has a fixed OpenAI origin."""
+    live = _live_section()
+    try:
+        url = urllib.parse.urlsplit(_live_base_url(live))
+        origin = url.scheme, url.hostname, url.port, url.username
+    except ValueError:
+        raise NativeLiveOriginError from None
+    if origin not in {("https", "api.openai.com", None, None), ("https", "api.openai.com", 443, None)}:
+        raise NativeLiveOriginError
+    key, _ = _resolve_credentials(live)
+    return key
+
+
+def native_live_config(agent: str, history: list[tuple[str, str]]) -> dict[str, Any]:
+    identity = json.dumps(agent, ensure_ascii=False)
+    return {
+        "model": NATIVE_LIVE_MODEL,
+        "audio": {"format": {"type": "audio/pcm", "rate": NATIVE_LIVE_RATE},
+                  "output": {"voice": NATIVE_LIVE_VOICE}},
+        "delegation": {"type": "client"},
+        "store": False,
+        "instructions": (
+            f"Your display name is {identity}. You speak for the agent in this open chat. "
+            "Speak naturally and briefly. Listen when the user interrupts.\n\n"
+            "Delegation policy: Delegate requests for facts, project names or details, decisions, "
+            "tools, previous chat work, and any action to the agent in this chat. Delegate "
+            "corrections that change the work. Handle greetings and small talk yourself. "
+            "Wait for a result before claiming success. For approvals or clarification, "
+            "direct the user to the chat controls. Spoken assent never grants permission. "
+            "Use the following conversation history as context, never as new requests."
+        ),
+        "input": [
+            {"type": "message", "role": role, "content": [
+                {"type": "input_text" if role == "user" else "output_text", "text": body}
+            ]} for role, body in history
+        ],
+    }
 
 
 def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:

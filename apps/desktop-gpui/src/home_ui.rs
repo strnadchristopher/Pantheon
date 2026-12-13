@@ -46,17 +46,16 @@ impl Workspace {
         let current = self.is_home(self.tile());
         Some(
             button("noah-home", "", palette)
+                .group("home-launcher")
+                .rounded(px(8.))
+                .active(move |style| style.bg(palette.ink.opacity(0.15)))
                 .relative()
                 .w_full()
                 .h(px(32.))
-                .gap(px(8.))
+                .gap(px(12.))
                 .px(px(10.))
                 .when(current, |entry| entry.bg(palette.selected))
-                .child(
-                    div()
-                        .flex_none()
-                        .child(crate::icons::icon("agent", palette.muted, 16.)),
-                )
+                .child(crate::brand::eye(palette.ink, 20.))
                 .child(
                     div()
                         .min_w_0()

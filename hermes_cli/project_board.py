@@ -1,0 +1,151 @@
+"""Profile-local board metadata. Conversation history and execution belong to the session authority."""
+import json
+import re
+
+from hermes_cli import project_pull_request
+from hermes_cli.github_pr_preview import PrPreviewError, validate_pr_ref
+from hermes_cli.sqlite_util import write_txn
+from persistence.core.errors import AuthorityRefusal
+
+
+def settings(db, pid=None):
+    global_row = db.execute("SELECT value FROM project_meta WHERE key='open_prs'").fetchone()
+    values = dict(repo='', base_branch='', pr_mode='inherit')
+    if pid is not None:
+        row = db.execute("SELECT repo, base_branch, pr_mode FROM projects WHERE id=?", (pid,)).fetchone()
+        if row is None:
+            raise AuthorityRefusal('not_found')
+        values.update({key: row[key] or default for key, default in values.items()})
+    return dict(open_prs=global_row is None or global_row[0] == 'on', **values)
+
+
+def configure(db, pid, changes):
+    with write_txn(db):
+        settings(db, pid)
+        for key, value in changes.items():
+            if pid is None and key == 'open_prs' and type(value) is bool:
+                db.execute("INSERT OR REPLACE INTO project_meta VALUES ('open_prs', ?)", ('on' if value else 'off',))
+                continue
+            if pid is None or key not in {'base_branch', 'repo', 'pr_mode'} or not isinstance(value, str):
+                raise AuthorityRefusal('invalid_params', field=key)
+            if key == 'repo' and value:
+                try:
+                    owner, repo = value.split('/')
+                    if validate_pr_ref(owner, repo, 1)[:2] != (owner, repo):
+                        raise ValueError()
+                except (ValueError, PrPreviewError) as exc:
+                    raise AuthorityRefusal('invalid_params', field=key) from exc
+            if key == 'base_branch' and value and (value.startswith(('-', '/', '.')) or value.endswith(('/', '.'))
+                    or re.search(r'[\s\x00-\x1f~^:?*\[\\]|\.\.|//|@\{|(?:^|/)\.|\.lock(?:/|$)', value)):
+                raise AuthorityRefusal('invalid_params', field=key)
+            if key == 'pr_mode' and value not in {'inherit', 'on', 'off'}:
+                raise AuthorityRefusal('invalid_params', field=key)
+            db.execute(f'UPDATE projects SET {key}=? WHERE id=?', (value, pid))
+        return settings(db, pid)
+
+
+def guidance(config):
+    if not config['repo']:
+        return ''
+    repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
+    enabled = config['pr_mode'] == 'on' or (config['pr_mode'] == 'inherit' and config['open_prs'])
+    default = ('open a pull request and link its number to this chat with desktop_project link_pr'
+               if enabled else 'edit directly in the workspace')
+    return (f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
+            'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+
+
+def title(body):
+    return (body.strip().splitlines() or ['Untitled'])[0][:120]
+
+
+def card(row):
+    values = dict(row)
+    for key in ('owner', 'attempt', 'prior_seq', 'create_key'):
+        values.pop(key)
+    values['pr'] = json.loads(values['pr']) if values['pr'] else None
+    return values
+
+
+def get(db, pid, cid):
+    row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', (pid, cid)).fetchone()
+    if row is None:
+        raise AuthorityRefusal('not_found')
+    return row
+
+
+def update(db, row, **changes):
+    """Compare and swap a card, including an observer's update against an intervening user action."""
+    changes = {k: v for k, v in changes.items() if row[k] != v}
+    if changes:
+        assignments = ', '.join(f'{key}=?' for key in changes)
+        updated = db.execute(f'UPDATE project_cards SET {assignments}, revision=revision+1 '
+                             'WHERE project_id=? AND id=? AND revision=?',
+                             (*changes.values(), row['project_id'], row['id'], row['revision']))
+        if updated.rowcount != 1:
+            raise AuthorityRefusal('revision_conflict')
+    return get(db, changes.get('project_id', row['project_id']), row['id'])
+
+
+def require_revision(row, revision):
+    if row['revision'] != revision:
+        raise AuthorityRefusal('revision_conflict')
+
+
+def save(db, actor, pid, cid, revision, body):
+    from gateway.owner_identity import same_owner
+    if not cid.strip() or not body.strip() and revision is None:
+        raise AuthorityRefusal('invalid_params')
+    with write_txn(db):
+        settings(db, pid)
+        if revision is None:
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status) VALUES(?,?,?,?,?,'todo')",
+                (pid, cid, actor.subject, title(body), body))
+            if not inserted.rowcount:
+                raise AuthorityRefusal('revision_conflict')
+        row = get(db, pid, cid)
+        if not same_owner(row['owner'], actor.subject) and 'session:operator' not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
+        if revision is not None:
+            require_revision(row, revision)
+            if row['status'] != 'todo':
+                raise AuthorityRefusal('invalid_params', detail='Only To Do items can be edited')
+            row = update(db, row, body=body, title=title(body))
+        return card(row)
+
+
+def link_pull_request(db, pid, sid, number):
+    config = settings(db, pid)
+    if not config['repo']:
+        raise ValueError('Configure the project repository first')
+    link, state = project_pull_request.inspect(config['repo'], number, config['base_branch'])
+    if state != 'OPEN' or (config['base_branch'] and link['base'] != config['base_branch']):
+        raise ValueError('The pull request must be open against the project base branch')
+
+    def current_link():
+        # This is an agent path: never read a user's draft or its title.
+        row = db.execute("SELECT pr FROM project_cards WHERE session_id=? AND project_id=? AND status!='todo'",
+                         (sid, pid)).fetchone()
+        if row is None:
+            raise ValueError('Project chat was moved or stopped')
+        return row['pr']
+
+    previous = current_link()
+    if previous:
+        old = json.loads(previous)
+        if (old['repo'], old['number']) != (link['repo'], number):
+            # A regular follow-up may beat the first board poll after an external close or merge.
+            _, old_state = project_pull_request.inspect(old['repo'], old['number'], config['base_branch'])
+            if old_state not in {'CLOSED', 'MERGED'}:
+                raise ValueError('The chat already has a linked pull request')
+    with write_txn(db):
+        if settings(db, pid) != config:
+            raise ValueError('Project settings changed while checking the pull request')
+        value = json.dumps(link)
+        current = current_link()
+        if current and current not in (previous, value):
+            raise ValueError('The linked pull request changed while checking it')
+        if value != current:
+            db.execute('UPDATE project_cards SET pr=?, revision=revision+1 WHERE session_id=?', (value, sid))
+    return link

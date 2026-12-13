@@ -86,3 +86,21 @@ def session_project_and_unread_batch(
             unread = False if last_read is None else float((row["last_active"] or row["started_at"]) or 0) > float(last_read)
             out[str(row["id"])] = (row["project_id"] or None, unread)
     return out
+
+
+def session_inferable_workspaces_batch(
+    holder: StoreHolder, session_ids: Sequence[str],
+) -> dict[str, tuple[str, ...]]:
+    """``{session_id: (cwd, git_repo_root)}`` for rows whose membership is ``NULL`` (folder-inferred).
+    Explicitly detached (``""``) and assigned rows are left out: only ``NULL`` is inferred."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    out: dict[str, tuple[str, ...]] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, s.cwd, s.git_repo_root FROM sessions s "
+            f"WHERE s.project_id IS NULL AND s.id IN ({_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            out[str(row["id"])] = (row["cwd"] or "", row["git_repo_root"] or "")
+    return out

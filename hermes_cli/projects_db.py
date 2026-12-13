@@ -56,6 +56,26 @@ CREATE TABLE IF NOT EXISTS project_meta (
     value  TEXT
 );
 
+CREATE TABLE IF NOT EXISTS project_cards (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    session_id TEXT UNIQUE,
+    create_key TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    body TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    detail TEXT,
+    model TEXT,
+    attempt TEXT,
+    prior_seq INTEGER NOT NULL DEFAULT 0,
+    pr TEXT,
+    PRIMARY KEY(project_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.
@@ -129,7 +149,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             return
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-        for col in _OPTIONAL_PROJECT_COLUMNS:
+        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "auto_created" not in cols:
@@ -259,6 +279,12 @@ def create_project(
             "switch to it instead of creating a duplicate"
         )
     with write_txn(conn):
+        # Concurrent first prompts can reach detection before either has a badge.
+        # Recheck under the write lock; manual projects retain the normal slug rules.
+        if auto_created:
+            duplicate = find_by_name(conn, name)
+            if duplicate is not None:
+                return duplicate.id
         conn.execute(
             "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, "
             "archived, instructions, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
@@ -524,22 +550,64 @@ def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 
 
+def _checkout_main_root(path: str) -> Optional[str]:
+    """The main worktree root of the git checkout containing ``path`` when it is a *linked* worktree
+    (``.git`` is a file naming ``<common>/worktrees/<name>``); ``None`` otherwise. Pure file reads, no
+    ``git`` subprocess, so it stays cheap on the session-list hot path."""
+    cur = os.path.realpath(path)
+    while True:
+        dot_git = os.path.join(cur, ".git")
+        if os.path.isfile(dot_git):
+            try:
+                with open(dot_git, encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if not first.startswith("gitdir:"):
+                    return None
+                gitdir = first[len("gitdir:"):].strip()
+                gitdir = os.path.normpath(gitdir if os.path.isabs(gitdir) else os.path.join(cur, gitdir))
+                with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as fh:
+                    common = fh.read().strip()
+            except OSError:
+                return None
+            common = os.path.normpath(common if os.path.isabs(common) else os.path.join(gitdir, common))
+            return os.path.dirname(common) if os.path.basename(common) == ".git" else common
+        if os.path.isdir(dot_git):
+            return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: bool = False) -> Optional[Project]:
     """Return the project owning ``path``: a folder owns it when equal or an ancestor, and the longest
-    folder wins so nested projects resolve to the innermost one."""
+    folder wins so nested projects resolve to the innermost one. Symlinked spellings match, and a path
+    inside a linked ``git worktree`` checkout resolves to the project owning the repo's main worktree
+    (consulted only when no folder owns the path itself)."""
     if not str(path or "").strip():
         return None
     target = _normalize_path(path)
     sql = "SELECT pf.project_id AS pid, pf.path AS folder FROM project_folders pf JOIN projects p ON p.id = pf.project_id"
     if not include_archived:
         sql += " WHERE p.archived = 0"
+    folders = conn.execute(sql).fetchall()
 
-    def owns(folder: str) -> bool:
-        stem = folder.rstrip("/\\")
-        return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
+    def owner_of(candidates: list[str]) -> Optional[str]:
+        best: Optional[tuple[int, str]] = None
+        for row in folders:
+            for folder in {os.path.normcase(row["folder"]), os.path.normcase(os.path.realpath(row["folder"]))}:
+                stem = folder.rstrip("/\\")
+                if any(c == folder or c.startswith(stem + os.sep) or c.startswith(stem + "/") for c in candidates):
+                    if best is None or len(folder) > best[0]:
+                        best = (len(folder), row["pid"])
+        return best[1] if best else None
 
-    owners = [row for row in conn.execute(sql).fetchall() if owns(row["folder"])]
-    return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
+    pid = owner_of([os.path.normcase(target), os.path.normcase(os.path.realpath(target))])
+    if pid is None:
+        main_root = _checkout_main_root(target)
+        if main_root:
+            pid = owner_of([os.path.normcase(main_root), os.path.normcase(os.path.realpath(main_root))])
+    return get_project(conn, pid) if pid else None
 
 
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:

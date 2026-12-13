@@ -63,4 +63,22 @@ def journey(window, out, _log):
     print(f"perf: 480 wheel steps in {time.monotonic() - t0:.2f}s", flush=True)
     time.sleep(0.5)
     (out / "perf-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
+    # A blocked command produces no new data. Measure only the native client,
+    # excluding the Python fixture, compositor and GPU driver processes.
+    window.runner.content = {**content, "prompt": "fixture activity"}
+    window.submit()
+    window.state(running=True)
+    window.png(out / "perf-waiting.png")
+    time.sleep(1.)
+    stat = Path(f"/proc/{window.proc.pid}/stat")
+
+    def ticks():
+        fields = stat.read_text(encoding="utf-8").rsplit(") ", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+
+    start, before = time.monotonic(), ticks()
+    time.sleep(4.)
+    cpu = (ticks() - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - start)
+    require(window.read()["state"]["running"], "tool finished before CPU sample")
+    print(f"perf: waiting tool CPU {100 * cpu:.1f}% of one core", flush=True)
     print("perf: done", flush=True)

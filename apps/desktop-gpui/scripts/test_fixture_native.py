@@ -47,6 +47,39 @@ class NativeFixture(unittest.TestCase):
                 self.assertTrue(diagnostic and "providers" in json.loads(payload))
             self.assertEqual(json.loads(log.read_text()), ["cached", "refresh", "cached"])
 
+    def test_session_canvas_fixture_is_opt_in_and_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "quota.json"
+            self.assertNotIn(fixture.CANVAS_CHAT, self.make(PARITY_NATIVE_QUOTA_LOG=str(log)).sessions)
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log), PARITY_SESSION_CANVAS="1")
+            self.assertTrue(state.snapshot(fixture.CANVAS_BOT)["info"]["canonical_bot_chat"])
+            self.assertFalse(state.snapshot(fixture.CANVAS_CHAT)["info"]["canonical_bot_chat"])
+            req = {"session_id": fixture.CANVAS_CHAT, "path": fixture.CANVAS_MEDIA}
+            self.assertTrue(state.http_get("/api/fs/read-data-url", req)["dataUrl"].startswith("data:image/png;"))
+            with self.assertRaises(ValueError):
+                state.http_get("/api/fs/read-data-url", {**req, "session_id": fixture.CANVAS_BOT})
+            with self.assertRaisesRegex(ValueError, "^http_403$"):
+                state.http_get("/api/fs/read-data-url", {**req, "path": fixture.CANVAS_DENIED})
+
+    def test_plugin_list_stall_holds_counts_and_releases(self):
+        list_request = {"method": "plugins.manage", "params": {"action": "list"}}
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "quota.json"
+            stats = log.with_name("plugins-list.json")
+            gate = log.with_name("plugins-list-hold")
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log))
+            self.assertFalse(state.held_plugin_list({**list_request, "id": 1}))
+            gate.write_text("hold")
+            self.assertTrue(state.held_plugin_list({**list_request, "id": 2}))
+            self.assertFalse(state.held_plugin_list({"method": "session.list", "params": {}, "id": 3}))
+            self.assertTrue(state.held_plugin_list({**list_request, "id": 4}))
+            self.assertEqual(json.loads(stats.read_text()), {"lists": 3, "held": 2, "max_in_flight": 2})
+            gate.unlink()
+            with mock.patch.object(fixture, "write") as written:
+                self.assertFalse(state.held_plugin_list({"method": "session.list", "params": {}, "id": 5}))
+            self.assertEqual([call.args[0]["id"] for call in written.call_args_list], [2, 4])
+            self.assertEqual(state.held_lists, [])
+
     def test_session_list_pages_synthetic_history(self):
         state = self.make(PARITY_SESSION_ROWS="96")
         first = state.request("session.list", {"scope": "stored", "limit": 80})

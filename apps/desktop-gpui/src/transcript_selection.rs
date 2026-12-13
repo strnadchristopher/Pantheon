@@ -1,8 +1,16 @@
 //! Pointer selection belongs to one transcript tile, independent of virtualized rows.
+//! The tile's transcript context (artifact links, delivered media) rides on the
+//! same entity, so every rendered block reaches it through its [`Binding`].
 use gpui::{prelude::*, *};
-use std::{collections::BTreeMap, ops::Range, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+    time::Instant,
+};
 
 pub type TextKey = (usize, usize);
+pub(crate) const BLOCK_KEY_STRIDE: usize = 1024;
 #[derive(Clone)]
 pub struct Binding {
     pub state: Entity<Selection>,
@@ -16,6 +24,25 @@ pub struct Binding {
 pub struct OpenArtifacts;
 impl EventEmitter<OpenArtifacts> for Selection {}
 
+pub struct CopySelection;
+impl EventEmitter<CopySelection> for Selection {}
+
+/// A delivered `MEDIA:` image this tile wants through the gateway's file route.
+pub struct FetchMedia(pub String);
+impl EventEmitter<FetchMedia> for Selection {}
+
+/// Show a delivered image in the full-window viewer: (file name, delivered bytes, decoded frame).
+pub struct ViewImage(pub String, pub Arc<Image>, pub Arc<RenderImage>);
+impl EventEmitter<ViewImage> for Selection {}
+
+#[derive(Clone)]
+pub enum Media {
+    Loading,
+    /// The decoded frame, and the bytes the gateway delivered for saving.
+    Ready(Arc<RenderImage>, Arc<Image>),
+    Failed(SharedString),
+}
+
 pub struct Selection {
     pub focus: FocusHandle,
     pub texts: BTreeMap<TextKey, String>,
@@ -25,6 +52,9 @@ pub struct Selection {
     pub hovered_link: Option<(TextKey, Range<usize>)>,
     pub menu: Option<TextKey>,
     pub copied: Option<(TextKey, Instant)>,
+    /// Media belongs to the stored session in `media_scope`; another session starts empty.
+    pub media_scope: Option<String>,
+    pub media: HashMap<String, Media>,
 }
 impl Selection {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -37,40 +67,108 @@ impl Selection {
             hovered_link: None,
             menu: None,
             copied: None,
+            media_scope: None,
+            media: HashMap::new(),
         }
     }
     pub fn range(&self, key: TextKey, len: usize) -> Range<usize> {
         selected_range(self.anchor, self.end, key, len)
     }
-    pub fn copy(&self, cx: &mut App) {
-        let text = self
-            .texts
-            .iter()
-            .filter_map(|(&key, text)| {
-                let r = self.range(key, text.len());
-                (!r.is_empty()).then(|| text[r].to_owned())
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+    /// Endpoint rows carry the hit-tested text. Whole rows between them may never
+    /// have been laid out, so the caller supplies them from the transcript model.
+    pub fn selected_text(&self, mut whole_message: impl FnMut(usize) -> String) -> String {
+        let (Some(anchor), Some(end)) = (self.anchor, self.end) else {
+            return String::new();
+        };
+        let first = anchor.0.0.min(end.0.0);
+        let last = anchor.0.0.max(end.0.0);
+        let mut text = String::new();
+        for message in first..=last {
+            let row = if message == first || message == last {
+                join_selected(
+                    self.texts
+                        .range((message, 0)..=(message, usize::MAX))
+                        .map(|(&key, value)| (key, value.as_str(), self.range(key, value.len()))),
+                )
+            } else {
+                whole_message(message)
+            };
+            if !row.is_empty() {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&row);
+            }
         }
+        text
+    }
+    pub fn clear(&mut self) {
+        self.anchor = None;
+        self.end = None;
+        self.dragging = false;
+        self.menu = None;
+        self.hovered_link = None;
     }
     pub fn start(&mut self, key: TextKey, index: usize, clicks: usize, extend: bool) {
         self.menu = None;
         self.dragging = clicks == 1;
         if extend && self.anchor.is_some() {
+            self.dragging = true;
             self.end = Some((key, index));
             return;
         }
-        let text = &self.texts[&key];
+        // Registered by this block's own prepaint; a stale hit is ignored.
+        let Some(text) = self.texts.get(&key) else {
+            return;
+        };
+        self.dragging = true;
         let range = click_range(text, index, clicks);
         self.anchor = Some((key, range.start));
         self.end = Some((key, range.end));
-        // Retain only this message's source. Virtualization may subsequently add
-        // neighboring blocks, but selection never depends on their mounted views.
-        self.texts.retain(|k, _| k.0 == key.0);
     }
+    /// Bound the registry to what the selection, or the block now painting, needs.
+    pub fn prune(&mut self, painting: usize) {
+        if self.texts.len() <= 256 {
+            return;
+        }
+        let span = match (self.anchor, self.end) {
+            (Some(a), Some(b)) => a.0.0.min(b.0.0)..=a.0.0.max(b.0.0),
+            _ => painting..=painting,
+        };
+        self.texts
+            .retain(|key, _| key.0 == painting || span.contains(&key.0));
+    }
+    /// Ask the tile for `path` once; the workspace answers through the gateway.
+    pub fn want_media(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.media.contains_key(path) {
+            self.media.insert(path.to_owned(), Media::Loading);
+            cx.emit(FetchMedia(path.to_owned()));
+        }
+    }
+}
+
+pub(crate) fn join_selected<'a>(
+    parts: impl Iterator<Item = (TextKey, &'a str, Range<usize>)>,
+) -> String {
+    let mut out = String::new();
+    let mut previous: Option<TextKey> = None;
+    for (key, text, range) in parts {
+        if range.is_empty() || text.get(range.clone()).is_none() {
+            continue;
+        }
+        if let Some(prev) = previous {
+            out.push_str(
+                if prev.0 == key.0 && prev.1 / BLOCK_KEY_STRIDE == key.1 / BLOCK_KEY_STRIDE {
+                    "\t"
+                } else {
+                    "\n\n"
+                },
+            );
+        }
+        out.push_str(&text[range]);
+        previous = Some(key);
+    }
+    out
 }
 
 fn selected_range(
@@ -122,7 +220,32 @@ pub fn click_range(text: &str, index: usize, clicks: usize) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{click_range, selected_range};
+    use super::{click_range, join_selected, selected_range};
+    #[test]
+    fn copy_spans_user_and_assistant_messages_in_reading_order() {
+        // From mid-user-prompt (message 4) into the reply's code (message 5, block 2).
+        let texts = [
+            ((4, 0), "Show the release check."),
+            ((5, 0), "Formatting stays readable."),
+            ((5, 1024), "Status"),
+            ((5, 1025), "Ready"),
+            ((5, 2048), "def release_ready(checks):"),
+            ((6, 0), "Not selected"),
+        ];
+        let (anchor, end) = (Some(((4, 0), 9)), Some(((5, 2048), 3)));
+        let text = join_selected(
+            texts
+                .iter()
+                .map(|&(key, text)| (key, text, selected_range(anchor, end, key, text.len()))),
+        );
+        assert_eq!(
+            text,
+            "release check.\n\nFormatting stays readable.\n\nStatus\tReady\n\ndef"
+        );
+        // A torn UTF-8 range never panics the copy.
+        let torn = join_selected([((1, 0), "café", 0..4)].into_iter());
+        assert_eq!(torn, "");
+    }
     #[test]
     fn click_boundaries_preserve_unicode_and_paragraphs() {
         assert_eq!(click_range("hi café world", 5, 2), 3..8);

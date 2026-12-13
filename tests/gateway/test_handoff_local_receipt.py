@@ -73,6 +73,7 @@ async def test_a_handed_off_bot_chat_opens_on_its_lane_after_a_restart(tmp_path,
     from gateway.config import Platform
     from gateway.session_authority import initialize_session_authority
     from gateway.session_contract import SessionActor, SessionRef
+    from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
     from gateway.session_local_recovery import transcript_target
     from gateway.session_local_title import resolve_titled_session
@@ -121,6 +122,11 @@ async def test_a_handed_off_bot_chat_opens_on_its_lane_after_a_restart(tmp_path,
 
     live = cold.sessions[head.session_id]
     assert (live.source.platform, live.route) == (Platform.TELEGRAM, route)
+    desktop = AuthorityConnection(cold, object(), {'user_id': 'webapp'})
+    reply = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'title': 'Bot Chat'}})
+    assert reply.get('result', {}).get('session_id') == head.session_id, reply
+    assert reply['result']['info']['canonical_bot_chat'] is True
+    await desktop.close()
     assert not _receipt_held(cold, ref.session_id)
     tip = session_row(cold.persistence, cold.physical_target(head))
     assert json.loads(tip['origin_json'])['platform'] == 'telegram'
@@ -248,6 +254,10 @@ async def test_a_handed_off_bot_chat_whose_lane_moved_on_is_moved_aside(tmp_path
     assert await _bot_row(cold, owner) == fresh
     moved = session_row(cold.persistence, ref.session_id)
     assert moved['title'] == f'Bot Chat (telegram {ref.session_id})' and not moved['hidden']
+    desktop = AuthorityConnection(cold, object(), {'user_id': owner.subject})
+    reply = await desktop.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': ref.session_id}})
+    assert reply.get('result', {}).get('info', {}).get('canonical_bot_chat') is False, reply
+    await desktop.close()
 
 
 @pytest.mark.asyncio

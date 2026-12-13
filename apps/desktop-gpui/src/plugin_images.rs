@@ -1,6 +1,8 @@
 //! Public image fetches for native boards. No gateway ticket, cookie jar or
 //! profile secret is attached. All requests run outside the UI thread.
+use futures_util::AsyncReadExt;
 use gpui::http_client::{self, AsyncBody, HttpClient, Request, Response, Url};
+use gpui::{App, Asset, Image, ImageCacheError, ImageSource, RenderImage, SharedString, Window};
 use std::{
     future::Future,
     io::Read,
@@ -12,6 +14,76 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+// Keep the original bytes with the painted frame. Opening or saving a remote
+// picture must not fetch a different response or bypass the image client.
+struct Picture;
+type Loaded = (Arc<Image>, Arc<RenderImage>);
+impl Asset for Picture {
+    type Source = SharedString;
+    type Output = Result<Loaded, ImageCacheError>;
+    fn load(
+        url: SharedString,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let client = cx.http_client();
+        let renderer = cx.svg_renderer();
+        async move {
+            let invalid = || ImageCacheError::Asset("Image unavailable".into());
+            let mut response = client
+                .get(url.as_ref(), ().into(), true)
+                .await
+                .map_err(|_| invalid())?;
+            if !response.status().is_success() {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::new();
+            response.body_mut().read_to_end(&mut bytes).await?;
+            let format = match image::guess_format(&bytes) {
+                Ok(format) => {
+                    gpui::ImageFormat::from_mime_type(format.to_mime_type()).ok_or_else(invalid)?
+                }
+                Err(_) => gpui::ImageFormat::Svg,
+            };
+            let image = Arc::new(Image::from_bytes(format, bytes));
+            let frames = image.to_image_data(renderer)?;
+            if frames.frame_count() == 0 {
+                return Err(invalid());
+            }
+            Ok((image, frames))
+        }
+    }
+}
+
+pub fn source(url: SharedString) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        window
+            .use_asset::<Picture>(&url, cx)
+            .map(|result| result.map(|(_, frames)| frames))
+    }))
+}
+
+pub fn loaded(
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<crate::transcript_selection::ViewImage> {
+    let (image, frames) = window
+        .get_asset::<Picture>(&SharedString::from(url.to_owned()), cx)?
+        .ok()?;
+    let ext = image
+        .format()
+        .mime_type()
+        .trim_start_matches("image/")
+        .split('+')
+        .next()?;
+    Some(crate::transcript_selection::ViewImage(
+        format!("Image.{ext}"),
+        image,
+        frames,
+    ))
+}
+
 const LIMIT: u64 = 8 * 1024 * 1024;
 const FETCH: &str = r#"
 import sys,urllib.request

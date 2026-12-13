@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.project_board_sessions import shelved_sessions, visible_rows
 from gateway.session_persistence import authority_persistence
 from hermes_cli import session_assist_db as assist
 from persistence.core.errors import AuthorityRefusal
@@ -115,6 +116,7 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     if not rows:
         return rows
     store, home = authority_persistence(authority), _home(authority)
+    rows = visible_rows(home, rows)
     batch_fn = getattr(store.sessions, 'project_and_unread_batch', None)
     facts: dict[str, tuple[Optional[str], bool]] = {}
     if callable(batch_fn):
@@ -133,6 +135,10 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
                 facts[row['session_id']] = _row_facts(store, sid)
             except Exception:  # health: allow BLE001 -- a row we cannot read keeps the old shape
                 facts[row['session_id']] = (None, False)
+    inferred = _inferred_projects(store, home, {
+        row['session_id']: row.get('resolved_id') or row['session_id']
+        for row in rows if not facts.get(row['session_id'], (None, False))[0]})
+    facts = {key: (pid or (inferred.get(key) or {}).get('id'), unread) for key, (pid, unread) in facts.items()}
     badges = project_badges(home, (pid for pid, _ in facts.values()))
     for row in rows:
         pid, unread = facts.get(row['session_id'], (None, False))
@@ -141,10 +147,45 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     return rows
 
 
+def _inferred_projects(store, home: Path, targets: dict[str, str]) -> dict[str, dict]:
+    """Folder inference for sessions whose membership is ``NULL`` (``""`` means detached and is never
+    inferred): ``{row key: project dict}`` from the session's cwd, else its git repo root. Recomputed on
+    every read, so a new project or folder re-sorts existing sessions at once. ``targets`` maps the
+    caller's key to the session id whose workspace is read."""
+    batch_fn = getattr(store.sessions, 'inferable_workspaces_batch', None)
+    if not targets or not callable(batch_fn) or not (home / 'projects.db').exists():
+        return {}
+    try:
+        workspaces = batch_fn(list(dict.fromkeys(targets.values())))
+        from hermes_cli import projects_db as pdb
+        by_path: dict[str, Optional[dict]] = {}
+        with _projects(home) as conn:
+            for cwd, root in workspaces.values():
+                for path in (cwd, root):
+                    if path and path not in by_path:
+                        found = pdb.project_for_path(conn, path)
+                        by_path[path] = found.badge() if found else None
+    except Exception:  # health: allow BLE001 -- an unreadable projects.db leaves rows unsorted, never failing the list
+        logger.debug('project inference failed', exc_info=True)
+        return {}
+    out: dict[str, dict] = {}
+    for key, sid in targets.items():
+        cwd, root = workspaces.get(sid, ('', ''))
+        project = by_path.get(cwd) or by_path.get(root)
+        if project:
+            out[key] = project
+    return out
+
+
 def session_project(authority, session_id: str) -> Optional[dict]:
-    record = authority_persistence(authority).sessions.get(session_id)
+    store = authority_persistence(authority)
+    record = store.sessions.get(session_id)
     pid = record.project_id if record is not None else None
-    return project_badges(_home(authority), [pid]).get(pid) if pid else None
+    if pid:
+        return project_badges(_home(authority), [pid]).get(pid)
+    if record is not None and pid is None:
+        return _inferred_projects(store, _home(authority), {session_id: session_id}).get(session_id)
+    return None
 
 
 def info_fields(authority, session_id: str) -> dict:
@@ -329,7 +370,8 @@ def _gather(authority, session_id: str, config: dict) -> dict:
         entries = store.sessions.list_sessions(
             SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False),
             SessionWindow(limit=_TITLE_WINDOW), compact_rows=True, include_preview=False)
-        titles = [e.session.title for e in entries if e.session.title and e.session.session_id != session_id]
+        excluded = shelved_sessions(home) | {session_id}
+        titles = [e.session.title for e in entries if e.session.title and e.session.session_id not in excluded]
     history = []
     with contextlib.suppress(Exception):
         rows = store.messages.read_transcript(session_id, TranscriptRead(limit=12, latest=True, include_lineage=True))
@@ -345,11 +387,15 @@ def _quota(config: dict) -> Optional[dict]:
     return None
 
 
-def _resolve_project(home: Path, assessment, facts, message: str) -> tuple[Optional[dict], bool]:
+def _resolve_project(home: Path, assessment, facts, message: str, direct=None) -> tuple[Optional[dict], bool]:
     """``(project dict, created)`` for the helper's verdict. A new project also needs the code-side
     evidence: the message names it, and it is a repo in the dev folders or recurs in recent titles."""
     from agent import auto_route
     from hermes_cli import projects_db as pdb
+    if direct:
+        from gateway.project_intent import ensure_project
+        with _projects(home) as conn:
+            return ensure_project(conn, direct)
     if assessment is None or assessment.project_match == 'none':
         return None, False
     with _projects(home) as conn:
@@ -362,12 +408,8 @@ def _resolve_project(home: Path, assessment, facts, message: str) -> tuple[Optio
                 and auto_route.is_frequent(assessment.project_name, repos=facts['repos'], titles=facts['titles'])):
             return None, False
         name = auto_route.canonical_name(assessment.project_name, facts['repos'])
-        found = pdb.find_by_name(conn, name)
-        if found is not None:
-            return found.to_dict(), False
-        pid = pdb.create_project(conn, name=name, color=pdb.pick_color(conn), auto_created=True)
-        created = pdb.get_project(conn, pid)
-        return (created.to_dict(), True) if created is not None else (None, False)
+        from gateway.project_intent import ensure_project
+        return ensure_project(conn, name)
 
 
 def project_block(project: dict) -> str:
@@ -458,7 +500,7 @@ def _with_text(params: dict, original: str, sent: str) -> dict:
     return out
 
 
-async def _prepare(connection, ref, params, text, input_id, enhance):
+async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=False):
     from agent import auto_route, prompt_enhancer
     from gateway.session_policy import profile_config
     authority, home = connection.authority, _home(connection.authority)
@@ -469,7 +511,7 @@ async def _prepare(connection, ref, params, text, input_id, enhance):
         return params
     first = not (record.message_count or 0)
     state = facts['assist'].get('auto_state')
-    route_now = first and state == 'pending'
+    route_now = triage or (first and state == 'pending')
     stored_pid = record.project_id  # None: never set; "": detached by hand; else assigned
     detect_now = stored_pid is None and (facts['assist'].get('project_checks') or 0) < assist.PROJECT_CHECK_LIMIT
     # A prompt sent while a turn runs is a follow-up to it (it queues or steers): sent as typed.
@@ -477,13 +519,15 @@ async def _prepare(connection, ref, params, text, input_id, enhance):
     with contextlib.suppress(Exception):
         running = authority._handle(ref).execution_state == 'running'
     running = running or bool(params.get('queued'))
+    from gateway.project_intent import explicit_name
+    direct = explicit_name(text, facts) if stored_pid is None and not running else None
     quota = await asyncio.to_thread(_quota, config)
     current = None
     if stored_pid:
         current = next((p for p in facts['projects'] if p['id'] == stored_pid), None)
 
     async def assessment():
-        if not (route_now or (detect_now and first)):
+        if not (route_now or (detect_now and first and not direct)):
             return None
         return await asyncio.to_thread(auto_route.assess, config, text, projects=facts['projects'],
                                        repos=facts['repos'], titles=facts['titles'], quota=quota)
@@ -500,9 +544,9 @@ async def _prepare(connection, ref, params, text, input_id, enhance):
         routed = await _apply_route(connection, ref, config, verdict, quota)
         if routed:
             updates.update(routed)
-    if first and detect_now:
+    if direct or (first and detect_now):
         await asyncio.to_thread(assist.bump_project_checks, home, ref.session_id)
-        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text)
+        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text, direct)
         if project is not None:
             await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
             current = project
@@ -561,7 +605,9 @@ def _recheck_done(task) -> None:
         logger.info('project re-check failed', exc_info=task.exception())
 
 
-def after_admission(connection, ref) -> None:
+def after_admission(connection, ref, text='') -> None:
     """The submitter is looking at the chat: its watermark moves to now."""
     with contextlib.suppress(Exception):
         authority_persistence(connection.authority).sessions.set_read(ref.session_id, True)
+    from gateway.project_board_sessions import sync_membership
+    sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')

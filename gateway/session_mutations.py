@@ -316,6 +316,9 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             if operation == 'compress' and applied and (prepared or {}).get('post_compaction'):
                 from gateway.session_mutation_compress import fire_post_compaction_hook
                 await fire_post_compaction_hook(authority, prepared, result)
+    if operation == 'workspace' or (operation == 'sidebar' and 'project_membership' in params['payload']):
+        from gateway.project_board_sessions import sync_membership
+        await asyncio.to_thread(sync_membership, authority, ref.session_id)
     if operation == 'delete':
         # After the synchronous projections (no yield before retirement), off the loop: the
         # retired-media owner check is a messages-table pass (exact retries repeat it too).

@@ -439,11 +439,31 @@ impl Workspace {
             Kind::Image { url } => {
                 root = root
                     .child(
-                        img(SharedString::from(url.clone()))
+                        div()
+                            .id(node_id.clone())
                             .w_full()
-                            .max_h(px(240.))
-                            .rounded(px(10.))
-                            .object_fit(ObjectFit::Contain),
+                            .cursor_pointer()
+                            .on_click(cx.listener({
+                                let url = url.clone();
+                                move |app, _, window, cx| {
+                                    if let Some(crate::transcript_selection::ViewImage(
+                                        name,
+                                        image,
+                                        frames,
+                                    )) = crate::plugin_images::loaded(&url, window, cx)
+                                    {
+                                        app.open_image_viewer(name, image, Some(frames), cx);
+                                        cx.stop_propagation();
+                                    }
+                                }
+                            }))
+                            .child(
+                                img(crate::plugin_images::source(url.clone().into()))
+                                    .w_full()
+                                    .max_h(px(240.))
+                                    .rounded(px(10.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
                     )
                     .child(muted(node.text.clone(), palette))
             }
@@ -529,12 +549,17 @@ impl Workspace {
                 | Kind::Note { .. }
         ) {
             if let Some(icon) = icon {
-                root = column().gap(px(4.)).min_w_0().child(
-                    row()
-                        .gap(px(8.))
-                        .child(crate::icons::icon(icon, palette.muted, 15.))
-                        .child(root),
-                );
+                let flow = node.kind == Kind::Callout;
+                root = column()
+                    .when(flow, |c| c.w_full())
+                    .gap(px(4.))
+                    .min_w_0()
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(crate::icons::icon(icon, palette.muted, 15.))
+                            .child(root.when(flow, |label| label.flex_1())),
+                    );
             }
         }
         let table = matches!(node.kind, Kind::TableRow | Kind::TableHead);
@@ -551,6 +576,8 @@ impl Workspace {
                     && matches!(
                         n.kind,
                         Kind::Column
+                            | Kind::Callout
+                            | Kind::Check(_)
                             | Kind::Metric
                             | Kind::Stat { .. }
                             | Kind::Chart { .. }

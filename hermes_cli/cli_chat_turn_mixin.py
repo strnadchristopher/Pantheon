@@ -722,7 +722,11 @@ class CLIChatTurnMixin:
         """
         from cli import _DIM, _RST, _cprint, _suspend_output_history
         response = turn.result.get("final_response", "") if turn.result else ""
-        if getattr(turn, "mute_notification_reply", False):
+        from gateway.response_filters import is_intentional_silence_response, is_machinery_display_kind
+        if getattr(turn, "mute_notification_reply", False) or (
+                is_machinery_display_kind(getattr(self.agent, "_turn_display_kind", None))
+                and is_intentional_silence_response(response)):
+            # A background-completion turn answered with a bare marker: its timeline row is the receipt.
             pending, _ = self._chat_resolve_interrupt(turn, agent_thread, interrupt_msg, response)
             if pending:
                 self._pending_input.put(pending)

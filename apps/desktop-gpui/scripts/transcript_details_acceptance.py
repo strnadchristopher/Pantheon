@@ -47,6 +47,44 @@ def open_praxis(window, anchor):
     time.sleep(.35)
 
 
+def process_spill_journey(window, out):
+    from shell_acceptance import set_appearance
+    set_appearance(window, 'Dark', False)
+    select(window, 'process-spill')
+    def check(name, expanded=False):
+        capture(window, out, name)
+        frame = window.read()
+        anchors = frame['anchors']
+        rect = lambda key: apply_rect(anchors[key])
+        report = rect('activity-result')
+        reply = rect('transcript-message/1')
+        widget = rect('praxis-widget/3')
+        followup = rect('transcript-text/3-0')
+        require(reply[3] <= report[1], f'report overlaps reply: {reply} / {report}')
+        require((report[3] - report[1] > 100) == expanded, 'report disclosure did not settle')
+        require(report[3] <= widget[1] and widget[3] <= followup[1], 'Praxis overlaps adjacent rows')
+        require(followup[3] <= rect('composer')[1], 'composer covers reply')
+        require([k for k in anchors if k.startswith('queued-preview/')] == ['queued-preview/0'],
+                'expected only the human queue preview')
+        require(rect('queued-preview/0')[3] - rect('queued-preview/0')[1] <= 19, 'queue grew beyond one line')
+
+    check('process-chat')
+    open_praxis(window, 'praxis-status/3')
+    check('process-praxis')
+    window.click('activity-result')
+    check('process-report', expanded=True)
+    move_to(window, 'activity-result')
+    wheel(window, 36, up=False)
+    check('process-report-end', expanded=True)
+    window.click('activity-result', from_edge=(100, 16))
+    window.click('rightbar-close')
+    window.wait(lambda f: 'rightbar-panel' not in f['anchors'], 'Praxis did not close')
+    window.resize('narrow')
+    check('process-narrow')
+    window.resize('wide')
+    check('process-restored')
+
+
 def praxis_journey(window, out):
     from shell_acceptance import set_appearance
     for look, appearance, glass in [('dark', 'Dark', False), ('glass', 'Walglass', True), ('light', 'Light', False)]:

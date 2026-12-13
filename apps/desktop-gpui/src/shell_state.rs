@@ -18,6 +18,7 @@ pub(crate) struct Shell {
     /// Walglass was chosen but its palette file is missing or invalid, so
     /// the dark palette stands in.
     pub(crate) walglass_missing: bool,
+    pub(crate) dragging_transparency: bool,
     pub(crate) archived: Archived,
     /// Set each frame: the sidebar is docked beside the stage.
     pub(crate) sidebar_docked: bool,
@@ -195,6 +196,7 @@ impl Workspace {
             "background": format!("{:?}", self.window_background()),
             "backdrop": look.backdrop.label(),
             "backdropVeil": look.backdrop_veil,
+            "walglassTransparency": look.walglass_transparency,
             "walglassMissing": self.shell.walglass_missing,
             "autoArchive": self.auto_archive_on(),
             "autoArchiveConfig": self.shell.auto_archive.supported,
@@ -234,6 +236,16 @@ impl Workspace {
         // Re-read on every selection so a regenerated wallpaper palette applies.
         self.archie = walglass.then(ArchieColors::load).flatten();
         self.shell.walglass_missing = walglass && self.archie.is_none();
+    }
+
+    /// Dragging changes only alpha. Avoid re-reading the wallpaper on each step.
+    pub(crate) fn set_transparency(&mut self, level: u8, cx: &mut Context<Self>) {
+        if self.ui_settings.walglass_transparency != level {
+            self.ui_settings.walglass_transparency = level;
+            self.ui_settings.look().store(self.state_dir.as_deref());
+            self.save_ui_settings(cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_look(&mut self, look: WindowLook, cx: &mut Context<Self>) {
@@ -305,7 +317,7 @@ impl Workspace {
         self.shell.auto_archive.saving = sent;
         if !sent {
             self.shell.auto_archive.value = Some(previous);
-            self.banner = Some("Gateway disconnected".into());
+            self.report_error("Gateway disconnected".into());
         }
     }
 
@@ -395,7 +407,7 @@ impl Workspace {
         );
         if !sent {
             self.shell.archived.busy.remove(&session_id);
-            self.banner = Some("Gateway disconnected".into());
+            self.report_error("Gateway disconnected".into());
         }
         cx.notify();
     }
@@ -427,7 +439,7 @@ impl Workspace {
                 Err(reason) => {
                     self.shell.auto_archive.saving = false;
                     self.shell.auto_archive.value = Some(previous);
-                    self.banner = Some(format!("Could not change Auto Archive: {reason}"));
+                    self.report_error(format!("Could not change Auto Archive: {reason}"));
                 }
             },
             ShellOp::ListArchived { append } => {
@@ -481,7 +493,7 @@ impl Workspace {
                         self.refresh_list(false, cx);
                     }
                     Err(reason) => {
-                        self.banner = Some(format!(
+                        self.report_error(format!(
                             "Could not {} the chat: {reason}",
                             if archived { "archive" } else { "restore" }
                         ));

@@ -47,7 +47,7 @@ impl Workspace {
         let state = match store.load() {
             Ok(state) => state,
             Err(_) => {
-                self.banner = Some("Saved native workspace could not be read".into());
+                self.report_error("Saved native workspace could not be read".into());
                 return;
             }
         };
@@ -63,6 +63,7 @@ impl Workspace {
         self.models.catalog = state.model_catalog.map(Ok);
         self.welcome_seen = state.welcome_seen;
         self.chrome.usage_offer = state.usage_offer;
+        self.boards.remember(state.board);
         let mut ids = BTreeSet::new();
         let mut saved_tiles = state.tiles.into_iter();
         let tiles = saved_tiles
@@ -177,11 +178,15 @@ impl Workspace {
     }
 
     pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(store) = &mut self.state_store else {
+        if self.state_store.is_none() {
             return true;
-        };
+        }
+        // The board's own chat is not a layout tile: its unsent words are parked
+        // for that chat, and the workspace keeps the active chat the board set aside.
+        let mut parked = self.parked_drafts.clone();
+        parked.extend(self.board_parked_drafts(cx));
         let state = State {
-            active: self.active,
+            active: self.persisted_active(),
             home: self.home.saved.clone(),
             model_choices: self.models.selections.clone(),
             model_catalog: self
@@ -204,12 +209,15 @@ impl Workspace {
             tiles: self
                 .tabs
                 .iter()
+                .filter(|tile| !self.is_board_tile(tile.key))
                 .map(|tile| Self::draft_values(tile, cx))
                 .collect(),
-            parked: self.parked_drafts.clone(),
+            parked,
+            board: self.boards.memory(),
         };
+        let store = self.state_store.as_mut().expect("checked above");
         if store.save(state).is_err() {
-            self.banner = Some("Native workspace could not be saved".into());
+            self.report_error("Native workspace could not be saved".into());
             cx.notify();
             return false;
         }
@@ -257,6 +265,7 @@ impl Workspace {
                 .filter(|send| send.visible())
                 .cloned(),
             outbox: tile.outbox.clone(),
+            board: false,
         }
     }
 
@@ -328,6 +337,7 @@ impl Workspace {
         let sessions = self
             .tabs
             .iter()
+            .filter(|tile| !self.is_board_tile(tile.key))
             .filter_map(|tile| tile.stored.clone())
             .collect::<Vec<_>>();
         (!sessions.is_empty()).then_some(SavedWorkspace {
@@ -348,6 +358,7 @@ impl Workspace {
         let Some(saved) = self.workspaces.get(index).cloned() else {
             return;
         };
+        self.close_board(window, cx);
         if self.tiling_preferences.layouts.contains(&saved.layout) {
             self.layout = saved.layout;
         }
@@ -355,21 +366,14 @@ impl Workspace {
         self.master_ratio = saved.master_ratio;
         let mut front = Vec::new();
         for sid in saved.sessions {
-            if let Some(tile) = self
+            let already_in_layout = self
                 .tabs
                 .iter()
-                .find(|tile| tile.stored.as_deref() == Some(&sid))
-            {
-                front.push(tile.key);
-            } else if self.tabs.len() < 16 {
-                self.next_tile += 1;
-                let mut tile = Tile::new(self.next_tile, cx);
-                tile.draft_model = self.models.selections.get(&sid).cloned();
-                tile.subscription_pinned = self.models.pins.contains(&sid);
-                tile.stored = Some(sid);
-                Self::watch_draft(&tile.draft, cx);
-                front.push(tile.key);
-                self.tabs.push(tile);
+                .any(|tile| !self.is_board_tile(tile.key) && tile.stored.as_deref() == Some(&sid));
+            if already_in_layout || self.layout_count() < 16 {
+                let key = self.stored_tile(sid, "New chat".into(), cx);
+                self.claim_retired_tile(key);
+                front.push(key);
             }
         }
         self.tabs.sort_by_key(|tile| {
@@ -407,6 +411,7 @@ impl Workspace {
             tile.images.push(crate::workspace::PastedImage {
                 id: tile.next_image,
                 ext,
+                preview: crate::workspace::PastedImage::preview_of(ext, &bytes),
                 bytes,
                 staged: None,
                 name: format!("Pasted image.{}", ext),

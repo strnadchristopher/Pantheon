@@ -458,6 +458,8 @@ class AuthorityConnection:
         handlers.update(upstream_handlers(self))
         from gateway.session_worktrees import handlers as worktree_handlers
         handlers.update(worktree_handlers(self))
+        from gateway.project_board_rpc import handlers as board_handlers
+        handlers.update(board_handlers(self))
         return handlers
 
     async def dispatch(self, request):
@@ -717,7 +719,7 @@ class AuthorityConnection:
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False), hidden=hidden)
+                                      desktop_local=getattr(self.transport, 'desktop_local', False), hidden=hidden, project_chat=True)
             if isinstance(ref, dict):
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
@@ -725,6 +727,9 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
                 ref = restore_local_session(self.authority, receipt['session_id'])
+            if not hidden:
+                from gateway.project_board_sessions import sync_membership
+                await asyncio.to_thread(sync_membership, self.authority, ref.session_id)
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy
@@ -758,7 +763,7 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1', 'session-list-open-v1', 'compact-wire-v1'],
+                                 'pantheon-r5-v1', 'project-board-v1', 'session-list-open-v1', 'compact-wire-v1', 'native-live-voice-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -816,7 +821,8 @@ class AuthorityConnection:
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
             from gateway.session_local_title import resolve_titled_session
             found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
-            if found is None:
+            from gateway.project_board_sessions import paused
+            if found is None or await asyncio.to_thread(paused, self.authority, found.session_id):
                 return {'sessions': [], 'scope': 'stored'}
             store = authority_persistence(self.authority)
             row = store.sessions.get(found.session_id)
@@ -875,8 +881,18 @@ class AuthorityConnection:
         return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            from gateway.session_local import is_canonical_bot_chat
+
+            def bot_identity():
+                store = authority_persistence(self.authority)
+                row = store.sessions.get(self.authority.physical_target(ref))
+                return is_canonical_bot_chat(self.authority, store, row)
+
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
+                    'canonical_bot_chat': await asyncio.to_thread(bot_identity)}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
@@ -1088,6 +1104,7 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
+        original_text = params.get('text')
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
@@ -1096,6 +1113,9 @@ class AuthorityConnection:
             # on an attached viewer's input only; a stranger is refused by ``submission`` below.
             from gateway.session_assist import prepare_submit
             self.authority.authorize(self.actor, ref, 'session:submit')
+            from gateway.project_board_sessions import paused
+            if await asyncio.to_thread(paused, self.authority, ref.session_id, routing=True):
+                raise AuthorityRefusal('session_busy', detail='Move the To Do item to Triage first')
             params = await prepare_submit(self, ref, dict(params))
         elif 'enhance' in params:
             params = {key: value for key, value in params.items() if key != 'enhance'}
@@ -1115,7 +1135,7 @@ class AuthorityConnection:
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True)
         from gateway.session_assist import after_admission
-        await asyncio.to_thread(after_admission, self, ref)
+        await asyncio.to_thread(after_admission, self, ref, original_text)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:

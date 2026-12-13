@@ -1,6 +1,6 @@
 use gpui::{
     Div, ImageSource, ObjectFit, ParentElement, Resource, Result, Styled, StyledImage, Window, div,
-    img, prelude::FluentBuilder, px, rgb,
+    img, px,
 };
 
 pub const NAME: &str = "Pantheon";
@@ -14,22 +14,55 @@ pub fn decode_png(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
     image::DynamicImage::from_decoder(decoder)
 }
 
-/// The mark's own asset: the mascot's face in ink, a 6:7 portrait crop at
-/// twice its 24x28 layout size (exact at 2x, a clean box filter at 1x).
-pub const MARK_ASSET: &str = "pantheon-mark.png";
-pub const MARK_BYTES: &[u8] = include_bytes!("../assets/brand/pantheon-mark.png");
-/// Width over height of the mark's plate.
-const MARK_ASPECT: f32 = 6. / 7.;
 /// The wordmark: hand-drawn blade capitals with an eye for the O, one drawing
 /// in ink for light surfaces and one in bone for dark ones. Each asset is
-/// trimmed to its ink and stored at twice its 24px layout height.
+/// trimmed to its ink and stored at twice the sidebar’s 28px layout height.
 pub const WORDMARK_ON_LIGHT: &str = "pantheon-wordmark-on-light.png";
 pub const WORDMARK_ON_DARK: &str = "pantheon-wordmark-on-dark.png";
 pub const WORDMARK_ON_LIGHT_BYTES: &[u8] =
     include_bytes!("../assets/brand/pantheon-wordmark-on-light.png");
 pub const WORDMARK_ON_DARK_BYTES: &[u8] =
     include_bytes!("../assets/brand/pantheon-wordmark-on-dark.png");
-/// The wordmark's layout height beside the 28px mark.
+/// The wordmark O, optically weighted for navigation sizes. Reflect each half
+/// about the actual paint centre so the pupil and both tips share one axis.
+pub fn eye(ink: gpui::Hsla, size: f32) -> Div {
+    use gpui::{PathBuilder, canvas, point};
+    div().flex_none().size(px(size)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let c = bounds.center();
+                let unit = size / 20.;
+                for side in [-1., 1.] {
+                    let p = |x: f32, y: f32| c + point(px(side * x * unit), px(y * unit));
+                    let mut path = PathBuilder::fill();
+                    path.move_to(p(0., -9.));
+                    path.cubic_bezier_to(p(7., 0.), p(3., -6.4), p(5.9, -3.9));
+                    path.cubic_bezier_to(p(0., 9.), p(5.9, 3.9), p(3., 6.4));
+                    path.line_to(p(0., 7.1));
+                    path.cubic_bezier_to(p(5., 0.), p(2.2, 5.), p(4.3, 2.5));
+                    path.cubic_bezier_to(p(0., -7.1), p(4.3, -2.5), p(2.2, -5.));
+                    path.close();
+                    if let Ok(shape) = path.build() {
+                        window.paint_path(shape, ink);
+                    }
+                }
+                let mut pupil = PathBuilder::fill();
+                let at = |x: f32, y: f32| c + point(px(x * unit), px(y * unit));
+                pupil.move_to(at(0., -5.4));
+                pupil.cubic_bezier_to(at(0., 5.4), at(1.35, -1.), at(1.35, 1.));
+                pupil.cubic_bezier_to(at(0., -5.4), at(-1.35, 1.), at(-1.35, -1.));
+                pupil.close();
+                if let Ok(shape) = pupil.build() {
+                    window.paint_path(shape, ink);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// The wordmark's layout height in Settings.
 pub const WORDMARK_HEIGHT: f32 = 24.;
 
 /// The Pantheon wordmark for a `dark` or light surface. `height` is the whole
@@ -54,30 +87,8 @@ pub fn wordmark(dark: bool, height: f32) -> Div {
         )
 }
 
-/// The Pantheon mark: the light (ink on white) mascot on a small white
-/// plate, a little taller than wide so it stands like a cameo beside the
-/// wordmark. `height` in px; the plate's radius scales with it.
 pub fn mark(dark: bool, height: f32) -> Div {
-    let width = (height * MARK_ASPECT).round();
-    // GPUI clips children to rectangles, so the image carries the radius too.
-    let radius = px((height * 0.2).round());
-    div()
-        .flex_none()
-        .w(px(width))
-        .h(px(height))
-        .rounded(radius)
-        .bg(rgb(0xffffff))
-        .p(px(2.))
-        // On a light surface the white plate needs an edge; on dark it is its own.
-        .when(!dark, |plate| {
-            plate.border_1().border_color(gpui::black().opacity(0.10))
-        })
-        .child(
-            img(ImageSource::Resource(Resource::Embedded(MARK_ASSET.into())))
-                .size_full()
-                .rounded(px(2.))
-                .object_fit(ObjectFit::Cover),
-        )
+    eye(if dark { gpui::white() } else { gpui::black() }, height)
 }
 
 #[cfg(target_os = "linux")]

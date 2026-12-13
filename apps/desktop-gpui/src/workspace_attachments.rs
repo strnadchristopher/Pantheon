@@ -32,6 +32,14 @@ impl Workspace {
                 return;
             }
         }
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile.picking_attachments {
+            return;
+        }
+        tile.picking_attachments = true;
+        let owner = tile.draft.entity_id();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -40,15 +48,22 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(Ok(Some(paths))) => app.attach_paths(key, paths, cx),
-                Ok(Ok(None)) => {}
-                _ => {
-                    if let Some(tile) = app.tile_mut(key) {
+            let _ = this.update(cx, |app, cx| {
+                let Some(tile) = app
+                    .tile_mut(key)
+                    .filter(|tile| tile.draft.entity_id() == owner)
+                else {
+                    return;
+                };
+                tile.picking_attachments = false;
+                match result {
+                    Ok(Ok(Some(paths))) => app.attach_paths(key, paths, cx),
+                    Ok(Ok(None)) => {}
+                    _ => {
                         tile.notice =
                             Some("Could not open the file picker. Try dropping files here.".into());
+                        cx.notify();
                     }
-                    cx.notify();
                 }
             });
         })
@@ -59,6 +74,7 @@ impl Workspace {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
+        let owner = tile.draft.entity_id();
         let room = MAX_ATTACHMENTS.saturating_sub(tile.images.len());
         if paths.len() > room {
             tile.notice = Some("Attach up to 8 files at a time".into());
@@ -83,6 +99,7 @@ impl Workspace {
                     error: None,
                     uploading: true,
                     source: Some(path.clone()),
+                    preview: None,
                 });
                 (id, path)
             })
@@ -114,14 +131,21 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let results = read.await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(tile) = app.tile_mut(key) {
-                    for (id, result) in results {
-                        if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
-                            image.uploading = false;
-                            match result {
-                                Ok(bytes) => image.bytes = bytes,
-                                Err(reason) => image.error = Some(reason),
+                let Some(tile) = app
+                    .tile_mut(key)
+                    .filter(|tile| tile.draft.entity_id() == owner)
+                else {
+                    return;
+                };
+                for (id, result) in results {
+                    if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
+                        image.uploading = false;
+                        match result {
+                            Ok(bytes) => {
+                                image.preview = PastedImage::preview_of(image.ext, &bytes);
+                                image.bytes = bytes;
                             }
+                            Err(reason) => image.error = Some(reason),
                         }
                     }
                 }
@@ -257,6 +281,9 @@ impl Workspace {
             .flex_wrap()
             .gap(px(6.))
             .children(tile.images.iter().map(|image| {
+                if let Some(preview) = &image.preview {
+                    return self.attachment_thumbnail(key, image, preview.clone(), palette, cx);
+                }
                 let id = image.id;
                 let status = if image.error.is_some() {
                     " · Retry"
@@ -299,65 +326,193 @@ impl Workspace {
                                 cx,
                             )
                         })
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let source = app
-                                .tile_mut(key)
-                                .and_then(|tile| {
-                                    tile.images.iter_mut().find(|image| image.id == id)
-                                })
-                                .and_then(|image| {
-                                    image.error = None;
-                                    image
-                                        .bytes
-                                        .is_empty()
-                                        .then(|| image.source.clone())
-                                        .flatten()
-                                });
-                            if let Some(path) = source {
-                                if let Some(tile) = app.tile_mut(key) {
-                                    tile.images.retain(|image| image.id != id);
-                                }
-                                app.attach_paths(key, vec![path], cx);
-                                return;
-                            }
-                            app.stage_attachment(key, None, cx);
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.retry_attachment(key, id, cx)),
+                        ),
                     )
                     .child(
                         button(("remove-attachment", id as usize), "", palette)
                             .size(px(24.))
                             .px_0()
                             .justify_center()
+                            .relative()
                             .child(crate::icons::icon("close", palette.muted, 12.))
                             .text_size(px(14.))
+                            .children(probe::region(
+                                &self.probe,
+                                format!("composer-attachment-remove/{key}-{id}"),
+                                None,
+                            ))
                             .tooltip(move |_, cx| hint("Remove attachment", palette, cx))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let detach = app
-                                    .tile_mut(key)
-                                    .and_then(|tile| {
-                                        let image =
-                                            tile.images.iter().find(|image| image.id == id)?;
-                                        let detach =
-                                            tile.session.as_ref().zip(image.staged.as_ref()).map(
-                                                |(session, attachment)| DetachImage {
-                                                    session_id: session.session_id.clone(),
-                                                    path: attachment.path.clone(),
-                                                },
-                                            );
-                                        tile.images.retain(|image| image.id != id);
-                                        Some(detach)
-                                    })
-                                    .flatten();
-                                if let Some(detach) = detach {
-                                    app.call(Operation::Detach, detach, cx);
-                                }
-                                cx.notify();
-                            })),
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| {
+                                    app.remove_attachment(key, id, cx)
+                                }),
+                            ),
                     )
+                    .into_any_element()
             }))
     }
+
+    /// Retry a failed read or upload; an unread file is read again from its path.
+    fn retry_attachment(&mut self, key: u64, id: u64, cx: &mut Context<Self>) {
+        let source = self
+            .tile_mut(key)
+            .and_then(|tile| tile.images.iter_mut().find(|image| image.id == id))
+            .and_then(|image| {
+                image.error = None;
+                image
+                    .bytes
+                    .is_empty()
+                    .then(|| image.source.clone())
+                    .flatten()
+            });
+        if let Some(path) = source {
+            if let Some(tile) = self.tile_mut(key) {
+                tile.images.retain(|image| image.id != id);
+            }
+            self.attach_paths(key, vec![path], cx);
+            return;
+        }
+        self.stage_attachment(key, None, cx);
+        cx.notify();
+    }
+
+    fn remove_attachment(&mut self, key: u64, id: u64, cx: &mut Context<Self>) {
+        let detach = self
+            .tile_mut(key)
+            .and_then(|tile| {
+                let image = tile.images.iter().find(|image| image.id == id)?;
+                let detach = tile.session.as_ref().zip(image.staged.as_ref()).map(
+                    |(session, attachment)| DetachImage {
+                        session_id: session.session_id.clone(),
+                        path: attachment.path.clone(),
+                    },
+                );
+                tile.images.retain(|image| image.id != id);
+                Some(detach)
+            })
+            .flatten();
+        if let Some(detach) = detach {
+            self.call(Operation::Detach, detach, cx);
+        }
+        cx.notify();
+    }
+
+    /// An image in the draft: the picture itself, with its remove control on it.
+    fn attachment_thumbnail(
+        &self,
+        key: u64,
+        image: &PastedImage,
+        preview: std::sync::Arc<Image>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = image.id;
+        let failed = image.error.is_some();
+        let tip = match (&image.error, image.uploading) {
+            (Some(error), _) => format!("{error} · Click to retry"),
+            (None, true) => format!("{} · Uploading…", image.name),
+            (None, false) => image.name.clone(),
+        };
+        let muted = palette.muted;
+        div()
+            .relative()
+            .flex_none()
+            .size(px(THUMBNAIL))
+            .child(
+                div()
+                    .id(("attachment", id as usize))
+                    .relative()
+                    .size_full()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if failed { palette.error } else { palette.line })
+                    .bg(palette.ink.opacity(0.04))
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        style.border_color(if failed {
+                            palette.error
+                        } else {
+                            palette.ink.opacity(0.28)
+                        })
+                    })
+                    .child(
+                        img(ImageSource::Image(preview))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(if image.uploading || failed { 0.55 } else { 1. })
+                            .with_fallback(move || {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::icons::icon("image", muted, 16.))
+                                    .into_any_element()
+                            }),
+                    )
+                    .children(probe::region(
+                        &self.probe,
+                        format!("composer-attachment-{id}"),
+                        None,
+                    ))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("composer-thumbnail/{key}-{id}"),
+                        None,
+                    ))
+                    .tooltip(move |_, cx| hint(tip.clone(), palette, cx))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let Some(image) = app
+                            .tile_mut(key)
+                            .and_then(|tile| tile.images.iter().find(|image| image.id == id))
+                        else {
+                            return;
+                        };
+                        if image.error.is_some() {
+                            app.retry_attachment(key, id, cx);
+                        } else if let Some(preview) = image.preview.clone() {
+                            let name = image.name.clone();
+                            app.open_image_viewer(name, preview, None, cx);
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id(("remove-attachment", id as usize))
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(palette.elevated.opacity(0.92))
+                    .border_1()
+                    .border_color(palette.line)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(palette.elevated))
+                    .child(crate::icons::icon("close", palette.ink, 11.))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("composer-attachment-remove/{key}-{id}"),
+                        None,
+                    ))
+                    .tooltip(move |_, cx| hint("Remove image", palette, cx))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.remove_attachment(key, id, cx);
+                        cx.stop_propagation();
+                    })),
+            )
+            .into_any_element()
+    }
 }
+
+/// Large enough to recognise the picture, small enough for a narrow tile.
+const THUMBNAIL: f32 = 56.;
 
 fn image_extension(path: &std::path::Path) -> &'static str {
     match path

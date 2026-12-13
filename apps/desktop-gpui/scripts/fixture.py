@@ -8,19 +8,92 @@ import base64
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import time
 from typing import Any, cast
+import zlib
 
 # The installed fixture is concatenated by gateway.rs; standalone Python tests
 # import the same helper module through their scripts directory.
 if "seed_transcript_details" not in globals():
     from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
+if "VoiceFixture" not in globals():
+    from voice_fixture import VoiceFixture
+if "ProjectBoardLane" not in globals():
+    from project_board_fixture import ProjectBoardLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
+CANVAS_BOT = "canvas-persistent"
+CANVAS_CHAT = "canvas-normal"
+CANVAS_BOARD = "canvas-board"
+CANVAS_HISTORY = "canvas-history"
+CANVAS_BOARD_ID = "cab01234"
+CANVAS_PROMPT = "Show the launcher"
+CANVAS_MEDIA = "/home/synthetic/.cache/praxis/launcher-dark.png"
+CANVAS_DENIED = "/home/synthetic/.cache/praxis/denied.png"
+CANVAS_LITERAL = "MEDIA:/synthetic/code-literal.png"
+CANVAS_USER = "Can we review the release?"
+CANVAS_PROSE = "The release is ready. The notes include the UI, the preview and the final verification."
+CANVAS_CODE = "def release_ready():\n    return True"
+CANVAS_TAIL = "The transcript continues below the board."
+# Enough selectable blocks to exhaust the painted-row registry while scrolling.
+CANVAS_HISTORY_TEXT = ["First history message", *[
+    "\n\n".join(f"History message {i:02} paragraph {j}" for j in range(1, 7))
+    for i in range(1, 55)
+], "Last history message"]
+# Pane-paste lane: three side-by-side chats; the middle reply quotes above two boards.
+PANE_LEFT = "pane-left"
+PANE_MIDDLE = "pane-middle"
+PANE_RIGHT = "pane-right"
+PANE_QUOTE = ("Design the board around one decision at a time, then let each later step "
+              "refine that decision instead of reopening it.")
+PANE_TAIL = "The plan continues below both boards."
+PANE_FLOW = ["Design the interaction before building it", "Build the smallest slice", "Ship"]
+PANE_NOTE = "Each board keeps its checks inside its own sheet."
+PANE_BOARDS = {
+    "fa57e001": {"version": 2, "blocks": [
+        {"type": "heading", "text": "Review flow"},
+        {"type": "flow", "id": "review", "nodes": [
+            {"id": "design", "label": PANE_FLOW[0], "note": "Sketch every state a person will see.",
+             "holds": ["Brief", "Sketches"]},
+            {"id": "build", "label": PANE_FLOW[1], "note": "Implement one path end to end."},
+            {"id": "ship", "label": PANE_FLOW[2], "note": "Release behind a check."},
+        ]},
+        {"type": "steps", "for": "review", "items": [
+            {"title": "Design", "text": "Agree on the states.", "node": "design"},
+            {"title": "Build", "text": "Make the path work.", "node": "build"},
+        ]},
+    ]},
+    "fa57e002": {"version": 2, "blocks": [
+        {"type": "heading", "text": "Release checks"},
+        {"type": "text", "text": PANE_NOTE},
+        {"type": "divider"},
+        {"type": "checklist", "items": ["Narrow panes stay readable", "Boards keep their order"]},
+    ]},
+}
+# The right pane's reply delivers one portrait image through the gateway file route.
+PANE_MEDIA = "/home/synthetic/.cache/pane/portrait.png"
+PANE_MEDIA_SIZE = (120, 200)
+# Four flat quadrants (top-left, top-right, bottom-left, bottom-right), so painted
+# pixels can be read back.
+QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
+
+
+def quadrant_png(width, height):
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
 
 
 def composer_before_request(fixture, method, params):
@@ -56,6 +129,9 @@ class Fixture:
     def __init__(self, first_run, long_mode=False):
         self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
+        # PARITY_ERROR_TRAY_ONLY=1: every archive is refused, so the error tray fills.
+        self.refuse_archive = os.environ.get("PARITY_ERROR_TRAY_ONLY") == "1"
+        self.refused_archives = 0
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
@@ -70,6 +146,9 @@ class Fixture:
         self.quota_calls = []
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
+        self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
+                      if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+        self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -93,7 +172,19 @@ class Fixture:
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
+            if os.environ.get("PARITY_PROCESS_SPILL"):
+                self.seed_process_spill()
         self.seed_rightbar()
+        self.session_canvas = bool(self.native_fixtures and self.quota_log_path
+                                   and os.environ.get("PARITY_SESSION_CANVAS") == "1")
+        self.canvas_pending = None
+        self.canvas_media_delivered = False
+        if self.session_canvas:
+            self.seed_session_canvas()
+        self.pane_paste = bool(self.native_fixtures and self.quota_log_path
+                               and os.environ.get("PARITY_PANE_PASTE") == "1")
+        if self.pane_paste:
+            self.seed_pane_paste()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -115,18 +206,48 @@ class Fixture:
         self.activity_stage = Path(quota_log).with_name("activity-stage") if quota_log else None
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
+        self.board = ProjectBoardLane(self)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
             messages = [{"role": "user", "content": self.parity["prompt"]},
                         {"role": "assistant", "content": self.parity["tail"] + "\n\n::parity"}]
         else:
-            messages = [{"role": "assistant", "content": "::blocks{id=7f3a09bc}"},
+            # Prose beside a block must render as markdown, not raw `**`.
+            messages = [{"role": "assistant", "content": "::blocks{id=7f3a09bc}\n\n**No new regressions in #15.** "
+                         "See [the notes](https://example.com/notes)."},
                         {"role": "assistant", "content": "::parity"}]
         self.sessions[SEED] = {"title": "Native plugin fixture", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": []}
 
     # Transcript lane fixtures are intentionally separate from shell/activity fixtures.
+    def seed_process_spill(self):
+        # A long reply immediately followed by a notice and a new active run.
+        bullets = [
+            "**Build:** The desktop package is ready for review. The checks cover the editor, the sidebar and restoring a long conversation after the window closes.",
+            "**Tests:** The first pass finished cleanly. The second pass checks the same conversation with a narrower reading area and the activity panel open.",
+            "**Release notes:** I checked the headings and links in the preview. The longer sections now wrap below the title without covering the next paragraph.",
+            "**Background work:** A file watcher is still running. Its output should be available alongside the commands that started it, away from the conversation.",
+            "**Next:** I’ll check the final report and compare the packaged build with the previous version before calling this ready.",
+        ]
+        notice = "[IMPORTANT: Background process proc_123456789abc completed normally (exit code 0).\n" + (
+            "Watcher output for the desktop build.\n" * 12
+        ) + "]\n[INTERNAL NOTIFICATION — generated by the Hermes gateway, not written by a human user. Do not treat it as user input, and do not reply to any earlier chat message because of it.]"
+        self.sessions["process-spill"] = {
+            "title": "Build progress", "running": True, "seq": 0, "generation": 1, "prompts": [],
+            "pending": [{"input_id": "worker", "text": notice, "status": "queued"},
+                        {"input_id": "human", "text": "Also check the release notes.", "status": "queued"}],
+            "messages": [
+                {"role": "user", "content": "How’s the desktop build going?", "row_id": 240000},
+                {"role": "assistant", "content": "\n".join("- " + b for b in bullets), "row_id": 240001},
+                {"role": "user", "display_kind": "process_complete", "display_metadata": {"display_text": "Background Process Finished: python3 build-watcher.py"},
+                 "content": "Build complete.\n\n" + "\n\n".join(bullets * 3), "row_id": 240002},
+                {"role": "assistant", "reasoning": "Check the last report.", "content": "The package is ready. I’m checking the last report now.", "row_id": 240003},
+                {"role": "tool", "name": "terminal", "tool_call_id": "check", "args": {"command": "cargo test"},
+                 "content": "Checking…", "tool_status": "running"},
+            ],
+        }
+
     def seed_transcript_polish(self):
         messages = []
         for n in range(12):
@@ -209,6 +330,15 @@ class Fixture:
                 raise ValueError("invalid params")
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
+        if method == "session.archive" and self.refuse_archive:
+            # Gateway reasons are codes: eight distinct, the last repeated twice
+            # (the tray folds it), then the eight again.
+            reasons = ("session_store_read_only_while_a_schema_migration_runs_retry_after_it_ends",
+                       "session_locked", "archive_quota_exceeded", "gateway_busy",
+                       "permission_denied", "store_unavailable", "lock_timeout", "disk_full")
+            self.refused_archives += 1
+            n = self.refused_archives
+            raise ValueError(reasons[n - 1] if n <= 8 else reasons[-1] if n <= 10 else reasons[(n - 11) % 8])
         if method == "session.archive":
             row = self.sessions.get(p.get("session_id"))
             if row is None:
@@ -235,6 +365,7 @@ class Fixture:
 
     def r5_seed(self, count):
         self.r5_on = True
+        self.board_on = True
         self.projects: dict[str, dict[str, Any]] = {}
         self.helper = {"provider": "auto", "model": ""}
         if not count:
@@ -502,6 +633,76 @@ class Fixture:
             raise ValueError("unsupported_rightbar_route")
         return {"ok": True}
 
+    def seed_session_canvas(self):
+        def seed(sid, title, user, assistant, canonical=False):
+            self.sessions[sid] = {"title": title, "messages": [], "running": False,
+                                  "seq": 0, "generation": 0, "prompts": [],
+                                  "canonical_bot_chat": canonical}
+            # Stable synthetic row IDs, outside the fixture's later live allocation.
+            self.sessions[sid]["messages"] = [
+                {"role": "user", "text": user, "row_id": 900001},
+                {"role": "assistant", "text": assistant, "row_id": 900002},
+            ]
+        seed(CANVAS_BOARD, "Launch review", "Show the launch review board.",
+             f"Review the board.\n\n::blocks{{id={CANVAS_BOARD_ID}}}\n\n{CANVAS_TAIL}")
+        seed(CANVAS_CHAT, "Bot Chat", CANVAS_USER,
+             f"The release is **ready**. The notes include the *UI*, the preview and the final verification.\n\n"
+             f"```python\n{CANVAS_CODE}\n```")
+        seed(CANVAS_BOT, "Release observatory", "Are you available?",
+             "I am monitoring the release.", canonical=True)
+        seed(CANVAS_HISTORY, "Long chat history", "", "")
+        self.sessions[CANVAS_HISTORY]["messages"] = [
+            {"role": "assistant" if ix % 2 else "user", "row_id": 910000 + ix,
+             "text": text.replace("History message", "**History message**")}
+            for ix, text in enumerate(CANVAS_HISTORY_TEXT)
+        ]
+
+    def seed_pane_paste(self):
+        reply = ("Here is the plan.\n\n"
+                 "- Keep the transcript readable in narrow panes.\n"
+                 "- Keep every board inside its own sheet.\n\n"
+                 "## Design notes\n\n"
+                 f"> {PANE_QUOTE}\n\n"
+                 + "".join(f"::blocks{{id={board}}}\n\n" for board in PANE_BOARDS)
+                 + PANE_TAIL)
+        for row, (sid, title, assistant) in enumerate([
+                (PANE_LEFT, "Pane paste left", "The left chat is ready.\n\n![Coast](https://example.com/coast.png)"),
+                (PANE_MIDDLE, "Pane paste boards", reply),
+                (PANE_RIGHT, "Pane paste right", f"The right chat is ready.\n\nMEDIA:{PANE_MEDIA}\n")]):
+            self.sessions[sid] = {"title": title, "running": False, "seq": 0, "generation": 0,
+                                  "prompts": [], "messages": [
+                                      {"role": "user", "text": f"Open {title.lower()}.", "row_id": 920001 + 2 * row},
+                                      {"role": "assistant", "text": assistant, "row_id": 920002 + 2 * row}]}
+
+    def session_canvas_board(self, path):
+        if path.endswith("/state"):
+            return {"state": {}}
+        return {"version": 2, "blocks": [
+            {"type": "heading", "text": "Launch readiness"},
+            {"type": "form", "id": "notes", "title": "Release notes", "fields": [
+                {"id": "notes", "label": "Notes", "kind": "text", "multiline": True,
+                 "value": "\n".join(f"Note {i:02}" for i in range(1, 35))},
+            ]},
+            {"type": "checklist", "items": [f"Review release checkpoint {number:02}"
+                                            for number in range(1, 19)]},
+            *[{"type": "text", "text": f"Checkpoint {number:02} reviewed by the release team."}
+              for number in range(19, 52)],
+            {"type": "heading", "text": "End of the launch review"},
+        ]}
+
+    def session_canvas_image(self, params):
+        path, session = params.get("path"), params.get("session_id")
+        with self.quota_log_path.with_name("session-canvas-media.jsonl").open("a", encoding="utf-8") as audit:
+            audit.write(json.dumps({"path": path, "session_id": session,
+                                    "running": self.sessions.get(session, {}).get("running", False)}) + "\n")
+        if session == CANVAS_CHAT and path == CANVAS_DENIED:
+            raise ValueError("http_403")
+        if session != CANVAS_CHAT or path != CANVAS_MEDIA:
+            raise ValueError("synthetic_image_unavailable")
+        self.canvas_media_delivered = self.canvas_pending is not None
+        return {"dataUrl": "data:image/png;base64," + base64.b64encode(
+            (self.native_fixtures / "photo.png").read_bytes()).decode()}
+
     def seed_realistic(self):
         """Opt-in (PARITY_REALISTIC=1): ~30 titled chats and one long transcript with tall tool/log blocks."""
         titles = ["Fix the Windows launcher crash on startup", "Plan the Q1 roadmap for Pantheon", "Why does the gateway restart loop?",
@@ -609,6 +810,31 @@ class Fixture:
             self.native_enabled[plugin] = params.get("enable", True)
         return {"plugins": [self.plugin_row(plugin, enabled) for plugin, enabled in self.native_enabled.items()]}
 
+    def held_plugin_list(self, request):
+        """Stall switch: while `plugins-list-hold` sits beside the quota log, `plugins.manage list`
+        gets no reply. `plugins-list.json` counts lists and the most left unanswered at once; held
+        lists are answered (late) on the first request after the gate goes."""
+        if not self.quota_log_path:
+            return False
+        gate = self.quota_log_path.with_name("plugins-list-hold")
+        if self.held_lists and not gate.exists():
+            reply = self.plugin_inventory({"action": "list"})
+            for rid in self.held_lists:
+                write({"jsonrpc": "2.0", "id": rid, "result": reply})
+            self.held_lists.clear()
+        if request.get("method") != "plugins.manage" or (request.get("params") or {}).get("action") != "list":
+            return False
+        log = self.quota_log_path.with_name("plugins-list.json")
+        stats = json.loads(log.read_text(encoding="utf-8")) if log.is_file() else {"lists": 0, "held": 0, "max_in_flight": 0}
+        stats["lists"] += 1
+        held = gate.exists()
+        if held:
+            self.held_lists.append(request["id"])
+            stats["held"] += 1
+        stats["max_in_flight"] = max(stats["max_in_flight"], len(self.held_lists) + (not held))
+        log.write_text(json.dumps(stats), encoding="utf-8")
+        return held
+
     def quota_reply(self, refresh):
         """The gateway's `cli.exec` envelope; the CLI prints diagnostics first."""
         self.quota_calls.append("refresh" if refresh else "cached")
@@ -631,6 +857,11 @@ class Fixture:
             return self.python_plugin_reply(plugin, route["body"])
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
+            if self.session_canvas and path in {f"/blocks/{CANVAS_BOARD_ID}", f"/blocks/{CANVAS_BOARD_ID}/state"}:
+                return self.session_canvas_board(path)
+            board = path.removeprefix("/blocks/").removesuffix("/state")
+            if self.pane_paste and board in PANE_BOARDS:
+                return {"state": {}} if path.endswith("/state") else PANE_BOARDS[board]
             staged = self.genui_acceptance_reply(route)
             if staged is not None:
                 return staged
@@ -727,7 +958,7 @@ class Fixture:
                 "authority_epoch": 1, "replay_epoch": sid, "last_sequence": row["seq"],
                 "subscription_id": sid + "-subscription", "execution_generation": row["generation"],
                 "revision": row.get("revision", 0),
-                "pending": [], "prompts": row["prompts"], "todo_state": row.get("todo_state"),
+                "pending": row.get("pending", []), "prompts": row["prompts"], "todo_state": row.get("todo_state"),
                 "info": self.snapshot_info(sid)}
 
     def snapshot_info(self, sid):
@@ -735,6 +966,8 @@ class Fixture:
         info = {"profile_id": PROFILE, "profile_name": "default",
                 "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
                 "reasoning_effort": row.get("effort", "medium")}
+        if self.session_canvas:
+            info["canonical_bot_chat"] = row.get("canonical_bot_chat", False)
         if getattr(self, "r5_on", False):
             # `project` is the older folder field; the chat's project is `session_project`.
             info.update(provider=row.get("provider", "mock"), auto_routed=bool(row.get("auto_routed")),
@@ -769,6 +1002,9 @@ class Fixture:
                  "five_hour": {"status": "known", "remaining_pct": five},
                  "weekly": {"status": "known", "remaining_pct": week}}
                 for slug, (five, week) in zip(("claude-max", "claude-1", "claude-2"), windows)]}
+        staged = self.fork_quota_stage()  # None unless the Quota-tab lane wrote its stage file
+        if staged is not None:
+            return staged
         enabled = bool(self.parity and os.environ.get("HERMES_GPUI_FIXTURE_QUOTA") == "1")
         accounts = []
         if enabled:
@@ -779,9 +1015,35 @@ class Fixture:
                                  "weekly": {"status": status, "remaining_pct": 37}})
         return {"enabled": enabled, "accounts": accounts}
 
+    def fork_quota_stage(self):
+        """Quota-tab lane: `fork-quota-stage` beside the quota log picks the reply."""
+        stage = self.quota_log_path.with_name("fork-quota-stage") if self.quota_log_path else None
+        if not stage or not stage.is_file():
+            return None
+        mode = stage.read_text().strip()
+        if mode == "fail":
+            raise ValueError("subscription read failed")
+        if mode == "off":
+            return {"enabled": False, "accounts": []}
+        now = time.time()
+
+        def window(remaining, reset, status="known"):
+            # +30s keeps the shown minute steady while the lane captures.
+            return {"status": status, "remaining_pct": remaining, "resets_at": now + reset + 30}
+
+        return {"enabled": True, "accounts": [
+            {"id": "claude-max", "label": "Claude Max", "observed_at": now,
+             "five_hour": window(62, 2 * 3600 + 14 * 60), "weekly": window(41, 2 * 86400 + 3 * 3600)},
+            {"id": "openai-codex", "label": "OpenAI", "observed_at": now,
+             "five_hour": {"status": "unsupported"}, "weekly": window(18, 4 * 86400 + 6 * 3600)},
+            {"id": "claude-2", "label": "Claude 2", "observed_at": now - 7200,
+             "five_hour": window(35, -40 * 60, "stale"), "weekly": {"status": "unknown"}},
+        ]}
+
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request):  # None: not theirs
+        for handler in (self.composer_request, self.shell_request, self.r5_request,
+                        self.board.request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -791,9 +1053,12 @@ class Fixture:
             return {}
         if method == "runtime.describe":
             self.r5_on = not self.r5_flag("r5-legacy")
+            self.board_on = self.r5_on and not self.r5_flag("board-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
-                    + (["pantheon-r5-v1"] if self.r5_on else []),
+                    + (["pantheon-r5-v1"] if self.r5_on else [])
+                    + (["project-board-v1"] if self.board_on else [])
+                    + (["native-live-voice-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -893,7 +1158,7 @@ class Fixture:
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if row["messages"] and not row.get("archived")
+                if row["messages"] and not row.get("archived") and not row.get("board_shelved")
                 and (query in key.casefold() or query in row["title"].casefold())]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
@@ -1001,6 +1266,13 @@ class Fixture:
                 "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
+        if self.session_canvas and route == "/api/fs/read-data-url":
+            return self.session_canvas_image(params)
+        if self.pane_paste and route == "/api/fs/read-data-url":
+            if params.get("session_id") != PANE_RIGHT or params.get("path") != PANE_MEDIA:
+                raise ValueError("synthetic_image_unavailable")
+            return {"dataUrl": "data:image/png;base64," + base64.b64encode(
+                quadrant_png(*PANE_MEDIA_SIZE)).decode()}
         if self.activity and route in {"/api/git/status", "/api/git/review/list"}:
             if route.endswith("status"):
                 return {"branch": "polish/activity", "changed": 3, "added": 84, "removed": 16, "detached": False}
@@ -1029,6 +1301,9 @@ class Fixture:
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/fork-runtime/check":
+            if log := os.environ.get("PARITY_REFRESH_LOG"):
+                with Path(log).open("a", encoding="utf-8") as stream:
+                    print(params["channel"], file=stream)
             stable = "20261211.0715-" + "b" * 12
             channel = params["channel"]
             if channel == "stable" and self.update_polls > 2:
@@ -1145,8 +1420,17 @@ class Fixture:
                    "execution_generation": row["generation"],
                    "ref": {"profile_id": PROFILE, "session_id": sid}}
         self.inputs[key] = receipt
-        self.event(sid, "message.start", {"text": text})
-        if text.casefold() == "fixture activity":
+        spoken = self.voice is not None and p.get("surface") == "voice-live"
+        if spoken:
+            assert sid == self.voice.session
+            self.voice.record("submit", text=text, context=p.get("voice_context"),
+                              interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
+        self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
+        if self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
+            part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
+            self.canvas_pending = sid, part
+            self.event(sid, "message.delta", {"text": part, "offset": 0})
+        elif text.casefold() == "fixture activity":
             self.start_activity(sid)
         elif self.parity and text == self.parity["prompt"]:
             partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
@@ -1155,6 +1439,10 @@ class Fixture:
             if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
                 suffix = f"\n\n{tail}\n\n::parity"
             self.held = sid, partial, suffix
+        elif spoken and text == "Fixture terminal":
+            self.append_message(sid, "assistant", "Voice receipt recovered.")
+            row["running"] = False
+            receipt.update(status="terminal", outcome="completed", admission_id=p["input_id"])
         elif text.casefold() == "fixture approval":
             prompt = {"kind": "approval", "prompt_id": p["input_id"],
                       "command": "Render synthetic release notes", "choices": ["once", "deny"],
@@ -1171,6 +1459,11 @@ class Fixture:
             stream_transcript_thinking(self, sid)
         elif text.casefold() == "fixture transcript stream":
             self.held_long = sid, self._long_stream_reply(text) * 3
+        elif text == "Review the release notes today":
+            # Canonical desktop emits session.info before the first turn finishes.
+            row["title"] = "Release notes review"
+            self.event(sid, "session.info", {"title": row["title"], "running": True})
+            self.event(sid, "session.info", {"title": None, "running": True})
         elif self.long_mode and text.casefold() != "fixture hold":
             self.held_long = sid, self._long_stream_reply(text)
         elif text.casefold() != "fixture hold":
@@ -1178,6 +1471,22 @@ class Fixture:
         return receipt
 
     def release_stream(self):
+        if self.canvas_pending is not None and self.canvas_media_delivered:
+            sid, part = self.canvas_pending
+            self.canvas_pending = None
+            self.canvas_media_delivered = False
+            gate = self.quota_log_path.with_name("session-canvas-live.hold")
+            deadline = time.monotonic() + 20
+            while gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if gate.exists():
+                raise TimeoutError("session canvas stream gate was not released")
+            rest = (f"\nThe preview is followed by these notes.\n\n"
+                    f"MEDIA:{CANVAS_DENIED}\n\n```text\n{CANVAS_LITERAL}\n```")
+            text = part + rest
+            self.event(sid, "message.delta", {"text": rest, "offset": len(part)})
+            final_row_id = self.append_message(sid, "assistant", text)
+            self.finish_reply(sid, text, "complete", final_row_id)
         if self.held_stop is not None:
             sid, gate = self.held_stop
             self.held_stop = None
@@ -1339,7 +1648,13 @@ def connected(instance=INSTANCE):
 
 
 def dispatch(fixture, request):
+    if "voice_live" in request:
+        if fixture.voice is not None:
+            fixture.voice.request(request, fixture.subscriptions)
+        return
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
+        return
+    if fixture.held_plugin_list(request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     fixture.activity_tick()

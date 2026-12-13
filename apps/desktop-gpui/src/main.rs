@@ -28,6 +28,7 @@ mod status_stack_ui;
 mod system_tray;
 mod theme;
 mod tiling_ui;
+mod transcript_media;
 mod transcript_selection;
 mod transcript_text;
 mod ui;
@@ -102,7 +103,6 @@ impl AssetSource for DesktopAssets {
         let bytes: &'static [u8] = match path {
             "pantheon-ink.png" => include_bytes!("../assets/brand/pantheon-ink.png"),
             "pantheon-light.png" => include_bytes!("../assets/brand/pantheon-light.png"),
-            brand::MARK_ASSET => brand::MARK_BYTES,
             brand::WORDMARK_ON_LIGHT => brand::WORDMARK_ON_LIGHT_BYTES,
             brand::WORDMARK_ON_DARK => brand::WORDMARK_ON_DARK_BYTES,
             "hermes.png" => include_bytes!("../assets/brand/hermes-frame-0.png"),
@@ -133,7 +133,6 @@ impl AssetSource for DesktopAssets {
         Ok([
             "pantheon-ink.png",
             "pantheon-light.png",
-            brand::MARK_ASSET,
             brand::WORDMARK_ON_LIGHT,
             brand::WORDMARK_ON_DARK,
             "hermes.png",
@@ -388,7 +387,10 @@ fn main() -> ExitCode {
                     });
                     window.on_window_should_close(cx, |window, cx| {
                         if let Some(Some(app)) = window.root::<Workspace>() {
-                            app.update(cx, |app, cx| app.flush_workspace(cx));
+                            app.update(cx, |app, cx| {
+                                app.end_voice(None);
+                                app.flush_workspace(cx);
+                            });
                         }
                         true
                     });
@@ -412,7 +414,10 @@ fn main() -> ExitCode {
             }
             let window = _window;
             cx.on_app_quit(move |cx| {
-                let _ = window.update(cx, |app, _, cx| app.flush_workspace(cx));
+                let _ = window.update(cx, |app, _, cx| {
+                    app.end_voice(None);
+                    app.flush_workspace(cx);
+                });
                 std::future::ready(())
             })
             .detach();

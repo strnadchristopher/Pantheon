@@ -4,6 +4,8 @@ The packaged Hermes interpreter supplies the canonical attach client and its
 WebSocket dependency. The GPUI process owns all RPC, state, and presentation.
 """
 import asyncio
+import base64
+from contextlib import suppress
 from http.client import HTTPConnection, HTTPException
 import json
 import logging
@@ -14,7 +16,7 @@ import re
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 import zlib
 # Embedded builds already define these doors. Direct module imports use the
 # same pure sibling modules, making this source independently testable too.
@@ -147,6 +149,143 @@ def connection_log(home):
     return logger
 
 
+AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream"}
+AUDIO_STREAMS = 4
+AUDIO_FRAME_LIMIT = 4 * 1024 * 1024
+
+
+class AudioStreams:
+    """Voice sockets beside the gateway dial: the same loopback owner, a fresh one-use
+    ``interactive`` grant per socket (the audio routes redeem exactly that), and the verified
+    profile. PCM crosses the pipe as base64; nothing is logged or stored."""
+
+    def __init__(self, endpoint, output, dial=None):
+        self.endpoint = endpoint
+        self.output = output
+        self.dial = dial or self._dial
+        self.streams = {}
+
+    def closed(self, stream, reason):
+        self.output.send({"audio_in": "closed", "stream": stream, "reason": reason})
+
+    async def handle(self, frame):
+        stream = frame.get("stream")
+        if not isinstance(stream, int) or isinstance(stream, bool) or stream < 0:
+            return
+        op = frame.get("audio")
+        if op == "open":
+            socket = frame.get("socket")
+            if stream in self.streams or len(self.streams) >= AUDIO_STREAMS or socket not in AUDIO_PATHS:
+                self.closed(stream, "refused")
+                return
+            queue_ = asyncio.Queue(maxsize=1024)
+            task = asyncio.create_task(self._run(stream, socket, queue_))
+            self.streams[stream] = (queue_, task)
+        elif op in ("pcm", "send"):
+            entry = self.streams.get(stream)
+            if entry is None:
+                return
+            try:
+                if op == "pcm":
+                    item = base64.b64decode(frame.get("data") or "", validate=True)
+                else:
+                    message = frame.get("message")
+                    if not isinstance(message, dict):
+                        return
+                    item = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+                entry[0].put_nowait(item)
+            except (ValueError, asyncio.QueueFull):
+                self.cancel(stream)
+                self.closed(stream, "backlog")
+        elif op == "close":
+            self.cancel(stream)
+
+    def cancel(self, stream):
+        entry = self.streams.pop(stream, None)
+        if entry is not None:
+            entry[1].cancel()
+
+    def cancel_all(self):
+        for stream in list(self.streams):
+            self.cancel(stream)
+
+    async def _dial(self, socket):
+        from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
+        from hermes_cli.gateway_runtime_attach import mint_ticket
+        from websockets.asyncio.client import connect as WebSocket
+
+        class LocalOnly(WebSocket):
+            def process_redirect(self, exc):
+                return exc
+
+        profile = endpoint_profile(self.endpoint)
+        ticket = await asyncio.to_thread(mint_ticket, Path(self.endpoint.profile_id), self.endpoint)
+        url, protocols = gateway_ws_target(self.endpoint, ticket)
+        if not local_target(url):
+            raise PermissionError("local_endpoint_required")
+        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode({"profile": profile})
+        ws = await LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5, close_timeout=1,
+                             max_size=AUDIO_FRAME_LIMIT, compression=None)
+        if ws.subprotocol != GATEWAY_WS_PROTOCOL:
+            await ws.close()
+            raise PermissionError("protocol_mismatch")
+        return ws
+
+    async def _run(self, stream, socket, queue_):
+        reason = "closed"
+        cancelled = False
+        ws = None
+        try:
+            ws = await self.dial(socket)
+
+            async def pump():
+                while True:
+                    await ws.send(await queue_.get())
+
+            sender = asyncio.create_task(pump())
+            try:
+                async for message in ws:
+                    if isinstance(message, bytes):
+                        self.output.send({"audio_in": "pcm", "stream": stream,
+                                          "data": base64.b64encode(message).decode("ascii")})
+                        continue
+                    try:
+                        parsed = json.loads(message)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict):
+                        self.output.send({"audio_in": "message", "stream": stream, "message": parsed})
+            finally:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
+        except asyncio.CancelledError:
+            cancelled = True
+        except PermissionError as exc:
+            reason = str(exc) if re.fullmatch(r"[a-z_]{1,40}", str(exc)) else "refused"
+        except Exception as exc:  # health: allow BLE001 -- only a category crosses the pipe
+            reason = "ticket_unavailable" if type(exc).__name__ == "TicketUnavailable" else "stream_failed"
+        finally:
+            if ws is not None:
+                with suppress(OSError):
+                    await ws.close()
+            if not cancelled:
+                self.streams.pop(stream, None)
+                self.closed(stream, reason)
+
+
+def audio_frame(line):
+    """The audio-channel frame in a pipe line, or None (JSON-RPC passes through unparsed)."""
+    if b'"audio"' not in line:
+        return None
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(frame, dict) and "jsonrpc" not in frame and isinstance(frame.get("audio"), str):
+        return frame
+    return None
+
+
 def read():
     line = sys.stdin.buffer.readline(FRAME_LIMIT + 1)
     if len(line) > FRAME_LIMIT:
@@ -154,7 +293,7 @@ def read():
     return line
 
 
-async def receive_input(ws, reads, output, endpoint, codec=None):
+async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
     incoming = queue.Queue(maxsize=1)
@@ -182,6 +321,9 @@ async def receive_input(ws, reads, output, endpoint, codec=None):
             line = incoming.get_nowait()
             if not line:
                 return
+            if audio is not None and (voice := audio_frame(line)) is not None:
+                await audio.handle(voice)
+                continue
             if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
                 # A plain JSON-RPC request (all but the bridge's own routes) goes through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
@@ -306,8 +448,9 @@ async def relay(ws, endpoint, output, logger, codec=None):
     stats = ConnectionStats()
     reason = "gateway_closed"
     reads = asyncio.Queue(maxsize=4)
+    audio = AudioStreams(endpoint, output)
     tasks = {
-        asyncio.create_task(receive_input(ws, reads, output, endpoint, codec=codec)): "ui_input_closed",
+        asyncio.create_task(receive_input(ws, reads, output, endpoint, codec=codec, audio=audio)): "ui_input_closed",
         asyncio.create_task(receive_gateway(ws, output, stats, codec=codec)): "gateway_closed",
         **{asyncio.create_task(receive_reads(reads, endpoint, output)): "workflow_failed" for _ in range(4)},
         asyncio.create_task(output.finished.wait()): "ui_output_closed",
@@ -323,6 +466,8 @@ async def relay(ws, endpoint, output, logger, codec=None):
     except Exception as exc:  # health: allow BLE001 -- bridge diagnostics must exclude payloads and handshake headers
         reason = type(exc).__name__
     finally:
+        # Voice never outlives the gateway connection.
+        audio.cancel_all()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
