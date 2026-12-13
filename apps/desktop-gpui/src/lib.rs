@@ -31,6 +31,7 @@ pub mod ui_settings;
 
 pub mod workspace_lifecycle;
 
+pub mod native_inventory_sync;
 pub mod native_plugins;
 
 pub mod activity_state;

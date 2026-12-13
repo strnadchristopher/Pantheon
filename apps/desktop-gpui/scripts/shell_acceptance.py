@@ -1178,6 +1178,11 @@ def journey(window, out, log):
         error_tray_journey(window, out, os.environ["PARITY_ERROR_TRAY_ONLY"])
         window.png(out / "shell-quota-refreshed.png")
         return
+    if os.environ.get("PARITY_PLUGINS_INVENTORY_ONLY") == "1":
+        from plugins_inventory_acceptance import journey as inventory_journey
+        inventory_journey(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_ROUTINES_ONLY"):
         from routines_acceptance import journey as routines_journey
         routines_journey(window, out, log)
@@ -1577,7 +1582,7 @@ def main():
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY", "PARITY_PRAXIS_VOICE",
-                         "PARITY_PROJECT_BOARD_ONLY"):
+                 "PARITY_PROJECT_BOARD_ONLY", "PARITY_PLUGINS_INVENTORY_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

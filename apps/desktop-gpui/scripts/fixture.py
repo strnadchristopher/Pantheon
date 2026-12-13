@@ -96,6 +96,7 @@ class Fixture:
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
                       if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+        self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
         self.talk_like_me = True
@@ -735,6 +736,31 @@ class Fixture:
                 raise ValueError("unknown plugin")
             self.native_enabled[plugin] = params.get("enable", True)
         return {"plugins": [self.plugin_row(plugin, enabled) for plugin, enabled in self.native_enabled.items()]}
+
+    def held_plugin_list(self, request):
+        """Stall switch: while `plugins-list-hold` sits beside the quota log, `plugins.manage list`
+        gets no reply. `plugins-list.json` counts lists and the most left unanswered at once; held
+        lists are answered (late) on the first request after the gate goes."""
+        if not self.quota_log_path:
+            return False
+        gate = self.quota_log_path.with_name("plugins-list-hold")
+        if self.held_lists and not gate.exists():
+            reply = self.plugin_inventory({"action": "list"})
+            for rid in self.held_lists:
+                write({"jsonrpc": "2.0", "id": rid, "result": reply})
+            self.held_lists.clear()
+        if request.get("method") != "plugins.manage" or (request.get("params") or {}).get("action") != "list":
+            return False
+        log = self.quota_log_path.with_name("plugins-list.json")
+        stats = json.loads(log.read_text(encoding="utf-8")) if log.is_file() else {"lists": 0, "held": 0, "max_in_flight": 0}
+        stats["lists"] += 1
+        held = gate.exists()
+        if held:
+            self.held_lists.append(request["id"])
+            stats["held"] += 1
+        stats["max_in_flight"] = max(stats["max_in_flight"], len(self.held_lists) + (not held))
+        log.write_text(json.dumps(stats), encoding="utf-8")
+        return held
 
     def quota_reply(self, refresh):
         """The gateway's `cli.exec` envelope; the CLI prints diagnostics first."""
@@ -1538,6 +1564,8 @@ def dispatch(fixture, request):
             fixture.voice.request(request, fixture.subscriptions)
         return
     if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
+        return
+    if fixture.held_plugin_list(request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     fixture.activity_tick()

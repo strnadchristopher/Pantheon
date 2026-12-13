@@ -1695,6 +1695,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUpstream
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
+                        | Operation::NativeInventory
                 ) {
                     self.report_error(reason);
                 }
@@ -1803,13 +1804,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
-                    Ok(_) => {
-                        self.call(
-                            Operation::NativeInventory,
-                            hermes_desktop_gpui::native_plugins::ReadInventory::default(),
-                            cx,
-                        );
-                    }
+                    Ok(_) => self.reload_native_inventory(cx),
                     Err(e) => self.report_error(e),
                 }
             }

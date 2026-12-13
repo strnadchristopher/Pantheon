@@ -10,6 +10,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
     markdown::MdBlock,
+    native_inventory_sync::{Failure, InventorySync},
     native_plugins::{self as plugins, *},
 };
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ pub(crate) struct Native {
     saving: BTreeSet<ViewKey>,
     dirty: BTreeSet<ViewKey>,
     polled: BTreeMap<ViewKey, std::time::Instant>,
-    inventory_at: Option<std::time::Instant>,
+    pub(super) inventory: InventorySync,
 }
 pub(super) struct Pending {
     pub key: ViewKey,
@@ -49,9 +50,24 @@ impl Workspace {
             epoch: self.connection,
         });
         self.load_native_storage();
-        self.native.inventory_at = Some(std::time::Instant::now());
-        self.call(Operation::NativeInventory, ReadInventory::default(), cx);
+        self.refresh_native_inventory(cx);
         self.poll_native(self.connection, cx);
+    }
+    /// Background or first-load fetch; a no-op while one is outstanding or not yet due.
+    fn refresh_native_inventory(&mut self, cx: &mut Context<Self>) {
+        if self.native.inventory.begin(std::time::Instant::now())
+            && !self.call(Operation::NativeInventory, ReadInventory::default(), cx)
+        {
+            let _ = self.native.inventory.failed(std::time::Instant::now());
+        }
+    }
+    /// Explicit reload after a toggle or install: at once, or straight after the outstanding reply.
+    pub(super) fn reload_native_inventory(&mut self, cx: &mut Context<Self>) {
+        if self.native.inventory.reload(std::time::Instant::now())
+            && !self.call(Operation::NativeInventory, ReadInventory::default(), cx)
+        {
+            let _ = self.native.inventory.failed(std::time::Instant::now());
+        }
     }
     fn poll_native(&mut self, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |app, cx| {
@@ -62,15 +78,8 @@ impl Workspace {
                 if app.connection != generation || app.native.host.scope().is_none() {
                     return;
                 }
+                app.refresh_native_inventory(cx);
                 let now = std::time::Instant::now();
-                if app
-                    .native
-                    .inventory_at
-                    .is_none_or(|at| now.duration_since(at).as_secs() >= 10)
-                {
-                    app.native.inventory_at = Some(now);
-                    app.call(Operation::NativeInventory, ReadInventory::default(), cx);
-                }
                 let keys: Vec<_> = app.native.host.views.keys().cloned().collect();
                 for key in keys {
                     let Some(plugin) = app.native.host.plugin(&key.plugin) else {
@@ -286,12 +295,27 @@ impl Workspace {
         )
     }
     pub(super) fn native_inventory(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
         match reply.decode::<ReadInventory>() {
-            Ok(i) => self.native.host.inventory(i),
-            Err(e) => {
-                self.native.host.inventory(Inventory::default());
-                self.banner = Some(format!("Native plugins: {e}"));
+            Ok(i) => {
+                self.native.inventory.succeeded(now);
+                self.native.host.inventory(i);
             }
+            // A slow or busy gateway is not a reason to drop the plugins already on screen.
+            Err(e) => match self.native.inventory.failed(now) {
+                Failure::KeepLastGood => {
+                    eprintln!("Native plugin inventory refresh failed; keeping the last one: {e}");
+                    return;
+                }
+                Failure::Retry => {
+                    eprintln!("Native plugin inventory load failed; retrying: {e}");
+                    return;
+                }
+                Failure::Surface => {
+                    self.native.host.inventory(Inventory::default());
+                    self.banner = Some(format!("Native plugins: {e}"));
+                }
+            },
         }
         let selected_stale = self
             .native
@@ -851,6 +875,22 @@ impl Workspace {
                 }
             }
         }
+    }
+    /// Which native plugins are live and whether a `plugins.manage list` is outstanding.
+    pub(crate) fn native_inventory_observation(&self) -> Value {
+        let enabled: Vec<_> = self
+            .native
+            .host
+            .available()
+            .into_iter()
+            .map(|p| p.id())
+            .filter(|id| self.native.host.plugin(id).is_some())
+            .collect();
+        json!({
+            "loaded": self.native.inventory.loaded(),
+            "inFlight": self.native.inventory.in_flight(),
+            "enabled": enabled,
+        })
     }
     pub(crate) fn native_observation(&self) -> Value {
         json!(self.native.host.views.iter().map(|(k,s)|json!({"plugin":k.plugin,"surface":k.surface,"resource":k.resource,"session":k.session,"loading":s.loading,"error":s.error,"saved":s.view.saved,"local":s.view.local,"nodes":self.native.host.render(k).walk().map(|n|json!({"key":n.key,"text":n.text,"kind":n.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>())
