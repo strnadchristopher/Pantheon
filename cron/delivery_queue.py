@@ -5,6 +5,8 @@ relay/E2EE adapter objects, so it queues the final send here.  A gateway claims
 each row at most once.  If that gateway dies after claiming, the outcome is
 marked unknown and never retried: losing a delivery is safer than duplicating a
 possibly-completed send.
+
+Home keeps its payload separately until the idempotent local admission commits.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
     terminal_count = int(
         conn.execute(
             "SELECT COUNT(*) FROM deliveries "
-            "WHERE status IN ('delivered','failed','unknown','suppressed')"
+            "WHERE status IN ('delivered','failed','unknown','suppressed') AND home_attention IS NULL"
         ).fetchone()[0]
     )
     excess = terminal_count - keep
@@ -56,7 +58,7 @@ def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
             """INSERT OR IGNORE INTO delivery_tombstones
                (execution_id, terminal_status, finished_at)
                SELECT execution_id, status, finished_at FROM deliveries
-               WHERE status IN ('delivered','failed','unknown','suppressed')
+               WHERE status IN ('delivered','failed','unknown','suppressed') AND home_attention IS NULL
                ORDER BY julianday(finished_at), finished_at,
                         julianday(created_at), created_at, execution_id
                LIMIT ?""",
@@ -65,7 +67,7 @@ def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
         conn.execute(
             """DELETE FROM deliveries WHERE execution_id IN (
                  SELECT execution_id FROM deliveries
-                 WHERE status IN ('delivered','failed','unknown','suppressed')
+                 WHERE status IN ('delivered','failed','unknown','suppressed') AND home_attention IS NULL
                  ORDER BY julianday(finished_at), finished_at,
                           julianday(created_at), created_at, execution_id
                  LIMIT ?
@@ -134,6 +136,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         conn, "deliveries", "for_failure",
         "for_failure INTEGER NOT NULL DEFAULT 0",
     )
+    add_column_if_missing(conn, "deliveries", "home_attention", "home_attention TEXT")
 
 
 def _connect() -> sqlite3.Connection:
@@ -162,6 +165,12 @@ def _transaction() -> Iterator[sqlite3.Connection]:
         yield conn
 
 
+def _delivery_row(row: sqlite3.Row) -> dict:
+    result = dict(row)
+    result.pop('home_attention', None)
+    return result
+
+
 def enqueue(
     execution_id: str,
     job: dict,
@@ -187,20 +196,22 @@ def enqueue(
             }
         conn.execute(
             """INSERT OR IGNORE INTO deliveries
-               (execution_id, job_json, content, for_failure, status, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?)""",
+               (execution_id, job_json, content, for_failure, status, created_at, home_attention)
+               VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
             (
                 str(execution_id),
-                json.dumps(job, ensure_ascii=False, sort_keys=True),
+                json.dumps({key: value for key, value in job.items() if key != '_home_attention'},
+                           ensure_ascii=False, sort_keys=True),
                 str(content),
                 int(bool(for_failure)),
                 _hermes_now().isoformat(),
+                job.get('_home_attention'),
             ),
         )
         row = conn.execute(
             "SELECT * FROM deliveries WHERE execution_id=?", (str(execution_id),)
         ).fetchone()
-    return dict(row)
+    return _delivery_row(row)
 
 
 def get_status(execution_id: str) -> Optional[dict]:
@@ -209,7 +220,7 @@ def get_status(execution_id: str) -> Optional[dict]:
             "SELECT * FROM deliveries WHERE execution_id=?", (str(execution_id),)
         ).fetchone()
         if row is not None:
-            return dict(row)
+            return _delivery_row(row)
         tombstone = conn.execute(
             "SELECT execution_id, terminal_status, finished_at "
             "FROM delivery_tombstones WHERE execution_id=?",
@@ -223,6 +234,23 @@ def get_status(execution_id: str) -> Optional[dict]:
         "finished_at": tombstone["finished_at"],
         "error": None,
     }
+
+
+def drain_home(admit: Callable[[str, str], None], *, limit: int = 20) -> None:
+    """Keep Home's redacted text until its idempotent admission commits, regardless of send status."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            "SELECT execution_id, home_attention FROM deliveries WHERE home_attention IS NOT NULL "
+            "ORDER BY julianday(created_at), created_at, execution_id LIMIT ?", (limit,),
+        ).fetchall()
+    for execution_id, content in rows:
+        try:
+            admit(execution_id, content)
+        except Exception:
+            logger.warning("Home admission deferred for cron execution %s", execution_id, exc_info=True)
+            continue
+        with _transaction() as conn:
+            conn.execute("UPDATE deliveries SET home_attention=NULL WHERE execution_id=?", (execution_id,))
 
 
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
@@ -251,7 +279,7 @@ def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
             "SELECT * FROM deliveries WHERE execution_id=?", (row["execution_id"],)
         ).fetchone()
         _ACTIVE_DELIVERIES.add(row["execution_id"])
-    result = dict(claimed)
+    result = _delivery_row(claimed)
     result["job"] = json.loads(result.pop("job_json"))
     return result
 

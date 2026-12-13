@@ -27,6 +27,9 @@ PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
+HOME = "fixture-shared-home"
+FORMER_HOME = "fixture-former-home"
+HOME_ATTENTION = "The release review routine found a failing packaging check. Please review the build artifacts."
 CANVAS_BOT = "canvas-persistent"
 CANVAS_CHAT = "canvas-normal"
 CANVAS_BOARD = "canvas-board"
@@ -201,6 +204,13 @@ class Fixture:
                     ] if name == "history" else []),
                     "running": name == "running", "seq": 0, "generation": 0, "prompts": [],
                 }
+        self.home_migration = os.environ.get("PARITY_HOME_ONLY") == "1"
+        if self.home_migration:
+            self.seed_home(HOME, "Shared Home conversation", HOME_ATTENTION)
+            self.seed_home(FORMER_HOME, "Earlier Home conversation", "This is the earlier Home history.")
+            project = self.r5_project("Packaging", "#4f9dff", pid="p_home_fixture")
+            self.sessions[HOME]["project_id"] = project["id"]
+            self.sessions[FORMER_HOME]["project_id"] = project["id"]
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -1052,9 +1062,27 @@ class Fixture:
              "five_hour": window(35, -40 * 60, "stale"), "weekly": {"status": "unknown"}},
         ]}
 
+    def seed_home(self, sid, title, text=None):
+        messages = [{"role": "assistant", "content": text}] if text else []
+        self.sessions[sid] = {"title": title, "messages": messages, "running": False,
+                              "seq": 0, "generation": 0, "prompts": []}
+
+    def home_request(self, method, p):
+        if method != "session.resume":
+            return None
+        if p.get("home") is True:
+            if self.home_migration:
+                return self.snapshot(FORMER_HOME)
+            if HOME not in self.sessions:
+                self.seed_home(HOME, "Home")
+            return self.snapshot(HOME)
+        if p.get("session_id") == HOME:
+            self.home_migration = False
+        return None
+
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request,
+        for handler in (self.composer_request, self.shell_request, self.r5_request, self.home_request,
                         self.board.request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:

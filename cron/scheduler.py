@@ -1349,7 +1349,7 @@ def _reclaim_fds_best_effort() -> None:
 
 def drain_delivery_queue(adapters, loop) -> int:
     """Send queued worker results through this gateway's live adapters."""
-    from cron.delivery_queue import _path, drain
+    from cron.delivery_queue import _path, drain, drain_home
 
     # Only restart-safe workers create the queue file.  Every gateway (macOS,
     # Windows, launchd, Docker) runs this housekeeping tick, so skip the sqlite
@@ -1368,7 +1368,10 @@ def drain_delivery_queue(adapters, loop) -> int:
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
-    return drain(send)
+    from cron.home_delivery import deliver_home_attention
+    processed = drain(send)
+    drain_home(deliver_home_attention)
+    return processed
 
 
 _DEFAULT_SCRIPT_TIMEOUT = 3600  # seconds (1 hour)
@@ -2985,13 +2988,19 @@ def _save_compose_deliver(
 
     if not d.should_deliver:
         return
+    from cron.home_delivery import attention_text
+    job.pop('_home_attention', None)
+    if (d.success or d.agent_declared) and (attention := attention_text(
+            _get_hermes_home(), job, final_response or '', failure=None if d.success else d.error)):
+        from cron.scheduler_delivery import _redact_cron_payload
+        job['_home_attention'] = _redact_cron_payload(attention, 'Home attention')
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
     if execution_id and not job.get('no_agent'):
         from cron.delivery_queue import enqueue
-        # Nothing to send: an origin-less job is ``not_configured``, never a queued "delivery".
-        if d.unresolved_origin or _normalize_deliver_value(
-                _delivery_lane_value(job, for_failure=not d.success)) == "local":
+        # Agent attention also has a durable Home destination, even without an external route.
+        if not job.get("_home_attention") and (d.unresolved_origin or _normalize_deliver_value(
+                _delivery_lane_value(job, for_failure=not d.success)) == "local"):
             return
         queued_job = dict(job)
         if d.failure_incident_id:

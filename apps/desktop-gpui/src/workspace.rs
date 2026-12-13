@@ -2226,7 +2226,6 @@ The quick brown fox jumps over the lazy dog.
                 if self.voice.creating(key) {
                     self.end_voice(Some("Could not open this chat for voice."));
                 }
-                let recovered = self.home_resume_failed(key, created, &reason, cx);
                 if let Some(tile) = self.tile_mut(key) {
                     tile.drop_preview();
                     tile.refreshing = false;
@@ -2234,7 +2233,7 @@ The quick brown fox jumps over the lazy dog.
                     if let Some(send) = &mut tile.optimistic {
                         send.fail(false);
                     }
-                    tile.notice = (!recovered).then_some(reason);
+                    tile.notice = Some(reason);
                 }
                 if !self.tabs.iter().any(|tile| tile.refreshing) {
                     self.held.clear();
@@ -2258,10 +2257,15 @@ The quick brown fox jumps over the lazy dog.
         let sid = snapshot.session_id.clone();
         let subscription_id = snapshot.subscription_id.clone();
         let stored_session_id = snapshot.stored_session_id.clone();
+        let destination = self.reuse_open_home(key, &stored_session_id, &sid);
+        let created = created && destination == key;
+        let key = destination;
+        self.protect_home_outbox(key, &stored_session_id, cx);
         if created && let Some(tile) = self.tile_mut(key) {
             tile.create_pending = false;
         }
         let wrong_route = created
+            && !(self.home_enabled() && self.home.saved.key == Some(key))
             && self
                 .tabs
                 .iter()
@@ -2342,9 +2346,7 @@ The quick brown fox jumps over the lazy dog.
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
-        let prior;
         if let Some(tile) = self.tile_mut(key) {
-            prior = tile.stored.clone();
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
                 && tile.session.is_none();
@@ -2396,7 +2398,7 @@ The quick brown fox jumps over the lazy dog.
             );
             return;
         }
-        self.home_snapshot(key, &stored_session_id, prior.as_deref(), created, cx);
+        self.home_snapshot(key, &stored_session_id);
         self.voice_attached(key, cx);
         self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
@@ -2416,8 +2418,8 @@ The quick brown fox jumps over the lazy dog.
             self.resume(key, cx);
         }
         self.drain_outbox(key, false, cx);
-        if let Some((text, typed)) = self.tile_mut(key).and_then(|tile| tile.creating.take())
-            && created
+        if created
+            && let Some((text, typed)) = self.tile_mut(key).and_then(|tile| tile.creating.take())
             && self.boot == Boot::Ready
         {
             self.submit_text(key, text, typed, cx);
@@ -2569,6 +2571,16 @@ The quick brown fox jumps over the lazy dog.
                 return;
             }
             tile.sequence = seq;
+        }
+        if event.kind == "session.updated"
+            && event
+                .payload
+                .get("transcript_changed")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            self.resume(key, cx);
+            return;
         }
         if matches!(event.kind.as_str(), "session.updated" | "prompt.enhanced") {
             self.pantheon_event(key, &event.kind, event.payload.clone(), cx);
@@ -2925,7 +2937,7 @@ The quick brown fox jumps over the lazy dog.
                 .map(|tile| (tile.key, tile.stored.is_some()))
                 .collect::<Vec<_>>();
             for (key, stored) in keys {
-                if stored {
+                if stored || self.home.saved.key == Some(key) {
                     self.resume(key, cx);
                 } else {
                     self.drain_outbox(key, false, cx);
@@ -3173,7 +3185,6 @@ The quick brown fox jumps over the lazy dog.
         self.schedule_save(cx);
         self.resume_active(cx);
         self.refresh_right_sidebar(cx);
-        self.home_mark_seen(cx);
         cx.notify();
     }
 
@@ -3194,7 +3205,6 @@ The quick brown fox jumps over the lazy dog.
             self.schedule_save(cx);
             self.focus.focus(window);
             self.resume_active(cx);
-            self.home_mark_seen(cx);
             cx.notify();
         }
     }
@@ -3385,7 +3395,6 @@ The quick brown fox jumps over the lazy dog.
             }
             self.parked_drafts.push(saved);
         }
-        self.home_closed(key);
         let detach = tile.session.as_ref().map(|snapshot| {
             (
                 snapshot.session_id.clone(),
@@ -3435,6 +3444,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub(crate) fn resume(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.home_enabled() && self.home.saved.key == Some(key) {
+            self.resolve_home(key, false, cx);
+            return;
+        }
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -3494,6 +3507,13 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
+        if self.home_enabled()
+            && self.home.saved.key == Some(tile.key)
+            && !self.home.resolved
+            && !(self.can_queue_offline(tile) && tile.stored.is_some())
+        {
+            return false;
+        }
         self.can_queue_offline(tile)
             || self.boot == Boot::Ready
                 && self.current_overlay().is_none()
@@ -3843,14 +3863,18 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
+        if self.home_enabled() && self.home.saved.key == Some(key) {
+            // Home never takes the ordinary client session.create path.
+            if let Some(tile) = self.tile_mut(key) {
+                tile.creating = text;
+            }
+            self.resolve_home(key, true, cx);
+            return;
+        }
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
-        if text.is_none()
-            && tile.outbox.is_empty()
-            && !self.home_creating(key)
-            && !self.voice.creating(key)
-        {
+        if text.is_none() && tile.outbox.is_empty() && !self.voice.creating(key) {
             return;
         }
         let request_id = tile.create_id.clone();
@@ -3891,7 +3915,6 @@ The quick brown fox jumps over the lazy dog.
             if self.voice.creating(key) {
                 self.end_voice(Some("Could not open this chat for voice."));
             }
-            self.home_resume_failed(key, true, "Could not open the linked chat.", cx);
             self.fail_optimistic_send(key, true, cx);
         }
     }
@@ -3903,7 +3926,6 @@ The quick brown fox jumps over the lazy dog.
             self.route_forward.clear();
             self.active = key;
             self.resume_active(cx);
-            self.home_mark_seen(cx);
             self.schedule_save(cx);
             cx.notify();
         }

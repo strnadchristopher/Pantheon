@@ -1212,6 +1212,11 @@ def focused_chat_journey(window, out, log):
         empty_tab(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return True
+    if os.environ.get("PARITY_HOME_ONLY") == "1":
+        from shared_home_acceptance import journey as shared_home
+        shared_home(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return True
     if os.environ.get("PARITY_SESSION_CANVAS") == "1":
         from session_canvas_acceptance import journey as session_canvas
         session_canvas(window, out, log)
@@ -1668,7 +1673,7 @@ def main():
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PLUGINS_INVENTORY_ONLY",
-                 "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF"):
+                 "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

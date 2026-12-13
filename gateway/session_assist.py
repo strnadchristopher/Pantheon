@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.project_board_sessions import shelved_sessions, visible_rows
+from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
 from hermes_cli import session_assist_db as assist
 from persistence.core.errors import AuthorityRefusal
@@ -179,6 +180,8 @@ def _inferred_projects(store, home: Path, targets: dict[str, str]) -> dict[str, 
 
 def session_project(authority, session_id: str) -> Optional[dict]:
     store = authority_persistence(authority)
+    if is_home(store, session_id):
+        return None
     record = store.sessions.get(session_id)
     pid = record.project_id if record is not None else None
     if pid:
@@ -297,6 +300,17 @@ async def _sidebar(connection, ref, payload: dict):
                 raise
 
 
+async def _assign_detected_project(connection, ref, project: dict) -> bool:
+    try:
+        await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+    except AuthorityRefusal as exc:
+        store = authority_persistence(connection.authority)
+        if exc.reason != 'invalid_project' or not await asyncio.to_thread(is_home, store, ref.session_id):
+            raise
+        return False  # Home was adopted between project detection and the metadata write.
+    return True
+
+
 async def set_project(connection, ref, params):
     if set(params) != {'session_id', 'project_id'} or not isinstance(params['session_id'], str):
         raise AuthorityRefusal('invalid_params')
@@ -377,7 +391,8 @@ def _gather(authority, session_id: str, config: dict) -> dict:
         rows = store.messages.read_transcript(session_id, TranscriptRead(limit=12, latest=True, include_lineage=True))
         history = [{'role': r.role, 'content': r.content} for r in rows if r.role in ('user', 'assistant')]
     return {'record': record, 'projects': projects, 'titles': titles, 'history': history,
-            'repos': auto_route.dev_repos(config, cached_repos), 'assist': assist.try_get(home, session_id)}
+            'repos': auto_route.dev_repos(config, cached_repos), 'assist': assist.try_get(home, session_id),
+            'is_home': is_home(store, session_id)}
 
 
 def _quota(config: dict) -> Optional[dict]:
@@ -387,11 +402,14 @@ def _quota(config: dict) -> Optional[dict]:
     return None
 
 
-def _resolve_project(home: Path, assessment, facts, message: str, direct=None) -> tuple[Optional[dict], bool]:
+def _resolve_project(store, session_id, assessment, facts, message: str, direct=None) -> tuple[Optional[dict], bool]:
     """``(project dict, created)`` for the helper's verdict. A new project also needs the code-side
     evidence: the message names it, and it is a repo in the dev folders or recurs in recent titles."""
     from agent import auto_route
     from hermes_cli import projects_db as pdb
+    if is_home(store, session_id):
+        return None, False  # this chat may have become Home while a helper was in flight
+    home = Path(store.scope.profile_dir)
     if direct:
         from gateway.project_intent import ensure_project
         with _projects(home) as conn:
@@ -504,6 +522,7 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
     from agent import auto_route, prompt_enhancer
     from gateway.session_policy import profile_config
     authority, home = connection.authority, _home(connection.authority)
+    store = authority_persistence(authority)
     config = await asyncio.to_thread(profile_config, authority)
     facts = await asyncio.to_thread(_gather, authority, ref.session_id, config)
     record = facts['record']
@@ -512,7 +531,7 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
     first = not (record.message_count or 0)
     state = facts['assist'].get('auto_state')
     route_now = triage or (first and state == 'pending')
-    stored_pid = record.project_id  # None: never set; "": detached by hand; else assigned
+    stored_pid = '' if facts['is_home'] else record.project_id  # None permits project detection.
     detect_now = stored_pid is None and (facts['assist'].get('project_checks') or 0) < assist.PROJECT_CHECK_LIMIT
     # A prompt sent while a turn runs is a follow-up to it (it queues or steers): sent as typed.
     running = False
@@ -546,14 +565,18 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
             updates.update(routed)
     if direct or (first and detect_now):
         await asyncio.to_thread(assist.bump_project_checks, home, ref.session_id)
-        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text, direct)
-        if project is not None:
-            await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+        project, created = await asyncio.to_thread(_resolve_project, store, ref.session_id, verdict, facts, text, direct)
+        if project is not None and await _assign_detected_project(connection, ref, project):
             current = project
             updates.update(project={'id': project['id'], 'name': project['name'], 'color': project['color']},
                            project_created=created)
     elif detect_now and not first:
         _spawn_recheck(connection, ref, config, text, facts, quota)
+    if current is not None and await asyncio.to_thread(is_home, store, ref.session_id):
+        # A project-aware rewrite may have finished after this ordinary chat became Home.
+        current = enhanced = None
+        updates.pop('project', None)
+        updates.pop('project_created', None)
     sent = enhanced.text if enhanced is not None and enhanced.enhanced else text
     if current is not None:
         digest = assist.project_digest(current['id'], current.get('instructions') or '')
@@ -580,13 +603,15 @@ def _spawn_recheck(connection, ref, config, text, facts, quota) -> None:
         await asyncio.to_thread(assist.bump_project_checks, home, ref.session_id)
         verdict = await asyncio.to_thread(auto_route.assess, config, text, projects=facts['projects'],
                                           repos=facts['repos'], titles=facts['titles'], quota=quota)
-        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text)
+        project, created = await asyncio.to_thread(
+            _resolve_project, authority_persistence(connection.authority), ref.session_id, verdict, facts, text)
         if project is None:
             return
         record = await asyncio.to_thread(authority_persistence(connection.authority).sessions.get, ref.session_id)
         if record is None or record.project_id is not None:  # set by hand meanwhile: it sticks
             return
-        await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
+        if not await _assign_detected_project(connection, ref, project):
+            return
         badge = {'id': project['id'], 'name': project['name'], 'color': project['color']}
         await asyncio.to_thread(_fix_title, connection.authority, ref.session_id, badge)
         _publish(connection.authority, ref.session_id, {'project': badge, 'project_created': created})

@@ -61,6 +61,8 @@ class CanonicalCreateParams(ProfileParams):
 
 
 class CanonicalResumeParams(ProfileParams):
+    # session_id is only a first-use Home migration candidate.
+    home: bool = False
     session_id: str = ''
     title: str | None = None
     # Bare `-c` / `--resume latest`: the owner resolves the most recent session of this surface

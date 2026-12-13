@@ -71,7 +71,8 @@ def pending_rows(authority, ref):
     client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
     transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    rows = {row['admission_id']: row for row in authority._pending_rows(ref)
+            if (row['payload'].get('local_automation_v1') or {}).get('home_result') is not True}
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         with live.event_stream.lock:

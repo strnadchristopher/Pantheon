@@ -383,7 +383,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
 
 
 def recover_session_inputs(holder, *, epoch: int) -> int:
-    """Never replay started work. Live worker adoption is a separate explicit operation."""
+    """Fence lost work. Only Home notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
         _epoch(conn, epoch)
         from ..workers._runtime_workers import retire_stale_children
@@ -392,6 +392,13 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
+        conn.execute(
+            """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
+               WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'
+                 AND request_id LIKE '["cron",%'
+                 AND json_extract(payload_json, '$.local_automation_v1.home_result') = 1""",
+            (epoch,),
+        )
         status = transition_admission(AdmissionStatus.STARTED, AdmissionStatus.UNKNOWN)
         return conn.execute("UPDATE session_admissions SET status=? WHERE status=? AND owner_epoch!=?",
                             (status, AdmissionStatus.STARTED, epoch)).rowcount

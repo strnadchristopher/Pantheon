@@ -648,6 +648,22 @@ function applyDeferredPickOutcome(
   }
 }
 
+function applySessionUpdate(
+  ev: AnyGatewayEvent,
+  sid: null | string | undefined,
+  gw: GatewayEventHandlerContext['gateway']['gw'],
+  sys: (text: string) => void,
+  resumeById: GatewayEventHandlerContext['session']['resumeById']
+): void {
+  const payload = ev.payload as Record<string, unknown> | undefined
+
+  if (sid && ev.session_id === sid && payload?.transcript_changed === true) {
+    void resumeById(sid)
+  }
+
+  applyDeferredPickOutcome(payload, sid, gw, sys)
+}
+
 interface SessionInfoSinks {
   appendMessage: (msg: Msg) => void
   setHistoryItems: GatewayEventHandlerContext['transcript']['setHistoryItems']
@@ -1263,7 +1279,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'session.updated' as typeof ev.type:
-        applyDeferredPickOutcome(ev.payload as Record<string, unknown> | undefined, sid, gw, sys)
+        applySessionUpdate(ev, sid, gw, sys, resumeById)
 
         return
 

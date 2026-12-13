@@ -127,7 +127,9 @@ impl HomeThread {
 pub struct Home {
     pub enabled: bool,
     pub key: Option<u64>,
+    // Cache/migration candidate only: session.resume(home=true) owns Home identity.
     pub session: Option<String>,
+    // Retained for reading old workspace files; Home no longer creates chapters or threads.
     pub previous: Option<String>,
     pub threads: Vec<HomeThread>,
     pub seen: Vec<String>,
