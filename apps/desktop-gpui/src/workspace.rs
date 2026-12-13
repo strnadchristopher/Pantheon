@@ -2574,6 +2574,27 @@ The quick brown fox jumps over the lazy dog.
                 tile.tool = None;
             }
         }
+        // The canonical gateway publishes both the instant and refined title via
+        // session.info. Apply only after the replay and generation fences above.
+        if matches!(event.kind.as_str(), "session.info" | "session.title")
+            && let Some(title) = event.text("title").map(str::trim).filter(|s| !s.is_empty())
+            && let Some(stored) = tile.stored.clone()
+            && tile.session.as_ref().and_then(|s| s.info.title.as_deref()) != Some(title)
+        {
+            tile.title = title.to_owned();
+            if let Some(session) = &mut tile.session {
+                session.info.title = Some(title.to_owned());
+            }
+            for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                if row.session_id == stored || row.resolved_id.as_deref() == Some(&stored) {
+                    row.title = title.to_owned();
+                }
+            }
+            self.rows_etag = None;
+            self.refresh_list(false, cx);
+            self.schedule_save(cx);
+        }
+        let tile = self.tile_mut(key).expect("located tile");
         let voice_text =
             (event.kind == "message.complete" && voice_active).then(|| tile.stream.clone());
         self.voice_event(key, &event, voice_text);
@@ -2786,11 +2807,6 @@ The quick brown fox jumps over the lazy dog.
                 }
                 if let Ok(pending) = serde_json::from_value(event.payload["pending"].clone()) {
                     tile.pending = pending;
-                }
-            }
-            "session.title" => {
-                if let Some(title) = event.text("title") {
-                    tile.title = title.to_owned();
                 }
             }
             "tool.generating" | "tool.start" => {
