@@ -75,6 +75,9 @@ class Fixture:
     def __init__(self, first_run, long_mode=False):
         self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
+        # PARITY_ERROR_TRAY_ONLY=1: every archive is refused, so the error tray fills.
+        self.refuse_archive = os.environ.get("PARITY_ERROR_TRAY_ONLY") == "1"
+        self.refused_archives = 0
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
@@ -267,6 +270,13 @@ class Fixture:
                 raise ValueError("invalid params")
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
+        if method == "session.archive" and self.refuse_archive:
+            # Gateway reasons are codes; the last one repeats so the tray folds it.
+            reasons = ("session_store_read_only_while_a_schema_migration_runs_retry_after_it_ends",
+                       "session_locked", "archive_quota_exceeded", "gateway_busy",
+                       "permission_denied", "store_unavailable", "lock_timeout", "disk_full")
+            self.refused_archives += 1
+            raise ValueError(reasons[min(self.refused_archives, len(reasons)) - 1])
         if method == "session.archive":
             row = self.sessions.get(p.get("session_id"))
             if row is None:
