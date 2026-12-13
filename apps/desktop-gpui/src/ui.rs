@@ -2233,6 +2233,8 @@ impl Workspace {
             .iter()
             .position(|other| other.key == self.active)
             .into();
+        // Anchors such as `project-header/{key}` name tiles by key, not position.
+        state["activeKey"] = self.active.into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
         state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
