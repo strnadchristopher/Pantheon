@@ -387,11 +387,15 @@ def _quota(config: dict) -> Optional[dict]:
     return None
 
 
-def _resolve_project(home: Path, assessment, facts, message: str) -> tuple[Optional[dict], bool]:
+def _resolve_project(home: Path, assessment, facts, message: str, direct=None) -> tuple[Optional[dict], bool]:
     """``(project dict, created)`` for the helper's verdict. A new project also needs the code-side
     evidence: the message names it, and it is a repo in the dev folders or recurs in recent titles."""
     from agent import auto_route
     from hermes_cli import projects_db as pdb
+    if direct:
+        from gateway.project_intent import ensure_project
+        with _projects(home) as conn:
+            return ensure_project(conn, direct)
     if assessment is None or assessment.project_match == 'none':
         return None, False
     with _projects(home) as conn:
@@ -404,12 +408,8 @@ def _resolve_project(home: Path, assessment, facts, message: str) -> tuple[Optio
                 and auto_route.is_frequent(assessment.project_name, repos=facts['repos'], titles=facts['titles'])):
             return None, False
         name = auto_route.canonical_name(assessment.project_name, facts['repos'])
-        found = pdb.find_by_name(conn, name)
-        if found is not None:
-            return found.to_dict(), False
-        pid = pdb.create_project(conn, name=name, color=pdb.pick_color(conn), auto_created=True)
-        created = pdb.get_project(conn, pid)
-        return (created.to_dict(), True) if created is not None else (None, False)
+        from gateway.project_intent import ensure_project
+        return ensure_project(conn, name)
 
 
 def project_block(project: dict) -> str:
@@ -519,13 +519,15 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
     with contextlib.suppress(Exception):
         running = authority._handle(ref).execution_state == 'running'
     running = running or bool(params.get('queued'))
+    from gateway.project_intent import explicit_name
+    direct = explicit_name(text, facts) if stored_pid is None and not running else None
     quota = await asyncio.to_thread(_quota, config)
     current = None
     if stored_pid:
         current = next((p for p in facts['projects'] if p['id'] == stored_pid), None)
 
     async def assessment():
-        if not (route_now or (detect_now and first)):
+        if not (route_now or (detect_now and first and not direct)):
             return None
         return await asyncio.to_thread(auto_route.assess, config, text, projects=facts['projects'],
                                        repos=facts['repos'], titles=facts['titles'], quota=quota)
@@ -542,9 +544,9 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
         routed = await _apply_route(connection, ref, config, verdict, quota)
         if routed:
             updates.update(routed)
-    if first and detect_now:
+    if direct or (first and detect_now):
         await asyncio.to_thread(assist.bump_project_checks, home, ref.session_id)
-        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text)
+        project, created = await asyncio.to_thread(_resolve_project, home, verdict, facts, text, direct)
         if project is not None:
             await _sidebar(connection, ref, {'project_membership': {'state': 'assigned', 'project_id': project['id']}})
             current = project
