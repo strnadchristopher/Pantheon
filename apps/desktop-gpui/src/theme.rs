@@ -12,7 +12,6 @@ pub const RAIL_NAV_TOP: f32 = 79.;
 pub const ARCHIE_RAIL: f32 = RAIL_BUTTON + 8.;
 pub const SIDEBAR: f32 = 340.;
 pub const FRAME_RADIUS: f32 = 15.;
-pub const CHAT_WIDTH: f32 = hermes_desktop_gpui::landing::CONVERSATION_WIDTH;
 pub const LANDING_WIDTH: f32 = 640.;
 pub const CONTENT_PAD: f32 = hermes_desktop_gpui::landing::COMPOSER_INSET;
 pub const COMPOSER_FLOOR: f32 = hermes_desktop_gpui::landing::COMPOSER_FLOOR;

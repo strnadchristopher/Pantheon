@@ -359,27 +359,7 @@ pub(super) fn shortened(path: &str) -> String {
     )
 }
 pub(super) fn data_image(url: &str) -> Option<ImageSource> {
-    let (header, data) = url.split_once(',')?;
-    if data.len() > 12 * 1024 * 1024 || !header.ends_with(";base64") {
-        return None;
-    }
-    let format = match header
-        .strip_prefix("data:image/")?
-        .strip_suffix(";base64")?
-    {
-        "png" => ImageFormat::Png,
-        "jpeg" | "jpg" => ImageFormat::Jpeg,
-        "webp" => ImageFormat::Webp,
-        "gif" => ImageFormat::Gif,
-        "svg+xml" => ImageFormat::Svg,
-        _ => return None,
-    };
-    Some(ImageSource::Image(Arc::new(Image::from_bytes(
-        format,
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .ok()?,
-    ))))
+    crate::transcript_media::data_image(url).map(ImageSource::Image)
 }
 fn highlight_line(line: &str, language: &str, palette: Palette) -> StyledText {
     let mut highlights = Vec::new();

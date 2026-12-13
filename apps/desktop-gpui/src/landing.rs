@@ -170,11 +170,7 @@ pub fn dock_width(stage: f32) -> f32 {
 }
 
 pub fn conversation_dock_width(stage: f32) -> f32 {
-    ((stage - 2. * LANDING_GUTTER)
-        .max(0.)
-        .min(CONVERSATION_WIDTH)
-        + 2. * DOCK_GRAB_MARGIN)
-        .min(stage.max(0.))
+    ((stage - 2. * LANDING_GUTTER).max(0.) + 2. * DOCK_GRAB_MARGIN).min(stage.max(0.))
 }
 
 pub fn conversation_dock_insets(compact: bool, tight_window: bool) -> (f32, f32) {
@@ -481,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             conversation_dock_width(1400.),
-            CONVERSATION_WIDTH + 2. * DOCK_GRAB_MARGIN
+            1400. - 2. * LANDING_GUTTER + 2. * DOCK_GRAB_MARGIN
         );
         assert_eq!(portal_conversation_dock_insets(false, true), (8., 12.));
         assert_eq!(portal_conversation_dock_insets(true, false), (8., 12.));

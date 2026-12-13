@@ -21,6 +21,18 @@ PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
 INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
+CANVAS_BOT = "canvas-persistent"
+CANVAS_CHAT = "canvas-normal"
+CANVAS_BOARD = "canvas-board"
+CANVAS_BOARD_ID = "cab01234"
+CANVAS_PROMPT = "Show the launcher"
+CANVAS_MEDIA = "/home/synthetic/.cache/praxis/launcher-dark.png"
+CANVAS_MISSING = "/home/synthetic/.cache/praxis/missing.png"
+CANVAS_LITERAL = "MEDIA:/synthetic/code-literal.png"
+CANVAS_USER = "Can we review the release?"
+CANVAS_PROSE = "The release is ready. The notes include the UI, the preview and the final verification."
+CANVAS_CODE = "def release_ready():\n    return True"
+CANVAS_TAIL = "The transcript continues below the board."
 
 
 def composer_before_request(fixture, method, params):
@@ -96,6 +108,12 @@ class Fixture:
             if os.environ.get("PARITY_PROCESS_SPILL"):
                 self.seed_process_spill()
         self.seed_rightbar()
+        self.session_canvas = bool(self.native_fixtures and self.quota_log_path
+                                   and os.environ.get("PARITY_SESSION_CANVAS") == "1")
+        self.canvas_pending = None
+        self.canvas_media_delivered = False
+        if self.session_canvas:
+            self.seed_session_canvas()
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -533,6 +551,47 @@ class Fixture:
             raise ValueError("unsupported_rightbar_route")
         return {"ok": True}
 
+    def seed_session_canvas(self):
+        def seed(sid, title, user, assistant, canonical=False):
+            self.sessions[sid] = {"title": title, "messages": [], "running": False,
+                                  "seq": 0, "generation": 0, "prompts": [],
+                                  "canonical_bot_chat": canonical}
+            # Stable synthetic row IDs, outside the fixture's later live allocation.
+            self.sessions[sid]["messages"] = [
+                {"role": "user", "text": user, "row_id": 900001},
+                {"role": "assistant", "text": assistant, "row_id": 900002},
+            ]
+        seed(CANVAS_BOARD, "Launch review", "Show the launch review board.",
+             f"Review the board.\n\n::blocks{{id={CANVAS_BOARD_ID}}}\n\n{CANVAS_TAIL}")
+        seed(CANVAS_CHAT, "Bot Chat", CANVAS_USER,
+             f"The release is **ready**. The notes include the *UI*, the preview and the final verification.\n\n"
+             f"```python\n{CANVAS_CODE}\n```")
+        seed(CANVAS_BOT, "Release observatory", "Are you available?",
+             "I am monitoring the release.", canonical=True)
+
+    def session_canvas_board(self, path):
+        if path.endswith("/state"):
+            return {"state": {}}
+        return {"version": 2, "blocks": [
+            {"type": "heading", "text": "Launch readiness"},
+            {"type": "checklist", "items": [f"Review release checkpoint {number:02}"
+                                            for number in range(1, 19)]},
+            *[{"type": "text", "text": f"Checkpoint {number:02} reviewed by the release team."}
+              for number in range(19, 52)],
+            {"type": "heading", "text": "End of the launch review"},
+        ]}
+
+    def session_canvas_image(self, params):
+        path, session = params.get("path"), params.get("session_id")
+        with self.quota_log_path.with_name("session-canvas-media.jsonl").open("a", encoding="utf-8") as audit:
+            audit.write(json.dumps({"path": path, "session_id": session,
+                                    "running": self.sessions.get(session, {}).get("running", False)}) + "\n")
+        if session != CANVAS_CHAT or path != CANVAS_MEDIA:
+            raise ValueError("synthetic_image_unavailable")
+        self.canvas_media_delivered = self.canvas_pending is not None
+        return {"dataUrl": "data:image/png;base64," + base64.b64encode(
+            (self.native_fixtures / "photo.png").read_bytes()).decode()}
+
     def seed_realistic(self):
         """Opt-in (PARITY_REALISTIC=1): ~30 titled chats and one long transcript with tall tool/log blocks."""
         titles = ["Fix the Windows launcher crash on startup", "Plan the Q1 roadmap for Pantheon", "Why does the gateway restart loop?",
@@ -662,6 +721,8 @@ class Fixture:
             return self.python_plugin_reply(plugin, route["body"])
         path = route.get("path", "").split("?", 1)[0]
         if plugin == "hermes-genui":
+            if self.session_canvas and path in {f"/blocks/{CANVAS_BOARD_ID}", f"/blocks/{CANVAS_BOARD_ID}/state"}:
+                return self.session_canvas_board(path)
             staged = self.genui_acceptance_reply(route)
             if staged is not None:
                 return staged
@@ -766,6 +827,8 @@ class Fixture:
         info = {"profile_id": PROFILE, "profile_name": "default",
                 "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
                 "reasoning_effort": row.get("effort", "medium")}
+        if self.session_canvas:
+            info["canonical_bot_chat"] = row.get("canonical_bot_chat", False)
         if getattr(self, "r5_on", False):
             # `project` is the older folder field; the chat's project is `session_project`.
             info.update(provider=row.get("provider", "mock"), auto_routed=bool(row.get("auto_routed")),
@@ -1060,6 +1123,8 @@ class Fixture:
                 "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
+        if self.session_canvas and route == "/api/fs/read-data-url":
+            return self.session_canvas_image(params)
         if self.activity and route in {"/api/git/status", "/api/git/review/list"}:
             if route.endswith("status"):
                 return {"branch": "polish/activity", "changed": 3, "added": 84, "removed": 16, "detached": False}
@@ -1205,7 +1270,11 @@ class Fixture:
                    "ref": {"profile_id": PROFILE, "session_id": sid}}
         self.inputs[key] = receipt
         self.event(sid, "message.start", {"text": text})
-        if text.casefold() == "fixture activity":
+        if self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
+            part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
+            self.canvas_pending = sid, part
+            self.event(sid, "message.delta", {"text": part, "offset": 0})
+        elif text.casefold() == "fixture activity":
             self.start_activity(sid)
         elif self.parity and text == self.parity["prompt"]:
             partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
@@ -1237,6 +1306,22 @@ class Fixture:
         return receipt
 
     def release_stream(self):
+        if self.canvas_pending is not None and self.canvas_media_delivered:
+            sid, part = self.canvas_pending
+            self.canvas_pending = None
+            self.canvas_media_delivered = False
+            gate = self.quota_log_path.with_name("session-canvas-live.hold")
+            deadline = time.monotonic() + 20
+            while gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if gate.exists():
+                raise TimeoutError("session canvas stream gate was not released")
+            rest = (f"\nThe preview is followed by these notes.\n\n"
+                    f"MEDIA:{CANVAS_MISSING}\n\n```text\n{CANVAS_LITERAL}\n```")
+            text = part + rest
+            self.event(sid, "message.delta", {"text": rest, "offset": len(part)})
+            final_row_id = self.append_message(sid, "assistant", text)
+            self.finish_reply(sid, text, "complete", final_row_id)
         if self.held_stop is not None:
             sid, gate = self.held_stop
             self.held_stop = None

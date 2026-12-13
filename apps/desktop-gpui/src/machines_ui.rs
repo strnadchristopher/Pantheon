@@ -315,6 +315,7 @@ impl Workspace {
                 "Signed out"
             }
             .into(),
+            cx,
         );
         self.boot_recovery.reset();
         let task = cx.background_spawn(async move {

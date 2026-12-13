@@ -101,7 +101,14 @@ fn preparse_tail(messages: &[Message]) -> Vec<(usize, Arc<Vec<MdBlock>>)> {
         if matches!(msg.role.as_str(), "assistant" | "user") {
             let text = msg.text_str();
             if !text.is_empty() {
-                out.push((idx, Arc::new(markdown::parse(&text))));
+                out.push((
+                    idx,
+                    Arc::new(if msg.role == "assistant" {
+                        markdown::parse_assistant(&text)
+                    } else {
+                        markdown::parse(&text)
+                    }),
+                ));
             }
         }
     }

@@ -34,6 +34,42 @@ async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch
         {**info, 'profile_name': 'default', 'desktop_protocol': 'hermes-gateway-v1', 'lazy': False})
 
 
+@pytest.mark.asyncio
+async def test_bot_chat_chrome_uses_the_persistent_owner(tmp_path, monkeypatch):
+    from gateway.session_local import _is_canonical_bot_chat
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.test_session_create_tier_cwd import _owner
+
+    monkeypatch.chdir(tmp_path)
+    store, _, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'base-model', 'provider': 'auto'}},
+    )
+    try:
+        response = await owner.dispatch({'id': 'normal', 'method': 'session.create', 'params': {
+            'request_id': 'normal', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        assert response['result']['info']['canonical_bot_chat'] is False
+
+        response = await owner.dispatch({'id': 'bot', 'method': 'session.create', 'params': {
+            'request_id': 'bot', 'source': 'gui', 'title': 'Bot Chat', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        assert response['result']['info']['canonical_bot_chat'] is True
+
+        bot = response['result']['stored_session_id']
+        authority.persistence.sessions.set_title(bot, 'Retired conversation')
+        seed_session(authority.persistence, 'api_impostor', 'api_server', title='Bot Chat')
+        response = await owner.dispatch({'id': 'resume', 'method': 'session.resume', 'params': {
+            'session_id': bot,
+        }})
+        assert response['result']['info']['canonical_bot_chat'] is False
+        row = authority.persistence.sessions.get('api_impostor')
+        assert row.title == 'Bot Chat'
+        assert _is_canonical_bot_chat(authority, authority.persistence, row) is False
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
 def test_lazy_session_info_uses_the_policy_route_provider(tmp_path):
     """Regression for #139015: resumed Desktop sessions need the picker route identity."""
     from gateway.session_local import _session_provider

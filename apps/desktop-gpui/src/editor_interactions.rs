@@ -23,9 +23,11 @@ impl Render for Editor {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
                 if let Some(layout) = &this.layout {
                     let maximum = (layout.height - layout.viewport.size.height).max(px(0.));
-                    if maximum > px(0.) {
-                        this.scroll = (this.scroll - event.delta.pixel_delta(layout.line_height).y)
-                            .clamp(px(0.), maximum);
+                    let next = (this.scroll - event.delta.pixel_delta(layout.line_height).y)
+                        .clamp(px(0.), maximum);
+                    // Let the enclosing board or transcript scroll at the editor's edge.
+                    if next != this.scroll {
+                        this.scroll = next;
                         this.reveal_caret = false;
                         cx.stop_propagation();
                         cx.notify();

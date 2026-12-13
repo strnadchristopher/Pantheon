@@ -233,6 +233,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let key = tile.key;
+        let title = self.tile_title(tile);
+        let bot = tile.canonical_bot_chat;
         let active = key == self.active || self.tabs.len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
@@ -260,6 +262,27 @@ impl Workspace {
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
             .pr(px(8.))
+            .when(bot, |header| {
+                let ink = palette.brand_ink;
+                header
+                    .children(probe::region(
+                        &self.probe,
+                        format!("bot-chat-header/{key}"),
+                        None,
+                    ))
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(ink.opacity(if palette.dark { 0.12 } else { 0.09 }), 0.),
+                        linear_color_stop(ink.opacity(0.0), 1.),
+                    )))
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(
+                        linear_gradient(
+                            90.,
+                            linear_color_stop(ink.opacity(0.28), 0.),
+                            linear_color_stop(ink.opacity(0.025), 1.),
+                        ),
+                    ))
+            })
             .when(leading, |header| {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
@@ -305,10 +328,33 @@ impl Workspace {
                     )
                 },
             )
+            .when(bot, |header| {
+                header.child(
+                    row()
+                        .relative()
+                        .flex_none()
+                        .gap(px(7.))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("bot-chat-identity/{key}"),
+                            None,
+                        ))
+                        .child(crate::brand::wordmark(palette.dark, 12.))
+                        .when(title != "Bot Chat", |identity| {
+                            identity.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.brand_ink)
+                                    .child("Bot Chat"),
+                            )
+                        }),
+                )
+            })
             .child(
                 crate::ui::pantheon_ui::chat_name(
                     self.tile_project(tile).as_ref(),
-                    self.tile_title(tile),
+                    title,
                     if active { palette.ink } else { palette.muted },
                     palette,
                 )

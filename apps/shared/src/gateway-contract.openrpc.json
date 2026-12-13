@@ -11311,6 +11311,18 @@
             "default": null,
             "title": "Archived"
           },
+          "canonical_bot_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Canonical Bot Chat"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -12296,6 +12308,18 @@
             ],
             "default": null,
             "title": "Archived"
+          },
+          "canonical_bot_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Canonical Bot Chat"
           },
           "started_at": {
             "anyOf": [

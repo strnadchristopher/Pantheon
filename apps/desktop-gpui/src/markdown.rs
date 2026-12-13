@@ -39,9 +39,121 @@ pub enum MdBlock {
         alt: String,
     },
     Rule,
+    NativeDirective {
+        name: String,
+        resource: String,
+        literal: String,
+    },
+    /// A whole-line `MEDIA:<path>` delivery directive, in its authored position.
+    /// `settled` is false only for a live reply's last line, which may still grow.
+    Media {
+        path: String,
+        settled: bool,
+    },
+}
+
+/// The path of a whole-line `MEDIA:` directive, as the gateway's delivery
+/// extraction reads it: bare, or the value (or whole line) in single or double
+/// quotes. Backtick-wrapped lines and indented code are literals, not media.
+fn media_directive(line: &str) -> Option<String> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let mut rest = line[indent..].trim_end();
+    let outer = rest.chars().next().filter(|c| matches!(c, '"' | '\''));
+    if let Some(quote) = outer {
+        rest = rest.strip_prefix(quote)?.strip_suffix(quote)?;
+    }
+    let value = rest.strip_prefix("MEDIA:")?.trim();
+    let value = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => value
+            .strip_prefix(quote)?
+            .strip_suffix(quote)
+            .filter(|inner| !inner.contains(quote))?,
+        _ if value.contains('`') || (outer.is_none() && value.contains(char::is_whitespace)) => {
+            return None;
+        }
+        _ => value,
+    };
+    (!value.is_empty() && !value.contains(['\n', '\r'])).then(|| value.to_owned())
 }
 
 pub fn parse(src: &str) -> Vec<MdBlock> {
+    parse_markdown(src)
+}
+
+pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
+    parse_live(src, true)
+}
+
+/// A streaming reply's last line may still be a partial path. Native boards
+/// mount after settlement, when the plugin host can open their saved resource.
+pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
+    if !src.contains("MEDIA:") && !(complete && src.contains("::")) {
+        return parse_markdown(src);
+    }
+    // Protect Markdown code (including multiline spans and nested fences)
+    // and containers whose contents should keep their authored structure.
+    let mut protected = Parser::new_ext(src, markdown_options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Code(_)
+            | Event::InlineHtml(_)
+            | Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::BlockQuote(_)
+                | Tag::List(_)
+                | Tag::HtmlBlock
+                | Tag::Table(_),
+            ) => Some(range),
+            _ => None,
+        })
+        .peekable();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut offset = 0;
+    for line in src.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        while protected.peek().is_some_and(|range| range.end <= at) {
+            protected.next();
+        }
+        if protected.peek().is_some_and(|range| range.start < offset) {
+            continue;
+        }
+        let block = if let Some(path) = media_directive(line) {
+            MdBlock::Media {
+                path,
+                settled: complete || line.ends_with('\n'),
+            }
+        } else if complete
+            && line.len() - line.trim_start_matches(' ').len() <= 3
+            && !line.trim_start_matches(' ').starts_with('\t')
+            && let Some((name, resource)) = crate::native_plugins::directive(line)
+        {
+            MdBlock::NativeDirective {
+                name: name.into(),
+                resource,
+                literal: line.trim().into(),
+            }
+        } else {
+            continue;
+        };
+        out.extend(parse_markdown(&src[start..at]));
+        out.push(block);
+        start = offset;
+    }
+    out.extend(parse_markdown(&src[start..]));
+    out
+}
+
+fn markdown_options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
+}
+
+fn parse_markdown(src: &str) -> Vec<MdBlock> {
     let mut out = Vec::new();
     let mut inline = Inline {
         text: String::new(),
@@ -91,10 +203,7 @@ pub fn parse(src: &str) -> Vec<MdBlock> {
         });
     };
 
-    for event in Parser::new_ext(
-        src,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES,
-    ) {
+    for event in Parser::new_ext(src, markdown_options()) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 flush(
@@ -331,6 +440,82 @@ fn push(inline: &mut Inline, text: &str, style: Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn media(path: &str) -> MdBlock {
+        MdBlock::Media {
+            path: path.into(),
+            settled: true,
+        }
+    }
+
+    #[test]
+    fn media_lines_become_blocks_in_authored_order() {
+        let blocks = parse_assistant(
+            "Before the shot.\nMEDIA:/home/u/.cache/a/launcher-dark.png\nBetween.\n\n\"MEDIA:/tmp/b c.png\"\nMEDIA: '/srv/q.jpg'\nAfter.",
+        );
+        assert!(matches!(&blocks[0], MdBlock::Paragraph(p) if p.text == "Before the shot."));
+        assert_eq!(blocks[1], media("/home/u/.cache/a/launcher-dark.png"));
+        assert!(matches!(&blocks[2], MdBlock::Paragraph(p) if p.text == "Between."));
+        assert_eq!(blocks[3], media("/tmp/b c.png"));
+        assert_eq!(blocks[4], media("/srv/q.jpg"));
+        assert!(matches!(&blocks[5], MdBlock::Paragraph(p) if p.text == "After."));
+        assert_eq!(blocks.len(), 6);
+    }
+
+    #[test]
+    fn media_code_literals_stay_text() {
+        let src = "Use `MEDIA:/x.png` inline.\n\n`MEDIA:/y.png`\n\n    MEDIA:/indented.png\n\n```text\nMEDIA:/fenced.png\n```\n\n~~~~\nMEDIA:/tilde.png\n```\nMEDIA:/still-fenced.png\n~~~~\nsee MEDIA:/mid-sentence.png here";
+        let blocks = parse_assistant(src);
+        assert!(!blocks.iter().any(|b| matches!(b, MdBlock::Media { .. })));
+        let code: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                MdBlock::Code { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(code.iter().any(|t| t.contains("MEDIA:/fenced.png")));
+        assert!(code.iter().any(|t| t.contains("MEDIA:/still-fenced.png")));
+        assert_eq!(media_directive("MEDIA:/a b.png"), None);
+        assert_eq!(media_directive("MEDIA:"), None);
+        assert_eq!(media_directive("'MEDIA:/q.png\""), None);
+    }
+
+    #[test]
+    fn assistant_boards_and_media_share_the_markdown_reading_order() {
+        let source = "A **formatted** reply.\n\n::blocks{id=cab01234}\n\nMEDIA:/tmp/shot.png\n\n```text\n::blocks{id=bad01234}\nMEDIA:/tmp/example.png\n```\n\nBelow.";
+        let blocks = parse_assistant(source);
+        assert!(
+            matches!(&blocks[0], MdBlock::Paragraph(p) if p.text == "A formatted reply." && p.spans.iter().any(|(_, s)| s.bold))
+        );
+        assert!(
+            matches!(&blocks[1], MdBlock::NativeDirective { resource, .. } if resource == "cab01234")
+        );
+        assert_eq!(blocks[2], media("/tmp/shot.png"));
+        assert!(matches!(&blocks[3], MdBlock::Code { text, .. } if text.contains("MEDIA:")));
+        assert!(matches!(&blocks[4], MdBlock::Paragraph(p) if p.text == "Below."));
+        assert!(
+            !parse(source)
+                .iter()
+                .any(|b| matches!(b, MdBlock::Media { .. } | MdBlock::NativeDirective { .. }))
+        );
+    }
+
+    #[test]
+    fn live_tail_media_is_unsettled_until_its_line_ends() {
+        assert_eq!(
+            parse_live("Here:\nMEDIA:/tmp/par", false)[1],
+            MdBlock::Media {
+                path: "/tmp/par".into(),
+                settled: false
+            }
+        );
+        assert_eq!(
+            parse_live("MEDIA:/tmp/a.png\n", false)[0],
+            media("/tmp/a.png")
+        );
+        assert_eq!(parse_assistant("MEDIA:/tmp/a.png")[0], media("/tmp/a.png"));
+    }
 
     #[test]
     fn soft_breaks_preserve_the_authored_lines() {

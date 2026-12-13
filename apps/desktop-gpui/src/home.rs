@@ -230,6 +230,7 @@ impl Workspace {
         // first turn. Keep any unsent draft when that ID expires or is deleted.
         if let Some(tile) = self.tile_mut(key) {
             tile.stored = None;
+            tile.canonical_bot_chat = false;
             tile.drop_preview();
             tile.messages.clear();
             tile.parsed_messages.clear();

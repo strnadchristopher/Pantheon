@@ -60,9 +60,13 @@ mod updates;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
-use crate::editor::Editor;
+use crate::{
+    editor::Editor,
+    transcript_selection::{FetchMedia, Media},
+};
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
+use hermes_desktop_gpui::right_sidebar::ReadImage;
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
 use hermes_desktop_gpui::workspace_lifecycle::{
@@ -210,13 +214,14 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub list: ListState,
     pub(crate) selection: Entity<crate::transcript_selection::Selection>,
-    _selection_subscription: Subscription,
+    _selection_subscriptions: [Subscription; 2],
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
     list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
     pub session: Option<Snapshot>,
+    pub(crate) canonical_bot_chat: bool,
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
@@ -337,6 +342,9 @@ impl Tile {
                 }
             },
         );
+        let media = cx.subscribe(&selection, move |app, _, request: &FetchMedia, cx| {
+            app.read_transcript_media(key, &request.0, cx);
+        });
         Self {
             artifacts: Vec::new(),
             preview: false,
@@ -347,7 +355,7 @@ impl Tile {
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             selection,
-            _selection_subscription: subscription,
+            _selection_subscriptions: [subscription, media],
             editing_message: None,
             pane_focus: cx.focus_handle(),
             pane_focused: false,
@@ -361,6 +369,7 @@ impl Tile {
             list_stream_dirty: false,
             thread: std::cell::OnceCell::new(),
             session: None,
+            canonical_bot_chat: false,
             cwd: None,
             messages: Vec::new(),
             parsed_messages: Vec::new(),
@@ -509,6 +518,7 @@ impl Tile {
             self.live_activity.files = None;
         }
         self.cwd = snapshot.info.cwd.take();
+        self.canonical_bot_chat = snapshot.info.canonical_bot_chat == Some(true);
         self.session = Some(snapshot);
         if !self.editing_effort {
             self.draft_effort = None;
@@ -641,7 +651,15 @@ impl Tile {
     }
 
     pub(crate) fn parsed_blocks(&self, msg_ix: usize) -> Arc<Vec<MdBlock>> {
-        let parse = || Arc::new(markdown::parse(&self.messages[msg_ix].text_str()));
+        let parse = || {
+            let message = &self.messages[msg_ix];
+            let text = message.text_str();
+            Arc::new(if message.role == "assistant" {
+                markdown::parse_assistant(&text)
+            } else {
+                markdown::parse(&text)
+            })
+        };
         match self.parsed_messages.get(msg_ix) {
             Some(cell) => cell.get_or_init(parse).clone(),
             None => parse(),
@@ -803,6 +821,11 @@ impl Tile {
 enum Operation {
     StatusStack(status_stack_state::Request),
     RightSidebar(right_sidebar::Pending),
+    TranscriptImage {
+        key: u64,
+        session: String,
+        path: String,
+    },
     NativeInventory,
     NativeToggle,
     Native(plugin_ui::Pending),
@@ -1184,7 +1207,7 @@ The quick brown fox jumps over the lazy dog.
         if app.machines.error.is_none() {
             app.connect(cx);
         } else {
-            app.disconnected("Machines configuration could not be loaded".into());
+            app.disconnected("Machines configuration could not be loaded".into(), cx);
         }
         app.watch_release_status(cx);
         app
@@ -1232,6 +1255,7 @@ The quick brown fox jumps over the lazy dog.
         self.routines.disconnect();
         self.home_disconnected();
         self.gateway = None;
+        self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.native.host.disconnect();
         self.cleanup.reset();
@@ -1264,7 +1288,7 @@ The quick brown fox jumps over the lazy dog.
         self.launch.remote = match self.machines.remote() {
             Ok(remote) => remote,
             Err(error) => {
-                self.disconnected(error);
+                self.disconnected(error, cx);
                 return;
             }
         };
@@ -1309,7 +1333,7 @@ The quick brown fox jumps over the lazy dog.
         cx.notify();
     }
 
-    fn disconnected(&mut self, reason: String) {
+    fn disconnected(&mut self, reason: String, cx: &mut Context<Self>) {
         if !self.opened_chat {
             self.boot_recovery.open();
         }
@@ -1317,6 +1341,7 @@ The quick brown fox jumps over the lazy dog.
         self.gateway = None;
         self.runtime = None;
         self.pending_setup = None;
+        self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.right_sidebar.disconnect();
         self.routines.disconnect();
@@ -1393,7 +1418,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
-        self.disconnected(reason);
+        self.disconnected(reason, cx);
         if !self.opened_chat {
             return;
         }
@@ -1420,6 +1445,72 @@ The quick brown fox jumps over the lazy dog.
             });
         })
         .detach();
+    }
+
+    fn read_transcript_media(&mut self, key: u64, path: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.tile_mut(key).and_then(|tile| tile.stored.clone()) else {
+            return;
+        };
+        let accepted = self.call(
+            Operation::TranscriptImage {
+                key,
+                session: session.clone(),
+                path: path.to_owned(),
+            },
+            ReadImage {
+                path: path.to_owned(),
+                session_id: session.clone(),
+            },
+            cx,
+        );
+        if !accepted {
+            self.finish_transcript_media(
+                key,
+                &session,
+                path,
+                Media::Failed("Reconnect to load this image".into()),
+                cx,
+            );
+        }
+    }
+
+    fn finish_transcript_media(
+        &mut self,
+        key: u64,
+        session: &str,
+        path: &str,
+        result: Media,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tile) = self.tile_mut(key)
+            && tile.stored.as_deref() == Some(session)
+        {
+            tile.selection.update(cx, |state, cx| {
+                if state.media_scope.as_deref() == Some(session)
+                    && let Some(media @ Media::Loading) = state.media.get_mut(path)
+                {
+                    *media = result;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    fn disconnect_transcript_media(&self, cx: &mut Context<Self>) {
+        for tile in &self.tabs {
+            tile.selection.update(cx, |state, cx| {
+                let mut changed = false;
+                for media in state.media.values_mut() {
+                    if matches!(media, Media::Loading) {
+                        *media = Media::Failed("Reconnect to load this image".into());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     fn call<M: Method>(&mut self, operation: Operation, params: M, cx: &mut Context<Self>) -> bool {
@@ -1543,6 +1634,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Workflow(..)
                         | Operation::Routines(..)
                         | Operation::RightSidebar(..)
+                        | Operation::TranscriptImage { .. }
                         | Operation::Manage(..)
                         | Operation::Activity(_)
                         | Operation::ActiveList
@@ -1566,7 +1658,7 @@ The quick brown fox jumps over the lazy dog.
                     .as_ref()
                     .is_some_and(|old| old.profile_id != identity.profile_id)
                 {
-                    self.disconnected("The selected profile changed. Open a new native window to switch profiles.".into());
+                    self.disconnected("The selected profile changed. Open a new native window to switch profiles.".into(), cx);
                     return;
                 }
                 self.identity = Some(identity);
@@ -1603,7 +1695,7 @@ The quick brown fox jumps over the lazy dog.
             }
             Incoming::Disconnected(reason) => self.transport_lost(reason, cx),
             Incoming::SignInRequired => {
-                self.disconnected("Sign-in required. Open Machines to sign in.".into());
+                self.disconnected("Sign-in required. Open Machines to sign in.".into(), cx);
                 self.machines.sign_in_required = true;
                 self.boot_recovery.reset();
             }
@@ -1614,6 +1706,36 @@ The quick brown fox jumps over the lazy dog.
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
+            Operation::TranscriptImage { key, session, path } => {
+                let renderer = cx.svg_renderer();
+                let task = cx.background_spawn(async move {
+                    let preview = reply.decode::<ReadImage>().ok()?;
+                    let image = crate::transcript_media::data_image(&preview.data_url)?;
+                    image
+                        .to_image_data(renderer)
+                        .ok()
+                        .filter(|image| image.frame_count() > 0)
+                });
+                let generation = self.connection;
+                cx.spawn(async move |app, cx| {
+                    let image = task.await;
+                    let _ = app.update(cx, |app, cx| {
+                        if generation == app.connection {
+                            app.finish_transcript_media(
+                                key,
+                                &session,
+                                &path,
+                                image.map_or_else(
+                                    || Media::Failed("Image unavailable".into()),
+                                    Media::Ready,
+                                ),
+                                cx,
+                            );
+                        }
+                    });
+                })
+                .detach();
+            }
             Operation::NativeInventory => self.native_inventory(reply, cx),
             Operation::NativeToggle => {
                 match reply.decode::<hermes_desktop_gpui::native_plugins::SetEnabled>() {
@@ -1632,7 +1754,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
-                    self.disconnected(reason);
+                    self.disconnected(reason, cx);
                 }
             }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
@@ -1675,7 +1797,7 @@ The quick brown fox jumps over the lazy dog.
                 // Answered before `runtime.describe` was accepted: applied once it is.
                 Ok(status) if self.runtime.is_none() => self.pending_setup = Some(status),
                 Ok(status) => self.setup_ready(status, cx),
-                Err(reason) => self.disconnected(reason),
+                Err(reason) => self.disconnected(reason, cx),
             },
             Operation::LandingProfile => {
                 if let Ok(profiles) = reply.decode::<Profiles>() {
@@ -1937,6 +2059,7 @@ The quick brown fox jumps over the lazy dog.
                 {
                     self.disconnected(
                         "This gateway does not advertise the canonical GUI session policy.".into(),
+                        cx,
                     );
                     return;
                 }
@@ -1965,8 +2088,8 @@ The quick brown fox jumps over the lazy dog.
                     self.call(Operation::Setup, SetupStatus {}, cx);
                 }
             }
-            Ok(_) => self.disconnected("Gateway identity changed during attachment".into()),
-            Err(reason) => self.disconnected(reason),
+            Ok(_) => self.disconnected("Gateway identity changed during attachment".into(), cx),
+            Err(reason) => self.disconnected(reason, cx),
         }
     }
 
@@ -2024,7 +2147,10 @@ The quick brown fox jumps over the lazy dog.
                 .as_ref()
                 .is_none_or(|identity| &identity.profile_id != profile)
         {
-            self.disconnected("Gateway returned a session outside the attached profile".into());
+            self.disconnected(
+                "Gateway returned a session outside the attached profile".into(),
+                cx,
+            );
             return;
         }
         let sid = snapshot.session_id.clone();
@@ -2122,13 +2248,15 @@ The quick brown fox jumps over the lazy dog.
                 && tile.session.is_none();
             if tile.stored.as_deref() != Some(&stored_session_id) {
                 tile.editing_message = None;
-                tile.selection.update(cx, |s, _| {
-                    s.anchor = None;
-                    s.end = None;
-                    s.menu = None;
-                    s.texts.clear();
-                });
             }
+            tile.selection.update(cx, |s, _| {
+                if s.media_scope.as_deref() != Some(&stored_session_id) {
+                    s.clear();
+                    s.texts.clear();
+                    s.media.clear();
+                    s.media_scope = Some(stored_session_id.clone());
+                }
+            });
             tile.install(hydrated);
             if let Some(text) = tile
                 .messages
@@ -2552,6 +2680,9 @@ The quick brown fox jumps over the lazy dog.
                 self.refresh_list(false, cx);
             }
             "session.info" => {
+                if let Some(value) = event.payload["canonical_bot_chat"].as_bool() {
+                    tile.canonical_bot_chat = value;
+                }
                 if let Some(running) = event.payload["running"].as_bool() {
                     tile.running = running;
                     if !running {

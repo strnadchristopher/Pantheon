@@ -1167,7 +1167,7 @@ impl Workspace {
         } else if tiled {
             (
                 landing::LANDING_GUTTER - landing::DOCK_GRAB_MARGIN,
-                landing::conversation_dock_width(f32::MAX),
+                f32::MAX,
             )
         } else {
             (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
@@ -1186,7 +1186,7 @@ impl Workspace {
                 column()
                     .relative()
                     .w_full()
-                    .when(!crate::mvp::MVP, |dock| dock.max_w(px(width)))
+                    .when(!crate::mvp::MVP && !tiled, |dock| dock.max_w(px(width)))
                     .when(tile.key == self.active, |dock| {
                         dock.children(probe::region(&self.probe, "composer", None))
                     })
@@ -1276,24 +1276,51 @@ impl Workspace {
         let offset = list_state.logical_scroll_top();
         let faded = list_state.max_offset_for_scrollbar().height > px(0.)
             && (offset.item_ix > 0 || offset.offset_in_item > px(0.));
+        let blank = selection.clone();
+        let release = selection.clone();
+        let release_outside = selection.clone();
         div()
             .id(("thread", key as usize))
             .relative()
             .overflow_hidden()
             .track_focus(&focus)
             .on_key_down(move |event, _, cx| {
-                if (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
-                    && event.keystroke.key == "c"
-                {
-                    selection.update(cx, |s, cx| s.copy(cx));
+                let modifiers = &event.keystroke.modifiers;
+                let copy = ((modifiers.control || modifiers.platform)
+                    && event.keystroke.key == "c")
+                    || (modifiers.control && event.keystroke.key == "insert");
+                if copy && !modifiers.alt && selection.update(cx, |s, cx| s.copy(cx)) {
                     cx.stop_propagation();
                 }
             })
             .w_full()
             .flex_1()
             .min_h_0()
-            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            // Text blocks claim their own presses; a press on blank transcript
+            // space drops a stale selection and keeps the pane's shortcuts.
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                if !event.modifiers.shift {
+                    blank.update(cx, |s, cx| {
+                        if s.anchor.is_some() || s.menu.is_some() {
+                            s.clear();
+                            cx.notify();
+                        }
+                    });
+                }
                 pane_focus.focus(window)
+            })
+            .capture_any_mouse_up(move |event, _, cx| {
+                if event.button == MouseButton::Left && release.read(cx).dragging {
+                    let release = release.clone();
+                    // Complete after child dispatch so text links still receive their click.
+                    cx.defer(move |cx| release.update(cx, |s, _| s.dragging = false));
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                release_outside.update(cx, |s, _| s.dragging = false);
+            })
+            .when(self.active == key, |thread| {
+                thread.children(probe::region(&self.probe, "transcript-viewport", None))
             })
             .child(transcript_edge::Scope {
                 content: gpui::list(
@@ -1371,21 +1398,39 @@ impl Workspace {
                         ))
                         .into_any_element();
                 }
-                let rendered = self
-                    .native_directive(item, key, palette, cx)
-                    .unwrap_or_else(|| {
-                        let cached = matches!(item.role.as_str(), "assistant" | "user")
-                            .then(|| tile.parsed_blocks(msg_ix));
-                        render_message(
-                            item,
-                            cached.as_deref().map(Vec::as_slice),
+                let cached = matches!(item.role.as_str(), "assistant" | "user")
+                    .then(|| tile.parsed_blocks(msg_ix));
+                let native = cached
+                    .iter()
+                    .flat_map(|blocks| blocks.iter())
+                    .enumerate()
+                    .filter_map(|(ix, block)| {
+                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
+                            block
+                        else {
+                            return None;
+                        };
+                        self.native_directive(
+                            name,
+                            resource,
+                            tile.stored.clone(),
                             palette,
                             probe,
-                            self.highlighting.as_ref().map(|model| (model, &**cx)),
-                            tile.running,
-                            Some((&tile.selection, msg_ix, &**cx)),
+                            cx,
                         )
-                    });
+                        .map(|board| (ix, board))
+                    })
+                    .collect();
+                let rendered = render_message(
+                    item,
+                    cached.as_deref().map(Vec::as_slice),
+                    palette,
+                    probe,
+                    self.highlighting.as_ref().map(|model| (model, &**cx)),
+                    tile.running,
+                    Some((&tile.selection, msg_ix, &**cx)),
+                    native,
+                );
                 let actions = (matches!(item.role.as_str(), "user" | "assistant")
                     && !item.text_str().is_empty())
                 .then(|| {
@@ -1485,7 +1530,8 @@ impl Workspace {
                 let sent_panel = enhanced.clone().filter(|_| enhanced_open).map(|sent| {
                     row().w_full().justify_end().child(
                         column()
-                            .max_w(relative(0.85))
+                            .min_w_0()
+                            .max_w_full()
                             .gap(px(4.))
                             .mt(px(6.))
                             .px(px(12.))
@@ -1622,6 +1668,7 @@ impl Workspace {
                             None,
                             tile.running,
                             None,
+                            Default::default(),
                         )
                         .w_full(),
                     )
@@ -1721,6 +1768,7 @@ impl Workspace {
                         None,
                         false,
                         None,
+                        Default::default(),
                     ))
                     .child(
                         row()
@@ -1801,11 +1849,8 @@ impl Workspace {
         self.thread_row(inner.into_any_element())
     }
 
-    /// A transcript row's frame: centred at chat width, with the turn gap.
+    /// A transcript row uses the pane width with its usual text gutters.
     fn thread_row(&self, inner: AnyElement) -> AnyElement {
-        // Resolve the reading width on the main axis *before* measuring height.
-        // A centred column with a 100% child capped by max-width measures text
-        // at the wider list width, then wraps it into the next virtual row.
         row()
             .w_full()
             .justify_center()
@@ -1815,7 +1860,7 @@ impl Workspace {
             .child(
                 column()
                     .min_w_0()
-                    .w(px(if self.classic { 1000. } else { CHAT_WIDTH }))
+                    .flex_1()
                     .px(px(if self.classic { 19. } else { CONTENT_PAD }))
                     .child(inner),
             )
@@ -1892,9 +1937,6 @@ impl Workspace {
                         column()
                             .relative()
                             .w_full()
-                            .when(!self.classic && !crate::mvp::MVP, |dock| {
-                                dock.max_w(px(landing::conversation_dock_width(f32::MAX)))
-                            })
                             .px(px(if crate::mvp::MVP {
                                 0.
                             } else {
@@ -1963,7 +2005,11 @@ impl Workspace {
         let editor = tile.draft.read(cx);
         let selection = editor.selection();
         let transcript_selection = tile.selection.read(cx);
-        let mut state = json!({"transcriptSelection": {"anchor": transcript_selection.anchor, "end": transcript_selection.end},
+        let mut state = json!({"transcriptSelection": {
+                "anchor": transcript_selection.anchor, "end": transcript_selection.end,
+                "focused": transcript_selection.focus.is_focused(window),
+                "text": transcript_selection.selected_text(),
+            },
             "refreshing": tile.refreshing, "generation": tile.generation,
             "boot": match self.boot {
             Boot::Connecting => "connecting", Boot::Setup => "setup", Boot::Welcome => "welcome",
@@ -2421,29 +2467,6 @@ impl Workspace {
         }
         items
     }
-}
-
-pub(crate) fn render_transcript_block(
-    block: Block<'_>,
-    palette: Palette,
-    probe: Option<&probe::Probe>,
-    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
-) -> Div {
-    render_transcript_block_with_fade(block, palette, probe, highlighting, 0, Vec::new(), None)
-}
-
-/// Markdown prose as transcript blocks (bold, links, lists, headings).
-pub(crate) fn render_markdown(
-    text: &str,
-    palette: Palette,
-    probe: Option<&probe::Probe>,
-    highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
-) -> Div {
-    column().w_full().gap(px(10.)).children(
-        crate::markdown::parse(text)
-            .iter()
-            .map(|block| render_md_block(block, palette, probe, highlighting, false, None)),
-    )
 }
 
 fn render_transcript_block_with_fade(
@@ -2933,6 +2956,29 @@ pub(crate) fn render_md_block(
                     v.child(muted(alt.clone(), palette).text_size(px(12.)))
                 })
         }
+        crate::markdown::MdBlock::Media { path, settled } => {
+            div().w_full().child(crate::transcript_media::MediaBlock {
+                path: path.clone(),
+                settled: *settled,
+                binding: selection.clone(),
+                palette,
+                probe: probe.cloned(),
+            })
+        }
+        crate::markdown::MdBlock::NativeDirective { literal, .. } => {
+            return render_md_block(
+                &crate::markdown::MdBlock::Paragraph(crate::markdown::Inline {
+                    text: literal.clone(),
+                    spans: Vec::new(),
+                    links: Vec::new(),
+                }),
+                palette,
+                probe,
+                highlighting,
+                fade_tail,
+                selection,
+            );
+        }
         crate::markdown::MdBlock::Rule => div().w_full().h(px(1.)).bg(palette.line).my(px(8.)),
     }
     .when_some(menu, |body, binding| {
@@ -2953,6 +2999,8 @@ pub(crate) fn render_md_block(
                 .cursor_pointer()
                 .children(probe.map(|p| p.region("selection-copy", None)))
                 .child("Copy")
+                // The transcript drops a selection on a blank press; this is not one.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     binding.state.update(cx, |s, cx| {
                         s.copy(cx);
@@ -2978,7 +3026,7 @@ fn render_stream_message(
     if visible.is_empty() {
         return div();
     }
-    let blocks = crate::markdown::parse(visible);
+    let blocks = crate::markdown::parse_live(visible, !fade);
     if blocks.is_empty() {
         return div();
     }
@@ -3012,6 +3060,7 @@ fn render_message(
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     running: bool,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
     let text = if cached_blocks.is_some() {
         String::new()
@@ -3043,7 +3092,8 @@ fn render_message(
                 }))
                 .child(
                     column()
-                        .max_w(relative(0.60))
+                        .min_w_0()
+                        .max_w_full()
                         .when(palette.classic, |bubble| {
                             bubble
                                 .w_full()
@@ -3091,7 +3141,7 @@ fn render_message(
             let blocks = match cached_blocks {
                 Some(blocks) => blocks,
                 None => {
-                    owned = crate::markdown::parse(&text);
+                    owned = crate::markdown::parse_assistant(&text);
                     &owned
                 }
             };
@@ -3102,14 +3152,16 @@ fn render_message(
                 .w_full()
                 .gap(px(10.))
                 .children(blocks.iter().enumerate().map(|(ix, block)| {
-                    render_md_block(
-                        block,
-                        palette,
-                        probe,
-                        highlighting,
-                        false,
-                        text_binding(selection, ix, palette),
-                    )
+                    native.remove(&ix).unwrap_or_else(|| {
+                        render_md_block(
+                            block,
+                            palette,
+                            probe,
+                            highlighting,
+                            false,
+                            text_binding(selection, ix, palette),
+                        )
+                    })
                 }));
             column()
                 .w_full()

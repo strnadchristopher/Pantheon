@@ -1149,6 +1149,11 @@ def journey(window, out, log):
     if frame["state"]["boot"] == "welcome":
         window.ids.key("Escape")
     window.ready()
+    if os.environ.get("PARITY_SESSION_CANVAS") == "1":
+        from session_canvas_acceptance import journey as session_canvas
+        session_canvas(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
@@ -1536,6 +1541,8 @@ def main():
     for key, folder in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
+    if os.environ.get("PARITY_SESSION_CANVAS") == "1":
+        env["PARITY_SESSION_CANVAS"] = "1"
     if os.environ.get("PARITY_STUDIO_ONLY") == "1":
         env["PARITY_STUDIO_ONLY"] = "1"
     if os.environ.get("PARITY_SEND_ONLY") == "1":
