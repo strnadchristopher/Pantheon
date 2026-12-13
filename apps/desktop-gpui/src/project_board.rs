@@ -812,7 +812,11 @@ impl Board {
             _ => card.status,
         };
         Some(CardView {
-            title: card.shown_title(),
+            title: if status == Status::Todo && card.status != Status::Todo {
+                title_from_body(&card.body)
+            } else {
+                card.shown_title()
+            },
             status,
             local,
             saving: draft.is_some_and(|draft| draft.in_flight.is_some()),
@@ -1110,6 +1114,25 @@ mod tests {
         board.apply_list(vec![card("a", Status::Todo, 2, "Edited elsewhere")], 0);
         assert_eq!(board.body("a").as_deref(), Some("Edited elsewhere"));
         assert_eq!(board.take_save("a"), None);
+    }
+
+    #[test]
+    fn session_names_refresh_and_shelving_immediately_shows_the_task() {
+        let mut board = Board::default();
+        let mut named = card("a", Status::Running, 4, "Original task\nInstructions");
+        named.session_id = Some("s-a".into());
+        named.title = "Session name".into();
+        board.apply_list(vec![named.clone()], 0);
+        assert_eq!(board.view("p", "a").unwrap().title, "Session name");
+        named.title = "Updated session name".into();
+        board.apply_list(vec![named], board.begin_list());
+        assert_eq!(board.view("p", "a").unwrap().title, "Updated session name");
+        assert_eq!(board.begin_act("a", Action::Shelve, 1), Begin::Send(4));
+        let todo = board.view("p", "a").unwrap();
+        assert_eq!(todo.title, "Original task");
+        assert_eq!(todo.card.body, "Original task\nInstructions");
+        board.act_refused("a", 1, "busy".into());
+        assert_eq!(board.view("p", "a").unwrap().title, "Updated session name");
     }
 
     #[test]
