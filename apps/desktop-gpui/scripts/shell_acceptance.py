@@ -145,6 +145,10 @@ def activity_journey(window, out, log):
         return rect[3] - rect[1]
 
     def stack_toggle(anchor, key, wanted):
+        # The composer resizes and the right sidebar slides; click the row once it rests.
+        rest = []
+        window.wait(lambda f: rest.append(f["anchors"].get(anchor)) or (rest[-1] is not None and rest[-3:] == [rest[-1]] * 3),
+                    f"{anchor} did not settle")
         window.click(anchor)
         window.wait(lambda f: (key in f["state"]["activityStack"]["expanded"]) == wanted,
                     f"activity toggle {key} did not reach {wanted}")
@@ -283,9 +287,10 @@ def activity_journey(window, out, log):
     window.click("activity-result", from_edge=(100, 16))
     window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
     time.sleep(0.15)
-    # Tool rows gather in Praxis; its widget's pill opens them.
-    pill = next(k for k in window.read()["anchors"] if k.startswith("praxis-pill/"))
-    window.click(pill)
+    # Tool rows gather in Praxis; the settled turn's Praxis line opens them
+    # (the pill dock only shows while the run is live).
+    line = next(k for k in window.read()["anchors"] if k.startswith("praxis-line/"))
+    window.click(line)
     window.wait(lambda f: "praxis-view" in f["anchors"], "Praxis view did not open")
     time.sleep(0.3)
     capture("activity-tools-grouped.png")
