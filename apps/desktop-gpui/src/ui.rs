@@ -2798,6 +2798,9 @@ fn render_transcript_block_with_fade(
         .w_full()
         .when(code, |element| {
             element
+                .min_w_0()
+                .flex_shrink_0()
+                .overflow_hidden()
                 .font_family("JetBrains Mono")
                 .border_1()
                 .border_color(gpui::transparent_black())

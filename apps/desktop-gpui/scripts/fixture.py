@@ -299,6 +299,12 @@ class Fixture:
             {"role": "assistant", "row_id": 100025, "content": "[Release check](/synthetic/home/release-notes.md)\n\nSelect this paragraph and continue into the code below. **Formatting** and `inline code` stay readable. Open the [release notes](https://example.com/releases) for details.\n\n```python\ndef release_ready(checks):\n    return all(checks)  # required\n\nprint('ready:', release_ready([True, True]))\n```\n\n> Keep the build small and the result clear.\n\n| Check | Status |\n| --- | --- |\n| Tests | Passed |\n| Package | Ready |"},
             {"role": "user", "display_kind": "async_delegation_complete", "row_id": 100026, "content": "Build review complete: all checks passed."},
         ])
+        if os.environ.get("PARITY_CODE_WRAP") == "1":
+            messages[-3]["content"] = "Show the PowerShell checksum check as one line."
+            command = ("$hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash; "
+                       "if ($hash -ne '" + "0123456789abcdef" * 4 + "') { throw 'Wrong download' }; "
+                       "Expand-Archive -Path $archive -DestinationPath $folder; Write-Output 'Verified'")
+            messages[-2]["content"] = f"Check the download first.\n\nCopy this command:\n\n```powershell\n{command}\n```\n\nThen open the folder."
         self.sessions["transcript-polish"] = {"title": "Transcript polish", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0}
 
