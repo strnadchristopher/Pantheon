@@ -12,12 +12,12 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
     relay = runner._primary_adapters().get(Platform.RELAY) if platform == Platform.RELAY else None
     fronts = getattr(relay, "fronts_platform", None)
     try:
+        runner.session_store._ensure_loaded()
         from gateway.delivery_ledger import ledger_enabled, pending_resume_sessions
         # A saved reply still owed for a session means its turn was answered: recovery delivers
         # that reply, and a resume here would generate a second one.
         owed = pending_resume_sessions() if ledger_enabled() else set()
         with runner.session_store._lock:
-            runner.session_store._ensure_loaded_locked()
             candidates = [
                 entry for entry in runner.session_store._entries.values()
                 if entry.resume_pending
