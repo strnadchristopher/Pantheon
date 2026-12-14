@@ -371,6 +371,90 @@ def test_streams_scoped_pcm_transcript_and_agent_result(
 
 
 @pytest.mark.parametrize("scenario, expected", [
+    ("success", None), ("refused", "nous_refused_403"), ("no_credits", "allowance"),
+    ("signed_out", "missing_credential"), ("pinned_to_key", "billing_choice"),
+])
+def test_gpt_live_on_nous_credits_runs_scoped_and_closes_its_gateway_session(monkeypatch, gateway, scenario, expected):
+    """Upstream #169675 on the native path: ``nous-live`` negotiates WebRTC through the Nous tool
+    gateway with the served profile's Nous token (the Live API dialect, not Codex's), never dials a
+    paid OpenAI socket, and closes the gateway session once at hang-up."""
+    from speech.voice import live_auth, live_nous
+
+    launch, served = gateway
+    if scenario == "pinned_to_key":
+        (served / "config.yaml").write_text("voice:\n  gpt_live:\n    auth: api_key\n")
+    vendor = Provider()
+    calls = []
+    offer, answer = "v=0\r\nprivate-offer\r\n", "v=0\r\nprivate-answer\r\n"
+    gateway_v1 = "https://tool-gateway.example/api/passthrough/openai-live/v1"
+
+    def login(read_only):
+        assert get_hermes_home() == served and read_only is False
+        return None if scenario == "signed_out" else live_auth.LiveCredential(
+            "fixture-nous-token", gateway_v1, live_auth.KIND_NOUS, live_nous.SOURCE_NOUS)
+
+    def exchange(req, **_):
+        calls.append((req.full_url, req.get_header("Authorization"), json.loads(req.data or b"{}")))
+        if req.full_url.endswith("/close"):
+            return Reply(b"{}")
+        if scenario in ("refused", "no_credits"):
+            status = 403 if scenario == "refused" else 402
+            raise HTTPError(req.full_url, status, "private-error", {}, io.BytesIO(b"private-error"))
+        return Reply(json.dumps({"session": {"id": "nous_sess_1"},
+                                 "transport": {"type": "webrtc", "sdp": answer}}).encode())
+
+    async def rtc(negotiate, protocol="live"):
+        assert protocol == "live"  # the gateway speaks the Live API's session.* events
+        assert await negotiate(offer) == answer
+        return vendor
+
+    async def paid(*_, **__):
+        pytest.fail("A Nous selection dialed a paid OpenAI socket")
+
+    monkeypatch.setattr(live_nous, "nous_login", login)
+    monkeypatch.setattr(live_nous, "open_credentialed_url", exchange)
+    monkeypatch.setattr(live_nous.managed_tool_gateway, "read_nous_access_token", lambda: None)
+    monkeypatch.setattr(native_voice, "_FixedOrigin", paid)
+    monkeypatch.setitem(sys.modules, "speech.voice.native_rtc", SimpleNamespace(connect_rtc=rtc))
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            await peer.inbound.put(open_frame("nous-live", launch))
+            if expected:
+                assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": expected}
+                return
+            start = await vendor.command()
+            assert start["type"] == "session.start"
+            await vendor.inbound.put({"type": "session.started"})
+            ready = await peer.frame()
+            assert ready["message"]["engine"] == "nous-live"
+            await peer.inbound.put({"voice_live": "close", "stream": 1})
+            for _ in range(50):
+                if any(url.endswith("/close") for url, *_ in calls):
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())
+    opened = [call for call in calls if call[0].endswith("/live/sessions")]
+    if scenario in ("signed_out", "pinned_to_key"):
+        assert not calls
+        return
+    url, bearer, body = opened[0]
+    assert (url, bearer) == (f"{gateway_v1}/live/sessions", "Bearer fixture-nous-token")
+    assert body["transport"] == {"type": "webrtc", "sdp": offer}
+    assert "store" not in body["session"] and "format" not in body["session"]["audio"]
+    closes = [call for call in calls if call[0].endswith("/close")]
+    assert closes == ([(f"{gateway_v1}/live/sessions/nous_sess_1/close", "Bearer fixture-nous-token", {})]
+                      if scenario == "success" else [])
+
+
+@pytest.mark.parametrize("scenario, expected", [
     ("allowance", "allowance"), ("missing_credential", "missing_credential"),
     ("missing_webrtc", "missing_webrtc"), ("unsupported_engine", "unsupported_engine"),
     ("wrong_origin", "custom_origin"), ("success", None),

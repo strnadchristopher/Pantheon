@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import replace
 from typing import Any, Optional
 
 from agent.codex_headers import codex_cloudflare_headers
@@ -18,7 +19,7 @@ from agent.voice_turn_route import voice_instructions
 from hermes_cli import auth_codex
 from hermes_cli.auth_constants import AuthError, CODEX_RATE_LIMITED_CODE, DEFAULT_CODEX_BASE_URL, httpx
 from hermes_cli.urllib_security import open_credentialed_url
-from speech.voice import live_auth
+from speech.voice import live_auth, live_nous
 from speech.voice.live_auth import LiveCredential
 from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_section
 from tools import tool_backend_helpers
@@ -49,10 +50,13 @@ _SDP_LIMIT = 256 * 1024
 SOURCE_CONFIG = "voice.gpt_live.api_key"
 SOURCE_API_KEY = "OpenAI API key"
 SOURCE_CHATGPT = "ChatGPT subscription"
-NO_CREDENTIAL_REASON = ("Sign in with ChatGPT or add an OpenAI API key "
-                        "(hermes auth add openai-codex, OPENAI_API_KEY or voice.gpt_live.api_key)")
+NO_CREDENTIAL_REASON = ("Sign in with ChatGPT, add an OpenAI API key, or sign in to a paid Nous account "
+                        "(hermes auth add openai-codex, OPENAI_API_KEY or voice.gpt_live.api_key, "
+                        "hermes auth add nous)")
+NO_NOUS_REASON = "GPT-Live on Nous needs a Nous account with paid access (hermes auth add nous)"
 ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="OpenAI",
-                                config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex")
+                                config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex",
+                                nous=True)
 
 
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
@@ -135,26 +139,48 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
         preference == live_auth.AUTH_AUTO and sign_in is not None
     )
     return {
-        **live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
+        # The browser route has no Nous credits (the native client runs them as ``nous-live``).
+        **live_auth.access_status(replace(ACCESS, nous=False), preference, sign_in, key, NO_CREDENTIAL_REASON),
         "model": CHATGPT_LIVE_MODEL if subscription else str(live.get("model") or DEFAULT_LIVE_MODEL),
         "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
     }
 
 
+def _native_preference(live: dict[str, Any]) -> str:
+    """``voice.gpt_live.auth``, which on the native client also offers ``nous`` (Nous credits)."""
+    return live_auth.auth_preference(live, live_auth.AUTH_MODES_WITH_NOUS)
+
+
 def native_access(voice: dict[str, Any]) -> dict[str, Any]:
-    """Native readiness under ``voice.gpt_live.auth`` (unset = auto: the ChatGPT sign-in first).
-    The native client discloses ``source`` before a call and bills exactly that kind."""
+    """Native readiness under ``voice.gpt_live.auth`` (unset = auto: the ChatGPT sign-in first, then
+    the key, then a paid Nous account). The native client discloses ``source`` before a call and
+    bills exactly that kind; a Nous sign-in alone makes ``next`` the Nous credits."""
     live = _live_section(voice)
-    preference = live_auth.auth_preference(live)
-    sign_in, key = _status_sign_in(), _api_key(live)
-    return {**live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
-            "next": live_auth.next_kind(preference, sign_in, key)}
+    preference = _native_preference(live)
+    sign_in, key, nous = _status_sign_in(), _api_key(live), live_nous.nous_login(True)
+    return {**live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON, nous),
+            "next": live_auth.next_kind(preference, sign_in, key, nous)}
 
 
 def require_native_billing(kind: str) -> None:
-    """A native GPT-Live call (``gpt-live`` bills the key, ``chatgpt-live`` the sign-in) must be one
-    ``voice.gpt_live.auth`` allows: the per-engine choice pins one source and nothing overrides it."""
-    live_auth.require_billing(ACCESS, live_auth.auth_preference(_live_section()), kind)
+    """A native GPT-Live call (``gpt-live`` bills the key, ``chatgpt-live`` the sign-in,
+    ``nous-live`` the Nous credits) must be one ``voice.gpt_live.auth`` allows: the per-engine
+    choice pins one source and nothing overrides it."""
+    live_auth.require_billing(ACCESS, _native_preference(_live_section()), kind)
+
+
+def nous_live_status(voice: dict[str, Any]) -> dict[str, Any]:
+    """Readiness of GPT-Live on the Nous credits (the ``nous-live`` engine): a paid Nous login on
+    the ``openai-live`` route that ``voice.gpt_live.auth`` allows (auto or nous)."""
+    live = _live_section(voice)
+    preference = _native_preference(live)
+    status = live_auth.access_status(ACCESS, live_auth.AUTH_NOUS, None, None, NO_NOUS_REASON,
+                                     live_nous.nous_login(True))
+    if status["available"] and live_auth.KIND_NOUS not in live_auth.kinds(preference):
+        status = {**status, "available": False, "source": None,
+                  "reason": f"GPT-Live is set to {preference.replace('_', ' ')} in {ACCESS.config_key}"}
+    return {**status, "auth": preference, "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
+            "voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}
 
 
 def _browser_history(history: Optional[list]) -> list[dict]:
@@ -263,6 +289,26 @@ def create_chatgpt_webrtc_session(
         raise MissingLiveCredential("ChatGPT Voice requires a ChatGPT sign-in")
     session = config if config is not None else chatgpt_session_config(build_session_config(history))
     return live_auth.open_selected(ACCESS, cred, lambda selected: _chatgpt_call(selected, sdp_offer, session))
+
+
+def nous_session_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The native GPT-Live config in the WebRTC ``/live/sessions`` shape the Nous route takes: the
+    transport negotiates the audio format, and the gateway owns retention."""
+    session = {key: value for key, value in config.items() if key != "store"}
+    voice = ((config.get("audio") or {}).get("output") or {}).get("voice")
+    session["audio"] = {"output": {"voice": voice or DEFAULT_LIVE_VOICE}}
+    return session
+
+
+def open_nous_webrtc_session(sdp_offer: str, session: dict[str, Any]) -> tuple[dict[str, Any], LiveCredential]:
+    """Exchange SDP on the profile's Nous credits only. Returns the answer and the credential it
+    opened with (hang-up closes the gateway session with that account: ``live_nous.release_session``)."""
+    _validate_offer(sdp_offer)
+    cred = live_nous.nous_login(False)
+    if cred is None:
+        raise MissingLiveCredential(NO_NOUS_REASON)
+    result = live_auth.open_selected(ACCESS, cred, lambda selected: live_nous.open_session(selected, sdp_offer, session))
+    return result, cred
 
 
 def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list]) -> dict[str, Any]:

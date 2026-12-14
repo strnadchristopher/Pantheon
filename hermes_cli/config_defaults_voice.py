@@ -13,6 +13,10 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
+        # optional "auth" (speech/voice/live_auth.py) picks what a native call bills:
+        #   auto (unset)  — your ChatGPT sign-in, then the OpenAI API key, then a Nous account with
+        #                   paid access (its credits, per second, through the Nous tool gateway)
+        #   subscription  — the ChatGPT sign-in only;  api_key — the key only;  nous — Nous credits only
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

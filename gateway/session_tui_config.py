@@ -190,9 +190,10 @@ _LIVE_VOICE_AUTH_KEYS = frozenset({'voice.gpt_live.auth', 'voice.grok_live.auth'
 
 
 def _set_live_voice_auth(cfg, key, value):
-    from speech.voice.live_auth import AUTH_MODES
+    from speech.voice.live_auth import AUTH_MODES, AUTH_MODES_WITH_NOUS
     word = _word(value).replace('-', '_')
-    if word not in AUTH_MODES:
+    # GPT-Live alone has a Nous tool gateway route (voice.gpt_live.auth: nous).
+    if word not in (AUTH_MODES_WITH_NOUS if key == 'voice.gpt_live.auth' else AUTH_MODES):
         raise AuthorityRefusal('invalid_params')
     _, engine, leaf = key.split('.')
     if not isinstance(cfg.get('voice'), dict):

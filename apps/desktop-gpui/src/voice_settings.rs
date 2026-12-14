@@ -1,9 +1,10 @@
 //! Settings → Voice: which account each subscription-capable live engine bills.
 //!
-//! GPT-Live and Grok can run on the user's ChatGPT or SuperGrok plan or on a metered API key.
-//! `voice.<engine>.auth` picks: the plan first (the default), the plan only, or the key only. A
-//! call never switches accounts on its own: the voice consent panel names the account the next
-//! call uses, and the gateway bills exactly that one.
+//! GPT-Live and Grok can run on the user's ChatGPT or SuperGrok plan or on a metered API key, and
+//! GPT-Live also on the user's Nous credits (upstream #169675). `voice.<engine>.auth` picks: the
+//! plan first (the default: plan, then key, then Nous credits), the plan only, the key only, or
+//! (GPT-Live) the Nous credits only. A call never switches accounts on its own: the voice consent
+//! panel names the account the next call uses, and the gateway bills exactly that one.
 use super::{Operation, Workspace};
 use crate::{
     probe,
@@ -71,20 +72,29 @@ pub(crate) enum Choice {
     PlanFirst,
     PlanOnly,
     ApiKey,
+    /// GPT-Live only: the Nous credits through the Nous tool gateway.
+    Nous,
 }
 
 impl Choice {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::PlanFirst, "Plan first"),
         (Self::PlanOnly, "Plan only"),
         (Self::ApiKey, "API key"),
+        (Self::Nous, "Nous credits"),
     ];
+
+    /// The choices `engine`'s row offers: Nous credits only where the gateway reports a Nous route.
+    fn offered(nous: bool) -> &'static [(Self, &'static str)] {
+        if nous { &Self::ALL } else { &Self::ALL[..3] }
+    }
 
     fn wire(self) -> &'static str {
         match self {
             Self::PlanFirst => "auto",
             Self::PlanOnly => "subscription",
             Self::ApiKey => "api_key",
+            Self::Nous => "nous",
         }
     }
 
@@ -92,6 +102,7 @@ impl Choice {
         match auth {
             "subscription" => Self::PlanOnly,
             "api_key" => Self::ApiKey,
+            "nous" => Self::Nous,
             _ => Self::PlanFirst,
         }
     }
@@ -182,7 +193,7 @@ impl Workspace {
         let mut rows = vec![
             section("Live voice accounts", palette).into_any_element(),
             muted(
-                "GPT-Live and Grok can run on your ChatGPT or SuperGrok plan instead of a metered API key. Before a call starts, voice names the account it uses, and a call never switches accounts on its own.",
+                "GPT-Live and Grok can run on your ChatGPT or SuperGrok plan instead of a metered API key, and GPT-Live on your Nous credits. Before a call starts, voice names the account it uses, and a call never switches accounts on its own.",
                 palette,
             )
             .px(px(10.))
@@ -235,6 +246,7 @@ impl Workspace {
             Engine::Grok => "voice-auth-grok",
         };
         let selected = Choice::parse(access.map_or("auto", |access| access.auth.as_str()));
+        let choices = Choice::offered(access.is_some_and(|access| access.credentials.nous.is_some()));
         let (credentials, next) = access.map_or_else(
             || ("Checking…".to_owned(), String::new()),
             |access| status_lines(engine, access),
@@ -259,9 +271,9 @@ impl Workspace {
                         column.child(muted(next, palette).text_size(px(12.)))
                     }),
             )
-            .child(div().flex_none().w(px(252.)).child(segmented(
+            .child(div().flex_none().w(px(84. * choices.len() as f32)).child(segmented(
                 id,
-                &Choice::ALL,
+                choices,
                 selected,
                 palette,
                 |label| {
@@ -296,9 +308,15 @@ fn status_lines(engine: Engine, access: &EngineAccess) -> (String, String) {
     let next = match access.next.as_deref() {
         Some("subscription") => format!("Next call: {} plan", engine.plan()),
         Some("api_key") => format!("Next call: {} API key", engine.vendor()),
+        Some("nous") => "Next call: Nous credits".to_owned(),
         _ => "No call can start with this choice".to_owned(),
     };
-    (format!("{plan} · {key}"), next)
+    let nous = match access.credentials.nous {
+        Some(true) => " · Nous signed in",
+        Some(false) => " · Nous not signed in",
+        None => "",
+    };
+    (format!("{plan} · {key}{nous}"), next)
 }
 
 #[cfg(test)]
@@ -335,5 +353,34 @@ mod tests {
             engines: [("grok-live".into(), access("auto", true, true, Some("subscription")))].into(),
         });
         assert_eq!(state.next("grok-live"), Some(Billing::Subscription));
+    }
+
+    #[test]
+    fn gpt_live_offers_nous_credits_where_the_gateway_reports_a_nous_route() {
+        // Upstream #169675: a Nous sign-in alone makes GPT-Live ready, on the Nous credits.
+        let nous: EngineAccess = serde_json::from_value(serde_json::json!({
+            "auth": "auto",
+            "credentials": {"subscription": false, "api_key": false, "nous": true},
+            "next": "nous",
+        }))
+        .unwrap();
+        let (credentials, next) = status_lines(Engine::Gpt, &nous);
+        assert_eq!(
+            credentials,
+            "ChatGPT not signed in · no OpenAI key · Nous signed in"
+        );
+        assert_eq!(next, "Next call: Nous credits");
+        assert_eq!(Choice::offered(true).len(), 4);
+        assert_eq!(Choice::offered(false).len(), 3);
+        assert_eq!(Choice::parse("nous"), Choice::Nous);
+        assert_eq!(Choice::Nous.wire(), "nous");
+        // A gateway without a Nous route reports no Nous field: the row reads as before.
+        let (credentials, _) = status_lines(Engine::Grok, &access("auto", true, false, None));
+        assert!(!credentials.contains("Nous"));
+        let mut state = State::default();
+        state.access = Some(LiveAccess {
+            engines: [("gpt-live".into(), nous)].into(),
+        });
+        assert_eq!(state.next("gpt-live"), Some(Billing::Nous));
     }
 }

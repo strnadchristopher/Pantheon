@@ -51,6 +51,7 @@ def keys(monkeypatch):
         return live_auth.LiveCredential(key, base, live_auth.KIND_API_KEY, source, key_name) if key else None
 
     monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(live.live_nous, "nous_login", lambda _read_only: None)
     monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://api.openai.com/v1", live.SOURCE_API_KEY,
                                                           "OPENAI_API_KEY"))
     monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
@@ -112,7 +113,9 @@ def test_auto_does_not_mount_a_metered_engine(keys, available, expected):
     assert status["selected"] == "auto"
     assert status["mode"] == expected
     assert status["available"] is (expected != "chained")
-    assert {mode: row["available"] for mode, row in status["engines"].items() if mode != "chatgpt-live"} == {
+    # The plan engines (ChatGPT, Nous credits) are covered by their own tests.
+    assert {mode: row["available"] for mode, row in status["engines"].items()
+            if mode not in ("chatgpt-live", "nous-live")} == {
         mode: mode in available for mode in _ENGINES}
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 

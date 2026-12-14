@@ -19,10 +19,11 @@ from hermes_cli import projects_db
 from hermes_cli.profiles import read_profile_meta
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import AuthorityRefusal
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live_webrtc
+from speech.voice import elevenlabs_live, gemini_live, grok_live, live_nous, live_webrtc
 from speech.voice.live import NATIVE_LIVE_URL, NativeLiveOriginError, native_live_config, native_live_credentials
 from speech.voice.live_auth import (
-    KIND_API_KEY, KIND_SUBSCRIPTION, BillingChoice, KeyRejected, LiveAllowance, LiveOriginError)
+    KIND_API_KEY, KIND_NOUS, KIND_SUBSCRIPTION, BillingChoice, KeyRejected, LiveAllowance, LiveOriginError,
+    NousRefused)
 from speech.voice.live_policy import MissingLiveCredential, voice_section
 from speech.voice.native_gemini import GeminiVoice
 from speech.voice.native_realtime import RealtimeVoice
@@ -31,13 +32,18 @@ from tui_gateway.launch_profile_policy import profile_config_scope
 
 _GPT_LIVE = "gpt-live"
 _CHATGPT_LIVE = "chatgpt-live"
+# GPT-Live billed to the user's Nous credits through the Nous tool gateway (upstream #169675).
+_NOUS_LIVE = "nous-live"
 _GEMINI_LIVE = "gemini-live"
-_GPT_ENGINES = {_GPT_LIVE, _CHATGPT_LIVE}
+_GPT_ENGINES = {_GPT_LIVE, _CHATGPT_LIVE, _NOUS_LIVE}
+_RTC_ENGINES = {_CHATGPT_LIVE, _NOUS_LIVE}
 _ENGINES = _GPT_ENGINES | {_GEMINI_LIVE, "elevenlabs-live", "grok-live"}
 _APPEND_EVENTS = {"session.thinking.append", "session.commentary.append"}
 _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.delta"}
 # A refused key's setting name (``KeyRejected.key``): an env var or a ``voice.*`` config path.
 _KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
+# Nous gateway closes still running after their call ended (held so they are not collected).
+_RELEASES: set[asyncio.Task] = set()
 # WebSocket DEBUG includes request headers, URLs, and audio payloads.
 _VENDOR_LOG = logging.Logger("hermes.voice.vendor", level=logging.CRITICAL + 1)
 
@@ -101,6 +107,9 @@ def _provider_startup(home, recent, engine, billing=None):
             live_webrtc.require_native_billing(KIND_SUBSCRIPTION)
             config = live_webrtc.chatgpt_session_config(native_live_config(public["agent"], recent))
             return config, public
+        if engine == _NOUS_LIVE:
+            live_webrtc.require_native_billing(KIND_NOUS)
+            return live_webrtc.nous_session_config(native_live_config(public["agent"], recent)), public
         history = [{"role": role, "text": body} for role, body in recent]
         if engine == _GEMINI_LIVE:
             return gemini_live.create_gemini_session(history, native=True), public
@@ -113,6 +122,19 @@ def _negotiate_chatgpt(home, config, sdp_offer):
     with profile_config_scope(home):
         result = live_webrtc.create_chatgpt_webrtc_session(sdp_offer, config=config)
         return result["transport"]["sdp"]
+
+
+def _negotiate_nous(home, config, sdp_offer):
+    """The SDP answer and the gateway session to close at hang-up (the credential that opened it)."""
+    with profile_config_scope(home):
+        result, cred = live_webrtc.open_nous_webrtc_session(sdp_offer, config)
+        return result["transport"]["sdp"], (cred, result["session"]["id"])
+
+
+def _release_nous(home, release):
+    cred, session_id = release
+    with profile_config_scope(home):
+        return live_nous.release_session(cred, session_id)
 
 
 def _provider_audio(value):
@@ -162,6 +184,8 @@ class NativeVoice:
         self.billing = None
         self.explicit_engine = False
         self.append_sequence = 0
+        # (credential, gateway session id) of a GPT-Live call on Nous credits, closed at hang-up.
+        self.release = None
 
     def _authorize(self, session_id):
         connection = self.connection
@@ -385,6 +409,32 @@ class NativeVoice:
         except ImportError:
             raise MissingWebRTC from None
 
+    async def _connect_nous(self, home, config):
+        """GPT-Live on Nous credits: the Live API's own events over WebRTC through the gateway.
+        The opened gateway session is remembered so hang-up closes it (``_release``)."""
+        async def negotiate(sdp_offer):
+            if not self._attached():
+                raise RuntimeError("Voice attachment expired")
+            answer, self.release = await asyncio.to_thread(_negotiate_nous, home, config, sdp_offer)
+            return answer
+
+        try:
+            from speech.voice.native_rtc import connect_rtc  # ty: ignore[import-not-found]
+
+            return await connect_rtc(negotiate)
+        except ImportError:
+            raise MissingWebRTC from None
+
+    @staticmethod
+    async def _release(home, release):
+        """One best-effort close of a Nous gateway session at hang-up (the gateway's sweep settles a
+        missed one). Never raises: the call is already over."""
+        if not release[1]:
+            return
+        with suppress(Exception):
+            async with asyncio.timeout(25):
+                await asyncio.to_thread(_release_nous, home, release)
+
     async def _open(self, home, recent):
         if self.engine == _GPT_LIVE:
             key, config, public = await asyncio.to_thread(self.startup, home, recent)
@@ -398,6 +448,8 @@ class NativeVoice:
             return None, {}, {}
         if self.engine == _CHATGPT_LIVE:
             return await self._connect_chatgpt(home, grant), grant, public
+        if self.engine == _NOUS_LIVE:
+            return await self._connect_nous(home, grant), grant, public
         if self.engine == _GEMINI_LIVE:
             return await GeminiVoice.connect(grant, _dial_websocket), {}, public
         return await RealtimeVoice.connect(self.engine, grant, _dial_websocket), {}, public
@@ -454,6 +506,9 @@ class NativeVoice:
             reason = "missing_webrtc"
         except LiveAllowance:
             reason = "allowance"
+        except NousRefused as exc:
+            # The Nous tool gateway refused: not entitled, too many calls open, or the login.
+            reason = f"nous_refused_{exc.status}" if exc.status in (401, 403, 429) else "nous_refused"
         except InvalidStatus as exc:
             reason = "allowance" if exc.response.status_code == 429 else "provider_error"
         except (ConnectionClosedOK, StopAsyncIteration):
@@ -474,7 +529,14 @@ class NativeVoice:
                             async with asyncio.timeout(2):
                                 await socket.close()
             finally:
+                home = self.connection.actor.profile_id if self.connection is not None else None
+                release, self.release = self.release, None
                 self._reset()
+                if release is not None and home is not None:
+                    # Closing the Nous gateway session must not hold up the client's "closed".
+                    closing = asyncio.get_running_loop().create_task(self._release(home, release))
+                    _RELEASES.add(closing)
+                    closing.add_done_callback(_RELEASES.discard)
         await self._emit("closed", stream, reason=reason, **detail)
 
     def _reset(self):

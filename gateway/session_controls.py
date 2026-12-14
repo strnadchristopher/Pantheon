@@ -766,7 +766,7 @@ class AuthorityConnection:
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'session-list-open-v1', 'compact-wire-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1',
-                                 'native-live-voice-accounts-v1'],
+                                 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
