@@ -2228,6 +2228,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["slashSkills"] = tile.slash.names().into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs

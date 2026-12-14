@@ -16,6 +16,7 @@ impl Workspace {
                 cx.notify();
             }
             app.adopt_pasted_images(&draft, cx);
+            app.slash_changed(&draft, cx);
             // Only the editor repaints per keystroke: notifying the workspace would
             // re-lay out the whole transcript on every character typed.
             app.schedule_save(cx);
