@@ -607,6 +607,13 @@ pub fn rms(frame: &[i16]) -> f32 {
     (sum / frame.len() as f64).sqrt() as f32
 }
 
+/// A frame's level for the microphone meter: its peak (0-1), as dictation's
+/// recorder reads it, so both meters move alike for the same voice.
+pub fn mic_level(frame: &[i16]) -> f32 {
+    let peak = frame.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    (peak as f32 / i16::MAX as f32).min(1.)
+}
+
 // ---------------------------------------------------------------------------
 // PCM
 
@@ -1119,6 +1126,16 @@ mod tests {
         let mut independent = vec![7000; FRAME_SAMPLES];
         reference.subtract(&mut independent);
         assert_eq!(independent, vec![7000; FRAME_SAMPLES]);
+    }
+
+    #[test]
+    fn the_call_meter_reads_the_frame_peak() {
+        assert_eq!(mic_level(&[]), 0.);
+        assert_eq!(mic_level(&[0; 8]), 0.);
+        assert_eq!(mic_level(&[100, -i16::MAX, 3]), 1.);
+        // i16::MIN is louder than full scale; the meter still tops out at 1.
+        assert_eq!(mic_level(&[i16::MIN]), 1.);
+        assert!((mic_level(&[0, 16384, -8192]) - 0.5).abs() < 0.001);
     }
 
     #[test]

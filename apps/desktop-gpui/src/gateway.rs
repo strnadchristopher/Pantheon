@@ -331,6 +331,19 @@ impl Gateway {
         self.send(frame)
     }
 
+    /// A frame on the local bridge's audio-socket channel (`AudioStreams`):
+    /// dictation's live words. Only the local pipe speaks it; a remote
+    /// transport would carry it to the gateway socket, so it is refused there.
+    pub fn live_words(&self, frame: Value) -> Result<(), String> {
+        if self.child.is_none() {
+            return Err("Live words need a local gateway".into());
+        }
+        if frame.get("audio").and_then(Value::as_str).is_none() || frame.get("jsonrpc").is_some() {
+            return Err("Not an audio frame".into());
+        }
+        self.send(frame)
+    }
+
     pub fn unsupported_request(&self, id: &str) -> Result<(), String> {
         self.send(json!({
             "jsonrpc": "2.0", "id": id,

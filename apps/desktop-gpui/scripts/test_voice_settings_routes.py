@@ -1,4 +1,5 @@
 """Settings → Voice reads the profile's STT rows and writes one pick, both scoped to the connected owner."""
+import base64
 import json
 import sys
 import unittest
@@ -54,6 +55,21 @@ class SyntheticSttRows(unittest.TestCase):
         config = lane.http_get("/api/tools/toolsets/stt/config", {})
         self.assertEqual([row["name"] for row in config["providers"] if row["is_active"]], ["Gemini Transcribe 1"])
         self.assertIsNone(config["stt_auto_provider"])
+
+
+class SyntheticLiveWords(unittest.TestCase):
+    def test_partials_grow_with_the_take_and_close_cancels(self):
+        lane = VoiceUxLane()
+        second = base64.b64encode(b"\0" * 16_000).decode()
+        self.assertEqual(lane.audio({"audio": "open", "stream": 9, "socket": "transcribe"}),
+                         [{"audio_in": "closed", "stream": 9, "reason": "refused"}])
+        self.assertEqual(lane.audio({"audio": "open", "stream": 7, "socket": "transcribe_preview"}), [])
+        self.assertEqual(lane.audio({"audio": "send", "stream": 7, "message": {"sample_rate": 16000}}), [])
+        words = [frame["message"]["text"] for _ in range(4)
+                 for frame in lane.audio({"audio": "pcm", "stream": 7, "data": second})]
+        self.assertEqual(words, ["Synthetic", "Synthetic dictated", "Synthetic dictated text"])
+        self.assertEqual(lane.audio({"audio": "close", "stream": 7}), [])
+        self.assertEqual(lane.audio({"audio": "pcm", "stream": 7, "data": second}), [])
 
 
 if __name__ == "__main__":

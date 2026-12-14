@@ -28,6 +28,7 @@ impl Workspace {
         };
         // Dictation's live words own the ghost while the microphone is on.
         if tile.recorder.is_some() || tile.transcribing {
+            super::dictation::paint_live_words(tile, cx);
             return;
         }
         let editor = draft.read(cx);

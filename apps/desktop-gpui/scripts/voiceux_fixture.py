@@ -4,6 +4,7 @@ Answers ``GET /api/tools/toolsets/stt/config`` with the shape the real router re
 one plugin row, readiness per row) and ``PUT /api/tools/toolsets/stt/provider`` by marking the picked
 row active, as ``apply_provider_selection`` would. Nothing reads a real profile or key.
 """
+import base64
 import copy
 
 STT_ROWS = [
@@ -36,9 +37,41 @@ STT_CONFIG_ROUTE = "/api/tools/toolsets/stt/config"
 STT_PICK_ROUTE = "/api/tools/toolsets/stt/provider"
 
 
+LIVE_WORDS = ("Synthetic", "dictated", "text")
+LIVE_BYTES_PER_WORD = 16_000  # half a second of 16 kHz s16le mono per revealed word
+
+
 class VoiceUxLane:
     def __init__(self):
         self.picked = None  # unset stt.provider: Local Whisper runs (signed out of Nous)
+        self.live = {}  # stream -> PCM bytes heard on a transcribe-stream preview
+
+    def audio(self, frame):
+        """The bridge's AudioStreams contract for ``transcribe_preview``: partials as PCM arrives.
+
+        Like ``/api/audio/transcribe-stream?mode=preview``: the first message is the sample rate,
+        partials re-read the whole take so far, no final is ever sent, close cancels.
+        """
+        stream, op = frame.get("stream"), frame.get("audio")
+        if not isinstance(stream, int) or isinstance(stream, bool):
+            return []
+        if op == "open":
+            if frame.get("socket") != "transcribe_preview" or stream in self.live:
+                return [{"audio_in": "closed", "stream": stream, "reason": "refused"}]
+            self.live[stream] = 0
+            return []
+        if op == "close":
+            self.live.pop(stream, None)
+            return []
+        if op != "pcm" or stream not in self.live:
+            return []
+        before = self.live[stream]
+        self.live[stream] = after = before + len(base64.b64decode(frame.get("data") or ""))
+        shown = min(len(LIVE_WORDS), after // LIVE_BYTES_PER_WORD)
+        if shown == 0 or shown == before // LIVE_BYTES_PER_WORD:
+            return []
+        return [{"audio_in": "message", "stream": stream,
+                 "message": {"type": "partial", "text": " ".join(LIVE_WORDS[:shown])}}]
 
     def http_get(self, route, params):
         if route != STT_CONFIG_ROUTE:

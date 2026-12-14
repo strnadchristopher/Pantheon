@@ -270,6 +270,10 @@ pub struct Tile {
     pub(super) busy_input: bool,
     pub(crate) recorder: Option<hermes_desktop_gpui::dictation::Recorder>,
     pub(crate) transcribing: bool,
+    /// Dictation's live words while the microphone is on (local gateway only).
+    pub(crate) live_words: Option<dictation::LiveWords>,
+    /// Talk was pressed while dictating: the call starts once the words land.
+    pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
     // Different-width live tiles must not continually invalidate each other.
     pub(crate) praxis_width: Rc<Cell<f32>>,
@@ -434,6 +438,8 @@ impl Tile {
             busy_input: false,
             recorder: None,
             transcribing: false,
+            live_words: None,
+            talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
             praxis_width: Rc::new(Cell::new(0.)),
             turn_clock: TurnClock::default(),
@@ -1520,6 +1526,10 @@ The quick brown fox jumps over the lazy dog.
             tile.busy_input = false;
             tile.recorder = None;
             tile.transcribing = false;
+            // The bridge that carried live words is gone with the connection.
+            tile.live_words = None;
+            tile.talk_after_dictation = false;
+            dictation::paint_live_words(tile, cx);
             tile.session = None;
             tile.refreshing = false;
             tile.running = false;
@@ -1827,7 +1837,11 @@ The quick brown fox jumps over the lazy dog.
                 }
             }
             Incoming::Event(event, received_at) => self.event(event, Some(received_at), cx),
-            Incoming::Audio(frame) => self.voice_frame(frame, cx),
+            Incoming::Audio(frame) => {
+                if let Some(frame) = self.live_words_frame(frame, cx) {
+                    self.voice_frame(frame, cx)
+                }
+            }
             Incoming::ServerRequest { id, method } => {
                 if let Some(gateway) = &self.gateway {
                     let _ = gateway.unsupported_request(&id);

@@ -1835,6 +1835,11 @@ def dispatch(fixture, request):
             fixture.voice.request(request, fixture.subscriptions)
             fixture.release_voice_task()
         return
+    if isinstance(request.get("audio"), str) and "jsonrpc" not in request:
+        # The local bridge's audio-socket channel: dictation's live words.
+        for frame in fixture.voiceux.audio(request):
+            write(frame)
+        return
     if not {"http_get", "http_post", "http_put", "method", "native_plugin"} & request.keys():
         return
     if fixture.held_plugin_list(request):

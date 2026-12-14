@@ -64,6 +64,48 @@ pub fn failure_notice(reason: &str) -> String {
     }
 }
 
+/// The rate live words stream at (`/api/audio/transcribe-stream` takes 8-48 kHz;
+/// its re-transcribe preview runs at 16 kHz).
+pub const LIVE_RATE: u32 = 16_000;
+
+/// Captured interleaved samples as the live-words socket takes them: mono
+/// s16le at `LIVE_RATE` (nearest-sample decimation; the words are display only,
+/// the clip upload keeps full quality).
+pub fn live_pcm(samples: &[f32], rate: u32, channels: u16) -> Vec<u8> {
+    if rate == 0 || channels == 0 {
+        return Vec::new();
+    }
+    let frames: Vec<f32> = samples
+        .chunks_exact(channels as usize)
+        .map(|frame| {
+            let sample = frame.iter().copied().sum::<f32>() / channels as f32;
+            if sample.is_finite() { sample.clamp(-1., 1.) } else { 0. }
+        })
+        .collect();
+    let count = (frames.len() as u64 * LIVE_RATE as u64 / rate as u64) as usize;
+    let mut out = Vec::with_capacity(count * 2);
+    for index in 0..count {
+        let source = (index as u64 * rate as u64 / LIVE_RATE as u64) as usize;
+        let sample = frames[source.min(frames.len() - 1)];
+        out.extend_from_slice(&((sample * i16::MAX as f32).round() as i16).to_le_bytes());
+    }
+    out
+}
+
+/// Live words as the composer paints them after `draft`: one line, set off by
+/// a space when the draft does not already end in one. `None` when empty.
+pub fn live_words_ghost(draft: &str, words: &str) -> Option<String> {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return None;
+    }
+    Some(if draft.is_empty() || draft.ends_with(char::is_whitespace) {
+        words
+    } else {
+        format!(" {words}")
+    })
+}
+
 pub fn upload_data_url(wav: &[u8]) -> String {
     format!(
         "data:audio/wav;base64,{}",
@@ -86,41 +128,70 @@ mod capture {
         time::{Duration, Instant},
     };
 
+    /// What the capture thread shares with the UI: the take so far and its
+    /// format (rate 0 until the device opened).
+    #[derive(Clone, Default)]
+    struct Take {
+        samples: Arc<Mutex<Vec<f32>>>,
+        rate: Arc<AtomicU32>,
+        channels: Arc<AtomicU32>,
+    }
+
     pub struct Recorder {
         stop: Arc<AtomicBool>,
         level: Arc<AtomicU32>,
+        take: Take,
+        /// Samples already handed to live words.
+        streamed: usize,
         pub result: async_channel::Receiver<Result<Vec<u8>, String>>,
     }
     impl Recorder {
         pub fn start() -> Self {
             let stop = Arc::new(AtomicBool::new(false));
             let level = Arc::new(AtomicU32::new(0));
+            let take = Take::default();
             let (send, result) = async_channel::bounded(1);
-            let (stopped, meter) = (stop.clone(), level.clone());
+            let (stopped, meter, shared) = (stop.clone(), level.clone(), take.clone());
             std::thread::spawn(move || {
-                let _ = send.send_blocking(record(stopped, meter));
+                let _ = send.send_blocking(record(stopped, meter, shared));
             });
             Self {
                 stop,
                 level,
+                take,
+                streamed: 0,
                 result,
             }
         }
-        /// Synthetic PCM only for the explicit isolated fixture launch.
+        /// Synthetic PCM only for the explicit isolated fixture launch: a
+        /// steady tone, so live words and the meter have input to follow.
         pub fn fixture() -> Self {
             let stop = Arc::new(AtomicBool::new(false));
             let level = Arc::new(AtomicU32::new(0.55f32.to_bits()));
+            let take = Take::default();
+            take.rate.store(16_000, Ordering::Relaxed);
+            take.channels.store(1, Ordering::Relaxed);
             let (send, result) = async_channel::bounded(1);
-            let stopped = stop.clone();
+            let (stopped, shared) = (stop.clone(), take.clone());
             std::thread::spawn(move || {
+                let mut phase = 0usize;
                 while !stopped.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(20));
+                    let mut samples = shared.samples.lock().unwrap();
+                    if samples.len() < 16_000 * 30 {
+                        samples.extend((0..320).map(|_| {
+                            phase += 1;
+                            0.25 * (phase as f32 * 220. * std::f32::consts::TAU / 16_000.).sin()
+                        }));
+                    }
                 }
                 let _ = send.send_blocking(wav(&[0., 0.25, -0.25, 0.], 16000, 1));
             });
             Self {
                 stop,
                 level,
+                take,
+                streamed: 0,
                 result,
             }
         }
@@ -130,6 +201,23 @@ mod capture {
         pub fn level(&self) -> f32 {
             f32::from_bits(self.level.load(Ordering::Relaxed))
         }
+        /// The audio captured since the last call, as live words take it
+        /// (`super::live_pcm`); `None` before the device opened or when nothing new.
+        pub fn live_chunk(&mut self) -> Option<Vec<u8>> {
+            let rate = self.take.rate.load(Ordering::Relaxed);
+            let channels = self.take.channels.load(Ordering::Relaxed) as usize;
+            if rate == 0 || channels == 0 {
+                return None;
+            }
+            let samples = self.take.samples.lock().unwrap();
+            let end = samples.len() - samples.len() % channels;
+            if end <= self.streamed {
+                return None;
+            }
+            let chunk = super::live_pcm(&samples[self.streamed..end], rate, channels as u16);
+            self.streamed = end;
+            (!chunk.is_empty()).then_some(chunk)
+        }
     }
     impl Drop for Recorder {
         fn drop(&mut self) {
@@ -137,7 +225,7 @@ mod capture {
         }
     }
 
-    fn record(stop: Arc<AtomicBool>, level: Arc<AtomicU32>) -> Result<Vec<u8>, String> {
+    fn record(stop: Arc<AtomicBool>, level: Arc<AtomicU32>, take: Take) -> Result<Vec<u8>, String> {
         let device = cpal::default_host()
             .default_input_device()
             .ok_or("No microphone found")?;
@@ -146,7 +234,7 @@ mod capture {
             .map_err(|_| "Microphone is unavailable. Check its permissions.")?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let samples = take.samples.clone();
         let error = Arc::new(Mutex::new(None));
         let stream = match format {
             SampleFormat::F32 => {
@@ -163,6 +251,9 @@ mod capture {
         stream
             .play()
             .map_err(|_| "Could not start microphone. Check its permissions.")?;
+        take.channels
+            .store(config.channels as u32, Ordering::Relaxed);
+        take.rate.store(config.sample_rate.0, Ordering::Relaxed);
         let start = Instant::now();
         while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(120) {
             if error.lock().unwrap().is_some() {
@@ -236,6 +327,35 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, encoded);
     }
+    #[test]
+    fn live_words_stream_mono_16k_s16le_from_any_device_format() {
+        // 48 kHz stereo: every third frame survives, channels averaged.
+        let stereo: Vec<f32> = (0..12).flat_map(|i| [i as f32 / 12., i as f32 / 12.]).collect();
+        let pcm = live_pcm(&stereo, 48_000, 2);
+        let decoded: Vec<i16> = pcm
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let expect: Vec<i16> = [0., 3., 6., 9.]
+            .iter()
+            .map(|i: &f32| ((i / 12.) * i16::MAX as f32).round() as i16)
+            .collect();
+        assert_eq!(decoded, expect);
+        // 8 kHz mono doubles; non-finite input is silence; nothing in, nothing out.
+        assert_eq!(live_pcm(&[0.5, f32::NAN], 8_000, 1).len(), 8);
+        assert_eq!(&live_pcm(&[f32::NAN], 16_000, 1), &[0, 0]);
+        assert!(live_pcm(&[], 16_000, 1).is_empty());
+        assert!(live_pcm(&[0.1], 0, 1).is_empty());
+    }
+
+    #[test]
+    fn live_words_follow_the_draft_on_one_line() {
+        assert_eq!(live_words_ghost("", " hello\n world ").as_deref(), Some("hello world"));
+        assert_eq!(live_words_ghost("Note:", "buy milk").as_deref(), Some(" buy milk"));
+        assert_eq!(live_words_ghost("Note: ", "buy milk").as_deref(), Some("buy milk"));
+        assert_eq!(live_words_ghost("Note", "  "), None);
+    }
+
     #[test]
     fn a_refused_transcription_says_why_and_other_failures_stay_codes() {
         assert_eq!(

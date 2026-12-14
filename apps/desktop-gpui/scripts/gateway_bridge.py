@@ -149,7 +149,11 @@ def connection_log(home):
     return logger
 
 
-AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream"}
+AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream",
+               # Dictation's live words: display-only partials re-transcribed by a provider with no
+               # live wire; the composer still uploads its clip for the text it inserts.
+               "transcribe_preview": "/api/audio/transcribe-stream"}
+AUDIO_QUERY = {"transcribe_preview": {"mode": "preview"}}
 AUDIO_STREAMS = 4
 AUDIO_FRAME_LIMIT = 4 * 1024 * 1024
 
@@ -223,7 +227,8 @@ class AudioStreams:
         url, protocols = gateway_ws_target(self.endpoint, ticket)
         if not local_target(url):
             raise PermissionError("local_endpoint_required")
-        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode({"profile": profile})
+        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode(
+            {"profile": profile, **AUDIO_QUERY.get(socket, {})})
         ws = await LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5, close_timeout=1,
                              max_size=AUDIO_FRAME_LIMIT, compression=None)
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
