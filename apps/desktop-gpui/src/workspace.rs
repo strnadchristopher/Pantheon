@@ -939,6 +939,7 @@ enum Operation {
         session: String,
         text: String,
         queued: bool,
+        attachments: Vec<Attachment>,
     },
     StageImage(u64, u64, Option<(String, bool)>),
     StageFile(u64, u64, Option<(String, bool)>),
@@ -1640,9 +1641,10 @@ The quick brown fox jumps over the lazy dog.
         hydrated: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        // Every road that admits a prompt (composer, outbox, voice, busy queue, a steer's queued
-        // attachments) names it here, so its message.start echo is recognised as this window's own.
-        if M::NAME == Submit::NAME || M::NAME == Steer::NAME {
+        // Every road that admits a prompt (composer, outbox, voice, busy queue) names it here, so its
+        // message.start echo is recognised as this window's own. A steer's queued attachments carry
+        // an owner-made id: their echo paints the row with the images when that turn starts.
+        if M::NAME == Submit::NAME {
             let sent = serde_json::to_value(&params).unwrap_or_default();
             for key in ["input_id", "submission_id"] {
                 if let Some(id) = sent.get(key).and_then(serde_json::Value::as_str) {
@@ -2111,7 +2113,8 @@ The quick brown fox jumps over the lazy dog.
                 session,
                 text,
                 queued,
-            } => self.busy_input_written(tile, &session, text, queued, reply, cx),
+                attachments,
+            } => self.busy_input_written(tile, &session, text, queued, attachments, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {

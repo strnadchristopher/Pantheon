@@ -5933,11 +5933,18 @@ export interface CanonicalSessionHandle {
   execution_generation: number
   execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
 }
-export interface CanonicalCorrectionParams {
+/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. */
+export interface CanonicalSteerParams {
   profile?: string | null
   session_id: string
   execution_generation: number
   text: string
+  attachments?: CanonicalAttachment[] | null
+  submission_id?: string | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5947,10 +5954,18 @@ export interface CanonicalCorrectionAck {
   execution_generation: number
   authority_epoch: number
   delivered?: false | null
+  attachments_queued?: boolean | null
+  admission_id?: string | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {
   voice_stopped: true
+}
+export interface CanonicalCorrectionParams {
+  profile?: string | null
+  session_id: string
+  execution_generation: number
+  text: string
 }
 export interface CanonicalEventsParams {
   profile?: string | null
@@ -6004,10 +6019,6 @@ export interface CanonicalSubmitParams {
   typed_style?: boolean
   enhance?: boolean
 }
-export interface CanonicalAttachment {
-  path: string
-  mime: string
-}
 export interface CanonicalTurnAuthor {
   id?: string | null
   name?: string | null
@@ -6058,6 +6069,17 @@ export interface CanonicalSteerQueuedParams {
   profile?: string | null
   session_id: string
   admission_id: string
+}
+/** ``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments. Only its text was steered into the running turn; the admission itself (text and attachments) stays ``queued`` in its place and runs as its own turn. */
+export interface CanonicalSteerQueuedResult {
+  admission_id: string
+  ref: CanonicalSessionRef
+  sequence: number
+  status: 'queued' | 'started' | 'unknown' | 'terminal'
+  outcome: string | null
+  authority_epoch: number
+  execution_generation: number | null
+  attachments_queued?: boolean | null
 }
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
@@ -8004,8 +8026,8 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
-  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
-  'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
+  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
+  'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
@@ -8039,7 +8061,7 @@ export interface CanonicalRpcMethods {
   'session.set_project': { params: SessionSetProjectParams; result: SessionSetProjectResult }
   /** The session.usage dict on demand: what main's classic CLI read off its agent. */
   'session.stats': { params: SessionStatsParams; result: SessionStats }
-  'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
+  'session.steer': { params: CanonicalSteerParams; result: CanonicalCorrectionResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
   /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */

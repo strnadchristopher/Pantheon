@@ -9475,6 +9475,30 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          },
+          "admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
           }
         },
         "required": [
@@ -12835,6 +12859,70 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSteerParams": {
+        "additionalProperties": false,
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "text"
+        ],
+        "title": "CanonicalSteerParams",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -12864,6 +12952,82 @@
           "admission_id"
         ],
         "title": "CanonicalSteerQueuedParams",
+        "type": "object"
+      },
+      "CanonicalSteerQueuedResult": {
+        "additionalProperties": false,
+        "description": "``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.\nOnly its text was steered into the running turn; the admission itself (text and attachments) stays\n``queued`` in its place and runs as its own turn.",
+        "properties": {
+          "admission_id": {
+            "title": "Admission Id",
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/CanonicalSessionRef"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "started",
+              "unknown",
+              "terminal"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Generation"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          }
+        },
+        "required": [
+          "admission_id",
+          "ref",
+          "sequence",
+          "status",
+          "outcome",
+          "authority_epoch",
+          "execution_generation"
+        ],
+        "title": "CanonicalSteerQueuedResult",
         "type": "object"
       },
       "CanonicalSubmitParams": {
@@ -56575,7 +56739,7 @@
     },
     {
       "name": "prompt.steer_queued",
-      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
+      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
         {
           "name": "params",
@@ -56587,7 +56751,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/AdmissionStatus"
+          "$ref": "#/components/schemas/CanonicalSteerQueuedResult"
         }
       }
     },
@@ -56958,7 +57122,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalCorrectionParams"
+            "$ref": "#/components/schemas/CanonicalSteerParams"
           }
         }
       ],

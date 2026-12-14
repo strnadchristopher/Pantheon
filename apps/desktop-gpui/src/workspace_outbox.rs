@@ -378,7 +378,7 @@ impl Workspace {
         cx.notify();
     }
 }
-fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wire::Attachment]) {
+pub(super) fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wire::Attachment]) {
     for attachment in attachments {
         tile.next_image += 1;
         tile.images.push(super::PastedImage {

@@ -442,13 +442,21 @@ method!(Steer, "session.steer", SteerReply, {
     pub session_id: String,
     pub execution_generation: u64,
     pub text: String,
+    /// `steer-attachments-v1` only: staged images, `prompt.submit`'s shape. Absent when empty, so an
+    /// owner without the capability never sees the key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 });
 #[derive(Debug, Deserialize)]
 pub struct SteerReply {
     pub status: String,
     pub execution_generation: u64,
     pub authority_epoch: u64,
+    /// The text was steered; the attachments, with the same text, were queued as the next prompt.
+    #[serde(default)]
+    pub attachments_queued: bool,
 }
+pub const STEER_ATTACHMENTS_CAPABILITY: &str = "steer-attachments-v1";
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
     pub content_base64: String,

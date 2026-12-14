@@ -44,3 +44,4 @@ pub mod voice_io;
 pub mod optimistic_send;
 pub mod praxis;
 pub mod user_echo;
+pub mod busy_attachments;

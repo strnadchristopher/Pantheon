@@ -738,6 +738,7 @@ impl Workspace {
                 session_id: session.clone(),
                 execution_generation: generation,
                 text: text.clone(),
+                attachments: Vec::new(),
             };
             call.steering = Some(Steering {
                 generation,

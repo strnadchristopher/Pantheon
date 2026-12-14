@@ -344,6 +344,14 @@ class CanonicalSteerQueuedParams(CanonicalSessionParams):
     admission_id: str
 
 
+class CanonicalSteerQueuedResult(AdmissionStatus):
+    """``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.
+    Only its text was steered into the running turn; the admission itself (text and attachments) stays
+    ``queued`` in its place and runs as its own turn."""
+
+    attachments_queued: bool | None = None
+
+
 class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     """The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail."""
 
@@ -369,6 +377,17 @@ class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
 
 
+class CanonicalSteerParams(CanonicalCorrectionParams):
+    """``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer
+    reaches the running agent as text only, so when the turn takes the text the owner also admits that
+    text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated
+    when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer
+    the turn does not take queues nothing: the client keeps its attachments."""
+
+    attachments: list[CanonicalAttachment] | None = None
+    submission_id: str | None = None
+
+
 class CanonicalCorrectionAck(Result):
     status: Literal['queued', 'redirected', 'rejected']
     text: str
@@ -377,6 +396,10 @@ class CanonicalCorrectionAck(Result):
     # Only on a 'rejected' no agent ever saw (none was live): safe to admit as the next prompt. A plain
     # 'rejected' may follow delivery (a Codex steer whose ACK timed out), so clients never re-send it.
     delivered: Literal[False] | None = None
+    # steer-attachments-v1: the text was steered and the attachments (with the same text) were admitted
+    # as the queued admission ``admission_id``; they reach the model when this turn finishes.
+    attachments_queued: bool | None = None
+    admission_id: str | None = None
 
 
 class CanonicalCorrectionResult(RootModel):
@@ -425,7 +448,7 @@ for _name, _params, _result in (
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
     ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
-    ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
+    ('session.steer', CanonicalSteerParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
     ('prompt.submit', CanonicalSubmitParams, CanonicalSubmitResult),
@@ -469,13 +492,15 @@ class CanonicalArchiveResult(Result):
 canonical_method('session.archive', params=CanonicalArchiveParams, result=CanonicalArchiveResult,
                  doc="Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision.")
 
-canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
+canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=CanonicalSteerQueuedResult,
                  doc="Hand a still-queued admission's text to the running turn's agent as a steer. "
                      "The admission reads 'started' with that turn (pending snapshots mark it "
                      "'steering') and never runs on its own; it settles terminal 'steered' when the "
                      "turn completes with its text, else 'interrupted' (its completion frame says "
                      "'cancelled', as an interrupted turn's does); a text the turn never consumed "
-                     "goes back to its queue place. "
+                     "goes back to its queue place. An admission with attachments "
+                     "(steer-attachments-v1) has only its text steered and stays queued, answered "
+                     "with attachments_queued: true. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,

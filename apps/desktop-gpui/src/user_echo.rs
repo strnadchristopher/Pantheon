@@ -36,7 +36,9 @@ impl OwnInputs {
 /// window has a send of its own in flight: an echo with no `submission_id` (a gateway that has
 /// none) is then taken to be that send and adds nothing.
 pub fn echoed_message(payload: &Value, own: &OwnInputs, awaiting_own: bool) -> Option<Message> {
-    let echo = payload.get("user_message").filter(|echo| echo.is_object())?;
+    let echo = payload
+        .get("user_message")
+        .filter(|echo| echo.is_object())?;
     match echo.get("submission_id").and_then(Value::as_str) {
         Some(id) if own.contains(id) => return None,
         None if awaiting_own => return None,
