@@ -57,7 +57,9 @@ def _import_audio():
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
             raise ImportError(str(exc)) from exc
-    import sounddevice as sd
+    from tools.tts_tool import _import_sounddevice  # health: allow PLC0415 -- lazy: the audio extra is optional
+
+    sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     import numpy as np
     return sd, np
 
@@ -109,8 +111,8 @@ def _audio_unavailable_reason() -> str:
         _import_audio()
     except ImportError as exc:
         return _voice_capture_install_hint(exc)
-    except OSError:
-        return _portaudio_missing_message().splitlines()[0]
+    except OSError as exc:
+        return _portaudio_missing_message(exc).splitlines()[0]
     return ""
 
 
@@ -146,8 +148,13 @@ def _voice_capture_install_hint(error: BaseException | None = None) -> str:
     return str(error) if error else "audio-io extra unavailable"
 
 
-def _portaudio_missing_message() -> str:
-    """sounddevice imports but PortAudio's .so is missing — pip can't fix that."""
+def _portaudio_missing_message(exc: Optional[BaseException] = None) -> str:
+    """sounddevice imports but PortAudio's .so is missing — pip can't fix that. A PortAudio that IS
+    installed but could not start a backend gets its own message: installing it again fixes nothing."""
+    from tools.tts_tool import PortAudioInitError  # health: allow PLC0415 -- lazy, as _import_audio
+    if isinstance(exc, PortAudioInitError):
+        return (f"{exc}\nPortAudio is installed but no audio backend answered: check that a sound "
+                "server (PulseAudio/PipeWire) is running for this user, then retry /voice on.")
     hint = ("  Termux: pkg install portaudio" if _is_termux_environment()
             else "  Linux:  sudo apt-get install libportaudio2\n  macOS:  brew install portaudio")
     return f"PortAudio system library not found -- install it first:\n{hint}\nThen retry /voice on."
@@ -273,9 +280,9 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
     except ImportError as exc:
         return outcome("Termux:API microphone recording available (sounddevice not required)",
                        f"Audio libraries not installed ({_voice_capture_install_hint(exc)})", import_failed=True)
-    except OSError:
+    except OSError as exc:
         return outcome("Termux:API microphone recording available (PortAudio not required)",
-                       _portaudio_missing_message(), import_failed=True)
+                       _portaudio_missing_message(exc), import_failed=True)
     try:
         if sd.query_devices():
             return
@@ -835,7 +842,7 @@ class AudioRecorder(_RecorderBase):
         try:
             sd, _ = _import_audio()
         except OSError as e:
-            raise RuntimeError(_portaudio_missing_message()) from e
+            raise RuntimeError(_portaudio_missing_message(e)) from e
         except ImportError as e:
             raise RuntimeError(f"Voice mode requires sounddevice and numpy.\n{_voice_capture_install_hint(e)}") from e
         with self._lock:
