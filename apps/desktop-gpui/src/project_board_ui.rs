@@ -1055,13 +1055,26 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A To Do card's right-click menu (drawn at the window's root, over everything).
+    /// A card's right-click menu (drawn at the window's root, over everything):
+    /// Delete task on To Do, Mark done on Needs You.
     pub(crate) fn board_card_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.boards.card_menu.as_ref()?;
         let focus = self.boards.card_menu_focus.clone()?;
         let id = menu.card.clone();
         let (key_id, click_id) = (id.clone(), id.clone());
-        let ink = palette.error;
+        let complete = menu.complete;
+        let (row_id, glyph, label, ink) = if complete {
+            ("board-card-complete", "check", Action::Complete.label(), palette.ink)
+        } else {
+            ("board-card-delete", "cross", "Delete task", palette.error)
+        };
+        let take = move |app: &mut Self, id: String, cx: &mut Context<Self>| {
+            if complete {
+                app.complete_board_card(id, cx)
+            } else {
+                app.delete_board_card(id, cx)
+            }
+        };
         Some(
             anchored()
                 .position(menu.position)
@@ -1085,7 +1098,7 @@ impl Workspace {
                         }))
                         .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
                             match event.keystroke.key.as_str() {
-                                "enter" | "space" => app.delete_board_card(key_id.clone(), cx),
+                                "enter" | "space" => take(app, key_id.clone(), cx),
                                 "escape" => {
                                     app.close_board_card_menu(cx);
                                 }
@@ -1095,7 +1108,7 @@ impl Workspace {
                         }))
                         .child(
                             row()
-                                .id("board-card-delete")
+                                .id(row_id)
                                 .relative()
                                 .h(px(crate::ui::pantheon_ui::MENU_ROW))
                                 .mx(px(4.))
@@ -1106,12 +1119,12 @@ impl Workspace {
                                 .text_color(ink)
                                 // The menu's only row: highlighted, as Enter takes it.
                                 .bg(palette.hover)
-                                .children(probe::region(&self.probe, "board-card-delete", None))
-                                .child(crate::icons::icon("cross", ink.opacity(0.8), 16.))
-                                .child(row_title("Delete task"))
+                                .children(probe::region(&self.probe, row_id, None))
+                                .child(crate::icons::icon(glyph, ink.opacity(0.8), 16.))
+                                .child(row_title(label))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
-                                    app.delete_board_card(click_id.clone(), cx);
+                                    take(app, click_id.clone(), cx);
                                 })),
                         ),
                 )
@@ -1226,8 +1239,9 @@ impl Workspace {
         let actions: Vec<Action> = model::actions(view.status)
             .iter()
             .copied()
-            // Answering the question resumes the work; Retry is for a failed run.
-            .filter(|action| !(*action == Action::Retry && prompts))
+            // Answering the question resumes the work; Retry is for a failed run, and
+            // Mark done for a finished one.
+            .filter(|action| !(matches!(action, Action::Retry | Action::Complete) && prompts))
             .filter(|action| !(todo && *action == Action::Triage))
             .collect();
         let status_line = [
@@ -1339,10 +1353,7 @@ impl Workspace {
                                 let busy = view.pending.is_some();
                                 let merge_blocked = action == Action::Merge
                                     && !view.card.pr.as_ref().is_some_and(|pr| pr.mergeable);
-                                let probe_name = format!(
-                                    "board-action:{}",
-                                    action.label().trim_end_matches('…').to_lowercase()
-                                );
+                                let probe_name = format!("board-action:{}", action.name());
                                 let control = if index == 0 && action != Action::Shelve {
                                     primary(SharedString::from(probe_name.clone()), label, palette)
                                 } else {

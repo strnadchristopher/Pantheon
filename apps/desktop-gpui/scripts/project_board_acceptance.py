@@ -3,7 +3,8 @@
 Real XTest pointer and keys against the synthetic `projects.board.*` fixture:
 the sidebar's Projects menu, keyboard focus, a new To Do item saved while
 typing continues, fast switching, drag to Triage and back to To Do, the
-panel's real chat and its kept draft, answering Needs You, a merge refused on
+panel's real chat and its kept draft, answering Needs You, marking a finished
+Needs You result done (menu and panel), a merge refused on
 a moved head and then confirmed, an outside merge, settings, the narrow
 panel, the reversible slide, the workspace put back exactly, and a relaunch
 that keeps unsent To Do text.
@@ -208,6 +209,38 @@ def check_dates_and_dismiss(window, out, log):
     shot(window, out, "dismissed")
 
 
+def check_mark_done(window, out, log):
+    """A finished result waits in Needs You; the person marks it done from its menu or panel."""
+    research = "Research icon licensing"
+    close_panel(window)
+    bring_into_view(window, f"board-card:{research}")
+    require(card(window.read(), research)[0] == "needs_you", "the finished result is not waiting in Needs You")
+    window.right_click(f"board-card:{research}")
+    window.wait(lambda f: "board-card-complete" in f["anchors"] and "board-card-delete" not in f["anchors"],
+                "a Needs You card's menu offers no Mark done")
+    shot(window, out, "card-menu-mark-done")
+    window.ids.key("Escape")
+    window.wait(lambda f: "board-card-complete" not in f["anchors"], "Escape did not close the card menu")
+    window.click(f"board-card:{research}")
+    frame = window.wait(lambda f: (board(f)["panel"] or {}).get("card") == card(f, research)[1]["id"]
+                        and "board-action:mark-done" in f["anchors"], "the Needs You panel offers no Mark done")
+    require("board-action:retry" in frame["anchors"] and "board-action:stop" in frame["anchors"],
+            "Mark done is not beside the card's other actions")
+    shot(window, out, "needs-you-mark-done")
+    window.click("board-action:mark-done")
+    window.wait(lambda f: card(f, research)[0] == "done", "Mark done did not move the card to Done")
+    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "complete"
+                and c["params"]["id"] == card(window.read(), research)[1]["id"] for c in calls(log)),
+            "Mark done never reached the gateway")
+    time.sleep(1.0)
+    require(card(window.read(), research)[0] == "done", "a later read moved the marked-done card back")
+    shot(window, out, "marked-done")
+    # The pointer is on the panel: close it the way a pointer user would.
+    window.click("board-panel-close")
+    window.wait(lambda f: board(f)["panel"] is None and board(f)["panelProgress"] == 0,
+                "the panel did not close after Mark done")
+
+
 def check_clear_done(window, out):
     """Clear empties Done in one press; a fresh read keeps it empty."""
     if not board(window.read())["open"]:
@@ -389,10 +422,12 @@ def journey(window, out, log):
                 for c in calls(log)), "no delete was sent")
     window.wait(lambda f: f"stored:{session}" in f["anchors"], "the deleted task's chat did not return to the sidebar")
     # Started work has no Delete.
-    bring_into_view(window, "board-card:Choose the icon set")
-    window.right_click("board-card:Choose the icon set")
+    bring_into_view(window, "board-card:Fix the login timeout")
+    window.right_click("board-card:Fix the login timeout")
     time.sleep(0.3)
     require("board-card-delete" not in window.read()["anchors"], "a started card offered Delete")
+
+    check_mark_done(window, out, log)
 
     # Needs You: answer the question in the real chat; the work resumes.
     close_panel(window)

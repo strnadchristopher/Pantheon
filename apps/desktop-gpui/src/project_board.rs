@@ -75,6 +75,9 @@ pub enum Action {
     Merge,
     /// Take Done work off the board. The chat itself is kept.
     Dismiss,
+    /// Mark done: the person read the result and nothing is left to do. It
+    /// holds until they send the chat something new.
+    Complete,
 }
 
 impl Action {
@@ -84,6 +87,7 @@ impl Action {
         match self {
             Self::Triage | Self::Retry | Self::Reopen => Status::Triage,
             Self::Shelve => Status::Todo,
+            Self::Complete => Status::Done,
             Self::Merge | Self::Dismiss => from,
         }
     }
@@ -96,7 +100,16 @@ impl Action {
             Self::Reopen => "Reopen",
             Self::Merge => "Merge…",
             Self::Dismiss => "Dismiss",
+            Self::Complete => "Mark done",
         }
+    }
+
+    /// The `board-action:<name>` probe and test name.
+    pub fn name(self) -> String {
+        self.label()
+            .trim_end_matches('…')
+            .to_lowercase()
+            .replace(' ', "-")
     }
 
     pub fn pending(self) -> &'static str {
@@ -107,6 +120,7 @@ impl Action {
             Self::Reopen => "Reopening…",
             Self::Merge => "Merging…",
             Self::Dismiss => "Dismissing…",
+            Self::Complete => "Marking done…",
         }
     }
 
@@ -118,6 +132,7 @@ impl Action {
             Self::Reopen => "Not reopened",
             Self::Merge => "Not merged",
             Self::Dismiss => "Not dismissed",
+            Self::Complete => "Not marked done",
         }
     }
 }
@@ -143,7 +158,7 @@ pub fn actions(status: Status) -> &'static [Action] {
     match status {
         Status::Todo => &[Action::Triage],
         Status::Triage | Status::Running => &[Action::Shelve],
-        Status::NeedsYou => &[Action::Retry, Action::Shelve],
+        Status::NeedsYou => &[Action::Retry, Action::Complete, Action::Shelve],
         Status::PrOpen => &[Action::Merge, Action::Shelve],
         Status::Done => &[Action::Reopen, Action::Dismiss],
         Status::Unknown => &[],
@@ -1194,6 +1209,31 @@ mod tests {
             board.begin_list(),
         );
         assert_eq!(board.view("p", "d").unwrap().status, Status::Triage);
+    }
+
+    #[test]
+    fn needs_you_work_can_be_marked_done_and_a_refusal_puts_it_back() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("n", Status::NeedsYou, 3, "Research")], 0);
+        assert_eq!(
+            actions(Status::NeedsYou),
+            [Action::Retry, Action::Complete, Action::Shelve]
+        );
+        assert_eq!(Action::Complete.name(), "mark-done");
+        assert_eq!(Action::Merge.name(), "merge");
+        assert_eq!(
+            serde_json::to_value(Action::Complete).unwrap(),
+            serde_json::json!("complete")
+        );
+        assert!(matches!(
+            board.begin_act("n", Action::Complete, 9),
+            Begin::Send(3)
+        ));
+        assert_eq!(board.view("p", "n").unwrap().status, Status::Done);
+        board.act_refused("n", 9, "session_busy");
+        let view = board.view("p", "n").unwrap();
+        assert_eq!(view.status, Status::NeedsYou);
+        assert!(view.note.unwrap().starts_with("Not marked done"));
     }
 
     #[test]

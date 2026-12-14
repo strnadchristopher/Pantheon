@@ -122,13 +122,32 @@ class ProjectBoardFixture(unittest.TestCase):
         self.assertEqual(opened["status"], "pr_open")
         self.assertEqual((opened["pr"]["repo"], opened["pr"]["base"]), ("acme/gimme", "main"))
 
-    def test_off_edits_directly(self):
+    def test_off_edits_directly_and_the_result_waits_until_marked_done(self):
         state = self.make()
         state.request("projects.board.configure", {"project_id": "p_gimme", "pr_mode": "off"})
         card = state.request("projects.board.save", {"project_id": "p_gimme", "id": "todo-3", "body": "Rename a label"})["card"]
         state.request("projects.board.act", {"project_id": "p_gimme", "id": "todo-3", "revision": card["revision"], "action": "triage"})
         self.cards(state)
+        finished = self.cards(state)["Rename a label"]
+        self.assertEqual((finished["status"], finished["detail"]), ("needs_you", "Edited directly: Rename a label"))
+        self.assertEqual(self.cards(state)["Rename a label"]["revision"], finished["revision"], "it stays put")
+        done = state.request("projects.board.act", {"project_id": "p_gimme", "id": "todo-3",
+                                                    "revision": finished["revision"], "action": "complete"})["card"]
+        self.assertEqual(done["status"], "done")
         self.assertEqual(self.cards(state)["Rename a label"]["status"], "done")
+
+    def test_mark_done_is_only_for_finished_needs_you_work(self):
+        state = self.make()
+        cards = self.cards(state)
+        research = cards["Research icon licensing"]
+        self.assertEqual(self.cards(state)["Research icon licensing"]["status"], "needs_you", "a result is not settled")
+        for title, reason in (("Choose the icon set", "session_busy"), ("Set up CI", "invalid_transition")):
+            with self.assertRaisesRegex(ValueError, reason):
+                state.request("projects.board.act", {"project_id": "p_gimme", "id": cards[title]["id"],
+                                                     "revision": cards[title]["revision"], "action": "complete"})
+        done = state.request("projects.board.act", {"project_id": "p_gimme", "id": research["id"],
+                                                    "revision": research["revision"], "action": "complete"})["card"]
+        self.assertEqual(done["status"], "done")
 
     def test_shelve_stops_the_run_keeps_the_chat_and_hides_it(self):
         state = self.make()

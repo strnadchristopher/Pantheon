@@ -126,6 +126,12 @@ class ProjectBoardLane:
             prompts=[question])
         self.card(pid, "Choose the icon set", "Choose the icon set for the release", "needs_you", icons,
                   detail="Which icon set should ship?")
+        # A finished result waiting to be read: only the person (Mark done) or the agent declares it done.
+        research = self.session("board-research", "Research icon licensing", pid, [
+            {"role": "user", "content": "Research icon licensing"},
+            {"role": "assistant", "content": "Report ready: both icon sets are MIT licensed."}])
+        self.card(pid, "Research icon licensing", "Research icon licensing", "needs_you", research,
+                  detail="Report ready: both icon sets are MIT licensed.")["waits"] = True
         theme = self.session("board-theme", "Add dark theme tokens", pid, [
             {"role": "user", "content": "Add dark theme tokens"},
             {"role": "assistant", "content": "Opened pull request #42 with the dark theme tokens."}])
@@ -187,6 +193,7 @@ class ProjectBoardLane:
                 else:
                     self.settle(card, row)
             elif card["status"] == "needs_you" and row is not None and not row["prompts"] and not row["running"] \
+                    and not card.get("waits") \
                     and not (card.get("failed") and card["detail"] and card["detail"].startswith("Tests failed")):
                 self.settle(card, row)
 
@@ -202,9 +209,10 @@ class ProjectBoardLane:
                   "head_sha": uuid.uuid4().hex[:16], "mergeable": True, "detail": "Checks passed"}
             self.bump(card, status="pr_open", pr=pr, detail="Checks passed")
         else:
+            # A clean finish without a pull request waits for the person to read it (Mark done).
             if row["running"]:
-                self.fixture.complete(sid, "Done: " + card["title"])
-            self.bump(card, status="done", detail="Edited directly")
+                self.fixture.complete(sid, "Edited directly: " + card["title"])
+            self.bump(card, status="needs_you", detail="Edited directly: " + card["title"], waits=True)
 
     def outside_changes(self):
         if self.flag("board-session-title"):
@@ -308,6 +316,7 @@ class ProjectBoardLane:
             if row is not None:
                 row.pop("board_shelved", None)
             card.pop("hold", None)
+            card.pop("waits", None)
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
         if action == "shelve" and status != "todo":
             if row is not None:
@@ -319,7 +328,13 @@ class ProjectBoardLane:
         if action == "retry" and status == "needs_you":
             if row is not None:
                 row["prompts"].clear()
+            card.pop("waits", None)
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
+        if action == "complete" and status == "needs_you":
+            if row is not None and row["running"]:
+                raise ValueError("session_busy")
+            card.pop("waits", None)
+            return {"card": self.shown(self.bump(card, status="done"))}
         if action == "dismiss" and status == "done" and not card.get("dismissed_at"):
             return {"card": self.shown(self.bump(card, dismissed_at=int(time.time())))}
         if action == "reopen" and status == "done":

@@ -61,10 +61,12 @@ pub(crate) enum BoardOp {
     },
 }
 
-/// The right-click menu on a To Do card.
+/// The right-click menu on a card: Delete on To Do, Mark done on Needs You.
 pub(crate) struct CardMenu {
     pub card: String,
     pub position: Point<Pixels>,
+    /// A Needs You card: the menu offers Mark done instead of Delete.
+    pub complete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1226,7 +1228,7 @@ impl Workspace {
         }
     }
 
-    /// Right-click (or the menu key) on a To Do card.
+    /// Right-click (or the menu key) on a To Do or Needs You card.
     pub(crate) fn open_board_card_menu(
         &mut self,
         id: String,
@@ -1234,17 +1236,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.board_delete_supported() || self.boards.drag.is_some() {
+        if self.boards.drag.is_some() {
             return;
         }
-        let todo = self.boards.current().is_some_and(|(project, board)| {
+        let status = self.boards.current().and_then(|(project, board)| {
             board
                 .view(project, &id)
-                .is_some_and(|view| view.status == Status::Todo && view.pending.is_none())
+                .filter(|view| view.pending.is_none())
+                .map(|view| view.status)
         });
-        if !todo {
-            return;
-        }
+        let complete = match status {
+            Some(Status::Todo) if self.board_delete_supported() => false,
+            Some(Status::NeedsYou) => true,
+            _ => return,
+        };
         self.boards.press = None;
         self.boards.picker = false;
         let focus = self
@@ -1252,7 +1257,11 @@ impl Workspace {
             .card_menu_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        self.boards.card_menu = Some(CardMenu { card: id, position });
+        self.boards.card_menu = Some(CardMenu {
+            card: id,
+            position,
+            complete,
+        });
         focus.focus(window);
         cx.notify();
     }
@@ -1280,6 +1289,13 @@ impl Workspace {
         self.boards.focus_next = Some(FocusNext::Card(menu.card));
         cx.notify();
         true
+    }
+
+    /// Mark done from the card's menu: the same request as the panel's button.
+    pub(crate) fn complete_board_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.boards.card_menu = None;
+        self.boards.focus_next = Some(FocusNext::Card(id.clone()));
+        self.board_act(id, Action::Complete, cx);
     }
 
     /// Delete a To Do card. A chat it was shelved from stays a regular chat.
