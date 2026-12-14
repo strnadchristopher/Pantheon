@@ -91,14 +91,30 @@ def praxis(window, out, log):
     log.with_name("activity-stage").unlink()
 
 
-def voice_settings(window, out, log):
-    """Settings → Voice: GPT-Live and Grok each show their sign-in, key and the account the next
-    call bills, and the per-engine choice is written to the profile."""
-    saved = log.with_name("voice-auth.json")
+def open_voice_settings(window):
+    from shell_acceptance import scroll_rows
+
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("settings-tab-4")
     window.state(settingsTab=4)
+    # The live account choices follow the speech-to-text rows in the scroll pane.
+    for _ in range(16):
+        regions = window.read()["anchors"]
+        left, top, right, bottom = apply_rect(regions["settings-content"])
+        if all(name in regions and top <= apply_rect(regions[name])[1]
+               and apply_rect(regions[name])[3] <= bottom
+               for name in ("voice-auth-gpt-nous-credits", "voice-auth-grok-api-key")):
+            return
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 2)
+    raise AssertionError("live voice account choices did not scroll into view")
+
+
+def voice_settings(window, out, log):
+    """Settings → Voice: GPT-Live and Grok each show their sign-in, key and the account the next
+    call bills, and the per-engine choice is written to the profile."""
+    saved = log.with_name("voice-auth.json")
+    open_voice_settings(window)
     anchors(window, "voice-auth-gpt-row", "voice-auth-grok-row", "voice-auth-grok-plan-first",
             "voice-auth-grok-plan-only", "voice-auth-grok-api-key")
     window.click("voice-auth-grok-api-key")
@@ -137,10 +153,7 @@ def nous_credits(window, out, saved):
     window.png(out / "voice-consent-nous.png")
     window.click("voice-cancel")
     window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
-    window.click("sidebar-settings")
-    window.state(overlay="appearance")
-    window.click("settings-tab-4")
-    window.state(settingsTab=4)
+    open_voice_settings(window)
     window.click("voice-auth-gpt-plan-first")
     eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "auto", bool,
                "the GPT-Live plan-first choice was not restored")

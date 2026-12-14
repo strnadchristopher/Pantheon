@@ -8,6 +8,8 @@ pub trait Method: Serialize {
     const NAME: &'static str;
     const HTTP_GET: bool = false;
     const HTTP_POST: bool = false;
+    /// A scoped write the transports allow by route (`/api/tools/toolsets/stt/provider`).
+    const HTTP_PUT: bool = false;
     type Reply: DeserializeOwned;
 }
 

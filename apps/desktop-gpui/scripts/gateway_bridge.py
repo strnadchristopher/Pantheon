@@ -149,7 +149,11 @@ def connection_log(home):
     return logger
 
 
-AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream"}
+AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream",
+               # Dictation's live words: display-only partials re-transcribed by a provider with no
+               # live wire; the composer still uploads its clip for the text it inserts.
+               "transcribe_preview": "/api/audio/transcribe-stream"}
+AUDIO_QUERY = {"transcribe_preview": {"mode": "preview"}}
 AUDIO_STREAMS = 4
 AUDIO_FRAME_LIMIT = 4 * 1024 * 1024
 
@@ -223,7 +227,8 @@ class AudioStreams:
         url, protocols = gateway_ws_target(self.endpoint, ticket)
         if not local_target(url):
             raise PermissionError("local_endpoint_required")
-        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode({"profile": profile})
+        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode(
+            {"profile": profile, **AUDIO_QUERY.get(socket, {})})
         ws = await LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5, close_timeout=1,
                              max_size=AUDIO_FRAME_LIMIT, compression=None)
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
@@ -333,7 +338,8 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                 # The native Live lane shares the authenticated, optionally compressed socket.
                 await send_gateway_frame(ws, line, codec)
                 continue
-            if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
+            if (b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line
+                    and b'"http_put"' not in line):
                 # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
@@ -348,7 +354,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                     payload = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
                     await ws.send(codec.encode(payload) if codec is not None else payload)
                     continue
-            if "http_get" in frame or "http_post" in frame or "native_plugin" in frame:
+            if {"http_get", "http_post", "http_put", "native_plugin"} & frame.keys():
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -376,6 +382,19 @@ def endpoint_profile(endpoint):
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
     return profile
+
+
+def transcription_refusal(body):
+    """A refused upload's ``detail`` as one short printable line, or None."""
+    if len(body) > 16 * 1024:
+        return None
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    return "".join(ch for ch in " ".join(detail.split()) if ch.isprintable())[:200] or None
 
 
 def read_workflow(frame, endpoint):
@@ -406,6 +425,12 @@ def read_workflow(frame, endpoint):
                 if (response.status == 404 and frame.get("native_plugin", {}).get("plugin") == "hermes-genui"
                         and frame["native_plugin"]["route"].get("path", "").startswith("/blocks/")):
                     error = "board_unavailable"
+                if frame.get("http_post") == "/api/audio/transcribe" and response.status in (400, 413, 422):
+                    # A refused recording keeps the backend's reason for the composer notice.
+                    detail = transcription_refusal(response.read(16 * 1024 + 1))
+                    if detail:
+                        return {"jsonrpc": "2.0", "id": frame["id"], "error": {
+                            "code": response.status, "message": "transcription_failed", "data": {"detail": detail}}}
                 return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
             encoding = (response.getheader("Content-Encoding") or "").lower()

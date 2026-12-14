@@ -1,4 +1,4 @@
-//! Settings → General: appearance, chats, status bar, connection, about.
+//! Settings tabs for appearance, chats, status bar, system, voice, about, and errors.
 //! Every boolean is a `Switch`; the color scheme is one segmented choice.
 use super::{ERRORS_TAB, button, column, muted, row};
 use crate::{
@@ -402,7 +402,8 @@ impl Workspace {
                 );
             }
             crate::workspace::voice_settings::VOICE_TAB => {
-                rows.extend(self.voice_settings_rows(palette, cx));
+                rows.extend(self.stt_settings_rows(palette, cx));
+                rows.extend(self.live_voice_account_rows(palette, cx));
             }
             _ => {
                 rows.push(
@@ -453,6 +454,7 @@ impl Workspace {
     /// A tab that reads gateway settings loads them when it is shown.
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
         if self.settings_tab == crate::workspace::voice_settings::VOICE_TAB {
+            self.read_stt_providers(cx);
             self.request_voice_access(crate::workspace::voice_settings::Action::Read, cx);
         }
     }

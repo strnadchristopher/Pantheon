@@ -33,6 +33,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/goal_fixture.py"),
     "\n",
+    include_str!("../scripts/voiceux_fixture.py"),
+    "\n",
     include_str!("../scripts/plugin_routes.py"),
     "\n",
     include_str!("../scripts/workflow_routes.py"),
@@ -304,6 +306,8 @@ impl Gateway {
             json!({ "http_get": M::NAME, "id": id, "params": params })
         } else if M::HTTP_POST {
             json!({ "http_post": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_PUT {
+            json!({ "http_put": M::NAME, "id": id, "params": params })
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };
@@ -322,6 +326,19 @@ impl Gateway {
     /// transport, not the UI, owns the gateway's audio sockets.
     pub fn audio(&self, frame: Value) -> Result<(), String> {
         if frame.get("voice_live").and_then(Value::as_str).is_none() {
+            return Err("Not an audio frame".into());
+        }
+        self.send(frame)
+    }
+
+    /// A frame on the local bridge's audio-socket channel (`AudioStreams`):
+    /// dictation's live words. Only the local pipe speaks it; a remote
+    /// transport would carry it to the gateway socket, so it is refused there.
+    pub fn live_words(&self, frame: Value) -> Result<(), String> {
+        if self.child.is_none() {
+            return Err("Live words need a local gateway".into());
+        }
+        if frame.get("audio").and_then(Value::as_str).is_none() || frame.get("jsonrpc").is_some() {
             return Err("Not an audio frame".into());
         }
         self.send(frame)
@@ -454,9 +471,31 @@ fn missing_session_is_distinct_from_a_transient_resume_failure() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
+    let refused = serde_json::json!({"code": -32603, "message": "transcription_failed",
+        "data": {"detail": "Groq rejected the API key.\nSet GROQ_API_KEY"}});
+    assert!(matches!(refused_from_error(&refused), Reply::Refused(reason)
+        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY"));
+    let other = serde_json::json!({"code": -32603, "message": "http_400",
+        "data": {"detail": "free text never crosses"}});
+    assert!(matches!(refused_from_error(&other), Reply::Refused(reason) if reason == "http 400"));
+    let empty = serde_json::json!({"code": -32603, "message": "transcription_failed", "data": {"detail": " "}});
+    assert!(matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed"));
+}
+
 fn refused_from_error(error: &Value) -> Reply {
     if error["code"] == 4007 && error["message"] == "session not found" {
         return Reply::Refused("session not found".into());
+    }
+    // The one free-text reason that crosses: a refused transcription, as one short line.
+    if error["message"] == "transcription_failed"
+        && let Some(detail) = error["data"]["detail"]
+            .as_str()
+            .and_then(crate::dictation::refusal_reason)
+    {
+        return Reply::Refused(format!("{}{detail}", crate::dictation::TRANSCRIPTION_FAILED));
     }
     Reply::Refused(
         reason_code(&error["message"])

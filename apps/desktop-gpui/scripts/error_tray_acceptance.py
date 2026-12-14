@@ -46,23 +46,28 @@ def check_stage(window, frame, where):
 
 
 def check_card(window, where):
-    """Settings is about three quarters of the window on each axis."""
+    """Settings uses three quarters of each viewport axis within its size clamps."""
     frame = window.read()
     width, height = frame["viewport"]
     left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
     w, h = right - left, bottom - top
-    require(0.6 * width <= w <= 0.8 * width or w >= 1200, f"{where}: Settings is {w}px of {width}px wide")
-    require(0.6 * height <= h <= 0.8 * height or h >= 900, f"{where}: Settings is {h}px of {height}px tall")
+    expected_w = min(1240, max(640, 0.75 * width))
+    expected_h = min(940, max(480, 0.75 * height))
+    # The probe can inset the outer card by its 1 px border on each side.
+    require(abs(w - expected_w) <= 2 and abs(h - expected_h) <= 2,
+            f"{where}: Settings is {w}x{h}, expected {expected_w:g}x{expected_h:g}")
 
 
 def rows_inside(window, count, where):
     """Every tray row sits fully inside the list: nothing clipped mid-line."""
     frame = window.read()
-    bottom = apply_rect(frame["anchors"]["error-list"])[3]
+    left, top, right, bottom = apply_rect(frame["anchors"]["error-list"])
     for index in range(count):
         name = f"error-row-{index}"
         require(name in frame["anchors"], f"{where}: {name} not painted")
-        require(apply_rect(frame["anchors"][name])[3] <= bottom + 1, f"{where}: {name} is cut off by the list")
+        row_left, row_top, row_right, row_bottom = apply_rect(frame["anchors"][name])
+        require(left - 1 <= row_left and top - 1 <= row_top and row_right <= right + 1 and row_bottom <= bottom + 1,
+                f"{where}: {name} is cut off by the list")
     require("error-list-more" not in frame["anchors"], f"{where}: a fade shows with nothing below")
 
 
@@ -140,7 +145,7 @@ def tray_journey(window, out):
     window.state(settingsTab=1)
     shot(window, out, "tab-chats-light")
 
-    # The harness's full 1600x1200: the card stops growing at its clamp.
+    # Check the full harness viewport and the smaller viewport used for overflow.
     viewport = window.read()["viewport"]
     for width, height, suffix in ((1600, 1200, "-1600"), (1280, 800, "-1280")):
         window.ids.resize(window.window, width, height)
@@ -174,12 +179,12 @@ def tray_journey(window, out):
     window.click("clear-errors")
     window.state(errors=0)
     window.click("settings-tab-0")
-    window.state(settingsTab=0)
+    frame = window.state(overlay="appearance", settingsTab=0)
+    require(f"settings-tab-{ERRORS_TAB}" not in frame["anchors"], "an empty tray still shows its tab")
     window.click("appearance-dark")
     window.wait(lambda f: f["state"]["shell"].get("appearance") == "Dark", "Dark did not apply")
     window.ids.key("Escape")
     window.ready()
-    require(f"settings-tab-{ERRORS_TAB}" not in window.read()["anchors"], "an empty tray still shows its tab")
     window.ids.resize(window.window, *viewport)
     window.viewport = viewport
     window.wait(lambda f: f["viewport"] == viewport, "window did not resize back")

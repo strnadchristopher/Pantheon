@@ -52,6 +52,9 @@ struct Call {
     started: bool,
     muted: bool,
     speaking: bool,
+    /// The microphone's level (0-1) for the panel's meter: the loudest frame
+    /// heard since the last pump, after echo removal; 0 while muted.
+    level: f32,
     engine: Option<EngineChoice>,
     billing: Option<Billing>,
     can_interrupt: bool,
@@ -304,7 +307,7 @@ impl Workspace {
         })
     }
 
-    fn toggle_voice(&mut self, key: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_voice(&mut self, key: u64, cx: &mut Context<Self>) {
         if self
             .voice
             .call
@@ -396,6 +399,7 @@ impl Workspace {
             started: false,
             muted: false,
             speaking: false,
+            level: 0.,
             engine: (self.voice.choice != EngineChoice::Gpt).then_some(self.voice.choice),
             billing: self.disclosed_billing(self.voice.choice),
             can_interrupt: false,
@@ -693,14 +697,17 @@ impl Workspace {
             return false;
         }
         let mut restart = false;
+        let mut heard = None::<f32>;
         if call.muted {
             while devices.frames.try_recv().is_ok() {}
             call.upload.push_back((now, vec![0; voice::FRAME_SAMPLES]));
+            heard = Some(0.);
         } else {
             while let Ok(mut frame) = devices.frames.try_recv() {
                 if call.duplex.speaking(now) {
                     devices.subtract_echo(&mut frame);
                 }
+                heard = Some(heard.unwrap_or(0.).max(voice::mic_level(&frame)));
                 if !call.started {
                     call.upload.push_back((now, frame));
                     continue;
@@ -723,6 +730,13 @@ impl Workspace {
         let speaking = call.duplex.speaking(now);
         if call.speaking != speaking {
             call.speaking = speaking;
+            cx.notify();
+        }
+        // The meter repaints only when its bars would visibly move.
+        if let Some(level) = heard
+            && (level * 20.).round() != (call.level * 20.).round()
+        {
+            call.level = level;
             cx.notify();
         }
         let frames: Vec<_> = if call.started {
@@ -1462,11 +1476,12 @@ impl Workspace {
             .as_ref()
             .is_some_and(|call| call.tile == key);
         let capable = self.voice_supported();
+        // Talk while dictating hands the mic off: dictation ends, then the call opens.
+        let dictating = tile.recorder.is_some() || tile.transcribing;
         let disabled = !live
             && (!capable
                 || self.boot != Boot::Ready
-                || tile.recorder.is_some()
-                || tile.transcribing
+                || tile.talk_after_dictation
                 || tile.refreshing
                 || tile.session.is_none() && tile.stored.is_some());
         let label = if live {
@@ -1501,7 +1516,11 @@ impl Workspace {
             .when(!disabled, |view| {
                 view.on_click(cx.listener(move |app, _, _, cx| {
                     app.activate_tile(key, cx);
-                    app.toggle_voice(key, cx);
+                    if dictating {
+                        app.talk_over_dictation(key, cx);
+                    } else {
+                        app.toggle_voice(key, cx);
+                    }
                 }))
             })
     }
@@ -1587,6 +1606,15 @@ impl Workspace {
                         )
                         .when(call.devices.is_some(), |line| {
                             line.child(
+                                div()
+                                    .relative()
+                                    .children(probe::region(&self.probe, "voice-mic-level", None))
+                                    .child(super::dictation::level_bars(
+                                        if call.muted { 0. } else { call.level },
+                                        palette,
+                                    )),
+                            )
+                            .child(
                                 button(
                                     "voice-mute",
                                     if call.muted { "Unmute" } else { "Mute" },

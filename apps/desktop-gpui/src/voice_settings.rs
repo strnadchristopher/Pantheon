@@ -189,7 +189,11 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn voice_settings_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn live_voice_account_rows(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut rows = vec![
             section("Live voice accounts", palette).into_any_element(),
             muted(

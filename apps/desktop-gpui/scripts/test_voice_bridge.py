@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gateway_bridge import AUDIO_STREAMS, AudioStreams, _DeflateCodec, audio_frame, receive_gateway, send_gateway_frame
+from gateway_bridge import AUDIO_PATHS, AUDIO_QUERY, AUDIO_STREAMS, AudioStreams, _DeflateCodec, audio_frame, receive_gateway, send_gateway_frame
 from voice_fixture import VoiceFixture
 
 
@@ -135,6 +135,35 @@ class AudioRelayTests(unittest.TestCase):
             for _ in range(20):
                 await asyncio.sleep(0)
             self.assertEqual(hub.streams, {})
+        run(scenario())
+
+    def test_dictation_live_words_ride_the_preview_transcribe_stream(self):
+        # Display-only partials: the same route, asked for ?mode=preview; nothing else changes.
+        self.assertEqual(AUDIO_PATHS["transcribe_preview"], AUDIO_PATHS["transcribe"])
+        self.assertEqual(AUDIO_QUERY, {"transcribe_preview": {"mode": "preview"}})
+
+        async def scenario():
+            out = Output()
+            socket = FakeSocket([json.dumps({"type": "partial", "text": "buy"})], hold=True)
+            dials = []
+
+            async def dial(kind):
+                dials.append(kind)
+                return socket
+
+            hub = AudioStreams(endpoint=None, output=out, dial=dial)
+            await hub.handle({"audio": "open", "stream": 1 << 40, "socket": "transcribe_preview"})
+            await hub.handle({"audio": "send", "stream": 1 << 40, "message": {"sample_rate": 16000}})
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertEqual(dials, ["transcribe_preview"])
+            self.assertEqual(out.frames, [{"audio_in": "message", "stream": 1 << 40,
+                                           "message": {"type": "partial", "text": "buy"}}])
+            await hub.handle({"audio": "close", "stream": 1 << 40})
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertTrue(socket.closed)
+            self.assertEqual(len(out.frames), 1)
         run(scenario())
 
     def test_only_audio_frames_are_intercepted(self):

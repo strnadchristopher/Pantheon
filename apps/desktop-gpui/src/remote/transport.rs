@@ -445,7 +445,7 @@ async fn run(
                             Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
                         }
-                    } else if value.get("http_get").is_some() || value.get("http_post").is_some() {
+                    } else if ["http_get", "http_post", "http_put"].iter().any(|verb| value.get(*verb).is_some()) {
                         if reads.len() >= 4 {
                             enqueue(crate::gateway::Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway busy".into()) }, 64)?;
@@ -605,17 +605,35 @@ fn workflow_route(
     frame: &Value,
     profile: &str,
 ) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
-    let post = frame.get("http_post").is_some();
-    let route = frame[if post { "http_post" } else { "http_get" }]
-        .as_str()
-        .ok_or(Failure::InvalidResponse)?;
     let mut params = frame["params"]
         .as_object()
         .cloned()
         .ok_or(Failure::InvalidResponse)?;
-    if frame.get("http_get").is_some() && post {
+    let verbs = ["http_get", "http_post", "http_put"].map(|verb| frame.get(verb).is_some());
+    if verbs.iter().filter(|present| **present).count() != 1 {
         return Err(Failure::InvalidResponse);
     }
+    if verbs[2] {
+        // Settings → Voice: the one scoped PUT, carrying only the picked row.
+        let provider = params.get("provider").and_then(Value::as_str);
+        if frame["http_put"] != crate::stt_settings::STT_PICK_ROUTE
+            || params.len() != 1
+            || provider.is_none()
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("profile", profile);
+        return Ok((
+            reqwest::Method::PUT,
+            format!("{}?{}", crate::stt_settings::STT_PICK_ROUTE, query.finish()),
+            Some(Value::Object(params)),
+        ));
+    }
+    let post = verbs[1];
+    let route = frame[if post { "http_post" } else { "http_get" }]
+        .as_str()
+        .ok_or(Failure::InvalidResponse)?;
     let route = match (post, route) {
         (false, crate::routines::SNAPSHOT_ROUTE) if params.is_empty() => route.to_owned(),
         (true, "/api/cron/jobs") if params.contains_key("routine_lifetime") => {
@@ -652,7 +670,8 @@ fn workflow_route(
             | "/api/git/review/list"
             | "/api/git/file-diff"
             | "/api/fs/read-text"
-            | "/api/fs/read-data-url",
+            | "/api/fs/read-data-url"
+            | crate::stt_settings::STT_CONFIG_ROUTE,
         )
         | (
             true,
@@ -706,6 +725,24 @@ async fn workflow(
             "error":{"code":-32602,"message":"unsupported_request"}}),
         ));
     };
+    if frame["http_post"] == "/api/audio/transcribe" {
+        // A refused recording keeps the backend's reason for the composer notice.
+        let result =
+            super::auth::Session::detailed_request(session, method, &path, body.as_ref()).await;
+        return match result {
+            Ok(value) => Ok((id, json!({"jsonrpc":"2.0","id":id,"result":value}))),
+            Err((Failure::SignInRequired, _)) => Err(Failure::SignInRequired),
+            Err((failure, detail)) => {
+                let error = match (failure, detail.as_deref().and_then(crate::dictation::refusal_reason)) {
+                    (Failure::Http(_), Some(detail)) => json!({"code":-32603,
+                        "message":"transcription_failed","data":{"detail":detail}}),
+                    (Failure::Http(_), None) => json!({"code":-32603,"message":"gateway_http_failed"}),
+                    _ => json!({"code":-32603,"message":"gateway_read_failed"}),
+                };
+                Ok((id, json!({"jsonrpc":"2.0","id":id,"error":error})))
+            }
+        };
+    }
     let result = session
         .lock()
         .await
@@ -718,6 +755,9 @@ async fn workflow(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message": match error {
                 Failure::Http(404 | 405) if frame["http_get"] == crate::routines::SNAPSHOT_ROUTE => "routines_unsupported",
                 Failure::Http(400 | 409 | 422) if frame["http_post"] == crate::routines::ACTION_ROUTE => "routine_action_rejected",
+                // An older backend without the readiness picker, or a row it no longer lists.
+                Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
+                Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
                 Failure::ImageAccessDenied => "http_403",
                 Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
             }}})
@@ -833,6 +873,33 @@ mod tests {
             .is_err()
         );
         assert!(workflow_route(&json!({"http_post":"/api/admin","params":{}}), "default").is_err());
+    }
+
+    #[test]
+    fn voice_settings_read_and_pick_only_the_bound_profiles_stt_rows() {
+        let (method, path, body) = workflow_route(
+            &json!({"http_get":"/api/tools/toolsets/stt/config","params":{"profile":"foreign"}}),
+            "work",
+        )
+        .unwrap();
+        assert_eq!((method, path.as_str(), body), (reqwest::Method::GET, "/api/tools/toolsets/stt/config?profile=work", None));
+        let (method, path, body) = workflow_route(
+            &json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"Gemini Transcribe 1"}}),
+            "work",
+        )
+        .unwrap();
+        assert_eq!(method, reqwest::Method::PUT);
+        assert_eq!(path, "/api/tools/toolsets/stt/provider?profile=work");
+        assert_eq!(body, Some(json!({"provider":"Gemini Transcribe 1"})));
+        for frame in [
+            json!({"http_put":"/api/tools/toolsets/web/provider","params":{"provider":"x"}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"x","profile":"foreign"}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":1}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","http_get":"/api/tools/toolsets/stt/config","params":{"provider":"x"}}),
+            json!({"http_get":"/api/tools/toolsets/web/config","params":{}}),
+        ] {
+            assert!(workflow_route(&frame, "work").is_err(), "{frame}");
+        }
     }
 
     #[test]

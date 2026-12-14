@@ -24,6 +24,8 @@ if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
+if "VoiceUxLane" not in globals():
+    from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -157,7 +159,8 @@ class Fixture:
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
-                      if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+                      if quota_log and "1" in (os.environ.get("PARITY_PRAXIS_VOICE"),
+                                               os.environ.get("PARITY_VOICEUX_ONLY")) else None)
         self.held_voice_task = None
         self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
@@ -227,6 +230,9 @@ class Fixture:
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
+        # The profile's shared prompt history (``.hermes_history``), newest first.
+        self.prompt_history = ["Summarize the open pull requests and flag anything blocking the release",
+                               "deploy staging"]
         # Activity lane fixture: its stage file lives beside the synthetic quota log.
         self.activity: dict[str, Any] | None = None
         self.activity_phase = ""
@@ -236,6 +242,7 @@ class Fixture:
         self.board = ProjectBoardLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
+        self.voiceux = VoiceUxLane()
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -1190,6 +1197,13 @@ class Fixture:
         if method == "mcp.servers.remove":
             del self.connections[p["name"]]
             return {"ok": True}
+        if method == "prompt.history.list" and not p:
+            return {"entries": list(self.prompt_history)}
+        if method == "prompt.history.add" and set(p) == {"text"} and isinstance(p["text"], str):
+            text = p["text"].strip()
+            if text and self.prompt_history[:1] != [text]:
+                self.prompt_history.insert(0, text)
+            return {"ok": True}
 
         if method == "setup.status":
             return {"provider_configured": True}
@@ -1414,6 +1428,8 @@ class Fixture:
                 "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
+        if (voice_settings := self.voiceux.http_get(route, params)) is not None:
+            return voice_settings
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
         if self.pane_paste and route == "/api/fs/read-data-url":
@@ -1520,6 +1536,8 @@ class Fixture:
             audio = base64.b64decode(params["data_url"].split(",", 1)[1], validate=True)
             if not audio.startswith(b"RIFF") or params["mime_type"] != "audio/wav":
                 raise ValueError("invalid audio")
+            if self.quota_log_path and self.quota_log_path.with_name("transcribe-refuse").exists():
+                raise TranscriptionRefused(TRANSCRIPTION_REFUSAL)
             return {"ok": True, "transcript": "Synthetic dictated text"}
         if route.startswith("/api/git/"):
             return self.rightbar_post(route, params)
@@ -1853,7 +1871,12 @@ def dispatch(fixture, request):
             fixture.voice.request(request, fixture.subscriptions)
             fixture.release_voice_task()
         return
-    if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
+    if isinstance(request.get("audio"), str) and "jsonrpc" not in request:
+        # The local bridge's audio-socket channel: dictation's live words.
+        for frame in fixture.voiceux.audio(request):
+            write(frame)
+        return
+    if not {"http_get", "http_post", "http_put", "method", "native_plugin"} & request.keys():
         return
     if fixture.held_plugin_list(request):
         return
@@ -1867,10 +1890,15 @@ def dispatch(fixture, request):
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
         elif "http_post" in request:
             reply["result"] = fixture.http_post(request["http_post"], request["params"])
+        elif "http_put" in request:
+            reply["result"] = fixture.voiceux.http_put(request["http_put"], request["params"])
         elif request.get("method") in {"subagent.list", "subagent.tail", "subagent.interrupt", "process.list", "process.kill"}:
             reply["result"] = fixture.activity_request(request["method"], request["params"])
         else:
             reply["result"] = fixture.request(request["method"], request["params"])
+    except TranscriptionRefused as refused:
+        # The bridge's shape for a refused upload: the backend's reason rides in data.detail.
+        reply["error"] = {"code": 400, "message": "transcription_failed", "data": {"detail": str(refused)}}
     except ValueError as error:
         reply["error"] = {"code": 4001, "message": str(error)}
     write(reply)

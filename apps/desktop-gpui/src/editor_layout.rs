@@ -69,7 +69,12 @@ impl Layout {
         let selection = editor.selection();
         let empty = editor.text.is_empty();
         let content = if empty {
-            editor.placeholder.as_ref()
+            // Live words take the placeholder's place rather than sitting over it.
+            if editor.showable_ghost().is_some() {
+                ""
+            } else {
+                editor.placeholder.as_ref()
+            }
         } else {
             &editor.text
         };

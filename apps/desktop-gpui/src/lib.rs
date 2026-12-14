@@ -44,3 +44,5 @@ pub mod voice_io;
 
 pub mod optimistic_send;
 pub mod praxis;
+pub mod prompt_history;
+pub mod stt_settings;
