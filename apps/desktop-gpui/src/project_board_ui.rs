@@ -732,8 +732,13 @@ impl Workspace {
         };
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
-        let (press_id, click_id, key_id, bounds_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone());
+        let (press_id, click_id, key_id, bounds_id, menu_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let menu_open = self
+            .boards
+            .card_menu
+            .as_ref()
+            .is_some_and(|menu| menu.card == id);
         let from = view.status;
         let empty = view.title.trim().is_empty();
         div()
@@ -762,6 +767,9 @@ impl Workspace {
             })
             .when(!selected, |card| {
                 card.hover(move |style| style.border_color(palette.ink.opacity(0.16)))
+            })
+            .when(menu_open && !selected, |card| {
+                card.border_color(palette.ink.opacity(0.24))
             })
             // The card stays in place, faded, while its ghost travels.
             .when(held, |card| card.opacity(0.35))
@@ -819,6 +827,13 @@ impl Workspace {
                     app.board_press(press_id.clone(), from, event.position);
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
                 if event.is_keyboard() || app.boards.just_dropped() {
                     return;
@@ -826,12 +841,82 @@ impl Workspace {
                 app.open_board_card(click_id.clone(), window, cx);
             }))
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                let key = event.keystroke.key.as_str();
+                if matches!(key, "enter" | "space") {
                     cx.stop_propagation();
                     app.open_board_card(key_id.clone(), window, cx);
+                } else if matches!(key, "menu" | "contextmenu")
+                    || (key == "f10" && event.keystroke.modifiers.shift)
+                {
+                    cx.stop_propagation();
+                    app.board_card_menu_from_keys(key_id.clone(), window, cx);
                 }
             }))
             .into_any_element()
+    }
+
+    /// A To Do card's right-click menu (drawn at the window's root, over everything).
+    pub(crate) fn board_card_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.boards.card_menu.as_ref()?;
+        let focus = self.boards.card_menu_focus.clone()?;
+        let id = menu.card.clone();
+        let (key_id, click_id) = (id.clone(), id.clone());
+        let ink = palette.error;
+        Some(
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    column()
+                        .id("board-card-menu")
+                        .track_focus(&focus)
+                        .relative()
+                        .occlude()
+                        .min_w(px(170.))
+                        .py(px(4.))
+                        .bg(palette.elevated)
+                        .border_1()
+                        .border_color(palette.line)
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .children(probe::region(&self.probe, "board-card-menu", None))
+                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                            app.close_board_card_menu(cx);
+                        }))
+                        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" => app.delete_board_card(key_id.clone(), cx),
+                                "escape" => {
+                                    app.close_board_card_menu(cx);
+                                }
+                                _ => return,
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .child(
+                            row()
+                                .id("board-card-delete")
+                                .relative()
+                                .h(px(crate::ui::pantheon_ui::MENU_ROW))
+                                .mx(px(4.))
+                                .px(px(8.))
+                                .gap(px(8.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_color(ink)
+                                // The menu's only row: highlighted, as Enter takes it.
+                                .bg(palette.hover)
+                                .children(probe::region(&self.probe, "board-card-delete", None))
+                                .child(crate::icons::icon("cross", ink.opacity(0.8), 16.))
+                                .child(row_title("Delete task"))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.delete_board_card(click_id.clone(), cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The held card, following the pointer (drawn at the window's root, over everything).

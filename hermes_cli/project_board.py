@@ -115,6 +115,22 @@ def save(db, actor, pid, cid, revision, body):
         return card(row)
 
 
+def delete(db, actor, pid, cid):
+    """Remove a To Do card. Its linked chat, if any, stays a regular project chat."""
+    from gateway.owner_identity import same_owner
+    with write_txn(db):
+        settings(db, pid)
+        row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', (pid, cid)).fetchone()
+        if row is None:
+            return False
+        if not same_owner(row['owner'], actor.subject) and 'session:operator' not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
+        if row['status'] != 'todo':
+            raise AuthorityRefusal('invalid_params', detail='Only To Do items can be deleted')
+        db.execute('DELETE FROM project_cards WHERE project_id=? AND id=?', (pid, cid))
+        return True
+
+
 def link_pull_request(db, pid, sid, number):
     config = settings(db, pid)
     if not config['repo']:

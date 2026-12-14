@@ -19,7 +19,8 @@ from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
-from tui_gateway.contracts.project_board import BoardActParams, BoardProjectParams, BoardSaveParams, BoardSettingsParams
+from tui_gateway.contracts.project_board import (BoardActParams, BoardDeleteParams, BoardProjectParams, BoardSaveParams,
+                                                 BoardSettingsParams)
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ _ACTION_STATES = {
 
 def handlers(connection):
     return {f'projects.board.{name}': partial(_handle, connection, name)
-            for name in ('list', 'save', 'act', 'settings', 'configure')}
+            for name in ('list', 'save', 'act', 'delete', 'settings', 'configure')}
 
 
 def _own(actor, row):
@@ -94,6 +95,10 @@ async def _handle(connection, name, ref, params):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
         return {'card': card}
+    if isinstance(request, BoardDeleteParams):
+        async with _lock(authority, (pid, request.id)):
+            deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)
+        return {'deleted': deleted}
     request = cast(BoardActParams, request)
     if request.action == 'merge':
         # A disconnected caller cannot release the card lock while its GitHub write is in flight.
