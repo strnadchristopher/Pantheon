@@ -57,6 +57,20 @@ function Switch-GpuiRelease([string]$InstallRoot, [string]$Release, [string]$Sta
     }
 }
 
+function Open-GpuiUpdateLock([string]$InstallRoot) {
+    # The native updater uses the same stable path and exclusive share mode.
+    $path = Join-Path $InstallRoot '.update-lock'
+    try {
+        return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch {
+        $code = $_.Exception.GetBaseException().HResult -band 0xffff
+        if ($code -in @(32, 33)) {
+            throw 'Another Pantheon install or update is running. Try again when it finishes.'
+        }
+        throw
+    }
+}
+
 # Dot sourcing exposes the transaction for isolated runner tests only.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -66,9 +80,8 @@ if (!$Rollback -and $env:PANTHEON_CHANNEL -and $env:PANTHEON_CHANNEL -cne 'stabl
 }
 if (!$Feed) { $Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'releases') | Out-Null
-$lockPath = Join-Path $Root '.update-lock'
-$lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
 $stage = Join-Path $Root ('.stage-' + [Guid]::NewGuid().ToString())
+$lock = Open-GpuiUpdateLock $Root
 try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     if ($Rollback) {
@@ -131,7 +144,7 @@ try {
     }
     Write-Output "Pantheon native installed at $destination"
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-    $lock.Dispose()
-    Remove-Item -LiteralPath $lockPath -Force
+    try {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    } finally { $lock.Dispose() }
 }

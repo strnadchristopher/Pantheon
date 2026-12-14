@@ -8,7 +8,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
-    native_update::{Channel, next_check_delay},
+    native_update::{Channel, UPDATE_BUSY, next_check_delay},
     wire::Method,
 };
 use std::time::{Duration, Instant};
@@ -326,10 +326,16 @@ pub(crate) fn app_view(app: AppFacts) -> View {
         return View::Waiting;
     }
     if let Some(error) = app.error {
+        let busy = error == UPDATE_BUSY;
         return View::Failed {
-            summary: "App update failed".into(),
+            summary: if busy {
+                "App update busy"
+            } else {
+                "App update failed"
+            }
+            .into(),
             details: vec![error.to_owned()],
-            retry: app.ready,
+            retry: app.ready || (busy && app.build.is_some()),
         };
     }
     if app.ready {
@@ -969,6 +975,13 @@ mod tests {
             app_view(AppFacts {
                 error: Some("restart failed"),
                 ..facts(build, true, false)
+            }),
+            View::Failed { retry: true, .. }
+        ));
+        assert!(matches!(
+            app_view(AppFacts {
+                error: Some(UPDATE_BUSY),
+                ..facts(build, false, false)
             }),
             View::Failed { retry: true, .. }
         ));

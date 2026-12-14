@@ -234,7 +234,13 @@ impl Workspace {
     /// Activate the download once no chat has work in flight.
     pub fn install_native_update(&mut self, cx: &mut Context<Self>) {
         let app = &mut self.native_update;
-        if app.ready.is_none() || app.waiting || matches!(self.launch.mode, Mode::Fixture { .. }) {
+        if app.waiting || matches!(self.launch.mode, Mode::Fixture { .. }) {
+            return;
+        }
+        if app.ready.is_none() {
+            if app.error.as_deref() == Some(native_update::UPDATE_BUSY) {
+                self.download_native_update(cx);
+            }
             return;
         }
         app.details = false;
@@ -281,6 +287,10 @@ impl Workspace {
         match native_update::install_and_restart(prepared) {
             Ok(()) => cx.quit(),
             Err(error) => {
+                if error == native_update::PREPARED_UPDATE_EXPIRED {
+                    self.native_update.ready = None;
+                    self.restart_release_watch(cx);
+                }
                 self.native_update.error = Some(error);
             }
         }

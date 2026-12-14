@@ -439,7 +439,7 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
         fs::read_link(root.join("current")).unwrap(),
         root.join("releases").join(b1)
     );
-    assert!(!root.join(".update-lock").exists());
+    assert!(root.join(lock::FILE_NAME).is_file());
     // Good update: pointer switches, previous retained, binary is executable and changed.
     let good = linux_release(b2, c2, &second, false);
     let prepared = apply_in(&root, Platform::Linux, &good).unwrap();
@@ -572,15 +572,15 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         .unwrap()
         .unwrap();
 
-    let failed = prepare_with(&root, Platform::Linux, &release, |_, _, _, _, _| {
+    let failed = prepare_staged_with(&root, Platform::Linux, &release, |_, _, _, _, _| {
         Err("synthetic compiler failure".into())
     });
     assert!(failed.is_err());
     assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
     assert!(!root.join("previous").exists());
-    assert!(!root.join(".update-lock").exists());
+    assert!(root.join(lock::FILE_NAME).is_file());
 
-    let mut prepared = prepare_with(
+    let mut prepared = prepare_staged_with(
         &root,
         Platform::Linux,
         &release,
@@ -595,11 +595,15 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
     let older = root.join("releases/older");
     fs::create_dir(&older).unwrap();
     std::os::unix::fs::symlink(&older, root.join("previous")).unwrap();
-    switch(&root, Platform::Linux, &mut prepared).unwrap();
-    restore(&root, Platform::Linux, &prepared).unwrap();
+    assert_eq!(
+        rollback_in(&root, Platform::Linux).unwrap_err(),
+        UPDATE_BUSY
+    );
+    prepared.switch().unwrap();
+    prepared.restore().unwrap();
     assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
     assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
-    switch(&root, Platform::Linux, &mut prepared).unwrap();
+    prepared.switch().unwrap();
     prune_releases(&root);
     assert_eq!(read_identity(&root.join("current")).unwrap().commit, sha);
     drop(prepared);
@@ -609,5 +613,68 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         fs::read(root.join("current/hermes-desktop-gpui")).unwrap(),
         b"old"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn startup_preparation_yields_to_other_updates_and_retries_restart() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = temp("startup-preparation");
+    let old = root.join("releases/old");
+    let older = root.join("releases/older");
+    for dir in [&old, &older] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(Platform::Linux.binary()), b"old").unwrap();
+    }
+    symlink(&old, root.join("current")).unwrap();
+    symlink(&older, root.join("previous")).unwrap();
+    let offer = beta::offer(&beta_tip(&"b".repeat(40)), None)
+        .unwrap()
+        .unwrap();
+    let mut prepared =
+        prepare_staged_with(&root, Platform::Linux, &offer, |_, _, _, dest, identity| {
+            for (name, bytes, _) in
+                payload(&identity.build_id, &identity.commit, b"#!/bin/sh\nexit 0\n")
+            {
+                fs::write(dest.join(name), bytes).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+    prepared.release_preparation_lock().unwrap();
+    assert!(!prepared.directory.exists());
+
+    rollback_in(&root, Platform::Linux).unwrap();
+    assert_eq!(
+        install_and_restart(&mut prepared).unwrap_err(),
+        PREPARED_UPDATE_EXPIRED
+    );
+    assert!(!prepared.directory.exists());
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), older);
+    rollback_in(&root, Platform::Linux).unwrap();
+
+    let lock = UpdateLock::acquire(&root).unwrap();
+    assert_eq!(install_and_restart(&mut prepared).unwrap_err(), UPDATE_BUSY);
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), old);
+    drop(lock);
+
+    // A verified file without its executable bit makes spawn fail after activation.
+    let error = install_and_restart(&mut prepared).unwrap_err();
+    assert!(error.contains("Restored the previous install"), "{error}");
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), old);
+    assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
+
+    let binary = prepared.directory.join(Platform::Linux.binary());
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    install_and_restart(&mut prepared).unwrap();
+    assert_eq!(
+        read_identity(&root.join("current")).unwrap(),
+        offer.identity
+    );
+    assert_eq!(fs::read_link(root.join("previous")).unwrap(), old);
+    drop(UpdateLock::acquire(&root).unwrap());
+    drop(prepared);
     fs::remove_dir_all(root).unwrap();
 }
