@@ -1456,6 +1456,19 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
+                if item.role == hermes_desktop_gpui::voice::ROLE {
+                    // Display-only: what a live call said that is not the agent's answer.
+                    let line = self.spoken_row(msg_ix, item, palette, probe);
+                    let last = tile
+                        .messages
+                        .get(msg_ix + 1)
+                        .is_none_or(|next| next.role != hermes_desktop_gpui::voice::ROLE);
+                    return if last {
+                        self.thread_row(line)
+                    } else {
+                        self.thread_row_tight(line)
+                    };
+                }
                 // Praxis: each step of thinking or tool use reads as one quiet
                 // line ("Read the Home directory"); the live run's widget docks
                 // atop the composer and the full rows live in the Praxis view.

@@ -1,8 +1,10 @@
 //! Native Live voice transport and device-independent audio processing.
 mod continuity;
+mod spoken;
 use crate::wire::{Message, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use continuity::*;
+pub use spoken::*;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -524,6 +526,11 @@ impl Speech {
 
     pub fn invalidate(&mut self) {
         self.incomplete = !self.voiced.is_empty();
+    }
+
+    /// The finished utterance's span on the upload timeline, when there is one.
+    pub fn range(&self) -> Option<(u64, u64)> {
+        self.finalized()
     }
 
     fn finalized(&self) -> Option<(u64, u64)> {

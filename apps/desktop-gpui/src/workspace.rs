@@ -660,6 +660,45 @@ impl Tile {
         }
     }
 
+    /// Lay a live call's display-only spoken lines into the transcript: earlier caption rows go,
+    /// each line lands at its anchor. The reader's scroll position is kept.
+    pub(super) fn place_spoken(&mut self, lines: &[hermes_desktop_gpui::voice::SpokenLine]) {
+        use hermes_desktop_gpui::voice::{ROLE, placements};
+        let had = self.messages.iter().any(|message| message.role == ROLE);
+        if lines.is_empty() && !had {
+            return;
+        }
+        // Rows that already arrived must not replay their entrance because captions moved them.
+        let settled = self.animated_from >= self.messages.len();
+        let (messages, parsed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .zip(std::mem::take(&mut self.parsed_messages))
+            .filter(|(message, _)| message.role != ROLE)
+            .unzip();
+        let placed = placements(&messages, lines);
+        let mut placed = placed.into_iter().peekable();
+        for (index, (message, cell)) in messages.into_iter().zip(parsed).enumerate() {
+            while let Some((_, line)) = placed.next_if(|(at, _)| *at == index) {
+                self.messages.push(line.message());
+                self.parsed_messages.push(OnceCell::new());
+            }
+            self.messages.push(message);
+            self.parsed_messages.push(cell);
+        }
+        for (_, line) in placed {
+            self.messages.push(line.message());
+            self.parsed_messages.push(OnceCell::new());
+        }
+        if settled {
+            self.animated_from = self.messages.len();
+        }
+        let position = self.is_scrolled_up().then(|| self.list.logical_scroll_top());
+        self.reset_list();
+        if let Some(position) = position {
+            self.list.scroll_to(position);
+        }
+    }
+
     fn reset_list(&mut self) {
         self.visible_messages =
             hermes_desktop_gpui::activity_state::visible_indices(&self.messages, self.running);
@@ -2369,6 +2408,7 @@ The quick brown fox jumps over the lazy dog.
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
+        let spoken = self.voice.spoken_lines(&stored_session_id).to_vec();
         if let Some(tile) = self.tile_mut(key) {
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
@@ -2385,6 +2425,7 @@ The quick brown fox jumps over the lazy dog.
                 }
             });
             tile.install(hydrated);
+            tile.place_spoken(&spoken);
             if let Some(text) = tile
                 .messages
                 .iter()

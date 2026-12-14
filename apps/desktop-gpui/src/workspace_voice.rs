@@ -9,7 +9,8 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::{Mode, Reply},
     voice::{
-        self, Conversation, Duplex, EngineChoice, Incoming, Intent, Replies, Route, Speech, Update,
+        self, Anchor, Captions, Conversation, Duplex, EngineChoice, Incoming, Intent, Replies,
+        Route, Speech, SpokenLine, Update,
     },
     voice_io::Devices,
     wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceTurn},
@@ -17,7 +18,7 @@ use hermes_desktop_gpui::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -34,6 +35,8 @@ pub(super) struct Voice {
     consent_for: Option<u64>,
     choice: EngineChoice,
     call: Option<Call>,
+    /// Display-only spoken lines per stored chat, laid into its transcript on every install.
+    spoken: HashMap<String, Vec<SpokenLine>>,
 }
 
 struct Call {
@@ -53,6 +56,7 @@ struct Call {
     agent: String,
     projects: Vec<String>,
     conversation: Conversation,
+    captions: Captions,
     duplex: Duplex,
     speech: Speech,
     preroll: VecDeque<(Instant, Vec<i16>)>,
@@ -135,10 +139,110 @@ impl Voice {
             .as_ref()
             .is_some_and(|call| call.tile == key && call.session.is_none())
     }
+
+    pub(super) fn spoken_lines(&self, stored: &str) -> &[SpokenLine] {
+        self.spoken.get(stored).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl Workspace {
+    /// File the call's finished spoken lines under its chat and lay them into the transcript.
+    /// `flush` (hang-up) releases every line still waiting on a delegation or a claim.
+    fn file_spoken(&mut self, now: Instant, flush: bool) {
+        let Some(call) = self.voice.call.as_mut() else {
+            return;
+        };
+        let Some(tile) = self.tabs.iter_mut().find(|tile| tile.key == call.tile) else {
+            return;
+        };
+        let Some(stored) = tile.stored.clone() else {
+            return;
+        };
+        let (at, pending) = if flush {
+            (now + Duration::from_secs(60), None)
+        } else {
+            let pending = call.conversation.pending.front();
+            (now, pending.map(|item| now.duration_since(item.heard_at)))
+        };
+        let ready = call.captions.take(at, pending);
+        if ready.is_empty() {
+            return;
+        }
+        // Said while a task runs: under its request. Otherwise after the newest row.
+        let anchor = call
+            .task
+            .as_ref()
+            .filter(|task| task.terminal.is_none())
+            .map(|task| Anchor::Request {
+                after_row: task.after_row,
+                text: task.text.clone(),
+            })
+            .unwrap_or_else(|| voice::newest_anchor(&tile.messages));
+        let lines = self.voice.spoken.entry(stored).or_default();
+        lines.extend(ready.into_iter().map(|(speaker, text)| SpokenLine {
+            speaker,
+            text,
+            anchor: anchor.clone(),
+        }));
+        if lines.len() > voice::MAX_LINES {
+            lines.drain(..lines.len() - voice::MAX_LINES);
+        }
+        tile.place_spoken(lines);
+    }
+
+    /// One display-only spoken line in the transcript: the voice glyph, who spoke, the words.
+    pub(crate) fn spoken_row(
+        &self,
+        msg_ix: usize,
+        message: &Message,
+        palette: Palette,
+        probe: Option<&probe::Probe>,
+    ) -> AnyElement {
+        let user = message.display_metadata["speaker"].as_str() == Some("user");
+        let text = message.text();
+        let observed = probe.cloned().map(|probe| {
+            let body = serde_json::json!({"speaker": if user { "user" } else { "voice" }, "text": text});
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    probe.record(format!("voice-spoken-line/{msg_ix}"), bounds, None, Some(body.clone()))
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        row()
+            .relative()
+            .w_full()
+            .min_h(px(24.))
+            .gap(px(8.))
+            .px(px(2.))
+            .items_start()
+            .children(observed)
+            .child(
+                div()
+                    .w(px(12.))
+                    .h(px(20.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::icon("pulse", palette.muted.opacity(0.7), 11.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(palette.muted)
+                    .child(format!("{} · {text}", if user { "You" } else { "Voice" })),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn end_voice(&mut self, notice: Option<&str>) {
+        self.file_spoken(Instant::now(), true);
         if let Some((key, stream)) = self.voice.take_close() {
             self.send_voice(voice::close_frame(stream));
             if let Some(notice) = notice
@@ -228,6 +332,7 @@ impl Workspace {
             agent,
             projects: Vec::new(),
             conversation: Conversation::default(),
+            captions: Captions::default(),
             duplex: Duplex::default(),
             speech: Speech::default(),
             preroll: VecDeque::new(),
@@ -334,6 +439,7 @@ impl Workspace {
         call.commentary_at = None;
         call.can_interrupt = false;
         call.conversation = Conversation::default();
+        call.captions.restart();
         call.speech = Speech::default();
         // The wire does not identify which output a PCM chunk belongs to. Even after
         // best-effort provider interruption, only a new stream fences queued old audio.
@@ -445,11 +551,10 @@ impl Workspace {
                 Some(
                     kind @ ("session.input_transcript.delta" | "session.output_transcript.delta"),
                 ) if call.started => {
-                    call.conversation.transcript(
-                        &message,
-                        kind == "session.input_transcript.delta",
-                        Instant::now(),
-                    );
+                    let user = kind == "session.input_transcript.delta";
+                    let now = Instant::now();
+                    call.conversation.transcript(&message, user, now);
+                    call.captions.transcript(user, &message, now);
                     cx.notify();
                 }
                 Some("session.delegation.created") if call.started && call.devices.is_some() => {
@@ -563,6 +668,7 @@ impl Workspace {
         }
         self.dispatch_voice(now, cx);
         self.drive_voice_output(now, cx);
+        self.file_spoken(now, false);
         true
     }
 
@@ -733,6 +839,10 @@ impl Workspace {
             return;
         }
         if intent == Intent::Steer && owned && !tile.busy_input && call.steering.is_none() {
+            // The correction shows as its own row in the chat, never as a caption too.
+            if let Some((start, end)) = call.speech.range() {
+                call.captions.claim(start, end);
+            }
             let generation = tile.generation;
             let request = Steer {
                 session_id: session.clone(),
@@ -774,6 +884,10 @@ impl Workspace {
                 self.send_voice(frame);
             }
             return;
+        }
+        // The request shows as its prompt row.
+        if let Some((start, end)) = call.speech.range() {
+            call.captions.claim(start, end);
         }
         let input = Uuid::new_v4().to_string();
         let call_id = call.id;
@@ -1022,13 +1136,13 @@ impl Workspace {
         if call.replies.quiet(now) {
             cx.notify();
         }
-        let Some(frame) = call
-            .replies
-            .next(call.stream)
-            .and_then(|(route, text)| call.update(route, text, Update::Result))
-        else {
+        let Some((frame, text)) = call.replies.next(call.stream).and_then(|(route, text)| {
+            Some((call.update(route, text, Update::Result)?, text.to_owned()))
+        }) else {
             return;
         };
+        // The voice reads this result next: its words are already in the chat as the answer.
+        call.captions.handed(&text, now);
         let stream = call.stream;
         call.replies.sent(stream, now);
         if self.send_voice(frame) {

@@ -190,6 +190,40 @@ def voice(window, out, log):
     eventually(active.exists, lambda present: not present, "recovered call kept the microphone open")
 
 
+def spoken_rows(frame):
+    return [text for role, text in frame["state"]["messages"] if role == "voice"]
+
+
+def spoken_in_order(window, out):
+    """What the call said that is not the agent's answer reaches the transcript, display-only, in
+    the order it was said: the user's status question, then the voice's reply."""
+    def heard(frame):
+        rows = frame["state"]["messages"]
+        if ["voice", "How far along are you?"] not in rows:
+            return False
+        question = rows.index(["voice", "How far along are you?"])
+        reply = [i for i, (role, text) in enumerate(rows) if role == "voice" and "using a tool" in text]
+        shown = [item for name, item in frame["anchors"].items() if name.startswith("voice-spoken-line/")]
+        return any(i > question for i in reply) and len(shown) >= 2
+    frame = window.wait(heard, "the spoken question and the voice's reply did not reach the chat in order")
+    shown = sorted((apply_rect(item)[1], item["text"]) for name, item in frame["anchors"].items()
+                   if name.startswith("voice-spoken-line/"))
+    speakers = [body["speaker"] for _, body in shown]
+    require("user" in speakers and "voice" in speakers[speakers.index("user"):],
+            "spoken lines did not paint as the user's words followed by the voice's reply")
+    window.png(out / "voice-spoken-lines.png")
+
+
+def spoken_without_duplicates(window, summary):
+    """Words that became the task or the correction show as their own rows, never as captions too,
+    and the result the voice read aloud is not drawn a second time."""
+    texts = spoken_rows(window.read())
+    require("Fixture continuity" not in texts and "Actually, use the preview." not in texts,
+            "words that became the task or the correction were also drawn as captions")
+    require(not any(text in summary for text in texts if len(text) > 20),
+            "the result read aloud was drawn a second time")
+
+
 def conversation_continuity(window, out, log):
     log = log.with_name("voice-events.jsonl")
     mic = window.observe.parent / "voice-mic.fixture"
@@ -252,6 +286,7 @@ def conversation_continuity(window, out, log):
     wait_event(log, "session.commentary.append", stream=status_stream, delegation="task-status",
                content="The agent is using a tool for your request.", final=None)
     anchors(window, "voice-user-caption", "voice-output-caption", "voice-listening")
+    spoken_in_order(window, out)
     say("correct", "Actually, use the preview.", delegate=False)
     wait_event(log, "steer", text="Actually, use the preview.", stream=status_stream)
     require(len(records("submit")) == 1 and len(records("steer")) == 1, "duplicate routing changed the active turn")
@@ -275,6 +310,7 @@ def conversation_continuity(window, out, log):
     require(len([row for row in records("session.commentary.append") if row["content"] == summary]) == 1,
             "one interrupted result was spoken more than once")
     window.png(out / "voice-continuity.png")
+    spoken_without_duplicates(window, summary)
     require(CONTINUITY_RESULT not in [row.get("content") for row in records("session.commentary.append")],
             "the detailed chat result was forwarded verbatim")
 
