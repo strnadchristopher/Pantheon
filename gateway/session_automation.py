@@ -415,7 +415,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'home_result'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'home_result',
+    'home_routine'})
 
 
 def admission_display(payload):
@@ -651,6 +652,10 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
                   'route': entry.session_key, 'target': entry.session_id}
     if event.metadata.get('home_result') is True:
         descriptor['home_result'] = True
+        reference = event.metadata.get('home_routine')
+        if isinstance(reference, dict):
+            descriptor['home_routine'] = {key: reference[key] for key in ('job', 'session')
+                                          if isinstance(reference.get(key), str)}
     descriptor.update(automation_notification_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))

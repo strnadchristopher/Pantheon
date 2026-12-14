@@ -260,6 +260,7 @@ impl Workspace {
                 }
             }
             1 => {
+                rows.push(self.prompt_cap_row(palette, cx));
                 rows.push(
                     switch(
                         "noah-setting",

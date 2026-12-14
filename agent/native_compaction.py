@@ -135,8 +135,10 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
     if not trusted_proxy and not is_direct_openai_route(getattr(agent, "base_url", None), is_codex_backend=is_codex_backend):
         return None
 
-    compressor = getattr(agent, "context_compressor", None)
-    local_trigger = getattr(compressor, "threshold_tokens", None) if compressor is not None else None
+    from agent.compaction_config import compact_trigger
+    local_trigger = compact_trigger(agent, getattr(agent, "context_compressor", None))
+    if type(local_trigger) is int and 0 < local_trigger < 1_024:
+        return None
     threshold = resolve_compact_threshold(getattr(agent, "codex_responses_compact_threshold", None), local_trigger)
     return [{"type": "compaction", "compact_threshold": threshold}]
 

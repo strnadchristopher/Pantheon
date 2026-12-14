@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.interrupt_compat import _accepts_keyword
+from agent.compaction_config import apply_live_prompt_cap
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -266,4 +267,12 @@ class GatewaySessionAgentMixin:
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)
+        if ctx.source.platform == Platform.LOCAL:
+            from gateway.session_policy import policy_for_source
+            from hermes_cli.config import load_config_readonly
+            policy = policy_for_source(runner, ctx.source)
+            config = ctx.user_config if policy and policy.ignore_user_config else load_config_readonly()
+        else:
+            config = ctx.user_config
+        apply_live_prompt_cap(agent, config)
         return agent, found.reused

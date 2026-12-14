@@ -44,6 +44,7 @@ const backgroundFinished: TimelineEventText = ({ display_kind, display_metadata:
 const TIMELINE_EVENTS: Record<string, TimelineEventText> = {
   async_delegation_complete: backgroundFinished,
   auto_continue: () => t('libText.messages.resumedInterruptedTurn'),
+  home_thread_boundary: (_row, text) => text,
   model_switch: () => t('libText.messages.modelChanged'),
   personality_switch: () => t('libText.messages.personalityChanged'),
   // A plugin's card (ctx.post_card): people read its own text, not the model's factual line.

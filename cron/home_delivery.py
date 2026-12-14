@@ -33,7 +33,13 @@ def attention_text(home, job, text, *, failure=None):
 def deliver_home_attention(execution_id, text):
     from cron import scheduler
     from gateway.session_home import deliver_attention
-    deliver_attention(scheduler._get_hermes_home(), {'execution_id': execution_id}, text)
+    home = scheduler._get_hermes_home()
+    try:
+        reference = routine_store.execution_reference(home, execution_id)
+    except (OSError, sqlite3.Error, *STORE_FAILURES):
+        logger.warning("Could not read the routine reference for Home execution %s", execution_id, exc_info=True)
+        reference = {}
+    deliver_attention(home, {'execution_id': execution_id, **reference}, text)
 
 
 def deliver_local_result(session_id, text, *, diagnostic=False):

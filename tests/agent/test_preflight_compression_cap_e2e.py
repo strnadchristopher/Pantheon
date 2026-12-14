@@ -93,6 +93,32 @@ def _make_agent(monkeypatch, tmp_path: Path, *, max_attempts) -> AIAgent:
     return agent
 
 
+def test_default_cap_compacts_a_cold_million_token_session_before_first_request(monkeypatch, tmp_path):
+    agent = _make_agent(monkeypatch, tmp_path, max_attempts=3)
+    compressor = agent.context_compressor
+    compressor.context_length = 1_000_000
+    assert compressor.threshold_tokens == 150_000
+    assert not compressor.last_real_prompt_tokens
+
+    history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "old context " * 2_000}
+        for i in range(30)
+    ]
+    send = agent.client.chat.completions.create
+    send.return_value = _stop_response()
+
+    def compact(messages, system_message, **_kwargs):
+        assert not send.called
+        return messages[-2:], "You are helpful."
+
+    with (patch.object(agent, "_compress_context", side_effect=compact) as called,
+          patch.object(agent, "_persist_session"), patch.object(agent, "_cleanup_task_resources")):
+        result = agent.run_conversation("What is next?", conversation_history=history)
+    assert result["completed"] is True
+    called.assert_called_once()
+    assert all(len(msg.get("content") or "") < 30_000 for msg in send.call_args.kwargs["messages"])
+
+
 def test_preflight_runs_fourth_compaction_pass_at_cap_six(monkeypatch, tmp_path):
     agent = _make_agent(monkeypatch, tmp_path, max_attempts=6)
     # Config-driven attach seam (agent_init) resolved the raised cap.

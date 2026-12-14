@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
+from agent.compaction_config import max_prompt_tokens_from_config, parse_config_int as _parse_config_int
 from agent.agent_init_fallback import bind_init_fallback_runtime, _init_fallback_chain, walk_init_fallback_chain
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
@@ -238,20 +239,6 @@ def _normalize_run_budget_seconds(value) -> Optional[float]:
         return None
     return seconds if seconds > 0 else None  # NaN compares False → None
 
-
-
-def _parse_config_int(raw: Any, default: int) -> int:
-    """Strict int coercion: rejects bool (YAML ``true`` → 1) and fractional floats."""
-    if isinstance(raw, bool):
-        return default
-    if isinstance(raw, int):
-        return raw
-    if isinstance(raw, float):
-        return int(raw) if raw.is_integer() else default
-    try:
-        return int(str(raw).strip())
-    except (TypeError, ValueError):
-        return default
 
 
 def _cfg_flag(cfg: dict[str, Any], key: str, default: bool) -> bool:
@@ -1320,6 +1307,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
             if isinstance(v, (int, float)) and not isinstance(v, bool)
         },
         threshold_tokens=threshold_tokens,
+        max_prompt_tokens=max_prompt_tokens_from_config(_agent_cfg),
         checkpoint_required=checkpoint_required,
         # In-place compaction: no session-id rotation. default=True MUST match DEFAULT_CONFIG
         # (a False default flipped agents into rotation mode when the key was omitted).
@@ -1751,6 +1739,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             abort_on_summary_failure=cs.abort_on_summary_failure,
             max_tokens=_compressor_max_tokens(agent), model_thresholds=cs.model_thresholds,
             threshold_tokens_cap=cs.threshold_tokens,
+            max_prompt_tokens=cs.max_prompt_tokens,
             proactive_prune_tokens=cs.proactive_prune_tokens,
             proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
             proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim,
@@ -1764,6 +1753,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
+    agent.compression_max_prompt_tokens = cs.max_prompt_tokens
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
     # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is

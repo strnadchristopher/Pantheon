@@ -185,6 +185,17 @@ def put_item(
     )
 
 
+def execution_reference(home, execution_id):
+    with ledger(home) as conn:
+        if conn is None:
+            return {}
+        row = conn.execute(
+            "SELECT routine_id, session_id FROM routine_outcomes WHERE execution_id=?",
+            (execution_id,),
+        ).fetchone()
+    return {'id': row['routine_id'], 'session_id': row['session_id']} if row else {}
+
+
 def latest_outcome(conn, routine_id):
     if conn is None:
         return None

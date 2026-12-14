@@ -33,6 +33,8 @@ def journey(window, out, log):
     forbidden = {'noah-thread', 'noah-links', 'noah-chapter', 'noah-feed', 'home-expand'}
     require(not forbidden.intersection(frame['anchors']), 'removed Home controls still paint')
     require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1, 'attention was duplicated')
+    window.wait(lambda f: 'home-thread-boundary' in f['anchors'], 'Home thread divider did not paint')
+    window.png(out / 'home-thread-divider.png')
     window.png(out / 'shared-home-attention.png')
     (out / 'shared-home-attention.json').write_text(json.dumps(frame, indent=2))
     window.click(f'stored:{FORMER_HOME}')
@@ -56,4 +58,15 @@ def journey(window, out, log):
     require([c['session_id'] for c in calls if c.get('method') == 'prompt.submit'] == [HOME],
             'fixture did not submit exactly one reply to the canonical Home')
     window.png(out / 'shared-home-replied.png')
+    window.click('sidebar-settings')
+    window.click('settings-tab-1')
+    window.wait(lambda f: 'prompt-cap-value' in f['anchors'], 'prompt cap did not load')
+    window.png(out / 'auto-compact-setting.png')
+    window.click('prompt-cap-value')
+    window.ids.key('a', 'Control_L')
+    window.ids.type_ascii('125000')
+    window.click('prompt-cap-save')
+    saved = log.with_name('prompt-cap-saved.txt')
+    window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
+                'gateway did not receive the changed prompt cap')
     print('Shared Home attention and reply passed', flush=True)

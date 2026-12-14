@@ -173,7 +173,8 @@ class Fixture:
             self.seed_native_session()
         self.shell_ui_settings = None
         # Profile config keys behind "Auto Archive Inactive Chats" (backend default: off).
-        self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3}
+        self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3,
+                             "compression.max_prompt_tokens": 150000}
         self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
@@ -351,6 +352,11 @@ class Fixture:
                 raise ValueError("invalid params")
             if key == "sessions.auto_archive_days" and (type(value) not in (int, float) or value <= 0):
                 raise ValueError("invalid params")
+            if key == "compression.max_prompt_tokens":
+                if type(value) is not int or value < 0:
+                    raise ValueError("invalid params")
+                if self.quota_log_path:
+                    self.quota_log_path.with_name("prompt-cap-saved.txt").write_text(str(value))
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
         if method == "session.archive" and self.refuse_archive:
@@ -1065,6 +1071,9 @@ class Fixture:
 
     def seed_home(self, sid, title, text=None):
         messages = [{"role": "assistant", "content": text}] if text else []
+        if text and sid == HOME and self.home_migration:
+            messages.append({"role": "assistant", "content": "New thread started",
+                             "display_kind": "home_thread_boundary"})
         self.sessions[sid] = {"title": title, "messages": messages, "running": False,
                               "seq": 0, "generation": 0, "prompts": []}
 

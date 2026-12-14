@@ -34,7 +34,10 @@ def _text_of(content: Any) -> str:
 
 def _render_row(msg: dict[str, Any]) -> str:
     role = msg.get("role")
-    text = _text_of(msg.get("content")).strip()
+    content = msg.get("content")
+    if msg.get("display_kind") == "home_thread_boundary":
+        content = msg.get("api_content") or content
+    text = _text_of(content).strip()
     if role == "user":
         return f"[USER]\n{text}" if text else ""
     if role == "assistant":

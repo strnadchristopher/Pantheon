@@ -217,7 +217,7 @@ class CodexAppServerSession:
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
         developer_instructions: Optional[str] = None, resume_thread_id: Optional[str] = None,
-        history_seed: Optional[str] = None,
+        history_seed: Optional[str] = None, auto_compact_token_limit: Optional[int] = None,
     ) -> None:
         self._cwd = cwd or os.getcwd()
         self._codex_bin = codex_bin
@@ -240,6 +240,7 @@ class CodexAppServerSession:
         # Hermes' prior transcript, appended to developerInstructions ONLY when a thread is started from
         # scratch: a resumed thread already holds the conversation (agent/codex_runtime_history_seed.py).
         self._history_seed = history_seed
+        self._auto_compact_token_limit = auto_compact_token_limit
         self._permission_profile = permission_profile or _HERMES_TO_CODEX_PERMISSION_PROFILE.get(
             os.environ.get("HERMES_TERMINAL_SECURITY_MODE", "auto"), "workspace-write"
         )
@@ -278,6 +279,8 @@ class CodexAppServerSession:
             params["modelProvider"] = self._model_provider
         if self._model:
             params["model"] = self._model
+        if self._auto_compact_token_limit is not None:
+            params["config"] = {"model_auto_compact_token_limit": self._auto_compact_token_limit}
         if self._resume_thread_id:
             wanted, self._resume_thread_id = self._resume_thread_id, None  # one attempt per stored id
             thread_id = self._resume_thread(wanted, params)

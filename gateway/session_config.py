@@ -85,6 +85,7 @@ async def config_get(connection, ref, params):
     agent = connection.authority.agent(ref) if ref.session_id else None
 
     def read():
+        from agent.compaction_config import max_prompt_tokens_from_config
         from agent.writing_style import KEY, preview
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
@@ -117,6 +118,7 @@ async def config_get(connection, ref, params):
                 'approval_mode': lambda: {'value': _get_approval_mode()},
                 'sessions.auto_archive': lambda: {'value': read_auto_archive_enabled(cfg)},
                 'sessions.auto_archive_days': lambda: {'value': read_auto_archive_days(cfg)},
+                'compression.max_prompt_tokens': lambda: {'value': max_prompt_tokens_from_config(cfg)},
                 'project': lambda: _project(params, policy, cfg),
                 'profile': lambda: {'home': str(home), 'display': str(home)},
             }

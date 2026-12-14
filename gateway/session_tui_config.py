@@ -218,6 +218,9 @@ async def config_set(connection, ref, params):
     if key in ('sessions.auto_archive', 'sessions.auto_archive_days'):
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_sessions_auto_archive_leaf(cfg, key, value))}
+    if key == 'compression.max_prompt_tokens':
+        return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
+                                                      lambda cfg: _set_profile_leaf(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
                                      lambda cfg: _set_display(cfg, key, value))
     if key == 'focus' and ref.session_id and 'tool_progress' in result:
@@ -352,7 +355,11 @@ def _set_sessions_auto_archive_leaf(cfg, key, value):
 
 def _set_profile_leaf(cfg, key, value):
     section, leaf = key.split('.', 1)
-    if key == 'voice.voice_chat_mode':
+    if key == 'compression.max_prompt_tokens':
+        if type(value) is not int or value < 0:
+            raise AuthorityRefusal('invalid_params')
+        new = value
+    elif key == 'voice.voice_chat_mode':
         new = _word(value)
         if new not in _VOICE_CHAT_MODES:
             raise AuthorityRefusal('invalid_params')

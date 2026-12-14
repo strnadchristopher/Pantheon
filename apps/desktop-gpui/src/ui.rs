@@ -3249,6 +3249,18 @@ fn render_message(
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
     mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
+    if message.display_kind.as_deref() == Some("home_thread_boundary") {
+        return row()
+            .w_full()
+            .relative()
+            .items_center()
+            .gap(px(10.))
+            .py(px(8.))
+            .children(probe::region(&probe.cloned(), "home-thread-boundary", None))
+            .child(div().flex_1().h(px(1.)).bg(palette.hairline))
+            .child(muted("New thread started", palette).text_size(px(12.)))
+            .child(div().flex_1().h(px(1.)).bg(palette.hairline));
+    }
     let text = if cached_blocks.is_some() {
         String::new()
     } else {

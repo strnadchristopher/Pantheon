@@ -31,6 +31,13 @@ method!(SetApprovalMode, "config.set", ApprovalSetting, {
     pub value: ApprovalMode,
 });
 method!(ReadReasoning, "config.get", ReasoningSetting, { pub key: ReasoningKey });
+method!(ReadPromptCap, "config.get", PromptCap, { pub key: &'static str });
+method!(SetPromptCap, "config.set", PromptCap, { pub key: &'static str, pub value: u64 });
+
+#[derive(Debug, Deserialize)]
+pub struct PromptCap {
+    pub value: u64,
+}
 method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub session_id: String,
     pub request_id: String,
@@ -660,6 +667,19 @@ mod attachment_tests {
 mod pantheon_wire_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prompt_cap_uses_a_profile_integer_and_preserves_zero() {
+        let key = "compression.max_prompt_tokens";
+        assert_eq!(ReadPromptCap::NAME, "config.get");
+        assert_eq!(SetPromptCap::NAME, "config.set");
+        assert_eq!(
+            serde_json::to_value(SetPromptCap { key, value: 0 }).unwrap(),
+            json!({"key": key, "value": 0})
+        );
+        let loaded: PromptCap = serde_json::from_value(json!({"value": 150_000})).unwrap();
+        assert_eq!(loaded.value, 150_000);
+    }
 
     #[test]
     fn rows_info_and_messages_read_round_five_fields_and_tolerate_their_absence() {

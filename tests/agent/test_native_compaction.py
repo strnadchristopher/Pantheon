@@ -78,6 +78,14 @@ class TestRouteGate:
 
 
 class TestRequestGate:
+    @pytest.mark.parametrize("codex", [False, True])
+    def test_native_requests_respect_the_host_cap(self, codex):
+        agent = _agent(base_url="https://chatgpt.com/backend-api/codex" if codex else "https://api.openai.com/v1")
+        agent.compression_max_prompt_tokens = 150_000
+        agent.context_compressor = SimpleNamespace(threshold_tokens=500_000)
+        result = native_compaction_context_management(agent, is_codex_backend=codex)
+        assert 0 < result[0]["compact_threshold"] < 150_000
+
     def test_eligible_route_gets_payload(self):
         payload = native_compaction_context_management(
             _agent(), is_codex_backend=False
@@ -429,7 +437,7 @@ class TestAgentInitConfig:
 
         home = tmp_path / ".hermes"
         home.mkdir()
-        lines = ["compression:", "  codex_responses_native: true"]
+        lines = ["compression:", "  codex_responses_native: true", "  max_prompt_tokens: 0"]
         if threshold_yaml is not None:
             lines.append(f"  codex_responses_compact_threshold: {threshold_yaml}")
         (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
