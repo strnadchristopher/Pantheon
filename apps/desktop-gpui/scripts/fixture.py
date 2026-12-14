@@ -159,7 +159,8 @@ class Fixture:
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
-                      if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+                      if quota_log and "1" in (os.environ.get("PARITY_PRAXIS_VOICE"),
+                                               os.environ.get("PARITY_VOICEUX_ONLY")) else None)
         self.held_voice_task = None
         self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity

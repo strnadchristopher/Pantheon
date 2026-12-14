@@ -80,7 +80,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn prompt_history_read(&mut self, scope: String, reply: Reply) {
+    pub(super) fn prompt_history_read(&mut self, scope: String, reply: Reply, cx: &mut Context<Self>) {
         // An owner without the method (or a refused principal) leaves only this chat's prompts.
         let entries = reply
             .decode::<ListPromptHistory>()
@@ -88,6 +88,10 @@ impl Workspace {
             .map(|reply| reply.entries);
         self.prompt_history
             .finish_read(&scope, entries, Instant::now());
+        // The draft was typed before the history arrived: suggest from it now, not on the next key.
+        if let Some(draft) = self.tile_ref(self.active).map(|tile| tile.draft.clone()) {
+            self.suggestion_changed(&draft, cx);
+        }
     }
 
     /// A prompt the user sent: it completes at once here and lands in the

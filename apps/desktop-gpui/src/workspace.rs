@@ -2151,7 +2151,7 @@ The quick brown fox jumps over the lazy dog.
                 queued,
             } => self.busy_input_written(tile, &session, text, queued, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
-            Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply),
+            Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply, cx),
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
             Operation::ReadStt => self.stt_read(reply),
