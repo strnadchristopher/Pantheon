@@ -2712,6 +2712,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
+  title?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
@@ -5166,6 +5167,9 @@ export interface ProjectCard {
   detail?: string | null
   model?: string | null
   pr?: BoardPullRequest | null
+  created_at?: number | null
+  moved_at?: number | null
+  dismissed_at?: number | null
 }
 export interface BoardPullRequest {
   number: number
@@ -5191,7 +5195,7 @@ export interface BoardActParams {
   project_id: string
   id: string
   revision: number
-  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss'
   expected_head_sha?: string
   expected_base?: string
 }
@@ -5850,6 +5854,7 @@ export interface SessionProjectBadge {
 }
 export interface CanonicalResumeParams {
   profile?: string | null
+  home?: boolean
   session_id?: string
   title?: string | null
   latest?: 'cli' | 'tui' | null

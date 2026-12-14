@@ -1,6 +1,7 @@
 """Profile-local board metadata. Conversation history and execution belong to the session authority."""
 import json
 import re
+import time
 
 from hermes_cli import project_pull_request
 from hermes_cli.github_pr_preview import PrPreviewError, validate_pr_ref
@@ -74,9 +75,17 @@ def get(db, pid, cid):
     return row
 
 
+def now():
+    return int(time.time())
+
+
 def update(db, row, **changes):
     """Compare and swap a card, including an observer's update against an intervening user action."""
     changes = {k: v for k, v in changes.items() if row[k] != v}
+    if 'status' in changes:
+        changes['moved_at'] = now()
+        # Work that leaves Done (reopened, continued) comes back to the board.
+        changes['dismissed_at'] = None
     if changes:
         assignments = ', '.join(f'{key}=?' for key in changes)
         updated = db.execute(f'UPDATE project_cards SET {assignments}, revision=revision+1 '
@@ -100,8 +109,9 @@ def save(db, actor, pid, cid, revision, body):
         settings(db, pid)
         if revision is None:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status) VALUES(?,?,?,?,?,'todo')",
-                (pid, cid, actor.subject, title(body), body))
+                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status,created_at,moved_at) "
+                "VALUES(?,?,?,?,?,'todo',?,?)",
+                (pid, cid, actor.subject, title(body), body, now(), now()))
             if not inserted.rowcount:
                 raise AuthorityRefusal('revision_conflict')
         row = get(db, pid, cid)

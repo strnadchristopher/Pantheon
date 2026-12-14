@@ -1012,7 +1012,7 @@ impl Workspace {
 
     // --- actions -------------------------------------------------------------------
 
-    /// Start, Stop, Retry or Reopen. Merge first asks (see `begin_merge`).
+    /// Start, Stop, Retry, Reopen or Dismiss. Merge first asks (see `begin_merge`).
     pub(crate) fn board_act(&mut self, id: String, action: Action, cx: &mut Context<Self>) {
         let Some(project) = self.boards.project.clone() else {
             return;
@@ -1038,6 +1038,33 @@ impl Workspace {
             }
             Begin::Wait => self.send_board_save(project, id, cx),
             Begin::Busy => {}
+        }
+        self.sync_board_panel(cx);
+        cx.notify();
+    }
+
+    /// Clear the Done column: every finished card leaves the board, chats kept.
+    pub(crate) fn dismiss_done(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.boards.project.clone() else {
+            return;
+        };
+        for id in self.boards.board(&project).dismissable() {
+            let token = self.boards.next_token();
+            if let Begin::Send(revision) =
+                self.boards
+                    .board(&project)
+                    .begin_act(&id, Action::Dismiss, token)
+            {
+                self.send_board_act(
+                    project.clone(),
+                    id,
+                    Action::Dismiss,
+                    revision,
+                    token,
+                    None,
+                    cx,
+                );
+            }
         }
         self.sync_board_panel(cx);
         cx.notify();
@@ -1924,6 +1951,8 @@ impl Workspace {
                                     "saveError": view.save_error, "note": view.note,
                                     "pending": view.pending.map(Action::label),
                                     "detail": view.card.detail, "model": view.card.model,
+                                    "age": model::card_age(&view.card, model::now()),
+                                    "dates": model::card_dates(&view.card, view.status, model::now()),
                                     "pr": view.card.pr.as_ref().map(|pr| serde_json::json!({
                                         "number": pr.number, "repo": pr.repo, "base": pr.base,
                                         "headSha": pr.head_sha, "mergeable": pr.mergeable})),

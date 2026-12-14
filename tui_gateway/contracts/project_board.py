@@ -29,6 +29,10 @@ class ProjectCard(Result):
     detail: str | None = None
     model: str | None = None
     pr: BoardPullRequest | None = None
+    # Epoch seconds; null on cards made before the board kept time.
+    created_at: int | None = None
+    moved_at: int | None = None
+    dismissed_at: int | None = None
 
 
 class BoardProjectParams(ProfileParams):
@@ -52,7 +56,7 @@ class BoardSaveParams(BoardProjectParams):
 class BoardActParams(BoardProjectParams):
     id: str
     revision: int
-    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge']
+    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge', 'dismiss']
     expected_head_sha: str = ''
     expected_base: str = ''
 

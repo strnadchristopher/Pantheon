@@ -8,7 +8,8 @@ from unittest import mock
 
 import fixture
 
-CARD_KEYS = {"id", "project_id", "session_id", "title", "body", "status", "revision", "detail", "model", "pr"}
+CARD_KEYS = {"id", "project_id", "session_id", "title", "body", "status", "revision", "detail", "model", "pr",
+             "created_at", "moved_at", "dismissed_at"}
 
 
 class ProjectBoardFixture(unittest.TestCase):
@@ -56,6 +57,25 @@ class ProjectBoardFixture(unittest.TestCase):
         self.assertEqual(set(pr), {"number", "url", "repo", "base", "head_sha", "mergeable", "detail"})
         self.assertEqual(self.cards(state)["Fix the login timeout"]["revision"], cards["Fix the login timeout"]["revision"],
                          "a no-op read keeps revisions")
+
+    def test_done_work_is_dismissed_off_the_board_and_reopen_brings_it_back(self):
+        state = self.make()
+        done = self.cards(state)["Set up CI"]
+        self.assertLess(done["moved_at"], done["created_at"] + 86_400 + 1)
+        self.assertIsNone(done["dismissed_at"])
+        running = self.cards(state)["Fix the login timeout"]
+        with self.assertRaisesRegex(ValueError, "invalid_transition"):
+            state.request("projects.board.act", {"project_id": "p_gimme", "id": running["id"],
+                                                 "revision": running["revision"], "action": "dismiss"})
+        gone = state.request("projects.board.act", {"project_id": "p_gimme", "id": done["id"],
+                                                    "revision": done["revision"], "action": "dismiss"})["card"]
+        self.assertTrue(gone["dismissed_at"])
+        self.assertNotIn("Set up CI", self.cards(state))
+        self.assertIn("board-ci", state.sessions, "the chat is kept")
+        back = state.request("projects.board.act", {"project_id": "p_gimme", "id": done["id"],
+                                                    "revision": gone["revision"], "action": "reopen"})["card"]
+        self.assertIsNone(back["dismissed_at"])
+        self.assertGreater(back["moved_at"], done["moved_at"])
 
     def test_create_edit_and_stale_save(self):
         state = self.make()

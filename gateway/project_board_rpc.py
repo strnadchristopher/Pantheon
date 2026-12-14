@@ -25,7 +25,7 @@ from tui_gateway.contracts.registry import CANONICAL_METHODS
 logger = logging.getLogger(__name__)
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
-    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'},
+    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
 }
 
 
@@ -109,7 +109,9 @@ async def _locked_act(connection, request):
 
 def _rows(db, pid, actor):
     config = board.settings(db, pid)
-    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? ORDER BY rowid', (pid,))
+    # Dismissed Done cards leave the board; their chats stay in the sidebar.
+    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? AND dismissed_at IS NULL '
+                                          'ORDER BY rowid', (pid,))
                     if _own(actor, r)]
 
 
@@ -159,8 +161,10 @@ async def _act(connection, request):
     if not _own(actor, row) or (action == 'merge' and 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('permission_denied')
     board.require_revision(row, request.revision)
-    if row['status'] not in _ACTION_STATES[action]:
+    if row['status'] not in _ACTION_STATES[action] or row['dismissed_at'] is not None:
         raise AuthorityRefusal('revision_conflict', detail='Refresh the project board')
+    if action == 'dismiss':
+        return board.card(await asyncio.to_thread(read, _change, row, dict(dismissed_at=board.now())))
     ref = SessionRef(authority.profile_id, row['session_id']) if row['session_id'] else None
     if ref:
         authority.authorize(actor, ref, 'session:control')
