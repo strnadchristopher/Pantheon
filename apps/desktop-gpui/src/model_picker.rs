@@ -15,15 +15,7 @@ use hermes_desktop_gpui::{
 };
 use std::cell::Cell;
 
-/// A guarded mid-chat pick waiting on the user: the gateway wrote nothing yet.
-#[derive(Clone, Debug)]
-pub struct ModelConfirm {
-    pub session: String,
-    pub choice: Option<ModelChoice>,
-    pub token: String,
-    pub pinned: bool,
-    pub message: String,
-}
+use super::model_switch_confirm::{ModelConfirm, ModelConfirmPhase};
 
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
@@ -435,6 +427,8 @@ impl Workspace {
             Some("Models can be changed after this turn")
         } else if tile.editing_effort {
             Some("Saving chat settings…")
+        } else if tile.model_confirm.is_some() {
+            Some("Finish confirming the model change")
         } else if tile.create_pending
             || tile.routing
             || tile.refreshing
@@ -605,39 +599,10 @@ impl Workspace {
                 tile.editing_effort = true;
                 tile.model_rollback = Some((previous, tile.subscription_pinned));
                 tile.draft_model = optimistic;
-                tile.model_confirm = None;
                 return true;
             }
         }
         false
-    }
-
-    /// Applies the guarded pick the composer is asking about, with its one-time token.
-    pub(crate) fn confirm_model(&mut self, cx: &mut Context<Self>) {
-        let Some(ask) = self.tile().model_confirm.clone() else {
-            return;
-        };
-        let current = self.tile().session.as_ref().map(|s| s.session_id.as_str());
-        if current != Some(ask.session.as_str())
-            || self.model_change_unavailable(self.tile()).is_some()
-        {
-            return;
-        }
-        if self.send_model(ask.choice, Some(ask.token), cx) {
-            if let Some(tile) = self.tile_mut(self.active) {
-                tile.subscription_pinned = ask.pinned;
-            }
-            self.schedule_save(cx);
-        }
-        cx.notify();
-    }
-
-    /// Declines the guarded pick: nothing was written, so there is nothing to undo.
-    pub(crate) fn keep_model(&mut self, cx: &mut Context<Self>) {
-        if let Some(tile) = self.tile_mut(self.active) {
-            tile.model_confirm = None;
-        }
-        cx.notify();
     }
 
     pub(super) fn model_written(
@@ -657,11 +622,19 @@ impl Workspace {
         };
         tile.editing_effort = false;
         let previous = tile.model_rollback.take();
+        let draft = tile.model_confirm.take().and_then(|ask| match ask.phase {
+            ModelConfirmPhase::Switching(draft) => Some(draft),
+            _ => None,
+        });
         let result = reply.decode::<SetModel>();
+        let applied_now = !matches!(&result, Ok(ModelReply::Applied(receipt))
+            if receipt.status.as_deref() == Some("deferred"));
         let saved = match &result {
             Ok(ModelReply::Applied(receipt)) => {
                 receipt.session_id == session
-                    && receipt.execution_generation == tile.generation
+                    && receipt.execution_generation >= tile.generation
+                    && tile.session.as_ref().and_then(|snapshot| snapshot.revision)
+                        .is_none_or(|revision| receipt.revision >= revision)
                     && choice.as_ref().is_none_or(|c| {
                         model_routing::seat_matches(
                             c,
@@ -680,6 +653,7 @@ impl Workspace {
         match result {
             Ok(ModelReply::Confirm(ask)) => {
                 // The guard wrote nothing: ask, and only the returned token applies the target.
+                let can_compact = ask.offers_compaction();
                 let target = ask
                     .target_model
                     .or_else(|| choice.as_ref().map(|c| c.model.clone()))
@@ -691,6 +665,8 @@ impl Workspace {
                     choice,
                     token: ask.confirm,
                     pinned,
+                    can_compact,
+                    phase: ModelConfirmPhase::Ready,
                     message: if message.is_empty() {
                         format!("Switch this chat to {target}?")
                     } else {
@@ -702,6 +678,7 @@ impl Workspace {
                 tile.notice = Some(noop.note.unwrap_or_else(|| "Model unchanged".into()))
             }
             Ok(ModelReply::Applied(receipt)) if saved => {
+                tile.generation = receipt.execution_generation;
                 let choice = choice.or_else(|| {
                     Some(ModelChoice {
                         provider: receipt.provider.clone().unwrap_or_default(),
@@ -717,6 +694,7 @@ impl Workspace {
                     snapshot.info.auto_routed = None;
                     snapshot.info.route_reason = None;
                     snapshot.revision = Some(receipt.revision);
+                    snapshot.execution_generation = receipt.execution_generation;
                 }
                 tile.notice = None;
                 if let Some(stored) = stored {
@@ -741,6 +719,13 @@ impl Workspace {
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
         self.settle_composer_settings(key, saved, cx);
+        if saved && let Some(draft) = draft {
+            if applied_now {
+                self.send_confirmed_draft(key, draft, cx);
+            } else if let Some(tile) = self.tile_mut(key) {
+                tile.notice = Some("Model change deferred. Your draft is still in the composer.".into());
+            }
+        }
         self.schedule_save(cx);
         cx.notify();
     }

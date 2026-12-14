@@ -131,6 +131,7 @@ def write(frame):
 class Fixture:
     def __init__(self, first_run, long_mode=False):
         self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
+        self.model_switch = os.environ.get("PARITY_MODEL_SWITCH_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
         # PARITY_ERROR_TRAY_ONLY=1: every archive is refused, so the error tray fills.
         self.refuse_archive = os.environ.get("PARITY_ERROR_TRAY_ONLY") == "1"
@@ -1240,8 +1241,10 @@ class Fixture:
         if composer_log:
             with open(composer_log, "a", encoding="utf-8") as log:
                 params = p.get("payload") or p
-                route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio else {}
-                if self.studio and method == "prompt.submit":
+                route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio or self.model_switch else {}
+                if self.model_switch:
+                    route.update(operation=p.get("operation"), text=p.get("text"))
+                if (self.studio or self.model_switch) and method == "prompt.submit":
                     row = self.sessions[p["session_id"]]
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
                 log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
@@ -1252,6 +1255,9 @@ class Fixture:
                    for p in self.composer_catalog()["providers"])
 
     def composer_catalog(self):
+        if self.model_switch:
+            return {"providers": [{"slug": "mock", "name": "Mock",
+                                  "models": ["mock-model", "second-model", "wide-model"]}]}
         if self.studio:
             rows = [{"slug": "mock", "name": "Mock", "models": ["mock-model", "second-model"],
                      "capabilities": {"mock-model": {"reasoning_efforts": ["low", "medium"]}}}]
@@ -1276,6 +1282,8 @@ class Fixture:
             return handled
         sid = p.get("session_id")
         row = self.sessions.get(sid)
+        if self.model_switch and method == "session.mutate" and row and p.get("operation") == "compress":
+            return self.compress_for_model(sid, row, p)
         if method == "session.mutate" and row and p.get("operation") == "model":
             if row["running"] or p.get("expected_revision") != row.get("revision", 0) or p.get("expected_generation") != row["generation"]:
                 raise ValueError("stale model edit")
@@ -1285,9 +1293,22 @@ class Fixture:
                 raise ValueError("invalid params")
             revision = row.get("revision", 0)
             assert isinstance(revision, int)
+            if self.model_switch and not row.get("compacted") and model in ("second-model", "wide-model"):
+                token = f"{sid}:{revision}:{model}"
+                if p["payload"].get("confirm") != token:
+                    kind, message = {
+                        "second-model": ("context", "This chat has about 80,000 tokens, exceeding "
+                                         "the 64,000-token context window for Second Model."),
+                        "wide-model": ("context_cache", "This session holds about 160,000 tokens. "
+                                       "The next reply would re-read the whole chat uncached."),
+                    }[model]
+                    return {"status": "confirmation_required", "confirm": token, "target_model": model,
+                            "confirm_message": message, "warnings": [{"kind": kind, "message": message}]}
             row.update(model="mock-model" if model == "reset" else model, revision=revision + 1,
                        provider=provider, effort=p["payload"].get("reasoning", row.get("effort", "medium")),
                        manual_model=model != "reset", auto_routed=False)
+            if self.model_switch:
+                row["generation"] += 1
             return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"], "provider": provider}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
@@ -1313,6 +1334,29 @@ class Fixture:
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
                     "ref": {"profile_id": PROFILE, "session_id": sid}}
         return None
+
+    def compress_for_model(self, sid, row, p):
+        revision = row.get("revision", 0)
+        if row["running"] or (p["expected_revision"], p["expected_generation"]) != (revision, row["generation"]):
+            raise ValueError("stale compression")
+        gate = self.quota_log_path.with_name("model-compaction.hold")
+        deadline = time.monotonic() + 20
+        while gate.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        if gate.exists():
+            raise ValueError("compaction gate timed out")
+        if not row.get("compression_failed_once"):
+            row["compression_failed_once"] = True
+            return {"status": "noop", "summary": {"headline": "Compression aborted",
+                                                   "note": "Synthetic summarizer unavailable"}}
+        row.update(compacted=True, revision=revision + 1, generation=row["generation"] + 1)
+        row["messages"].clear()
+        self.append_message(sid, "user", "Compacted conversation summary")
+        self.append_message(sid, "assistant", "Ready to continue.")
+        result = {"session_id": sid, "operation": "compress", "revision": row["revision"],
+                  "execution_generation": row["generation"], "target_session_id": sid + "-compressed"}
+        self.event(sid, "session.updated", result)
+        return result
 
     def mutate_fixture_session(self, sid, p):
         if sid == "transcript-polish" and p.get("operation") in ("rewind", "branch"):
