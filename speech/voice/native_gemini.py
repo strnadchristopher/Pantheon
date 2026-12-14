@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import re
 from collections import deque
+from time import monotonic
 from urllib.parse import urlencode
 
 from speech.voice import gemini_live
@@ -21,6 +22,7 @@ _TOOL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall:\s*[a-z_]+\s*\{[^}]*(\}|$)", re.
 # A chunk ending where a tool call may be starting ("…call", "…call:ask_hermes"): held back.
 _PARTIAL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall(:\s*[a-z_]*\s*)?$", re.IGNORECASE | re.ASCII)
 _OPEN_LEAK_MAX_CHARS = 200
+_REPLY_START_S = 3.0
 
 
 class CaptionFilter:
@@ -95,6 +97,9 @@ class GeminiVoice(NativeVendor):
         self.busy = False
         self.appends: deque[dict] = deque()
         self.captions = CaptionFilter()
+        # A result went out and Gemini's reply to it has not started: until then (bounded) the next
+        # one waits, as text sent before the reply starts interrupts it and only the last is said.
+        self.reply_due = 0.0
 
     async def microphone(self, pcm, encoded):
         encoded = base64.b64encode(pcm16_at_16khz(pcm)).decode("ascii")
@@ -108,8 +113,16 @@ class GeminiVoice(NativeVendor):
         self.appends.append(event)
         await self._drain_appends()
 
+    def _held(self):
+        # Busy with a reply, or waiting (at most _REPLY_START_S) for the reply to a sent result.
+        if self.reply_due and monotonic() >= self.reply_due:
+            # No reply started: the queue must not strand behind it.
+            self.busy = False
+            self.reply_due = 0.0
+        return self.busy
+
     async def _drain_appends(self):
-        while self.appends and not self.busy:
+        while self.appends and not self._held():
             event = self.appends.popleft()
             text = event["content"]
             if event["type"] == "session.thinking.append":
@@ -118,6 +131,7 @@ class GeminiVoice(NativeVendor):
                 ]}})
             else:
                 self.busy = True
+                self.reply_due = monotonic() + _REPLY_START_S
                 await self.transmit({"realtimeInput": {"text": f"[Task result] {text}"}})
 
     async def _ack(self, call, status):
@@ -168,6 +182,7 @@ class GeminiVoice(NativeVendor):
         if content.get("interrupted") is True:
             self.audio.clear()
             self.busy = False
+            self.reply_due = 0.0
             self.call = ""
             self._clear_input()
             self.captions.reset()
@@ -194,6 +209,7 @@ class GeminiVoice(NativeVendor):
             inline = object_field(part.get("inlineData"))
             if inline.get("mimeType") in ("audio/pcm", "audio/pcm;rate=24000"):
                 self.busy = with_audio = True
+                self.reply_due = 0.0  # the reply started: it holds the queue until turnComplete
                 self.output_audio(inline.get("data"))
 
         chunk = object_field(content.get("outputTranscription")).get("text")
@@ -205,6 +221,7 @@ class GeminiVoice(NativeVendor):
         if content.get("turnComplete") is True:
             self.finish_audio()
             self.busy = False
+            self.reply_due = 0.0
             await self._hand_off(turn_complete=True)
             self.call = ""
             if self.input_anchor == self.clock.start:

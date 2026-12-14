@@ -75,6 +75,49 @@ def test_an_interruption_inside_an_unfinished_leak_does_not_hide_the_next_reply(
     asyncio.run(scenario())
 
 
+def _result(text):
+    return {"type": "session.commentary.append", "delegation_id": "call", "content": text, "final": True}
+
+
+def _results_sent(stream):
+    return [call.args[0] for call in stream.socket.send.await_args_list if "[Task result]" in call.args[0]]
+
+
+def test_a_result_waits_for_the_reply_to_the_previous_one_so_the_whole_answer_is_said():
+    """Upstream #168938: text sent before Gemini's reply to the previous text starts interrupts
+    it, so only the last part of Hermes' answer was said."""
+    async def scenario():
+        stream = _voice()
+        await stream.append(_result("Lisbon and Rome are tied."))
+        await stream.append(_result("Madrid is cooler."))
+        assert len(_results_sent(stream)) == 1  # the reply has not started yet
+        audio = {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": ""}}
+        await stream.receive({"serverContent": {"modelTurn": {"parts": [audio]}}})
+        assert len(_results_sent(stream)) == 1  # the reply is being said
+        await stream.receive({"serverContent": {"turnComplete": True}})
+        assert len(_results_sent(stream)) == 2
+
+    asyncio.run(scenario())
+
+
+def test_a_result_still_goes_out_when_no_reply_to_the_previous_one_starts(monkeypatch):
+    from speech.voice import native_gemini
+
+    clock = [100.0]
+    monkeypatch.setattr(native_gemini, "monotonic", lambda: clock[0])
+
+    async def scenario():
+        stream = _voice()
+        await stream.append(_result("First."))
+        await stream.append(_result("Second."))
+        assert len(_results_sent(stream)) == 1
+        clock[0] += 3.5
+        await stream.append(_result("Third."))
+        assert len(_results_sent(stream)) == 2  # bounded: the queue never strands
+
+    asyncio.run(scenario())
+
+
 def test_a_repeated_hand_off_for_one_request_is_delegated_once():
     """Gemini sometimes calls ask_hermes twice ~0.9 s apart for one request. Upstream's second
     submit interrupted the first turn ("Your request was not processed"). Here the utterance is
