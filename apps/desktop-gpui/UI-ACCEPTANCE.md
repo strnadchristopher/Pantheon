@@ -69,6 +69,19 @@ the preview chip and the highlighted composer before release.
 `session-ref-dropped-row.png` and `session-ref-dropped-header.png` capture
 the inserted references. Each PNG has a matching JSON observation.
 
+## Goal shelf
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_GOAL_ONLY=1` after the
+native build. The synthetic session-control fixture (`scripts/goal_fixture.py`)
+answers `session.control.read` and publishes `session.control.update`; a
+`goal-stage` file beside the private quota log moves the goal on. The journey
+sends `fixture goal` (paused waiting on the user), replies while it waits (the
+reply is held open, so the row shows the blocker check), clears the blocker
+(resumed), counts the next turn (active) and ends on the hold after three missed
+checks. It captures `goal-waiting-on-you.png`, `goal-checking.png`,
+`goal-resumed.png`, `goal-active.png` and `goal-gave-up.png`, plus expanded
+captures of the two held states.
+
 ## Project boards
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`

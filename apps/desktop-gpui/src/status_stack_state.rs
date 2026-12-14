@@ -29,14 +29,17 @@ impl Workspace {
             return;
         };
         let session = snapshot.session_id.clone();
-        let revision = tile.live_activity.revision;
+        let activity_revision = tile.live_activity.revision;
+        let goal_updates = tile.live_activity.goal.updates;
         let cwd = tile.cwd.clone();
         let unsupported = tile.live_activity.unsupported.clone();
         let review_open = tile.live_activity.expanded.contains("review");
-        for kind in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
+        for kind in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git, ReadKind::Control]
             .into_iter()
             .chain(review_open.then_some(ReadKind::Review))
         {
+            // A control read is fenced by live `session.control.update`s, not activity events.
+            let revision = if kind == ReadKind::Control { goal_updates } else { activity_revision };
             if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
             }
@@ -84,6 +87,15 @@ impl Workspace {
                         ReadReview {
                             path: cwd.clone().unwrap_or_default(),
                             scope: "uncommitted",
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Control => {
+                    self.call(
+                        operation,
+                        ReadControl {
+                            session_id: session.clone(),
                         },
                         cx,
                     );
@@ -282,6 +294,15 @@ impl Workspace {
                         }
                         Err(_) => tile.live_activity.review_error = true,
                     },
+                    ReadKind::Control => match reply.decode::<ReadControl>() {
+                        Ok(snapshot) if tile.live_activity.goal.updates == revision => {
+                            tile.live_activity.goal.apply(&snapshot.control["goal"]);
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            tile.live_activity.unsupported.insert(kind);
+                        }
+                    },
                 }
             }
             Request::Stop {
@@ -394,6 +415,9 @@ impl Tile {
         if kind == "todo.updated" || kind == "tool.complete" && payload["todos"].is_array() {
             self.live_activity.todos_event(payload);
         }
+        if kind == "session.control.update" {
+            self.live_activity.goal.update(&payload["control"]["goal"]);
+        }
         if matches!(kind, "agent.terminal.output" | "terminal.close") {
             if let Some(id) = payload["process_id"].as_str() {
                 if let Some(process) = self
@@ -425,6 +449,7 @@ impl Tile {
             }
         }
         if kind == "message.complete" {
+            self.live_activity.goal.turn_settled();
             let mut changed = false;
             for row in &mut self.messages {
                 if row.tool_status.as_deref() == Some("running") {

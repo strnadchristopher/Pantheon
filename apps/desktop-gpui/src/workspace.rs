@@ -2609,8 +2609,8 @@ The quick brown fox jumps over the lazy dog.
             self.pantheon_event(key, &event.kind, event.payload.clone(), cx);
             return;
         }
-        // Children and processes outlive parent turns. Ownership/replay fences above still apply,
-        // but a parent starting another execution must not drop a child's terminal event.
+        // Children, processes and the session's goal outlive parent turns. Ownership/replay fences
+        // above still apply, but a parent starting another execution must not drop their events.
         if matches!(
             event.kind.as_str(),
             "subagent.spawn_requested"
@@ -2621,6 +2621,7 @@ The quick brown fox jumps over the lazy dog.
                 | "subagent.complete"
                 | "agent.terminal.output"
                 | "terminal.close"
+                | "session.control.update"
         ) {
             tile.activity_event(&event.kind, &event.payload);
             if matches!(event.kind.as_str(), "subagent.complete" | "terminal.close") {
