@@ -960,6 +960,11 @@ impl Workspace {
             if let Some((start, end)) = call.speech.range() {
                 call.captions.claim(start, end);
             }
+            // Judged whole above ("Use Rome. How's it going?" is a change though "Use Rome." alone
+            // is too short to read as one); a status question said in the same breath stays the
+            // voice's to answer, so Hermes gets only the change.
+            let change = voice::without_status_questions(&text);
+            let text = if change.is_empty() { text } else { change };
             let generation = tile.generation;
             let request = Steer {
                 session_id: session.clone(),
