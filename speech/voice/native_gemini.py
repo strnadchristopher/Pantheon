@@ -13,6 +13,66 @@ from speech.voice.native_vendor import (NativeVendor, array_field, drop_stale_pr
                                         pcm16_at_16khz)
 
 
+_NO_SPEECH = re.compile(r"<no speech>(\{[^}]*\})?", re.IGNORECASE)
+# A tool call Gemini transcribed as speech, with its glued run of stray non-ASCII characters
+# ("াবাদcall:ask_hermes{request:What's the weather"), up to its `}` or the chunk's end (still open).
+# ASCII word boundaries, as the vendor glues non-ASCII letters straight onto "call".
+_TOOL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall:\s*[a-z_]+\s*\{[^}]*(\}|$)", re.IGNORECASE | re.ASCII)
+# A chunk ending where a tool call may be starting ("…call", "…call:ask_hermes"): held back.
+_PARTIAL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall(:\s*[a-z_]*\s*)?$", re.IGNORECASE | re.ASCII)
+_OPEN_LEAK_MAX_CHARS = 200
+
+
+class CaptionFilter:
+    """Gemini Live's output transcription, cleaned to the words the voice said (upstream
+    gemini-live-captions.ts). A leaked tool call may arrive split before its `{`, with its `}`
+    chunks later, or never closed; `<no speech>` tokens are dropped too."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.open = False
+        self.open_chars = 0
+        self.held = ""
+
+    def push(self, chunk: str, with_audio: bool) -> str:
+        """The spoken text of one chunk. ``with_audio``: it came with model audio (speech; a leak
+        arrives without), which ends an open leak."""
+        text, self.held = self.held + chunk, ""
+        if self.open:
+            text = self._leak_tail(text, len(chunk), with_audio)
+
+        def drop(leak):
+            self.open = not leak.group(1)
+            self.open_chars = len(leak.group(0))
+            return ""
+
+        text = _TOOL_CALL.sub(drop, _NO_SPEECH.sub("", text))
+        partial = None if self.open else _PARTIAL_CALL.search(text)
+        if partial:
+            self.held = partial.group(0)
+            text = text[:partial.start()]
+        return text
+
+    def end(self) -> str:
+        """The turn ended: whatever was held is speech after all."""
+        held = self.held
+        self.reset()
+        return _NO_SPEECH.sub("", held)
+
+    def _leak_tail(self, text: str, chunk_chars: int, with_audio: bool) -> str:
+        close = text.find("}")
+        if close >= 0:
+            self.open = False
+            return text[close + 1:]
+        self.open_chars += chunk_chars
+        if with_audio or self.open_chars > _OPEN_LEAK_MAX_CHARS:
+            self.open = False
+            return text if with_audio else ""
+        return ""
+
+
 class GeminiVoice(NativeVendor):
     @classmethod
     async def connect(cls, grant, dial):
@@ -34,6 +94,7 @@ class GeminiVoice(NativeVendor):
         self.finished_input = False
         self.busy = False
         self.appends: deque[dict] = deque()
+        self.captions = CaptionFilter()
 
     async def microphone(self, pcm, encoded):
         encoded = base64.b64encode(pcm16_at_16khz(pcm)).decode("ascii")
@@ -109,6 +170,7 @@ class GeminiVoice(NativeVendor):
             self.busy = False
             self.call = ""
             self._clear_input()
+            self.captions.reset()
 
         transcript = object_field(content.get("inputTranscription"))
         text = transcript.get("text")
@@ -127,15 +189,18 @@ class GeminiVoice(NativeVendor):
                     self.finished_input = True
             await self._hand_off()
 
+        with_audio = False
         for part in map(object_field, array_field(object_field(content.get("modelTurn")).get("parts"))[:32]):
             inline = object_field(part.get("inlineData"))
             if inline.get("mimeType") in ("audio/pcm", "audio/pcm;rate=24000"):
-                self.busy = True
+                self.busy = with_audio = True
                 self.output_audio(inline.get("data"))
 
-        spoken = object_field(content.get("outputTranscription")).get("text")
-        if isinstance(spoken, str):
-            self.output_transcript(re.sub(r"<no speech>(\{[^}]*\})?", "", spoken, flags=re.IGNORECASE))
+        chunk = object_field(content.get("outputTranscription")).get("text")
+        spoken = self.captions.push(chunk, with_audio) if isinstance(chunk, str) and chunk else ""
+        if content.get("turnComplete") is True:
+            spoken += self.captions.end()
+        self.output_transcript(spoken)
 
         if content.get("turnComplete") is True:
             self.finish_audio()
