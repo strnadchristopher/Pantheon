@@ -786,19 +786,26 @@ impl Workspace {
         }
     }
 
-    /// Enter in the To Do editor writes a new line; it never sends anything.
-    pub(crate) fn board_body_newline(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some((_, editor)) = &self.boards.body else {
+    /// Enter in the To Do editor starts the todo, like Start (Shift+Enter
+    /// still writes a new line). Empty text or a composing IME does nothing.
+    pub(crate) fn board_body_enter(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some((panel, editor)) = &self.boards.body else {
             return false;
         };
-        if !editor.read(cx).focus.is_focused(window) {
+        let (focused, ready) = {
+            let editor = editor.read(cx);
+            (
+                editor.focus.is_focused(window),
+                !editor.is_composing() && !editor.text.trim().is_empty(),
+            )
+        };
+        if !focused {
             return false;
         }
-        editor.update(cx, |editor, cx| {
-            if !editor.is_composing() {
-                editor.insert("\n", cx);
-            }
-        });
+        if ready {
+            let id = panel.card.clone();
+            self.board_act(id, Action::Triage, cx);
+        }
         true
     }
 

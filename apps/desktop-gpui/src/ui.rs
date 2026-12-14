@@ -3623,9 +3623,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                // To Do text is never sent from its editor (Start is explicit), and
-                // Enter in a project field saves that field.
-                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                // Enter in the To Do editor starts it, and Enter in a project
+                // field saves that field.
+                if a.board_body_enter(w, cx) || a.board_fields_enter(w, cx) {
                     cx.notify();
                 } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
