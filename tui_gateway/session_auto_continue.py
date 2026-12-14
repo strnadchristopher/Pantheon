@@ -507,7 +507,9 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     dispatch_failed = False
     try:
         if not use_compute_host:
-            _run_prompt_submit(rid, sid, session, queued["text"], **kwargs, **author_kwargs)
+            # A plugin's injected message (``plugin_inject``) is no person's prompt: no user echo.
+            _run_prompt_submit(rid, sid, session, queued["text"], **kwargs, **author_kwargs,
+                               user_echo=not queued.get("machine"))
         elif (resp := _submit_prompt_to_compute_host(rid, sid, session, queued["text"], **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False

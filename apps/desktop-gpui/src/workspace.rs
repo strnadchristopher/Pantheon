@@ -1093,6 +1093,8 @@ pub struct Workspace {
     connection: u64,
     next_tile: u64,
     requests: BTreeMap<u64, Operation>,
+    /// Every `input_id` this window submitted: a `message.start` echo of one adds no row (user-echo-v1).
+    own_inputs: hermes_desktop_gpui::user_echo::OwnInputs,
     held: VecDeque<Event>,
     refresh_after_snapshot: BTreeSet<u64>,
     pub route_back: Vec<u64>,
@@ -1251,6 +1253,7 @@ impl Workspace {
             connection: 0,
             next_tile: 1,
             requests: BTreeMap::new(),
+            own_inputs: Default::default(),
             held: VecDeque::new(),
             refresh_after_snapshot: BTreeSet::new(),
             route_back: Vec::new(),
@@ -1637,6 +1640,16 @@ The quick brown fox jumps over the lazy dog.
         hydrated: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Every road that admits a prompt (composer, outbox, voice, busy queue, a steer's queued
+        // attachments) names it here, so its message.start echo is recognised as this window's own.
+        if M::NAME == Submit::NAME || M::NAME == Steer::NAME {
+            let sent = serde_json::to_value(&params).unwrap_or_default();
+            for key in ["input_id", "submission_id"] {
+                if let Some(id) = sent.get(key).and_then(serde_json::Value::as_str) {
+                    self.own_inputs.note(id);
+                }
+            }
+        }
         let result = self
             .gateway
             .as_mut()
@@ -2684,6 +2697,20 @@ The quick brown fox jumps over the lazy dog.
         let voice_text =
             (event.kind == "message.complete" && voice_active).then(|| tile.stream.clone());
         self.voice_event(key, &event, voice_text);
+        // Another client's prompt started this turn: its bubble goes in before the reply (user-echo-v1).
+        let echoed = if event.kind == "message.start" {
+            let awaiting_own = self.tile_ref(key).is_some_and(|tile| {
+                tile.submission.pending().is_some()
+                    || tile.optimistic.as_ref().is_some_and(|send| send.visible())
+            });
+            hermes_desktop_gpui::user_echo::echoed_message(
+                &event.payload,
+                &self.own_inputs,
+                awaiting_own,
+            )
+        } else {
+            None
+        };
         let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
@@ -2715,6 +2742,9 @@ The quick brown fox jumps over the lazy dog.
                 }
                 tile.flush_completing();
                 tile.reveal.reset();
+                if let Some(message) = echoed {
+                    tile.push_message(message);
+                }
                 if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
                     let mut notice = Message::plain(
                         "system",

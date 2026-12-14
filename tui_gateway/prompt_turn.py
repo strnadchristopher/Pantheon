@@ -1177,7 +1177,9 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None, report_ownership_refusal: bool = True) -> bool:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True, user_echo: bool = False) -> bool:
+    # ``user_echo``: the caller dispatches a person's prompt (prompt.submit, a queued prompt, a steer that
+    # became a turn): ``message.start`` carries it as ``user_message`` (user-echo-v1, ``tui_gateway/user_echo.py``).
     # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
@@ -1218,7 +1220,13 @@ def _run_prompt_submit(
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
     if not muted:
-        _emit("message.start", sid)
+        echo = None
+        if user_echo and display_kind is None:
+            from tui_gateway.user_echo import user_echo as _user_echo
+            staged_row = session.get("_submit_user_row")
+            echo = _user_echo(text, attachments=[(str(path), None) for path in images],
+                              message_uid=staged_row.get("message_uid") if isinstance(staged_row, dict) else None)
+        _emit("message.start", sid, {"user_message": echo} if echo else None)
 
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport

@@ -6662,13 +6662,30 @@ export interface UsageLimitCredits {
 export interface NoticePayload {
   message: string
 }
-/** ``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission; ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card (``session_automation.admission_display``: a background-process completion) and its model text, so a viewer that did not submit the turn paints the same header the submitter would. */
+/** ``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card (``session_automation.admission_display``: a background-process completion) and its model text, so a viewer that did not submit the turn paints the same header the submitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so every subscriber paints the user bubble before the reply; never both. */
 export interface MessageStartPayload {
   display_kind?: string | null
   display_text?: string | null
   notification_category?: string | null
   text?: string | null
   turn_id?: string | null
+  user_message?: UserEcho | null
+}
+/** ``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``). ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as ``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the admission's request id (the ``submission_id``/``input_id`` the sender used; null on the standalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user row's uid when it is already written (null when the turn writes it later). */
+export interface UserEcho {
+  text: string
+  submission_id?: string | null
+  message_uid?: string | null
+  attachments?: UserEchoAttachment[]
+  session_refs?: string[]
+}
+/** One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored user image row with (``@image:<path>``, quoted like ``format_reference_value``). */
+export interface UserEchoAttachment {
+  name: string
+  mime: string
+  kind: 'image' | 'file'
+  path: string
+  ref: string
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
@@ -8241,7 +8258,7 @@ export interface BackendGatewayEventMap {
   'message.interim': MessageInterimPayload
   /** The agent reacted to a message; paint it live. */
   'message.reaction': MessageReactionPayload
-  /** A turn began streaming; an automation turn carries its async-result card. */
+  /** A turn began streaming; an automation turn carries its async-result card, a person's prompt its user_message echo. */
   'message.start': MessageStartPayload
   /** The MoA aggregator started. */
   'moa.aggregating': MoaAggregatingPayload

@@ -27703,7 +27703,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's\nasync-result card (``session_automation.admission_display``: a background-process completion)\nand its model text, so a viewer that did not submit the turn paints the same header the\nsubmitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so\nevery subscriber paints the user bubble before the reply; never both.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -27764,6 +27764,17 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEcho"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "MessageStartPayload",
@@ -53370,6 +53381,98 @@
         "title": "UserDeviceOff",
         "type": "object"
       },
+      "UserEcho": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).\n``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as\n``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the\nadmission's request id (the ``submission_id``/``input_id`` the sender used; null on the\nstandalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user\nrow's uid when it is already written (null when the turn writes it later).",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          },
+          "message_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Uid"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/UserEchoAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "session_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "UserEcho",
+        "type": "object"
+      },
+      "UserEchoAttachment": {
+        "additionalProperties": false,
+        "description": "One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored\nuser image row with (``@image:<path>``, quoted like ``format_reference_value``).",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mime",
+          "kind",
+          "path",
+          "ref"
+        ],
+        "title": "UserEchoAttachment",
+        "type": "object"
+      },
       "ValueResult": {
         "additionalProperties": false,
         "description": "The answer to any one-string prompt (sudo, secret, vault prompts, desktop bridges):\n``''`` means skipped / declined.",
@@ -57690,7 +57793,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; an automation turn carries its async-result card, a person's prompt its user_message echo.",
       "params": [
         {
           "name": "payload",

@@ -54,7 +54,9 @@ def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str
         queued = session.get("queued_prompt") or {}
         keep_transport = queued.get("transport") if isinstance(queued, dict) else None
         running = bool(session.get("running"))
-        _enqueue_prompt(session, content, keep_transport)
+        envelope = _enqueue_prompt(session, content, keep_transport)
+        if envelope is not None and envelope.get("text") is content:
+            envelope["machine"] = True  # its own envelope, not merged into a person's: no user echo
         session["last_active"] = time.time()
         if running:
             return True
