@@ -80,7 +80,12 @@ reply is held open, so the row shows the blocker check), clears the blocker
 (resumed), counts the next turn (active) and ends on the hold after three missed
 checks. It captures `goal-waiting-on-you.png`, `goal-checking.png`,
 `goal-resumed.png`, `goal-active.png` and `goal-gave-up.png`, plus expanded
-captures of the two held states.
+captures of the two held states. The goal then runs out of turns
+(`goal-out-of-turns.png`, expanded too): the row's Continue sends
+`/goal continue` through `command.dispatch` and the next round runs
+(`goal-continued.png`). Finally its judge gives up two days ago
+(`goal-stale.png`, `idle 2d` with the dismiss button), and one click clears it
+(`goal-dismissed.png`).
 
 ## Project boards
 

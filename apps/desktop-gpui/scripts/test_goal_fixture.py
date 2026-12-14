@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -40,6 +41,32 @@ class GoalFixture(unittest.TestCase):
                        if call.args[1] == "session.control.update"]
             self.assertEqual(len(updates), 4)
             self.assertTrue(all(update["revision"] for update in updates))
+
+    def test_a_goal_out_of_turns_continues_and_a_stale_one_is_dismissed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = self.make(directory)
+            state.goal.submit(fixture.SEED, "fixture goal")
+            state.goal.stage_path.write_text("budget")
+            state.goal.tick()
+            spent = self.goal(state)
+            self.assertEqual((spent["status"], spent["turns_used"], spent["max_turns"]), ("paused", 250, 250))
+            self.assertTrue(spent["paused_reason"].startswith("turn budget exhausted"))
+            reply = state.request("command.dispatch", {"session_id": fixture.SEED, "name": "goal", "arg": "continue"})
+            self.assertEqual((reply["type"], reply["display"]), ("send", "/goal continue"))
+            self.assertEqual((self.goal(state)["status"], self.goal(state)["turns_used"]), ("active", 0))
+            # The client submits the kickoff; the lane answers it and counts the turn.
+            self.assertTrue(state.goal.submit(fixture.SEED, reply["message"]))
+            self.assertEqual(self.goal(state)["turns_used"], 1)
+            state.goal.stage_path.write_text("stale")
+            state.goal.tick()
+            stale = self.goal(state)
+            self.assertEqual(stale["status"], "paused")
+            self.assertGreater(time.time() - stale["updated_at"], 2 * 86_400)
+            reply = state.request("command.dispatch", {"session_id": fixture.SEED, "name": "goal", "arg": "clear"})
+            self.assertEqual(reply["type"], "exec")
+            self.assertIsNone(self.goal(state))
+            # Other slash commands are not the goal lane's.
+            self.assertIsNone(state.goal.request("command.dispatch", {"session_id": fixture.SEED, "name": "loop"}))
 
     def test_other_sessions_have_no_goal_and_unrelated_turns_are_not_held(self):
         with tempfile.TemporaryDirectory() as directory:

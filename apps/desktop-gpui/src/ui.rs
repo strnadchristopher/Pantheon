@@ -2331,11 +2331,18 @@ impl Workspace {
             "git": tile.live_activity.git.is_some(),
             "changedFiles": tile.live_activity.git.as_ref().map(|git| git.changed),
             "reviewFiles": tile.live_activity.files.as_ref().map(Vec::len),
-            "goal": tile.live_activity.goal.state(tile.running).map(|goal| json!({
-                "state": goal.key(),
-                "label": tile.live_activity.goal.label(goal),
-                "turns": tile.live_activity.goal.turns(),
-            })),
+            "goal": tile.live_activity.goal.state(tile.running).map(|goal| {
+                let now = crate::status_stack_ui::epoch_seconds();
+                let (continue_turns, dismiss) = crate::status_stack_ui::goal_actions(tile, now);
+                json!({
+                    "state": goal.key(),
+                    "label": tile.live_activity.goal.label(goal),
+                    "turns": tile.live_activity.goal.turns(),
+                    "meta": tile.live_activity.goal.meta(goal, tile.running, now),
+                    "continueTurns": continue_turns,
+                    "dismiss": dismiss,
+                })
+            }),
         });
         state["transcriptScrollOffset"] =
             json!(f32::from(tile.list.logical_scroll_top().offset_in_item));

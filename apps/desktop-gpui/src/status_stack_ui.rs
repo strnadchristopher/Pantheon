@@ -46,14 +46,40 @@ fn action_column(width: f32) -> Div {
     row().w(px(width)).flex_none().justify_end()
 }
 
-fn stop_button(id: SharedString, stopping: bool, palette: Palette) -> Stateful<Div> {
-    button(id, if stopping { "Stopping…" } else { "Stop" }, palette)
+/// A shelf row's text action (Stop, Continue); `busy` dims it while its request is in flight.
+fn row_action(id: impl Into<ElementId>, label: &'static str, busy: bool, palette: Palette) -> Stateful<Div> {
+    button(id, label, palette)
         .relative()
         .h(px(26.))
         .px(px(8.))
         .rounded(px(6.))
         .text_size(px(12.))
-        .text_color(palette.ink.opacity(if stopping { 0.6 } else { 0.9 }))
+        .text_color(palette.ink.opacity(if busy { 0.6 } else { 0.9 }))
+}
+
+fn stop_button(id: SharedString, stopping: bool, palette: Palette) -> Stateful<Div> {
+    row_action(id, if stopping { "Stopping…" } else { "Stop" }, stopping, palette)
+}
+
+pub(crate) fn epoch_seconds() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |elapsed| elapsed.as_secs_f64())
+}
+
+/// The goal row's actions: Continue's round when the goal ran out of turns, and whether it went
+/// stale enough to dismiss. Continue sends a turn, so only from a quiet composer: it never carries
+/// the draft's attachments or races a send in flight.
+pub(crate) fn goal_actions(tile: &Tile, now: f64) -> (Option<u64>, bool) {
+    let track = &tile.live_activity.goal;
+    let quiet = !tile.running
+        && tile.images.is_empty()
+        && tile.submission.pending().is_none()
+        && tile.submission.recovery().is_none();
+    (
+        track.continue_turns().filter(|_| quiet),
+        track.dismissable(tile.running, now),
+    )
 }
 
 impl Workspace {
@@ -399,6 +425,56 @@ impl Workspace {
             .map(|goal| goal.title.clone())
             .unwrap_or_default();
         let detail = track.detail(goal);
+        let now = epoch_seconds();
+        let pending = track.command;
+        let (continue_turns, dismissable) = goal_actions(tile, now);
+        let actions = (continue_turns.is_some() || dismissable).then(|| {
+            row()
+                .flex_none()
+                .gap(px(2.))
+                .when_some(continue_turns, |view, turns| {
+                    let busy = pending == Some("continue");
+                    view.child(
+                        row_action(
+                            ("goal-continue", key),
+                            if busy { "Continuing…" } else { "Continue" },
+                            busy,
+                            palette,
+                        )
+                        .when(observed, |view| {
+                            view.children(probe::region(&self.probe, "activity-goal-continue", None))
+                        })
+                        .tooltip(tooltip(format!("Continue for {turns} more turns"), palette))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.goal_command(key, "continue", cx);
+                            app.focus_draft(window, cx);
+                        })),
+                    )
+                })
+                .when(dismissable, |view| {
+                    view.child(
+                        button(("goal-dismiss", key), "", palette)
+                            .relative()
+                            .px_0()
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .justify_center()
+                            .opacity(if pending == Some("clear") { 0.45 } else { 1. })
+                            .when(observed, |view| {
+                                view.children(probe::region(&self.probe, "activity-goal-dismiss", None))
+                            })
+                            .child(crate::icons::icon("close", palette.muted, 12.))
+                            .tooltip(tooltip("Dismiss goal", palette))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.goal_command(key, "clear", cx);
+                                // The row leaves with the goal; keep keys live.
+                                app.focus_draft(window, cx);
+                            })),
+                    )
+                })
+        });
         column()
             .w_full()
             .child(
@@ -428,9 +504,10 @@ impl Workspace {
                                 .child(title),
                         )
                         .child(
-                            muted(format!("{} · {}", track.label(goal), track.turns()), palette)
-                                .text_size(px(12.)),
+                            muted(track.meta(goal, tile.running, now), palette).text_size(px(12.)),
                         )
+                        // Ahead of the chevron, so it stays in line with the rows below.
+                        .children(actions)
                         .child(chevron(open, palette))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.toggle_stack(key, "goal".into(), cx)

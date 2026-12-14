@@ -1,8 +1,26 @@
 //! Transport hooks for the activity stack, always fenced to its owning tile/session.
 use super::{Operation, Tile, Workspace};
 use gpui::Context;
-use hermes_desktop_gpui::{activity_state::*, gateway::Reply, wire::Message};
+use hermes_desktop_gpui::{
+    activity_state::*,
+    gateway::Reply,
+    wire::{Message, Method},
+};
+use serde::Serialize;
 use serde_json::Value;
+
+/// `/goal <arg>` through `command.dispatch`, the path a typed slash command takes.
+#[derive(Serialize)]
+struct DispatchGoal {
+    name: &'static str,
+    arg: &'static str,
+    session_id: String,
+}
+
+impl Method for DispatchGoal {
+    const NAME: &'static str = "command.dispatch";
+    type Reply = Value;
+}
 
 pub(super) enum Request {
     Read {
@@ -17,6 +35,11 @@ pub(super) enum Request {
         session: String,
         id: String,
         process: bool,
+    },
+    Goal {
+        tile: u64,
+        session: String,
+        command: &'static str,
     },
 }
 
@@ -205,6 +228,81 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The goal row's Continue (`/goal continue`) and Dismiss (`/goal clear`): the same command a
+    /// typed `/goal` runs. A continue's kickoff is then sent like an expanded skill, the bubble
+    /// keeping `/goal continue`; the gateway's `session.control.update` repaints the row.
+    pub(crate) fn goal_command(&mut self, key: u64, command: &'static str, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(snapshot) = tile.session.as_ref() else {
+            return;
+        };
+        if tile.live_activity.goal.command.is_some() {
+            return;
+        }
+        let session = snapshot.session_id.clone();
+        tile.live_activity.goal.command = Some(command);
+        tile.notice = None;
+        let sent = self.call(
+            Operation::StatusStack(Request::Goal {
+                tile: key,
+                session: session.clone(),
+                command,
+            }),
+            DispatchGoal {
+                name: "goal",
+                arg: command,
+                session_id: session,
+            },
+            cx,
+        );
+        if !sent && let Some(tile) = self.tile_mut(key) {
+            tile.live_activity.goal.command = None;
+        }
+        cx.notify();
+    }
+
+    fn goal_commanded(
+        &mut self,
+        key: u64,
+        session: String,
+        command: &'static str,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key).filter(|tile| {
+            tile.session
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.session_id == session)
+        }) else {
+            return;
+        };
+        tile.live_activity.goal.command = None;
+        let failed = if command == "clear" {
+            "Couldn't dismiss the goal · try again"
+        } else {
+            "Couldn't continue the goal · try again"
+        };
+        match reply.decode::<DispatchGoal>() {
+            Ok(value) if value["type"] == "send" => {
+                let message = value["message"].as_str().map(str::trim).unwrap_or_default();
+                let shown = value["display"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map_or_else(|| format!("/goal {command}"), str::to_owned);
+                if message.is_empty() || !self.submit_prompt(key, shown, Some(message.to_owned()), false, cx) {
+                    if let Some(tile) = self.tile_mut(key) {
+                        tile.notice = Some(failed.into());
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(_) => tile.notice = Some(failed.into()),
+        }
+        self.refresh_status_stack(key, cx);
+    }
+
     pub(super) fn finish_status_stack(
         &mut self,
         request: Request,
@@ -300,6 +398,7 @@ impl Workspace {
                         }
                         Ok(_) => {}
                         Err(_) => {
+                            tile.live_activity.goal.read_failed = true;
                             tile.live_activity.unsupported.insert(kind);
                         }
                     },
@@ -329,6 +428,11 @@ impl Workspace {
                 }
                 self.refresh_status_stack(key, cx);
             }
+            Request::Goal {
+                tile,
+                session,
+                command,
+            } => self.goal_commanded(tile, session, command, reply, cx),
         }
         cx.notify();
     }
