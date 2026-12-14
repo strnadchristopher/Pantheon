@@ -22,7 +22,7 @@ pub(super) enum Request {
 
 impl Workspace {
     pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(snapshot) = tile.session.as_ref().filter(|_| !tile.refreshing) else {

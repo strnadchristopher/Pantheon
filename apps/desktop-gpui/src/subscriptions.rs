@@ -26,7 +26,7 @@ impl Workspace {
     // Only a manually selected Claude model enters this path. Global Auto
     // remains entirely owned by the gateway.
     pub(super) fn begin_routing(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return true;
         };
         // A lost create reply must replay the same route for the same request ID.

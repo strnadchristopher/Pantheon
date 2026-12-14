@@ -1463,7 +1463,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette_for(window.appearance());
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return div().into_any_element();
         };
         let probe = (tile.key == self.active)

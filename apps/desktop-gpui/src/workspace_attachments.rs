@@ -163,7 +163,7 @@ impl Workspace {
         continuation: Option<(String, bool)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         if tile.staging {

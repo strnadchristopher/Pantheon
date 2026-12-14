@@ -163,7 +163,7 @@ impl Workspace {
     }
 
     fn accept_model_warning(&mut self, key: u64, compact: bool, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let (Some(ask), Some(snapshot)) = (&tile.model_confirm, &tile.session) else {
@@ -352,7 +352,7 @@ impl Workspace {
         if !draft.has_message() {
             return;
         }
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if self.boot == Boot::Ready

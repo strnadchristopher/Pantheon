@@ -936,7 +936,7 @@ impl Workspace {
         let prompts = self
             .boards
             .shown
-            .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+            .and_then(|key| self.tile_ref(key))
             .is_some_and(|tile| !tile.prompts.is_empty());
         let actions: Vec<Action> = model::actions(view.status)
             .iter()
@@ -1298,11 +1298,7 @@ impl Workspace {
                 )
                 .into_any_element();
         }
-        if let Some(tile) = self
-            .boards
-            .shown
-            .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
-        {
+        if let Some(tile) = self.boards.shown.and_then(|key| self.tile_ref(key)) {
             // The real chat: its transcript, composer, approvals and stop.
             return self
                 .chat_surface(tile, palette, None, false, cx)

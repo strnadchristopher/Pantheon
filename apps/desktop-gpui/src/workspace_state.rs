@@ -185,6 +185,8 @@ impl Workspace {
         // for that chat, and the workspace keeps the active chat the board set aside.
         let mut parked = self.parked_drafts.clone();
         parked.extend(self.board_parked_drafts(cx));
+        // A tile closed mid-send is saved as a draft until its reply lands.
+        parked.extend(self.closing.iter().map(|tile| Self::draft_values(tile, cx)));
         let state = State {
             active: self.persisted_active(),
             home: self.home.saved.clone(),
