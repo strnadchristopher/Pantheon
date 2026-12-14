@@ -590,6 +590,7 @@ all = [
 # Build and test tooling never ships in runtime payloads.
 dev = [
   "debugpy==1.8.22",
+  "hypothesis==6.170.29",
   "pytest==9.1.1",
   "pytest-asyncio==1.4.0",
   "mcp==2.3.0",
@@ -805,6 +806,7 @@ pm = ["lock.json", "artifact-mirror.json", "pyproject.toml", "uv.lock"]
 bots = ["desktop/launcher.sh", "desktop/wallpaper.png"]
 
 [tool.pytest.ini_options]
+faulthandler_timeout = 240
 testpaths = ["tests"]
 markers = [
   "integration: marks tests requiring external services (API keys, Modal, etc.)",
