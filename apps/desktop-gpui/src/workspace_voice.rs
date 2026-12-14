@@ -134,6 +134,16 @@ impl Call {
             _ => None,
         }
     }
+    /// A correction or newer request replaced the request: a result handed to a gateway-queued
+    /// engine and not yet heard is dropped there, and stays in the chat (say "repeat the result").
+    fn drop_queued(&mut self) -> Option<Value> {
+        if !self.started || self.engine.unwrap_or_default().uses_gpt_live() || !self.replies.airing() {
+            return None;
+        }
+        self.replies.interrupt(self.stream);
+        Some(voice::drop_queued_frame(self.stream))
+    }
+
     fn commentary(&mut self, route: &Route, content: &str) -> Option<Value> {
         let frame = self.update(route, content, Update::Commentary)?;
         self.commentary_at = Some(Instant::now());
@@ -1030,8 +1040,10 @@ impl Workspace {
             }),
         };
         if self.call(Operation::VoiceSubmit(key, call_id), turn, cx) {
+            let mut dropped = None;
             if let Some(call) = &mut self.voice.call {
                 // An answer still unheard is not read ahead of this request's answer.
+                dropped = call.drop_queued();
                 call.replies.hold_unheard();
                 call.task = Some(AgentTask {
                     route,
@@ -1047,6 +1059,9 @@ impl Workspace {
                     corrected: None,
                     recovered: recovering,
                 });
+            }
+            if let Some(frame) = dropped {
+                self.send_voice(frame);
             }
             if let Some(tile) = self.tile_mut(key) {
                 tile.transition_submission(Submission::AwaitingReceipt(Sent {
@@ -1131,6 +1146,8 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|(_, epoch, _)| *epoch == ack.authority_epoch)
         });
+        // A result still queued behind the voice is not read after the correction.
+        let dropped = accepted.then(|| call.drop_queued()).flatten();
         let frame = if accepted {
             if let Some(task) = call
                 .task
@@ -1172,7 +1189,7 @@ impl Workspace {
                 tile.notice = Some("The chat could not confirm the spoken correction.".into());
             }
         }
-        if let Some(frame) = frame {
+        for frame in dropped.into_iter().chain(frame) {
             self.send_voice(frame);
         }
         cx.notify();

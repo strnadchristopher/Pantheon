@@ -257,6 +257,10 @@ class NativeVoice:
                         return {"type": "session.input_audio.append", "audio": audio}
         elif op == "interrupt" and getattr(self.socket, "can_interrupt", False):
             return {"type": "session.interrupt"}
+        elif op == "drop_queued" and self.engine not in _GPT_ENGINES:
+            # A correction, newer request or cancel replaced the request: a result still waiting
+            # behind the voice in this bridge is not read after it (GPT-Live keeps no such queue).
+            return {"type": "session.speech.drop"}
         elif op == "send":
             message = frame.get("message")
             if not isinstance(message, dict):

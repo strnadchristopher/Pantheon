@@ -81,6 +81,35 @@ def test_hermes_answer_drops_a_progress_line_still_waiting_for_the_voice(engine)
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("engine", ["grok-live", "gemini-live"])
+def test_a_replaced_request_drops_its_result_still_waiting_behind_the_voice(engine):
+    """Upstream #169021: the Paris answer waited behind the voice's turn as the user said "swap
+    Paris for Rome" and was read anyway. The client's drop_queued drops it; Gemini, which cannot
+    be cancelled, is told a result it is already reading predates the change."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    async def scenario():
+        socket = AsyncMock()
+        gemini = engine == "gemini-live"
+        stream = GeminiVoice(socket, {}) if gemini else RealtimeVoice(socket, {}, eleven=False)
+        if gemini:
+            await stream.append({"type": "session.commentary.append", "delegation_id": "a",
+                                 "content": "Lisbon is warmest.", "final": True})
+        else:
+            stream.user_speaking = True
+        await stream.append({"type": "session.commentary.append", "delegation_id": "old",
+                             "content": "Paris is warmest.", "final": True})
+        await stream.send(json.dumps({"type": "session.speech.drop"}))
+        assert not stream.appends
+        sent = json.dumps([call.args[0] for call in socket.send.await_args_list])
+        assert "Paris is warmest" not in sent
+        assert ("predates the user's latest change" in sent) is gemini
+
+    asyncio.run(scenario())
+
+
 def test_a_rejected_key_ends_the_native_call_naming_the_key_to_replace(monkeypatch, gateway):
     """Upstream #168758 on the native path: a vendor refusing the key closes the call as
     ``api_key_rejected`` with the setting to replace, never as a missing credential or vendor text."""

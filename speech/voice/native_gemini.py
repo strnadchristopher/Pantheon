@@ -100,6 +100,7 @@ class GeminiVoice(NativeVendor):
         # A result went out and Gemini's reply to it has not started: until then (bounded) the next
         # one waits, as text sent before the reply starts interrupts it and only the last is said.
         self.reply_due = 0.0
+        self.reading_result = False
 
     async def microphone(self, pcm, encoded):
         encoded = base64.b64encode(pcm16_at_16khz(pcm)).decode("ascii")
@@ -113,11 +114,21 @@ class GeminiVoice(NativeVendor):
         self.appends.append(event)
         await self._drain_appends()
 
+    async def drop_queued(self):
+        reading = self.busy and self.reading_result
+        await super().drop_queued()
+        if reading:
+            # Gemini cannot be cancelled: tell it the result it is saying predates the change.
+            self.reading_result = False
+            await self.transmit({"clientContent": {"turnComplete": False, "turns": [{"role": "user", "parts": [
+                {"text": "[Task status] The result you are reading predates the user's latest change. "
+                         "Stop reading it and do not repeat it; the new result follows."}]}]}})
+
     def _held(self):
         # Busy with a reply, or waiting (at most _REPLY_START_S) for the reply to a sent result.
         if self.reply_due and monotonic() >= self.reply_due:
             # No reply started: the queue must not strand behind it.
-            self.busy = False
+            self.busy = self.reading_result = False
             self.reply_due = 0.0
         return self.busy
 
@@ -130,7 +141,7 @@ class GeminiVoice(NativeVendor):
                     {"role": "user", "parts": [{"text": f"[Task status] {text}"}]},
                 ]}})
             else:
-                self.busy = True
+                self.busy = self.reading_result = True
                 self.reply_due = monotonic() + _REPLY_START_S
                 await self.transmit({"realtimeInput": {"text": f"[Task result] {text}"}})
 
@@ -181,7 +192,7 @@ class GeminiVoice(NativeVendor):
     async def _content(self, content):
         if content.get("interrupted") is True:
             self.audio.clear()
-            self.busy = False
+            self.busy = self.reading_result = False
             self.reply_due = 0.0
             self.call = ""
             self._clear_input()
@@ -220,7 +231,7 @@ class GeminiVoice(NativeVendor):
 
         if content.get("turnComplete") is True:
             self.finish_audio()
-            self.busy = False
+            self.busy = self.reading_result = False
             self.reply_due = 0.0
             await self._hand_off(turn_complete=True)
             self.call = ""

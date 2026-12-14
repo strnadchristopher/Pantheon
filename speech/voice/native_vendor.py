@@ -142,6 +142,17 @@ class NativeVendor(ABC):
             await self.append(event)
         elif kind == "session.interrupt" and self.can_interrupt:
             await self.interrupt()
+        elif kind == "session.speech.drop":
+            await self.drop_queued()
+
+    async def drop_queued(self):
+        """The request a queued result answered was replaced: results still waiting behind the
+        voice are dropped, so the voice never reads one after the correction."""
+        waiting = getattr(self, "appends", None)
+        if waiting:
+            kept = [event for event in waiting if not event.get("final")]
+            waiting.clear()
+            waiting.extend(kept)
 
     async def recv(self):
         while not self.events:

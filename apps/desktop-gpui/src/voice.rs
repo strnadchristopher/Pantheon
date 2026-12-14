@@ -178,6 +178,12 @@ pub fn interrupt_frame(stream: u64) -> Value {
     json!({"voice_live": "interrupt", "stream": stream})
 }
 
+/// The request a handed-over result answered was replaced: drop results still queued behind
+/// the voice in the gateway bridge (Grok, ElevenLabs, Gemini; GPT-Live keeps no such queue).
+pub fn drop_queued_frame(stream: u64) -> Value {
+    json!({"voice_live": "drop_queued", "stream": stream})
+}
+
 pub fn close_frame(stream: u64) -> Value {
     json!({"voice_live": "close", "stream": stream})
 }
@@ -1120,6 +1126,10 @@ mod tests {
         assert_eq!(
             interrupt_frame(17),
             json!({"voice_live":"interrupt","stream":17})
+        );
+        assert_eq!(
+            drop_queued_frame(17),
+            json!({"voice_live":"drop_queued","stream":17})
         );
     }
 
