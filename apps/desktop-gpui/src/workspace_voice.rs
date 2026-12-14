@@ -80,7 +80,13 @@ struct AgentTask {
     terminal: Option<Terminal>,
     progress: &'static str,
     prompt: Option<PromptOffer>,
+    /// When the gateway accepted a spoken correction: from then on only the reply after the
+    /// correction's row is voiced (voice::corrected_reply), never the answer it replaced.
+    corrected: Option<Instant>,
 }
+
+/// A corrected task whose correction never got an answer stops holding the call after this.
+const CORRECTED_WAIT: Duration = Duration::from_secs(180);
 
 enum Terminal {
     Completed,
@@ -789,7 +795,7 @@ impl Workspace {
                 intent,
                 Intent::Cancel | Intent::Choice(_) | Intent::Aside | Intent::Private
             )
-            && !(intent == Intent::Steer && owned)
+            && !(owned && voice::steers_task(intent, &text))
         {
             return;
         }
@@ -879,7 +885,9 @@ impl Workspace {
         if !tile.prompts.is_empty() {
             return;
         }
-        if intent == Intent::Steer && owned && !tile.busy_input && call.steering.is_none() {
+        // A correction, or words the voice kept to itself while the task runs (no delegation).
+        let steer = intent == Intent::Steer || route.is_none() && voice::steers_task(intent, &text);
+        if steer && owned && !tile.busy_input && call.steering.is_none() {
             // The correction shows as its own row in the chat, never as a caption too.
             if let Some((start, end)) = call.speech.range() {
                 call.captions.claim(start, end);
@@ -976,6 +984,7 @@ impl Workspace {
                     terminal: None,
                     progress: "The agent is working on your request.",
                     prompt: None,
+                    corrected: None,
                 });
             }
             if let Some(tile) = self.tile_mut(key) {
@@ -1070,13 +1079,15 @@ impl Workspace {
                     task.route = route;
                 }
                 task.progress = "The correction was sent to the running task.";
+                // Whatever finished before this ack (the old answer, or the corrected one when the
+                // turn took the steer first) is settled from the transcript: only the reply after
+                // the correction's row is voiced.
+                task.corrected = Some(Instant::now());
                 if matches!(
                     task.terminal,
                     Some(Terminal::Completed | Terminal::Result(_))
                 ) {
-                    task.terminal = Some(Terminal::Result(
-                        "The task finished while the correction was being sent. The result is in the chat.".into(),
-                    ));
+                    task.terminal = Some(Terminal::Completed);
                 }
             }
             None
@@ -1092,6 +1103,7 @@ impl Workspace {
             if accepted {
                 let mut message = Message::plain("user", steer.text);
                 message.display_kind = Some("composer_steered".into());
+                message.display_metadata = serde_json::json!({"voice_aside": true});
                 tile.push_message(message);
                 tile.scroll_to_bottom();
             } else {
@@ -1112,7 +1124,32 @@ impl Workspace {
             return;
         }
         let Some(task) = &mut call.task else { return };
-        if task.terminal.is_none()
+        if let Some(accepted) = task.corrected
+            && !matches!(task.terminal, Some(Terminal::Stopped | Terminal::Failed))
+        {
+            let settled = refreshed
+                .then(|| {
+                    let tile = self.tabs.iter().find(|tile| tile.key == key)?;
+                    Some(voice::corrected_reply(
+                        tile.session.as_ref()?,
+                        &tile.messages,
+                        task.generation?,
+                        task.after_row,
+                        &task.text,
+                    ))
+                })
+                .flatten();
+            task.terminal = Some(Terminal::Result(match settled {
+                Some(voice::Corrected::Reply(text)) => text,
+                Some(voice::Corrected::Abandon) => "The result is in the chat.".into(),
+                _ if task.terminal.is_some()
+                    && Instant::now().duration_since(accepted) >= CORRECTED_WAIT =>
+                {
+                    "The result is in the chat.".into()
+                }
+                _ => return,
+            }));
+        } else if task.terminal.is_none()
             && refreshed
             && let Some(tile) = self.tabs.iter().find(|tile| tile.key == key)
             && let Some(snapshot) = &tile.session

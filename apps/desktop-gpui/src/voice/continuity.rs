@@ -75,6 +75,22 @@ pub fn intent(text: &str) -> Intent {
     }
 }
 
+/// "Okay." / "Thanks!" said over a task is a reaction, not a change to it.
+const ASIDE_MIN_WORDS: usize = 3;
+
+/// Words the live voice answered itself without opening a delegation, said while the agent is
+/// still on the task the call gave it. GPT-Live often replies "Okay, I'll compare Lisbon, Madrid
+/// and Rome" to "Actually, swap Paris for Rome" and never hands the change off, so the task never
+/// hears it. A correction, or any request long enough not to be a reaction, joins the task as a
+/// spoken aside (the gateway frames it: apply a change, ignore what the voice already answered).
+pub fn steers_task(intent: Intent, text: &str) -> bool {
+    match intent {
+        Intent::Steer => true,
+        Intent::Request => text.split_whitespace().count() >= ASIDE_MIN_WORDS,
+        _ => false,
+    }
+}
+
 pub fn private_text(text: &str) -> bool {
     let lowercase = text.to_ascii_lowercase();
     [
@@ -350,6 +366,22 @@ mod tests {
             ("Write a new summary.", Intent::Request),
         ] {
             assert_eq!(intent(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn undelegated_words_join_the_task_unless_they_are_a_reaction_or_a_control() {
+        for (text, steers) in [
+            ("Actually, swap Paris for Rome.", true),
+            ("Swap Paris for Rome.", true),
+            ("Okay.", false),
+            ("Thanks a lot", true),
+            ("Sounds good", false),
+            ("How far along are you?", false),
+            ("Cancel that task.", false),
+            ("My password is synthetic.", false),
+        ] {
+            assert_eq!(steers_task(intent(text), text), steers, "{text}");
         }
     }
 

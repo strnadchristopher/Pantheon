@@ -212,6 +212,74 @@ pub fn settled_reply(
     reply
 }
 
+/// A user row the user said aloud to a voice chat while a task ran: the steer row the backend
+/// stored for a spoken correction, or the next turn a late one became (`voice_aside`).
+pub fn spoken_correction(row: &Message) -> bool {
+    let flag = |metadata: &Value| metadata["voice_aside"].as_bool() == Some(true);
+    row.role == "user"
+        && matches!(row.display_kind.as_deref(), None | Some("steer"))
+        && match &row.display_metadata {
+            // Stored rows may carry the metadata as its JSON text.
+            Value::String(text) => serde_json::from_str(text).is_ok_and(|value| flag(&value)),
+            value => flag(value),
+        }
+}
+
+/// What a corrected voice task leaves to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Corrected {
+    /// The reply written after the last spoken correction.
+    Reply(String),
+    /// Nothing answers the correction yet (still running, or its turn has not started).
+    Wait,
+    /// A turn nobody said aloud followed: the voice has nothing of its own to read.
+    Abandon,
+}
+
+/// The answer to a task the user corrected aloud. Only what follows the last spoken-correction
+/// row is ever voiced, so the answer they steered away from is never read out, whether the
+/// correction joined the running turn (a steer row) or landed late and became the next turn.
+pub fn corrected_reply(
+    snapshot: &Snapshot,
+    messages: &[Message],
+    generation: u64,
+    after_row: u64,
+    input: &str,
+) -> Corrected {
+    if snapshot.running || snapshot.execution_generation < generation {
+        return Corrected::Wait;
+    }
+    let mut rows = messages
+        .iter()
+        .filter(|row| row.row_id.is_some_and(|id| id > after_row) && !row.archived);
+    if rows
+        .by_ref()
+        .find(|row| row.role == "user" && row.display_kind.is_none())
+        .is_none_or(|user| user.text_str() != input)
+    {
+        return Corrected::Abandon;
+    }
+    let (mut corrected, mut reply) = (false, None);
+    for row in rows {
+        if spoken_correction(row) {
+            corrected = true;
+            reply = None;
+        } else if row.role == "user" && row.display_kind.is_none() {
+            return Corrected::Abandon;
+        } else if row.role == "assistant"
+            && row.display_kind.is_none()
+            && row.tool_calls.is_empty()
+            && !row.text_str().trim().is_empty()
+        {
+            reply = Some(row.text());
+        }
+    }
+    match reply {
+        Some(text) if corrected => Corrected::Reply(text),
+        _ => Corrected::Wait,
+    }
+}
+
 #[derive(Debug)]
 struct Fragment {
     start: u64,
@@ -1155,6 +1223,60 @@ mod tests {
             settled_reply(&snapshot, &snapshot.messages, Some(7), 14, "Read my notes"),
             None
         );
+    }
+
+    #[test]
+    fn a_spoken_correction_voices_only_the_answer_after_it() {
+        let snapshot = |running: bool, generation: u64, rows: Value| -> (Snapshot, Vec<Message>) {
+            let snapshot: Snapshot = serde_json::from_value(json!({
+                "session_id":"chat","stored_session_id":"chat","subscription_id":"sub",
+                "running":running,"authority_epoch":1,"replay_epoch":"chat","last_sequence":10,
+                "execution_generation":generation,"info":{},"messages":rows
+            }))
+            .unwrap();
+            let rows = snapshot.messages.clone();
+            (snapshot, rows)
+        };
+        let ask = "Which of Lisbon, Madrid and Paris is warmest?";
+        // The turn took the steer: its row (flagged, metadata as stored JSON text) cuts the old answer.
+        let (taken, rows) = snapshot(false, 7, json!([
+            {"role":"user","row_id":11,"text":ask},
+            {"role":"assistant","row_id":12,"text":"Paris will be"},
+            {"role":"user","row_id":13,"text":"Swap Paris for Rome.","display_kind":"steer",
+             "display_metadata":"{\"voice_aside\": true}"},
+            {"role":"assistant","row_id":14,"text":"Rome it is. Lisbon is warmest."}
+        ]));
+        assert_eq!(
+            corrected_reply(&taken, &rows, 7, 10, ask),
+            Corrected::Reply("Rome it is. Lisbon is warmest.".into())
+        );
+        // The steer landed after the final answer: the old answer is never the voice's to read,
+        // and the corrected one is, once the next turn (the late correction) answers it.
+        let old = json!([
+            {"role":"user","row_id":11,"text":ask},
+            {"role":"assistant","row_id":12,"text":"Paris is warmest."}
+        ]);
+        let (finished, rows) = snapshot(false, 7, old.clone());
+        assert_eq!(corrected_reply(&finished, &rows, 7, 10, ask), Corrected::Wait);
+        let mut late = old.as_array().unwrap().clone();
+        late.push(json!({"role":"user","row_id":13,"text":"Swap Paris for Rome.",
+                         "display_metadata":{"voice_aside":true}}));
+        let (running, rows) = snapshot(true, 8, json!(late));
+        assert_eq!(corrected_reply(&running, &rows, 7, 10, ask), Corrected::Wait);
+        late.push(json!({"role":"assistant","row_id":14,"text":"Lisbon is warmest."}));
+        let (answered, rows) = snapshot(false, 8, json!(late));
+        assert_eq!(
+            corrected_reply(&answered, &rows, 7, 10, ask),
+            Corrected::Reply("Lisbon is warmest.".into())
+        );
+        // A typed turn in between is not the voice's: nothing of it is read.
+        let (typed, rows) = snapshot(false, 8, json!([
+            {"role":"user","row_id":11,"text":ask},
+            {"role":"assistant","row_id":12,"text":"Paris is warmest."},
+            {"role":"user","row_id":13,"text":"Unrelated typed question"},
+            {"role":"assistant","row_id":14,"text":"Typed answer."}
+        ]));
+        assert_eq!(corrected_reply(&typed, &rows, 7, 10, ask), Corrected::Abandon);
     }
 
     #[test]
