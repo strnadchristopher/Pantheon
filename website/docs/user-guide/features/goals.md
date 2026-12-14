@@ -64,6 +64,7 @@ What you'll see:
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
 | `/goal resume` | Resume the loop (resets the turn counter back to zero). |
+| `/goal continue [N]` | Same as resume, for a goal that ran out of turns: another round of N turns (default: the goal's own budget). |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -74,6 +75,8 @@ What you'll see:
 | `/goal gate clear` | Remove all gates. |
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
+
+On Desktop, a goal that has had no turn for 6 hours while nothing is running and it is not waiting on a timer, process, or session shows how long it has been idle on its goal row (`Goal paused · 3/250 turns · idle 2d`) and gets a one-click **Dismiss goal** button. Dismissing is the same as `/goal clear`.
 
 `/goal draft <text>` both creates the goal and starts its first turn, including when drafting is unavailable and Hermes falls back to a free-form goal. `draft` is a whole-word subcommand: `/goal drafting docs` keeps `drafting docs` as the literal objective without calling the draft model.
 
@@ -224,10 +227,10 @@ If the judge errors (network blip, malformed response, unavailable aux client), 
 Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the budget is hit, Hermes auto-pauses and tells you exactly how to proceed:
 
 ```
-⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
+⏸ Goal paused — 250/250 turns used. Use /goal continue for 250 more turns (or /goal continue <N>), or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+`/goal continue` (or `/goal resume`) resets the counter to zero and runs another round of the goal's own budget, so you can keep going in measured chunks. `/goal continue <N>` makes the new round N turns long (1–1000). On Desktop, a goal that ran out of turns shows a **Continue** button on its goal row that does the same.
 
 ### User messages always preempt
 
