@@ -20,16 +20,21 @@ def seed_transcript_details(fixture):
                 {"role": "assistant", "row_id": 210002, "content": "The result stays close to the work. Expand a field to inspect its structure."},
             ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
         }
-    # A long run: enough steps that the Praxis pills wrap onto more lines.
-    names = ["read_file", "terminal", "search", "web_search", "patch"]
+    # A long run: one quiet explanation line per call, stacked under its thinking.
+    calls = [("read_file", lambda i: {"path": f"src/module_{i:02d}.rs"}),
+             ("terminal", lambda i: {"command": "cargo test -p synthetic-desktop"}),
+             ("search_files", lambda i: {"pattern": "release_ready", "path": "src/"}),
+             ("web_search", lambda i: {"query": "synthetic release checklist"}),
+             ("patch", lambda i: {"path": f"src/module_{i:02d}.rs"})]
     steps = [{"role": "assistant", "row_id": 230001, "content": "",
               "reasoning": "Survey the repository before changing anything.", "thinking_duration_s": 4}]
     for i in range(47):
-        steps.append({"role": "tool", "name": names[i % len(names)], "tool_call_id": f"many-{i}",
-                      "args": {"step": i}, "content": json.dumps({"ok": True, "step": i}),
+        name, args = calls[i % len(calls)]
+        steps.append({"role": "tool", "name": name, "tool_call_id": f"many-{i}",
+                      "args": args(i), "content": json.dumps({"ok": True, "step": i}),
                       "tool_status": "failed" if i == 31 else "done", "duration_s": 0.6})
-    fixture.sessions["praxis-many"] = {
-        "title": "Praxis · long run", "messages": [
+    fixture.sessions["steps-many"] = {
+        "title": "Transcript · long run", "messages": [
             {"role": "user", "content": "Audit every synthetic module.", "row_id": 230000},
             *steps,
             {"role": "assistant", "row_id": 230099, "content": "Audited all modules; one check failed and is noted."},

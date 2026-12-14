@@ -154,16 +154,6 @@ def activity_journey(window, out, log):
                     f"activity toggle {key} did not reach {wanted}")
         time.sleep(0.15)
 
-    def open_praxis_processes():
-        if "rightbar-praxis" not in window.read()["anchors"]:
-            window.click("rightbar-toggle")
-            window.wait(lambda f: "rightbar-praxis" in f["anchors"], "right sidebar did not open")
-            time.sleep(0.35)  # The tab moves past the Close button while the panel slides in.
-        if "praxis-view" not in window.read()["anchors"]:
-            window.click("rightbar-praxis")
-        window.wait(lambda f: "activity-process-watch" in f["anchors"], "Praxis view did not list the process")
-        time.sleep(0.3)
-
     def theme(glass):
         set_appearance(window, "Walglass" if glass else "Dark", glass)
 
@@ -182,9 +172,28 @@ def activity_journey(window, out, log):
                         == ["Lifecycle review", "Verify session recovery after…"],
                         "session cards did not show the title, then the short fallback")
     check_session_cards(frame, ["reader", "tester"])
+    # Each card says what its worker is doing, in the transcript's words.
+    actions = [c["action"] for c in frame["state"]["activityStack"]["cards"]]
+    require(actions == ["Reading ui.rs…", "Reading logs on archie…"], f"cards read {actions}")
+    # The running turn: thinking folded, a quiet line per tool call, the
+    # progress on the input's top border, and nothing else docked.
+    frame = window.wait(lambda f: "transcript-thinking-live" in f["anchors"] or "transcript-thinking" in f["anchors"],
+                        "the running turn shows no thinking row")
+    anchors = frame["anchors"]
+    require("turn-progress" in anchors, "the running turn has no top-border progress")
+    require(any(k.startswith("tool-line/") for k in anchors), "the running turn shows no tool line")
+    require(not any(k.startswith("transcript-thinking-text/") for k in anchors), "thinking opened with the setting off")
+    capture("running-turn-thinking-collapsed.png")
     capture("activity-two-subagents.png")
     capture("session-cards-two.png")
     capture("activity-tools-running.png")
+    from transcript_details_acceptance import set_expand_thinking
+    set_expand_thinking(window, True, out)
+    window.wait(lambda f: any(k.startswith("transcript-thinking-text/") for k in f["anchors"]),
+                "Expand thinking did not open the live thinking")
+    time.sleep(0.2)
+    capture("running-turn-thinking-expanded.png")
+    set_expand_thinking(window, False)
     require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
     window.click("draft")
     window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
@@ -214,15 +223,12 @@ def activity_journey(window, out, log):
     time.sleep(0.2)
     capture("activity-todo-shelf.png")
     stack_toggle("activity-todos", "todos", False)
-    # Background commands live in the Praxis view, not above the composer.
-    require("activity-process-watch" not in window.read()["anchors"], "a process row is loose above the composer")
-    open_praxis_processes()
-    stack_toggle("activity-process-watch", "process:watch", True)
-    time.sleep(0.2)
+    # Background commands are compact rows in the status stack, with Stop and no output tail.
+    anchors = window.read()["anchors"]
+    require("activity-process-watch" in anchors and "activity-stop-process-watch" in anchors,
+            "the background process has no row with Stop in the status stack")
+    require(height(window.read(), "activity-process-watch") <= 40, "the process row grew an output tail")
     capture("activity-background-process.png")
-    stack_toggle("activity-process-watch", "process:watch", False)
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "Praxis view did not close")
     stack_toggle("activity-made-changes", "review", True)
     window.wait(lambda f: "activity-review" in f["anchors"], "review did not expand")
     time.sleep(0.3)
@@ -247,9 +253,19 @@ def activity_journey(window, out, log):
     window.wait(lambda f: f["state"]["session"] == "activity-tester" and f["state"]["draftFocused"]
                 and f["state"]["tabs"] == tabs + 1,
                 "the session card did not open and focus its session")
+    # Its header says whose subagent it is; the parent's name opens the parent.
+    frame = window.wait(lambda f: f["state"]["activityStack"]["subagentParent"] == parent
+                        and any(k.startswith("subagent-header/") for k in f["anchors"]),
+                        "the subagent tile's header does not name its parent")
     time.sleep(0.3)
     capture("session-card-opened.png")
-    window.ids.key("w", "Control_L", "Alt_L")
+    capture("subagent-tile-header.png")
+    child_key = next(k for k in frame["anchors"] if k.startswith("subagent-header/")).split("/", 1)[1]
+    window.click(f"subagent-parent/{child_key}")
+    window.wait(lambda f: f["state"]["session"] == parent, "the parent's name did not open the parent session")
+    time.sleep(0.3)
+    if window.read()["state"]["tabs"] > tabs and f"tile-close-{child_key}" in window.read()["anchors"]:
+        window.click(f"tile-close-{child_key}")
     window.state(session=parent, tabs=tabs)
 
     stage.write_text("tools-done")
@@ -287,19 +303,21 @@ def activity_journey(window, out, log):
     window.click("activity-result", from_edge=(100, 16))
     window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
     time.sleep(0.15)
-    # Tool rows gather in Praxis; the settled turn's Praxis line opens them
-    # (the pill dock only shows while the run is live).
-    line = next(k for k in window.read()["anchors"] if k.startswith("praxis-line/"))
+    # A settled tool line unfolds its call's details inline; a second click folds them.
+    require("turn-progress" not in window.read()["anchors"], "the progress border outlived the turn")
+    line = next(k for k in window.read()["anchors"] if k.startswith("tool-line/"))
     window.click(line)
-    window.wait(lambda f: "praxis-view" in f["anchors"], "Praxis view did not open")
+    window.wait(lambda f: any(k.startswith("transcript-tool-body/") for k in f["anchors"]),
+                "the tool line did not unfold its details")
+    require("rightbar-panel" not in window.read()["anchors"], "a tool line opened a sidebar")
     time.sleep(0.3)
     capture("activity-tools-grouped.png")
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "Praxis view did not close")
-    time.sleep(0.4)  # The sidebar slides shut; let the shelf settle before Stop.
+    window.click(line)
+    window.wait(lambda f: not any(k.startswith("transcript-tool-body/") for k in f["anchors"]),
+                "the tool line did not fold its details")
+    time.sleep(0.4)
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
-    open_praxis_processes()
     window.click("activity-stop-process-watch")
     window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
     capture("activity-process-stopped.png")
@@ -423,7 +441,7 @@ def rightbar_journey(window, out):
 
 QUOTA_RINGS = ("rightbar-quota-ring-0-5h", "rightbar-quota-ring-0-week", "rightbar-quota-ring-1-week",
                "rightbar-quota-ring-2-5h", "rightbar-quota-ring-2-week")
-RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-routines", "rightbar-praxis", "rightbar-quota")
+RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-routines", "rightbar-quota")
 
 
 def rightbar_width(frame):
@@ -459,6 +477,7 @@ def check_rightbar_header(frame, where):
     anchors = frame["anchors"]
     missing = [name for name in RIGHTBAR_TABS + ("rightbar-close",) if name not in anchors]
     require(not missing, f"{where}: header controls missing: {missing}")
+    require("rightbar-praxis" not in anchors, f"{where}: the removed Praxis tab is back")
     panel = apply_rect(anchors["rightbar-panel"])
     tabs = [apply_rect(anchors[name]) for name in RIGHTBAR_TABS]
     controls = [apply_rect(anchors[name]) for name in ("rightbar-refresh", "rightbar-quota-refresh", "rightbar-close")
@@ -472,7 +491,7 @@ def check_rightbar_header(frame, where):
 
 
 def quota_header_journey(window, out):
-    """The five-tab header at the widest, default and floor widths, for the Quota
+    """The four-tab header at the widest, default and floor widths, for the Quota
     tab (icon Refresh) and the Changes tab (text Refresh where it fits)."""
     original = rightbar_width(window.read())
     needs = {}
@@ -1016,7 +1035,8 @@ def shell_r3_journey(window, out):
 
 # --- ux lane ------------------------------------------------------------------
 def check_session_cards(frame, ids):
-    """Worker cards share the input's top edge below the Praxis dock."""
+    """Worker cards are the only thing docked above the input, on its top edge,
+    each with its current action."""
     anchors = frame["anchors"]
     rects = [apply_rect(anchors[f"session-card/{ident}"]) for ident in ids]
     shown = sorted(name for name in anchors if name.startswith("session-card/"))
@@ -1024,10 +1044,12 @@ def check_session_cards(frame, ids):
     input_top = apply_rect(anchors["composer-input-surface"])[1]
     for ident, (_, top, _, bottom) in zip(ids, rects):
         require(abs(bottom - input_top) <= 1, f"card {ident} is not on the input: {bottom} vs {input_top}")
-        require(24 <= bottom - top <= 32, f"card {ident} has an unexpected height: {bottom - top}")
+        require(34 <= bottom - top <= 44, f"card {ident} has an unexpected height: {bottom - top}")
+        action = anchors[f"session-card/{ident}"].get("text", {}).get("action", "")
+        require(action, f"card {ident} shows no current action")
     for (_, _, right, _), (left, _, _, _) in pairwise(rects):
         require(abs(left - right) <= 1, f"adjacent cards do not share an edge: {right} vs {left}")
-    require(apply_rect(anchors["praxis-dock"])[3] <= rects[0][1] + 1, "the Praxis dock is not above the cards")
+    require(not any(name.startswith("praxis-") for name in anchors), "the removed activity dock came back")
     require(not any(key.startswith("child:") for key in frame["state"]["activityStack"]["expanded"]),
             "a session card expanded")
 
@@ -1316,13 +1338,21 @@ def journey(window, out, log):
         process_spill_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
         return
+    if os.environ.get("PARITY_RIGHTBAR_ONLY") == "1":
+        # The right sidebar alone: its panel, then the tab strip at every header fit.
+        reset_journey_chat(window)
+        rightbar_journey(window, out)
+        reset_journey_chat(window)
+        quota_tab_journey(window, out, log)
+        return
     if os.environ.get("PARITY_PRAXIS_ONLY") == "activity":
         reset_journey_chat(window)
         activity_journey(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return
     if os.environ.get("PARITY_PRAXIS_ONLY"):
-        # Praxis iteration: the transcript and activity journeys it changed.
+        # Turn-activity iteration (thinking, tool lines, subagent cards): the
+        # transcript and activity journeys. The env name predates the rename.
         from transcript_details_acceptance import transcript_details_journey
         reset_journey_chat(window)
         transcript_details_journey(window, out)

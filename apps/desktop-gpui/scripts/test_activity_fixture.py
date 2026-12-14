@@ -35,6 +35,17 @@ class ActivityFixture(unittest.TestCase):
         emitted = {call.args[1] for call in state.event.call_args_list}
         self.assertTrue({"subagent.start", "subagent.tool", "tool.generating", "tool.start", "todo.updated", "agent.terminal.output"} <= emitted)
 
+    def test_workers_name_their_parent_and_phrasable_calls(self):
+        state = self.make()
+        info = state.snapshot_info("activity-tester")
+        self.assertEqual((info["source"], info["parent_session_id"]), ("subagent", fixture.SEED))
+        self.assertEqual(info.get("parent_title"), state.sessions[fixture.SEED]["title"] or None)
+        self.assertNotIn("parent_session_id", state.snapshot_info(fixture.SEED))
+        tools = [call.args[2] for call in state.event.call_args_list if call.args[1] == "subagent.tool"]
+        self.assertEqual({tool["subagent_id"]: tool["tool_args"] for tool in tools},
+                         {"reader": {"path": "apps/desktop-gpui/src/ui.rs"},
+                          "tester": {"command": "ssh archie journalctl -u hermes-gateway -n 50"}})
+
     def test_stages_produce_durable_tools_and_a_machine_authored_report(self):
         state = self.make()
         with tempfile.TemporaryDirectory() as directory:

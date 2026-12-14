@@ -1,7 +1,7 @@
 //! The thin, session-owned shelf above the composer, and the session cards
 //! fused to the input's top edge.
 use crate::{
-    activity_rows::{duration, mono_tail},
+    activity_rows::duration,
     probe,
     shell_widgets::tooltip,
     theme::Palette,
@@ -10,11 +10,11 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::activity_state::{
-    CARD_LEAVE, Process, Subagent, card_corners, card_title,
+    CARD_LEAVE, Process, Subagent, card_action, card_corners, card_title,
 };
 
-/// One line of text: a session card never grows taller.
-const CARD_HEIGHT: f32 = 30.;
+/// Two lines of text (title, then current action): a card never grows taller.
+const CARD_HEIGHT: f32 = 40.;
 const CARD_MAX_WIDTH: f32 = 240.;
 /// Only the row's two outer top corners take this radius.
 const CARD_RADIUS: f32 = 10.;
@@ -66,13 +66,14 @@ impl Workspace {
         let key = tile.key;
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
-        if state.todos.is_empty() && git.is_none() {
+        if state.todos.is_empty() && state.processes.is_empty() && git.is_none() {
             return div().into_any_element();
         }
         let observed = tile.key == self.active;
         // Hairlines go between rows, never above the first one. Workers are
         // session cards on the input instead (`session_cards`).
-        let above_git = !state.todos.is_empty();
+        let above_processes = !state.todos.is_empty();
+        let above_git = above_processes || !state.processes.is_empty();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -202,6 +203,9 @@ impl Workspace {
                         }),
                 )
             })
+            .children(state.processes.iter().enumerate().map(|(index, process)| {
+                self.process_row(tile, process, above_processes || index > 0, palette, cx)
+            }))
             .when_some(git, |view, git| {
                 let open = state.expanded.contains("review");
                 let branch = if git.detached {
@@ -398,7 +402,7 @@ impl Workspace {
     }
 
     /// A stored session's title as the workspace knows it, if it has one.
-    fn known_session_title(&self, id: &str) -> Option<&str> {
+    pub(crate) fn known_session_title(&self, id: &str) -> Option<&str> {
         if id.is_empty() {
             return None;
         }
@@ -446,6 +450,8 @@ impl Workspace {
         let elapsed = child
             .elapsed()
             .map(hermes_desktop_gpui::transcript::elapsed_label);
+        let action = card_action(child);
+        let observed_action = action.clone();
         let card =
             row()
                 .id(SharedString::from(format!("session-card-{key}-{id}")))
@@ -475,27 +481,59 @@ impl Workspace {
                         .hover(move |card| card.bg(palette.ink.opacity(0.065)))
                 })
                 .when(observed, |card| {
-                    card.children(probe::region(
-                        &self.probe,
-                        format!("session-card/{id}"),
-                        None,
-                    ))
+                    let probe = self.probe.clone();
+                    let region = format!("session-card/{id}");
+                    card.children(probe.map(|probe| {
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, _, _| {
+                                probe.record(
+                                    region.clone(),
+                                    bounds,
+                                    None,
+                                    Some(serde_json::json!({"action": observed_action})),
+                                )
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                    }))
                 })
                 .child(div().size(px(6.)).flex_none().rounded_full().bg(
                     match child.status.as_str() {
                         "queued" => palette.muted,
+                        "failed" | "error" | "timeout" => palette.error,
                         _ if leaving => palette.muted,
                         _ => palette.online,
                     },
                 ))
                 .child(
-                    div()
+                    // Two clamped lines: `truncate` inside a nested column
+                    // lays out at its min-content width and shows only "…".
+                    column()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(palette.ink.opacity(0.86))
-                        .child(label.clone()),
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .text_size(px(12.5))
+                                .line_height(px(17.))
+                                .text_color(palette.ink.opacity(0.86))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .text_size(px(11.5))
+                                .line_height(px(15.))
+                                .text_color(palette.muted)
+                                .child(action),
+                        ),
                 )
                 .children(elapsed.map(|label| {
                     div()
@@ -582,28 +620,25 @@ pub(crate) fn process_action(tile: &Tile) -> f32 {
 }
 
 impl Workspace {
-    /// One background-process row: command, uptime, Stop and its output tail.
-    /// These rows live in the right sidebar's Praxis view, not above the composer.
-    pub(crate) fn process_row(
+    /// One background-process row in the shelf: its command's first line,
+    /// uptime and Stop. Compact: the output stays out of the composer.
+    fn process_row(
         &self,
         tile: &Tile,
-        index: usize,
         process: &Process,
+        hairline: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let state = &tile.live_activity;
         let key = tile.key;
         let observed = tile.key == self.active;
         let action = process_action(tile);
         let id = process.session_id.clone();
-        let expand_id = format!("process:{id}");
-        let open = state.expanded.contains(&expand_id);
         let stop_id = id.clone();
         let failed = process.exit_code.is_some_and(|code| code != 0);
         column()
             .w_full()
-            .when(index > 0, |view| {
+            .when(hairline, |view| {
                 view.border_t_1().border_color(palette.hairline)
             })
             .child(
@@ -619,7 +654,6 @@ impl Workspace {
                             .px(px(6.))
                             .gap(px(10.))
                             .rounded(px(6.))
-                            .cursor_pointer()
                             .when(observed, |view| {
                                 view.children(probe::region(
                                     &self.probe,
@@ -627,7 +661,6 @@ impl Workspace {
                                     None,
                                 ))
                             })
-                            .hover(|style| style.bg(palette.hover))
                             .child(if process.running() {
                                 dot(palette.online)
                             } else {
@@ -664,11 +697,7 @@ impl Workspace {
                                 view.child(
                                     muted(duration(seconds as f64), palette).text_size(px(12.)),
                                 )
-                            })
-                            .child(chevron(open, palette))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.toggle_stack(key, expand_id.clone(), cx)
-                            })),
+                            }),
                     )
                     .child(action_column(action).when(process.running(), |view| {
                         view.child(
@@ -700,30 +729,6 @@ impl Workspace {
                         .pl(px(6. + LEAD + 10.))
                         .pb(px(6.))
                         .text_size(px(12.)),
-                )
-            })
-            .when(open, |view| {
-                view.child(
-                    column()
-                        .id(SharedString::from(format!("process-output-{key}-{id}")))
-                        .w_full()
-                        .max_h(px(140.))
-                        .overflow_y_scroll()
-                        .pl(px(6. + LEAD + 10.))
-                        .pr(px(6.))
-                        .py(px(8.))
-                        .child(mono_tail(
-                            process
-                                .output_tail
-                                .as_deref()
-                                .filter(|text| !text.is_empty())
-                                .unwrap_or(if process.output_preview.is_empty() {
-                                    "Waiting for output…"
-                                } else {
-                                    &process.output_preview
-                                }),
-                            palette,
-                        )),
                 )
             })
     }

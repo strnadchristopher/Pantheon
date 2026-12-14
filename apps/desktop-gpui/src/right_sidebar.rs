@@ -18,21 +18,24 @@ pub enum RightTab {
     Artifacts,
     Changes,
     Routines,
-    /// A chat's thinking and tool use, gathered out of the transcript.
-    Praxis,
     /// Subscription quota from `fork.subscriptions`; not tied to the active chat.
     Quota,
 }
 
 impl RightTab {
     /// Strip order, with each tab's label, icon and probe id.
-    pub const ALL: [(Self, &'static str, &'static str, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
         (Self::Artifacts, "Artifacts", "file", "rightbar-artifacts"),
         (Self::Changes, "Changes", "branch", "rightbar-changes"),
         (Self::Routines, "Routines", "clock", "rightbar-routines"),
-        (Self::Praxis, "Praxis", "lightbulb", "rightbar-praxis"),
         (Self::Quota, "Quota", "chart", "rightbar-quota"),
     ];
+}
+
+/// A saved tab this build no longer has (an older build's "Praxis") opens
+/// the default tab instead of discarding the rest of the preferences.
+fn known_tab<'de, D: serde::Deserializer<'de>>(de: D) -> Result<RightTab, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(de)?).unwrap_or_default())
 }
 
 /// How the tab strip fits the panel: one rule for the whole header, from the
@@ -69,6 +72,7 @@ impl HeaderFit {
 pub struct Preferences {
     pub open: bool,
     pub width: f32,
+    #[serde(deserialize_with = "known_tab")]
     pub tab: RightTab,
 }
 impl Default for Preferences {
@@ -565,7 +569,24 @@ mod tests {
         assert_eq!(HeaderFit::for_width(280.), HeaderFit::Icons);
         let tabs: Vec<_> = RightTab::ALL.iter().map(|(tab, ..)| *tab).collect();
         assert_eq!(tabs.last(), Some(&RightTab::Quota));
-        assert_eq!(tabs.len(), 5);
+        assert_eq!(tabs.len(), 4);
+        assert!(RightTab::ALL.iter().all(|(_, label, ..)| *label != "Praxis"));
+    }
+
+    #[test]
+    fn prefs_naming_a_removed_tab_still_load() {
+        let dir = std::env::temp_dir().join(format!("pantheon-rightbar-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("right-sidebar.json");
+        std::fs::write(&path, br#"{"open":true,"width":420,"tab":"Praxis"}"#).unwrap();
+        let prefs = Preferences::load(&path);
+        assert_eq!(prefs.tab, RightTab::default());
+        assert!(prefs.open, "the open state survives the removed tab");
+        assert_eq!(prefs.width, 420.);
+        std::fs::write(&path, br#"{"open":true,"tab":42}"#).unwrap();
+        let prefs = Preferences::load(&path);
+        assert_eq!((prefs.tab, prefs.open), (RightTab::Artifacts, true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
