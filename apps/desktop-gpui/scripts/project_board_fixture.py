@@ -96,11 +96,13 @@ class ProjectBoardLane:
                                       "model": "mock-model", "project_id": pid}
         return sid
 
-    def card(self, pid, title, body, status, session_id=None, detail=None, pr=None):
+    def card(self, pid, title, body, status, session_id=None, detail=None, pr=None, age=600):
         cid = "card-" + uuid.uuid4().hex[:10]
+        at = int(time.time()) - age
         self.cards[cid] = {"id": cid, "project_id": pid, "session_id": session_id, "title": title, "body": body,
                            "status": status, "revision": 1, "detail": detail,
-                           "model": "mock-model" if session_id else None, "pr": pr}
+                           "model": "mock-model" if session_id else None, "pr": pr,
+                           "created_at": at - 86_400, "moved_at": at, "dismissed_at": None}
         self.order.append(cid)
         return self.cards[cid]
 
@@ -124,6 +126,12 @@ class ProjectBoardLane:
             prompts=[question])
         self.card(pid, "Choose the icon set", "Choose the icon set for the release", "needs_you", icons,
                   detail="Which icon set should ship?")
+        # A finished result waiting to be read: only the person (Mark done) or the agent declares it done.
+        research = self.session("board-research", "Research icon licensing", pid, [
+            {"role": "user", "content": "Research icon licensing"},
+            {"role": "assistant", "content": "Report ready: both icon sets are MIT licensed."}])
+        self.card(pid, "Research icon licensing", "Research icon licensing", "needs_you", research,
+                  detail="Report ready: both icon sets are MIT licensed.")["waits"] = True
         theme = self.session("board-theme", "Add dark theme tokens", pid, [
             {"role": "user", "content": "Add dark theme tokens"},
             {"role": "assistant", "content": "Opened pull request #42 with the dark theme tokens."}])
@@ -132,18 +140,21 @@ class ProjectBoardLane:
                       "base": "main", "head_sha": "c0ffee1234567890", "mergeable": True, "detail": "2 checks passed"})
         ci = self.session("board-ci", "Set up CI", pid, [
             {"role": "user", "content": "Set up CI"}, {"role": "assistant", "content": "CI runs on every push now."}])
-        self.card(pid, "Set up CI", "Set up CI", "done", ci, detail="CI runs on every push")
+        self.card(pid, "Set up CI", "Set up CI", "done", ci, detail="CI runs on every push", age=3 * 86_400)
         self.save()
 
     def shown(self, card):
         shown = {key: card[key] for key in ("id", "project_id", "session_id", "title", "body", "status",
-                                          "revision", "detail", "model", "pr")}
+                                          "revision", "detail", "model", "pr", "created_at", "moved_at",
+                                          "dismissed_at")}
         session = self.fixture.sessions.get(card["session_id"])
         if card["status"] != "todo" and session and (session.get("title") or "").strip():
             shown["title"] = session["title"]
         return shown
 
     def bump(self, card, **changes):
+        if changes.get("status", card["status"]) != card["status"]:
+            changes.update(moved_at=int(time.time()), dismissed_at=None)
         card.update(changes)
         card["revision"] += 1
         return card
@@ -182,6 +193,7 @@ class ProjectBoardLane:
                 else:
                     self.settle(card, row)
             elif card["status"] == "needs_you" and row is not None and not row["prompts"] and not row["running"] \
+                    and not card.get("waits") \
                     and not (card.get("failed") and card["detail"] and card["detail"].startswith("Tests failed")):
                 self.settle(card, row)
 
@@ -197,9 +209,10 @@ class ProjectBoardLane:
                   "head_sha": uuid.uuid4().hex[:16], "mergeable": True, "detail": "Checks passed"}
             self.bump(card, status="pr_open", pr=pr, detail="Checks passed")
         else:
+            # A clean finish without a pull request waits for the person to read it (Mark done).
             if row["running"]:
-                self.fixture.complete(sid, "Done: " + card["title"])
-            self.bump(card, status="done", detail="Edited directly")
+                self.fixture.complete(sid, "Edited directly: " + card["title"])
+            self.bump(card, status="needs_you", detail="Edited directly: " + card["title"], waits=True)
 
     def outside_changes(self):
         if self.flag("board-session-title"):
@@ -227,7 +240,7 @@ class ProjectBoardLane:
         self.record(method, p)
         handler = {"projects.board.list": self.list, "projects.board.save": self.save_card,
                    "projects.board.act": self.act, "projects.board.settings": self.read_settings,
-                   "projects.board.configure": self.configure}.get(method)
+                   "projects.board.configure": self.configure, "projects.board.delete": self.delete}.get(method)
         if handler is None:
             raise ValueError("unsupported_request")
         result = handler(p)
@@ -245,7 +258,7 @@ class ProjectBoardLane:
         self.outside_changes()
         self.advance(pid)
         return {"cards": [self.shown(self.cards[cid]) for cid in reversed(self.order)
-                          if self.cards[cid]["project_id"] == pid]}
+                          if self.cards[cid]["project_id"] == pid and not self.cards[cid].get("dismissed_at")]}
 
     def save_card(self, p):
         pid = self.project(p)
@@ -265,7 +278,8 @@ class ProjectBoardLane:
                     return {"card": self.shown(card)}
                 raise ValueError("stale_revision")
             card = {"id": cid, "project_id": pid, "session_id": None, "title": board_title(body), "body": body,
-                    "status": "todo", "revision": 1, "detail": None, "model": None, "pr": None}
+                    "status": "todo", "revision": 1, "detail": None, "model": None, "pr": None,
+                    "created_at": int(time.time()), "moved_at": int(time.time()), "dismissed_at": None}
             self.cards[cid] = card
             self.order.append(cid)
             return {"card": self.shown(card)}
@@ -274,6 +288,21 @@ class ProjectBoardLane:
         if card["status"] != "todo":
             raise ValueError("not_editable")
         return {"card": self.shown(self.bump(card, body=body, title=board_title(body)))}
+
+    def delete(self, p):
+        """Only To Do goes; a shelved chat goes back to being a regular chat."""
+        pid = self.project(p)
+        card = self.cards.get(p.get("id"))
+        if card is None or card["project_id"] != pid:
+            return {"deleted": False}
+        if card["status"] != "todo":
+            raise ValueError("invalid_params")
+        row = self.fixture.sessions.get(card.get("session_id") or "")
+        if row is not None:
+            row.pop("board_shelved", None)
+        del self.cards[card["id"]]
+        self.order.remove(card["id"])
+        return {"deleted": True}
 
     def act(self, p):
         pid = self.project(p)
@@ -287,6 +316,7 @@ class ProjectBoardLane:
             if row is not None:
                 row.pop("board_shelved", None)
             card.pop("hold", None)
+            card.pop("waits", None)
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
         if action == "shelve" and status != "todo":
             if row is not None:
@@ -298,7 +328,15 @@ class ProjectBoardLane:
         if action == "retry" and status == "needs_you":
             if row is not None:
                 row["prompts"].clear()
+            card.pop("waits", None)
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
+        if action == "complete" and status == "needs_you":
+            if row is not None and row["running"]:
+                raise ValueError("session_busy")
+            card.pop("waits", None)
+            return {"card": self.shown(self.bump(card, status="done"))}
+        if action == "dismiss" and status == "done" and not card.get("dismissed_at"):
+            return {"card": self.shown(self.bump(card, dismissed_at=int(time.time())))}
         if action == "reopen" and status == "done":
             return {"card": self.shown(self.bump(card, status="triage", pr=None, detail=None))}
         if action == "merge" and status == "pr_open":

@@ -71,6 +71,12 @@ CREATE TABLE IF NOT EXISTS project_cards (
     attempt TEXT,
     prior_seq INTEGER NOT NULL DEFAULT 0,
     pr TEXT,
+    created_at INTEGER,
+    moved_at INTEGER,
+    dismissed_at INTEGER,
+    completed_by TEXT,
+    completed_seq INTEGER,
+    scan_mark INTEGER,
     PRIMARY KEY(project_id, id)
 );
 
@@ -101,6 +107,11 @@ _OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_p
 # backgrounds. ``pick_color`` hands out the first one no project uses yet.
 PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#fb7c3c", "#e879c9",
            "#84cc16", "#94a3b8")
+# When a card was made, last changed column, and left the board (Done, dismissed).
+_CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
+# Declared completion ('agent' or 'user', and the admission seq it covers) and how far the card's
+# chat was scanned for pull requests it opened (a messages row id). Legacy rows keep NULL: none yet.
+_CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"))
 _ACTIVE_META_KEY = "active_id"
 _DISCOVERY_POLICY_META_KEY = "repo_discovery_policy"
 
@@ -154,6 +165,14 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "auto_created" not in cols:
             _add_column_if_missing(conn, "projects", "auto_created", "auto_created INTEGER NOT NULL DEFAULT 0")
+        # Card timestamps (epoch seconds) arrived after v1; legacy rows keep NULL, meaning unknown.
+        card_cols = {row["name"] for row in conn.execute("PRAGMA table_info(project_cards)")}
+        for col in _CARD_TIME_COLUMNS:
+            if col not in card_cols:
+                _add_column_if_missing(conn, "project_cards", col, f"{col} INTEGER")
+        for col, kind in _CARD_STATE_COLUMNS:
+            if col not in card_cols:
+                _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -559,13 +578,13 @@ def _checkout_main_root(path: str) -> Optional[str]:
         dot_git = os.path.join(cur, ".git")
         if os.path.isfile(dot_git):
             try:
-                with open(dot_git, encoding="utf-8", errors="replace") as fh:
+                with open(dot_git, encoding="utf-8-sig", errors="replace") as fh:
                     first = fh.readline().strip()
                 if not first.startswith("gitdir:"):
                     return None
                 gitdir = first[len("gitdir:"):].strip()
                 gitdir = os.path.normpath(gitdir if os.path.isabs(gitdir) else os.path.join(cur, gitdir))
-                with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as fh:
+                with open(os.path.join(gitdir, "commondir"), encoding="utf-8-sig") as fh:
                     common = fh.read().strip()
             except OSError:
                 return None

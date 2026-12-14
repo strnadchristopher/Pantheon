@@ -7786,7 +7786,9 @@
               "shelve",
               "retry",
               "reopen",
-              "merge"
+              "merge",
+              "dismiss",
+              "complete"
             ],
             "title": "Action",
             "type": "string"
@@ -7799,6 +7801,16 @@
           "expected_base": {
             "default": "",
             "title": "Expected Base",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "title": "Provider",
             "type": "string"
           }
         },
@@ -7871,6 +7883,51 @@
           }
         },
         "title": "BoardConfigureParams",
+        "type": "object"
+      },
+      "BoardDeleteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ],
+        "title": "BoardDeleteParams",
+        "type": "object"
+      },
+      "BoardDeleteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "BoardDeleteResult",
         "type": "object"
       },
       "BoardListResult": {
@@ -10927,6 +10984,11 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "home": {
+            "default": false,
+            "title": "Home",
+            "type": "boolean"
           },
           "session_id": {
             "default": "",
@@ -33985,7 +34047,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -35530,6 +35591,42 @@
               }
             ],
             "default": null
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "moved_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Moved At"
+          },
+          "dismissed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissed At"
           }
         },
         "required": [
@@ -50011,6 +50108,18 @@
             ],
             "default": null,
             "title": "Child Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
           }
         },
         "required": [
@@ -56231,6 +56340,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.board.delete",
+      "summary": "Delete a To Do card. A chat it was linked to is kept.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardDeleteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardDeleteResult"
         }
       }
     },

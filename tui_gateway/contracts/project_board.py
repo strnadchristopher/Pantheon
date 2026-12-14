@@ -29,6 +29,10 @@ class ProjectCard(Result):
     detail: str | None = None
     model: str | None = None
     pr: BoardPullRequest | None = None
+    # Epoch seconds; null on cards made before the board kept time.
+    created_at: int | None = None
+    moved_at: int | None = None
+    dismissed_at: int | None = None
 
 
 class BoardProjectParams(ProfileParams):
@@ -49,12 +53,24 @@ class BoardSaveParams(BoardProjectParams):
     revision: int = 0
 
 
+class BoardDeleteParams(BoardProjectParams):
+    id: str
+
+
+class BoardDeleteResult(Result):
+    # False when the card was already gone: a retried delete is not an error.
+    deleted: bool
+
+
 class BoardActParams(BoardProjectParams):
     id: str
     revision: int
-    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge']
+    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge', 'dismiss', 'complete']
     expected_head_sha: str = ''
     expected_base: str = ''
+    # Triage only: the person's model pick. Empty keeps automatic routing.
+    model: str = ''
+    provider: str = ''
 
 
 class BoardSettingsParams(ProfileParams):
@@ -78,5 +94,7 @@ class BoardSettings(Result):
 canonical_method('projects.board.list', params=BoardProjectParams, result=BoardListResult)
 canonical_method('projects.board.save', params=BoardSaveParams, result=BoardCardResult)
 canonical_method('projects.board.act', params=BoardActParams, result=BoardCardResult)
+canonical_method('projects.board.delete', params=BoardDeleteParams, result=BoardDeleteResult,
+                 doc='Delete a To Do card. A chat it was linked to is kept.')
 canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)
 canonical_method('projects.board.configure', params=BoardConfigureParams, result=BoardSettings)

@@ -294,7 +294,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "project-board", None))
                         .child(self.board_header(palette, width, cx))
                         .children(self.board_error(palette, cx))
-                        .child(self.board_body(palette, width, cx)),
+                        .child(self.board_body(palette, width, cx))
+                        .children(self.board_composer(palette, cx)),
                 )
                 .into_any_element(),
         )
@@ -636,11 +637,26 @@ impl Workspace {
                                 .text_color(palette.muted)
                                 .child(cards.len().to_string()),
                         )
+                    })
+                    // Done work piles up: one press clears it (chats are kept).
+                    .when(status == Status::Done && !cards.is_empty(), |header| {
+                        header.child(div().flex_1()).child(
+                            button("board-clear-done", "", palette)
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .children(probe::region(&self.probe, "board-clear-done", None))
+                                .tooltip(tooltip(
+                                    "Dismiss every finished card. Chats are kept.",
+                                    palette,
+                                ))
+                                .child("Clear")
+                                .on_click(cx.listener(|app, _, _, cx| app.dismiss_done(cx))),
+                        )
                     }),
             )
-            .when(status == Status::Todo, |column| {
-                column.child(self.board_new_button(palette, cx))
-            })
             .child(
                 column()
                     .id(("board-column-cards", index))
@@ -665,25 +681,187 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn board_new_button(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        div().flex_none().px(px(8.)).pb(px(8.)).child(
-            button("board-new", "", palette)
+    /// The composer along the bottom: every send is a new task that goes
+    /// straight to Triage, run by the model picked beside it (Auto routes it).
+    fn board_composer(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.boards.composer.clone()?;
+        crate::ui::tint_editor(&editor, palette, cx);
+        let ready = self.boot == super::Boot::Ready && self.boards.project.is_some();
+        let empty = editor.read(cx).text.trim().is_empty();
+        let picked = self.boards.composer_model.as_ref();
+        let label = picked.map_or_else(
+            || "Auto".to_owned(),
+            |choice| {
+                self.composer_model_rows()
+                    .into_iter()
+                    .find(|row| row.model == choice.model)
+                    .map_or_else(|| choice.model.clone(), |row| row.label)
+            },
+        );
+        let pill = button("board-composer-model", "", palette)
+            .relative()
+            .flex_none()
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .max_w(px(220.))
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .when(self.boards.composer_menu, |pill| pill.bg(palette.selected))
+            .children(probe::region(&self.probe, "board-composer-model", None))
+            .when(picked.is_none(), |pill| {
+                pill.child(crate::icons::icon("wand", palette.muted, 13.))
+            })
+            .child(row_title(label))
+            .child(crate::icons::icon("chevron-up", palette.muted, 13.))
+            .tooltip(tooltip("Model for new tasks", palette))
+            .on_click(cx.listener(|app, _, _, cx| app.toggle_composer_menu(cx)));
+        let send = icon_button("board-composer-send", "arrow-up", palette)
+            .children(probe::region(&self.probe, "board-composer-send", None))
+            .tooltip(tooltip_with("Send to Triage", Some("Enter"), palette))
+            .when(empty || !ready, |send| send.opacity(0.45).cursor_default())
+            .on_click(cx.listener(|app, _, _, cx| app.submit_board_composer(cx)));
+        Some(
+            div()
+                .id("board-composer")
                 .relative()
-                .w_full()
-                .h(px(36.))
-                .px(px(10.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .when_some(self.boards.new_focus.as_ref(), |button, focus| {
-                    button.track_focus(focus)
+                .flex_none()
+                .px(px(BOARD_PAD))
+                .pb(px(BOARD_PAD))
+                .child(
+                    row()
+                        .relative()
+                        .gap(px(8.))
+                        .pl(px(14.))
+                        .pr(px(6.))
+                        .py(px(6.))
+                        .rounded(px(12.))
+                        .bg(card_fill(palette))
+                        .border_1()
+                        .border_color(palette.line)
+                        .children(probe::region(&self.probe, "board-composer", None))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_h(px(160.))
+                                .py(px(4.))
+                                .text_size(px(14.))
+                                .child(editor),
+                        )
+                        .child(pill)
+                        .child(send),
+                )
+                .when(self.boards.composer_menu, |bar| {
+                    bar.child(self.board_composer_menu(palette, cx))
                 })
-                .children(probe::region(&self.probe, "board-new", None))
-                .child(crate::icons::icon("plus", palette.muted, 14.))
-                .child("New task")
-                .on_click(cx.listener(|app, _, window, cx| app.new_board_card(window, cx))),
+                .into_any_element(),
         )
+    }
+
+    fn composer_model_rows(&self) -> Vec<hermes_desktop_gpui::model_routing::ModelRow> {
+        match &self.models.catalog {
+            Some(Ok(catalog)) => {
+                hermes_desktop_gpui::model_routing::model_rows(catalog, "", &self.models.favorites)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn board_composer_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        use hermes_desktop_gpui::{model_catalog::ModelChoice, model_routing};
+        let rows = self.composer_model_rows();
+        let current = self.boards.composer_model.clone();
+        let status = match &self.models.catalog {
+            None => Some("Loading models…".to_owned()),
+            Some(Err(e)) => Some(e.clone()),
+            _ if rows.is_empty() => Some("No models found".to_owned()),
+            _ => None,
+        };
+        let item = |id: ElementId,
+                    label: String,
+                    hint: String,
+                    chosen: bool,
+                    choice: Option<ModelChoice>,
+                    cx: &mut Context<Self>| {
+            button(id, "", palette)
+                .relative()
+                .h(px(30.))
+                .mx(px(4.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("board-composer-option:{label}"),
+                    None,
+                ))
+                .when(choice.is_none(), |r| {
+                    r.child(crate::icons::icon("wand", palette.muted, 14.))
+                })
+                .child(row_title(label).flex_1().text_color(palette.ink))
+                .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
+                    mark.child(crate::icons::icon("check", palette.brand_ink, 14.))
+                }))
+                .tooltip(tooltip(hint, palette))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.choose_composer_model(choice.clone(), window, cx)
+                }))
+        };
+        let auto = item(
+            "board-composer-auto".into(),
+            "Auto".to_owned(),
+            model_routing::AUTO_MODEL_HINT.to_owned(),
+            current.is_none(),
+            None,
+            cx,
+        );
+        let models: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let provider = model_routing::pick_seat(&row.providers, &self.models.quotas, None)
+                    .unwrap_or_else(|| row.providers[0].clone());
+                let chosen = current
+                    .as_ref()
+                    .is_some_and(|c| c.model == row.model && row.providers.contains(&c.provider));
+                item(
+                    ("board-composer-choice", index).into(),
+                    row.label.clone(),
+                    format!("{} · {}", row.group, row.model),
+                    chosen,
+                    Some(ModelChoice {
+                        model: row.model,
+                        provider,
+                    }),
+                    cx,
+                )
+            })
+            .collect();
+        column()
+            .id("board-composer-menu")
+            .absolute()
+            .bottom(px(BOARD_PAD + 50.))
+            .right(px(BOARD_PAD))
+            .w(px(280.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.line)
+            .occlude()
+            .children(probe::region(&self.probe, "board-composer-menu", None))
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.boards.close_composer_menu();
+                cx.notify();
+            }))
+            .child(auto)
+            .children(status.map(|s| muted(s, palette).px(px(12.)).py(px(6.))))
+            .children(models)
     }
 
     fn board_card(&self, view: &CardView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -730,10 +908,16 @@ impl Workspace {
         } else {
             view.card.model.clone().map(|model| (model, palette.muted))
         };
+        let age = model::card_age(&view.card, model::now());
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
-        let (press_id, click_id, key_id, bounds_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone());
+        let (press_id, click_id, key_id, bounds_id, menu_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let menu_open = self
+            .boards
+            .card_menu
+            .as_ref()
+            .is_some_and(|menu| menu.card == id);
         let from = view.status;
         let empty = view.title.trim().is_empty();
         div()
@@ -762,6 +946,9 @@ impl Workspace {
             })
             .when(!selected, |card| {
                 card.hover(move |style| style.border_color(palette.ink.opacity(0.16)))
+            })
+            .when(menu_open && !selected, |card| {
+                card.border_color(palette.ink.opacity(0.24))
             })
             // The card stays in place, faded, while its ghost travels.
             .when(held, |card| card.opacity(0.35))
@@ -805,18 +992,46 @@ impl Workspace {
                         view.title.clone()
                     }),
             )
-            .children(meta.map(|(text, color)| {
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .line_clamp(2)
-                    .text_color(color)
-                    .child(text)
-            }))
+            .when(meta.is_some() || age.is_some(), |card| {
+                // What's happening on the left, how long it's sat here on the right.
+                card.child(
+                    row()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().children(meta.map(|(text, color)| {
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .line_clamp(2)
+                                .text_color(color)
+                                .child(text)
+                        })))
+                        .children(age.map(|age| {
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .line_height(px(17.))
+                                .text_color(palette.muted.opacity(0.8))
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("board-card-age:{id}"),
+                                    None,
+                                ))
+                                .child(age)
+                        })),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, event: &MouseDownEvent, _, _| {
                     app.board_press(press_id.clone(), from, event.position);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
@@ -826,12 +1041,95 @@ impl Workspace {
                 app.open_board_card(click_id.clone(), window, cx);
             }))
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                let key = event.keystroke.key.as_str();
+                if matches!(key, "enter" | "space") {
                     cx.stop_propagation();
                     app.open_board_card(key_id.clone(), window, cx);
+                } else if matches!(key, "menu" | "contextmenu")
+                    || (key == "f10" && event.keystroke.modifiers.shift)
+                {
+                    cx.stop_propagation();
+                    app.board_card_menu_from_keys(key_id.clone(), window, cx);
                 }
             }))
             .into_any_element()
+    }
+
+    /// A card's right-click menu (drawn at the window's root, over everything):
+    /// Delete task on To Do, Mark done on Needs You.
+    pub(crate) fn board_card_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.boards.card_menu.as_ref()?;
+        let focus = self.boards.card_menu_focus.clone()?;
+        let id = menu.card.clone();
+        let (key_id, click_id) = (id.clone(), id.clone());
+        let complete = menu.complete;
+        let (row_id, glyph, label, ink) = if complete {
+            ("board-card-complete", "check", Action::Complete.label(), palette.ink)
+        } else {
+            ("board-card-delete", "cross", "Delete task", palette.error)
+        };
+        let take = move |app: &mut Self, id: String, cx: &mut Context<Self>| {
+            if complete {
+                app.complete_board_card(id, cx)
+            } else {
+                app.delete_board_card(id, cx)
+            }
+        };
+        Some(
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    column()
+                        .id("board-card-menu")
+                        .track_focus(&focus)
+                        .relative()
+                        .occlude()
+                        .min_w(px(170.))
+                        .py(px(4.))
+                        .bg(palette.elevated)
+                        .border_1()
+                        .border_color(palette.line)
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .children(probe::region(&self.probe, "board-card-menu", None))
+                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                            app.close_board_card_menu(cx);
+                        }))
+                        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" => take(app, key_id.clone(), cx),
+                                "escape" => {
+                                    app.close_board_card_menu(cx);
+                                }
+                                _ => return,
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .child(
+                            row()
+                                .id(row_id)
+                                .relative()
+                                .h(px(crate::ui::pantheon_ui::MENU_ROW))
+                                .mx(px(4.))
+                                .px(px(8.))
+                                .gap(px(8.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .text_color(ink)
+                                // The menu's only row: highlighted, as Enter takes it.
+                                .bg(palette.hover)
+                                .children(probe::region(&self.probe, row_id, None))
+                                .child(crate::icons::icon(glyph, ink.opacity(0.8), 16.))
+                                .child(row_title(label))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    take(app, click_id.clone(), cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The held card, following the pointer (drawn at the window's root, over everything).
@@ -941,8 +1239,9 @@ impl Workspace {
         let actions: Vec<Action> = model::actions(view.status)
             .iter()
             .copied()
-            // Answering the question resumes the work; Retry is for a failed run.
-            .filter(|action| !(*action == Action::Retry && prompts))
+            // Answering the question resumes the work; Retry is for a failed run, and
+            // Mark done for a finished one.
+            .filter(|action| !(matches!(action, Action::Retry | Action::Complete) && prompts))
             .filter(|action| !(todo && *action == Action::Triage))
             .collect();
         let status_line = [
@@ -958,6 +1257,7 @@ impl Workspace {
             .detail
             .clone()
             .filter(|detail| !detail.trim().is_empty() && view.card.pr.is_none());
+        let dates = model::card_dates(&view.card, view.status, model::now());
         column()
             .flex_none()
             .px(px(16.))
@@ -1011,6 +1311,13 @@ impl Workspace {
                         .child(view.title.clone()),
                 )
             })
+            .children(dates.map(|dates| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .children(probe::region(&self.probe, "board-panel-dates", None))
+                    .child(dates)
+            }))
             .children(detail.map(|detail| {
                 div()
                     .text_size(px(13.))
@@ -1046,10 +1353,7 @@ impl Workspace {
                                 let busy = view.pending.is_some();
                                 let merge_blocked = action == Action::Merge
                                     && !view.card.pr.as_ref().is_some_and(|pr| pr.mergeable);
-                                let probe_name = format!(
-                                    "board-action:{}",
-                                    action.label().trim_end_matches('…').to_lowercase()
-                                );
+                                let probe_name = format!("board-action:{}", action.name());
                                 let control = if index == 0 && action != Action::Shelve {
                                     primary(SharedString::from(probe_name.clone()), label, palette)
                                 } else {

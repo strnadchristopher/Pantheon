@@ -5,45 +5,50 @@
   </picture>
 </h1>
 
-**A desktop for what happens after you hit Send.**
+**An agent platform built for long-running work: less data on the wire, faster sessions and a leaner agent loop.**
 
-Talking to an agent is a strange new thing to do with a computer. The window we do it in would look familiar to anyone who used instant messaging twenty years ago.
+Pantheon started as a fork of **[Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com)**. It's now developed as its own platform. We run our own gateway, session store, model discovery and release channel. We also ship a native Rust desktop, so the client and backend can be designed together and measured end to end.
 
-That window made sense when the thing you were waiting for was a reply. Ask an agent to fix a crash and it might spend the next half hour reading code, trying a patch and running tests. Halfway through, you remember the crash only happens on Windows.
+**[Install Pantheon](#install-pantheon)** · [How we measured](#how-we-measured) · [Read the source](apps/desktop-gpui/src) · [MIT license](LICENSE)
 
-You should be able to tell it that **right now**. You should also be able to see what it tried, leave it working, and come back to a pull request you can review.
+## By the numbers
 
-Pantheon is an independently maintained fork of **[Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com)**. Hermes provides the agent, its memory, skills, tools and gateway. We built a native desktop around the work it does, then went after the time and tokens lost along the way.
+Pantheon compared with the previous release, both on the same hardware and workload:
 
-**[Install Pantheon](#install-pantheon)** · [See the measurements](#where-the-time-and-tokens-go) · [Read the source](apps/desktop-gpui/src) · [MIT license](LICENSE)
+| | Before | Pantheon | Change |
+|---|---:|---:|---:|
+| **Desktop ↔ gateway traffic** (TCP bytes, full benchmark workflow) | 3.06 MB | 124 KB | **−96%** |
+| Same traffic, transport compression off | 3.06 MB | 1.03 MB | **−66%** |
+| **Open a small chat** (22 messages, click → painted) | 256 ms | 59 ms | **−77%** |
+| Open a very large chat (1,800 messages) | 254 ms | 149 ms | **−42%** |
+| Reopen a very large chat, first paint | 247 ms | 18 ms | **−93%** |
+| Gateway `session.resume`, very large chat (warm) | 224 ms | 103 ms | **−54%** |
+| Cold start → sessions listed | 657 ms | 564 ms | −14% |
+| Agent notices a finished terminal command (Linux, median) | 407 ms | 307 ms | **−25%** |
+| Re-reading a 40 KB skill after a resume | 42.4 KB | 366 B | **−99%** |
+| Session-DB commits per 8-tool parallel batch | 8 | 1 | **−88%** |
+| Warm release CI run (median) | 281 s | 172 s | **−39%** |
 
-![A release checklist and editable notes inside a Pantheon conversation, with the branch and changed files above the composer](assets/pantheon/launch-review.webp)
+Scrolling, typing and tab switching already took a frame or less, so they're unchanged. Frame captures of seven surfaces were byte-identical before and after, which means the speed came without visual changes.
 
-<sub>Launch review in the native desktop. The notes and checklist are interactive in the app. This capture uses synthetic data from the acceptance suite. Features described here may reach beta before the stable release.</sub>
+### Where the bytes went
 
-## While the agent works
+The desktop and gateway used to resend whole transcripts, full session lists and the CLI's tool inventory whenever a chat opened or reconnected. Now:
 
-**Change course without starting over.** While the agent works, Send becomes **Steer**. Give it the Windows detail now, or press **Alt+Enter** to queue a separate request for later. Stop is still there when you actually want to stop.
+- **Resumes send what the desktop shows.** Raw tool output is reduced to what the artifact panel reads. A benchmark check confirms each compact resume produces the same rows, artifacts and todo state as a full one.
+- **Unchanged lists aren't resent.** Session, project and model lists carry an ETag, so the gateway can answer "not modified" instead.
+- **The socket is compressed.** A stateful deflate stream runs over the WebSocket, and JSON HTTP replies are gzipped. Older clients still work, and the gateway can refuse compression with `dashboard.ws_wire_compression: false`.
 
-**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. The top edge shows estimated progress when there’s a plan to measure against. The transcript tells you what happened in plain language. Open a step to inspect the command and its output.
+The biggest phases were opening chats (940 KB → 32 KB), a streamed turn with a tool call (885 KB → 35 KB) and reconnecting three tabs (1.06 MB → 36 KB).
 
-**Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
+### Where the agent's time goes
 
-**Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open.
+Every tool call costs more than the command itself. The model reads its instructions, decides, waits and reads the result back. Pantheon trims each part of that loop:
 
-**Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it.
-
-## A spinner can’t tell you a build is stuck
-
-Pantheon uses tool calls, process heartbeats and output to distinguish **Working**, **Waiting**, **Idle** and **Stalled**. The desktop and terminal share that record. If a turn promises more work but leaves nothing running, a watcher can nudge it once. If it stays stuck, you can see that too.
-
-Long jobs leave things behind. **Janitor** checks whether a worktree is clean and its commits will stay reachable before reclaiming it. It can also clear ignored, rebuildable output from idle checkouts. Run `hermes cleanup` to preview the decisions or `hermes cleanup --audit` to see what it removed.
-
-## Where the time and tokens go
-
-A tool call costs more than the command itself. The model reads instructions, decides what to do, waits for a result and reads that result back. Repeat that loop across a long task and small costs add up.
-
-Pantheon cut the default persona from **8.5 KB to 4.4 KB**. Skills load when they apply. Rules that a test can enforce live in tests instead of taking up space in every conversation. Project instructions go into the session when they change, rather than on every follow-up.
+- **A smaller standing prompt.** The default persona went from **8.5 KB to 4.4 KB**, and agent-facing docs from about **161 KB to 15 KB**. Skills load when they apply. Rules that a test can enforce live in tests, not in every conversation. Project instructions are sent when they change, not on every follow-up.
+- **No repeated skill loads after a resume.** A skill the model can still see comes back as a short stub instead of the full text.
+- **Quicker hand-back from the terminal.** On Linux the agent wakes as soon as a process exits instead of waiting for the next poll.
+- **One database commit per parallel batch**, not one per tool.
 
 We tested the prompt changes on nine tasks, twice each, using Claude Opus 5.5 with the same effort and tools. The tasks included debugging, reviewing code for planted bugs and making a Git commit.
 
@@ -55,17 +60,44 @@ We tested the prompt changes on nine tasks, twice each, using Claude Opus 5.5 wi
 | Tool calls | 66 | 60 | **−9%** |
 | Cost (API-equivalent) | $3.32 | $2.94 | **−11%** |
 
-Both versions passed all 18 runs. This compares two Pantheon prompt configurations, not a head-to-head test against current upstream Hermes. The cost is an API-equivalent estimate.
+Fewer tool calls mean fewer model round trips, and round trips are most of an agent's wall-clock time. The sample is small, and the cost is an API-equivalent estimate.
 
-**On Linux**, Pantheon can wake up as soon as a terminal process exits. Median time to notice completion fell from **407 ms to 307 ms** in the fork’s benchmark. The command takes the same time to run. The agent can start its next step sooner.
+### How we measured
 
-**On the desktop**, Rust and GPUI replace the Electron client. The transcript renders the rows in view. When your session list hasn’t changed, the gateway can say so without sending it all over again. The [native client](apps/desktop-gpui/README.md) and [performance harness](apps/desktop-gpui/scripts/perf_bench.py) are in this repository.
+- **Wire bytes:** the real desktop transport against a real gateway, through a byte-counting TCP proxy. The isolated home holds 120 chats plus archived and cron sessions. The six-phase workflow covers startup, paging, opening chats, a streamed turn, 30 s idle and reconnecting. "Before" runs the previous client and gateway from the same bench source: [`wire_bytes_bench.rs`](apps/desktop-gpui/tests/wire_bytes_bench.rs).
+- **Desktop timings:** the real client under headless Gamescope, input to painted frame, medians of 7 interleaved runs per build: [`kpi_bench.py`](apps/desktop-gpui/scripts/kpi_bench.py) and [`perf_bench.py`](apps/desktop-gpui/scripts/perf_bench.py).
+- **Terminal completion:** [`tools/bench_agent_speed`](tools/bench_agent_speed/README.md), including a forced-polling fallback.
+- **CI:** real `fork-release.yml` runs on GitHub Actions; the baseline is the median of 8 warm runs.
+
+These are results on our fixtures and hardware, not a promise for every model, machine or task.
+
+## Built for the work, not the reply
+
+Ask an agent to fix a crash and it might spend the next half hour reading code, trying patches and running tests. Pantheon's desktop is built around that half hour.
+
+**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. The top edge shows estimated progress when there's a plan to measure against. The transcript tells you what happened in plain language. Open a step to inspect the command and its output.
+
+**Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
+
+**Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open.
+
+**Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it.
+
+![A release checklist and editable notes inside a Pantheon conversation, with the branch and changed files above the composer](assets/pantheon/launch-review.webp)
+
+<sub>Launch review in the native desktop. The notes and checklist are interactive in the app. This capture uses synthetic data from the acceptance suite. Features described here may reach beta before the stable release.</sub>
+
+## A spinner can't tell you a build is stuck
+
+Pantheon uses tool calls, process heartbeats and output to distinguish **Working**, **Waiting**, **Idle** and **Stalled**. The desktop and terminal share that record. If a turn promises more work but leaves nothing running, a watcher can nudge it once. If it stays stuck, you can see that too.
+
+Long jobs leave things behind. **Janitor** checks whether a worktree is clean and its commits will stay reachable before reclaiming it. It can also clear ignored, rebuildable output from idle checkouts. Run `hermes cleanup` to preview the decisions or `hermes cleanup --audit` to see what it removed.
 
 ## An agent you can make your own
 
 **Talk like me** learns writing preferences from words you typed. You can inspect the rules with `hermes talk-like-me view`, turn learning off in Settings or clear the rules with `hermes talk-like-me reset`.
 
-The [Hermes foundation](#the-hermes-foundation) is still here. Keep your profiles, use your preferred model and reach the same gateway from the terminal or a messaging app.
+Your existing Hermes profiles, skills and memory carry over. Use your preferred model and reach the same gateway from the terminal or a messaging app.
 
 ## Install Pantheon
 
@@ -103,9 +135,9 @@ hermes
 
 This uses the installer's explicit repository override. Review installer prompts and existing-install choices before proceeding. For development rather than installation, use the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow) and [contributor setup](CONTRIBUTING.md#development-setup).
 
-## The Hermes foundation
+## What came from Hermes
 
-Pantheon inherits Hermes' core workflows:
+Pantheon builds on Hermes' core workflows:
 
 - **Tools and model choice:** terminal, web research, file operations, browser automation, and extensible toolsets. Choose a provider with `hermes model`.
 - **Skills and memory:** reusable procedures, persistent preferences, and searchable past conversations.
@@ -131,7 +163,7 @@ For the shared agent and CLI, see the [Hermes documentation](https://hermes-agen
 
 ## Credits
 
-**Nous Research created Hermes Agent.** We owe its authors and contributors the learning loop and agent infrastructure that made Pantheon possible. Pantheon is maintained independently and is not an official Nous Research release.
+**Nous Research created Hermes Agent.** We owe its authors and contributors the learning loop and agent infrastructure Pantheon started from. Pantheon is developed independently, including its own gateway, backend and desktop, and is not an official Nous Research release.
 
 See [runtime independence and migration notes](INDEPENDENCE.md), [third-party notices](NOTICES) and [artwork credits](assets/pantheon/README.md).
 

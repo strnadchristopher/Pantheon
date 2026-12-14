@@ -2245,6 +2245,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["slashSkills"] = tile.slash.names().into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
@@ -3652,9 +3653,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                // To Do text is never sent from its editor (Start is explicit), and
-                // Enter in a project field saves that field.
-                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                // Enter in the board composer adds a task to Triage, Enter in the
+                // To Do editor starts it, and Enter in a project field saves that field.
+                if a.board_composer_send(w, cx)
+                    || a.board_body_enter(w, cx)
+                    || a.board_fields_enter(w, cx)
+                {
                     cx.notify();
                 } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
@@ -3967,6 +3971,7 @@ impl Render for Workspace {
                 },
             )
             .children(self.board_ghost(palette))
+            .children(self.board_card_menu(palette, cx))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(

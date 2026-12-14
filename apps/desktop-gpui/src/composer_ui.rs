@@ -460,7 +460,8 @@ impl Workspace {
                                 )
                             },
                         )
-                        .child(tile.draft.clone())
+                        .child(self.slash_keys(key, tile.draft.clone().into_any_element(), cx))
+                        .children(self.slash_popover(tile, palette, cx))
                         .when(compact, |card| card.children(instruments.take()))
                         .child(
                             row()

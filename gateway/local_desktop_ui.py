@@ -170,6 +170,13 @@ def project_session(task_id):
         return route[1] if route else None
 
 
+def project_turn(task_id):
+    """``(authority, session_id)`` of the chat that owns this tool call, else None."""
+    with _lock:
+        route = _workspace_routes.get(str(task_id or ""))
+        return (route[0], route[1]) if route else None
+
+
 def _move_workspace(task_id, path):
     """``desktop_project``'s move for a turn of ours: None when *task_id* is not one (another host's
     session), False when its chat is gone, True when the chat is already there, else ``"pending"``:

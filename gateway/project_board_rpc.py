@@ -19,19 +19,21 @@ from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
-from tui_gateway.contracts.project_board import BoardActParams, BoardProjectParams, BoardSaveParams, BoardSettingsParams
+from tui_gateway.contracts.project_board import (BoardActParams, BoardDeleteParams, BoardProjectParams, BoardSaveParams,
+                                                 BoardSettingsParams)
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
-    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'},
+    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
+    'complete': {'needs_you'},
 }
 
 
 def handlers(connection):
     return {f'projects.board.{name}': partial(_handle, connection, name)
-            for name in ('list', 'save', 'act', 'settings', 'configure')}
+            for name in ('list', 'save', 'act', 'delete', 'settings', 'configure')}
 
 
 def _own(actor, row):
@@ -94,6 +96,10 @@ async def _handle(connection, name, ref, params):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
         return {'card': card}
+    if isinstance(request, BoardDeleteParams):
+        async with _lock(authority, (pid, request.id)):
+            deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)
+        return {'deleted': deleted}
     request = cast(BoardActParams, request)
     if request.action == 'merge':
         # A disconnected caller cannot release the card lock while its GitHub write is in flight.
@@ -109,7 +115,9 @@ async def _locked_act(connection, request):
 
 def _rows(db, pid, actor):
     config = board.settings(db, pid)
-    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? ORDER BY rowid', (pid,))
+    # Dismissed Done cards leave the board; their chats stay in the sidebar.
+    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? AND dismissed_at IS NULL '
+                                          'ORDER BY rowid', (pid,))
                     if _own(actor, r)]
 
 
@@ -159,8 +167,10 @@ async def _act(connection, request):
     if not _own(actor, row) or (action == 'merge' and 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('permission_denied')
     board.require_revision(row, request.revision)
-    if row['status'] not in _ACTION_STATES[action]:
+    if row['status'] not in _ACTION_STATES[action] or row['dismissed_at'] is not None:
         raise AuthorityRefusal('revision_conflict', detail='Refresh the project board')
+    if action == 'dismiss':
+        return board.card(await asyncio.to_thread(read, _change, row, dict(dismissed_at=board.now())))
     ref = SessionRef(authority.profile_id, row['session_id']) if row['session_id'] else None
     if ref:
         authority.authorize(actor, ref, 'session:control')
@@ -174,6 +184,14 @@ async def _act(connection, request):
             if authority._pending_rows(ref):
                 raise AuthorityRefusal('session_busy')
             return await asyncio.to_thread(_merge, authority, row, request)
+    if action == 'complete':
+        # Mark done: the person read the result and there is nothing left to do. It holds until
+        # they send this chat something new.
+        if ref and authority._handle(ref).execution_state == 'running':
+            raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
+        seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
+        return board.card(await asyncio.to_thread(read, _change, row, dict(
+            status='done', completed_by='user', completed_seq=seq)))
     if action == 'shelve':
         pending = getattr(authority, '_board_jobs', {}).get(row['attempt'])
         if pending is not None:
@@ -183,6 +201,11 @@ async def _act(connection, request):
         return await _shelve(connection, ref, row)
     if not row['body'].strip():
         raise AuthorityRefusal('invalid_params', field='body')
+    pick = None
+    if request.model.strip() or request.provider.strip():
+        if action != 'triage' or not (request.model.strip() and request.provider.strip()):
+            raise AuthorityRefusal('invalid_params', field='model')
+        pick = {'model': request.model.strip(), 'provider': request.provider.strip()}
     prior = None
     if ref:
         handle = authority._handle(ref)
@@ -201,10 +224,11 @@ async def _act(connection, request):
     if jobs is None:
         jobs = authority._board_jobs = {}
     # Record the task before yielding the revision write to a reader. It waits for this action's lock.
-    task = asyncio.create_task(_launch(connection, pid, cid, attempt))
+    task = asyncio.create_task(_launch(connection, pid, cid, attempt, pick))
     jobs[attempt] = task
     task.add_done_callback(lambda done: jobs.pop(attempt, None))
-    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0)
+    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0,
+                   completed_by=None, completed_seq=None)
     if row['pr'] and (action == 'reopen' or project_pull_request.terminal_link(row['pr'])):
         changes['pr'] = None
     row = await asyncio.to_thread(read, _change, row, changes)
@@ -295,7 +319,20 @@ async def _session(connection, row):
     return ref, row
 
 
-async def _launch(connection, pid, cid, attempt):
+async def _pin_model(connection, ref, pick):
+    """The person's pick replaces automatic routing on the task's chat."""
+    from gateway.session_assist import mark_manual
+    from gateway.session_mutations import mutate_session
+    authority = connection.authority
+    record = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
+    await mutate_session(authority, connection.actor, ref, {
+        'session_id': ref.session_id, 'request_id': f'board-model-{uuid.uuid4().hex}', 'operation': 'model',
+        'expected_revision': record.runtime_revision, 'expected_generation': record.runtime_generation,
+        'payload': pick})
+    await asyncio.to_thread(mark_manual, authority, ref.session_id)
+
+
+async def _launch(connection, pid, cid, attempt, pick=None):
     from gateway.session_assist import _frozen_route, _prepare
     authority = connection.authority
     key = (pid, cid)
@@ -314,8 +351,10 @@ async def _launch(connection, pid, cid, attempt):
                     if admission.status == 'unknown':
                         await authority.resolve_unknown(connection.actor, ref, admission.admission_id, admission.generation)
                 body = row['body']
+                if pick is not None:
+                    await _pin_model(connection, ref, pick)
             params = await _prepare(connection, ref, {'text': body, 'submission_id': attempt},
-                                    body, attempt, False, triage=True)
+                                    body, attempt, False, triage=pick is None)
             async with _lock(authority, key):
                 row = await asyncio.to_thread(read, board.get, pid, cid)
                 if (row['attempt'], row['status']) != (attempt, 'triage'):
