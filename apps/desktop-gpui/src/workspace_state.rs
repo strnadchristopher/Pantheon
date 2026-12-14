@@ -177,6 +177,22 @@ impl Workspace {
         self.persist_workspace(cx)
     }
 
+    pub(crate) fn save_workspace_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        self.capture_board_body(cx);
+        if self.state_store.is_none()
+            && (!self.parked_drafts.is_empty()
+                || !self.boards.memory().drafts.is_empty()
+                || self
+                    .tabs
+                    .iter()
+                    .chain(&self.closing)
+                    .any(|tile| Self::needs_parking(tile, cx)))
+        {
+            return false;
+        }
+        self.persist_workspace(cx)
+    }
+
     pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         if self.state_store.is_none() {
             return true;

@@ -217,6 +217,9 @@ def main():
             # Never print the callback URL, response or bearer/cookie material.
             (private / 'browser-error.txt').write_text(type(error).__name__, encoding='utf-8')
     seed_history(home)
+    from hermes_cli import projects_db
+    with projects_db.connect_closing(home / 'projects.db') as projects:
+        projects_db.create_project(projects, name='Legacy folder', folders=[str(home / 'legacy')])
     # Public synthetic GenUI content, served by the real bundled plugin API.
     boards = home / 'plugin-data/hermes-genui/blocks'
     boards.mkdir(parents=True)

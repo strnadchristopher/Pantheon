@@ -1,3 +1,22 @@
+use crate::drafts::{OutboxDelivery, OutboxPrompt};
+
+pub fn app_restart_blocked(
+    remote: bool,
+    running: bool,
+    client_work: bool,
+    outbox: &[OutboxPrompt],
+) -> bool {
+    client_work
+        || if remote {
+            // The remote owner keeps the turn. Unsent outbox entries can wait on disk.
+            outbox
+                .iter()
+                .any(|entry| entry.delivery == OutboxDelivery::Sending)
+        } else {
+            running || !outbox.is_empty()
+        }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boot {
     Connecting,
@@ -136,6 +155,34 @@ impl Submission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_app_restart_waits_only_for_client_work_and_outbox_admission() {
+        let mut prompt = OutboxPrompt {
+            id: "unsent".into(),
+            text: "Keep this prompt".into(),
+            typed: true,
+            attachments: Vec::new(),
+            delivery: OutboxDelivery::Queued,
+        };
+        assert!(!app_restart_blocked(true, true, false, &[]));
+        assert!(app_restart_blocked(false, true, false, &[]));
+        assert!(app_restart_blocked(true, true, true, &[]));
+        assert!(app_restart_blocked(
+            false,
+            false,
+            false,
+            std::slice::from_ref(&prompt)
+        ));
+        assert!(!app_restart_blocked(
+            true,
+            true,
+            false,
+            std::slice::from_ref(&prompt)
+        ));
+        prompt.delivery = OutboxDelivery::Sending;
+        assert!(app_restart_blocked(true, true, false, &[prompt]));
+    }
 
     #[test]
     fn opened_chat_can_disconnect_redial_and_return_to_ready() {
