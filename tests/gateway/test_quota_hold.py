@@ -6,7 +6,8 @@ import pytest
 
 from gateway import quota_hold
 from gateway.platforms.event import MessageEvent
-from gateway.session_home_threads import BOUNDARY, _boundary_due
+from gateway.session_home_threads import _idle_gap_elapsed
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 
 def _row(role, kind=None, metadata=None, text=''):
@@ -55,7 +56,7 @@ def test_quota_until_reads_the_latest_outcome(clock):
     assert quota_hold.quota_until(_Store([_failed(900.0)]), 's') is None  # reset passed
     assert quota_hold.quota_until(_Store([_failed(2000.0), _row('assistant')]), 's') is None  # a reply since
     assert quota_hold.quota_until(_Store([_failed(2000.0)], model='other'), 's') is None  # model changed
-    assert quota_hold.quota_until(_Store([_failed(2000.0), _row('assistant', BOUNDARY)]), 's') is not None
+    assert quota_hold.quota_until(_Store([_failed(2000.0), _row('assistant', HOME_HISTORY_DIGEST)]), 's') is not None
 
 
 @pytest.mark.asyncio
@@ -101,8 +102,8 @@ def test_a_quota_failure_is_no_reason_for_a_new_home_thread(tmp_path):
                 'display_metadata': {'error_surface': {'resets_at': 9999.0}}}]
     store = SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path),
                             usage=SimpleNamespace(prompt_cache_clock=lambda sid: None))
-    assert _boundary_due(store, 's', history[:1], 300, 1000.0) is True  # cold without the failure
-    assert _boundary_due(store, 's', history, 300, 1000.0) is False
+    assert _idle_gap_elapsed(store, 's', history[:1], 300, 1000.0) is True  # cold without the failure
+    assert _idle_gap_elapsed(store, 's', history, 300, 1000.0) is False
 
 
 def test_the_stored_failed_row_names_the_reset(monkeypatch):

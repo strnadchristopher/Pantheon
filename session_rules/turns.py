@@ -19,6 +19,8 @@ from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUS
 
 logger = logging.getLogger(__name__)
 
+HOME_HISTORY_DIGEST = "home_thread_boundary"
+
 
 _FENCE_TAG_RE = re.compile(r'</?\s*memory-context\s*>', re.IGNORECASE)
 _INTERNAL_CONTEXT_RE = re.compile(r'<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>', re.IGNORECASE)

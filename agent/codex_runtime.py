@@ -27,6 +27,7 @@ from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAM
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import buffer_connect_exhausted_notice
 from agent.usage_anchor import set_usage_anchor
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -718,6 +719,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     agent._codex_session_compact_limit = compact_limit
     from agent.codex_runtime_history_seed import render_history_seed
     history_seed = render_history_seed(messages) or None
+    home_history = any(row.get("display_kind") == HOME_HISTORY_DIGEST for row in messages or ())
     # The model always rides along: codex's home is shared, while the Hermes model is per profile/session,
     # so omitting it ran codex's own default instead of the selection.
     agent._codex_session = CodexAppServerSession(
@@ -728,6 +730,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed, auto_compact_token_limit=compact_limit,
+        history_seed_in_turn=home_history,
     )
 
 

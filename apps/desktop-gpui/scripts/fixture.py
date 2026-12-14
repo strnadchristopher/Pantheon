@@ -33,6 +33,7 @@ INSTANCE = "synthetic-owner"
 SEED = "fixture-seed"
 HOME = "fixture-shared-home"
 FORMER_HOME = "fixture-former-home"
+HOME_QUESTION = "Can you check the packaging build?"
 HOME_ATTENTION = "The release review routine found a failing packaging check. Please review the build artifacts."
 CANVAS_BOT = "canvas-persistent"
 CANVAS_CHAT = "canvas-normal"
@@ -1119,8 +1120,11 @@ class Fixture:
     def seed_home(self, sid, title, text=None):
         messages = [{"role": "assistant", "content": text}] if text else []
         if text and sid == HOME and self.home_migration:
-            messages.append({"role": "assistant", "content": "New thread started",
-                             "display_kind": "home_thread_boundary"})
+            messages[:0] = [
+                {"role": "user", "content": HOME_QUESTION, "archived": True},
+                {"role": "assistant", "content": "New thread started", "archived": True,
+                 "display_kind": "home_thread_boundary", "api_content": "Private Home fixture digest"},
+            ]
         self.sessions[sid] = {"title": title, "messages": messages, "running": False,
                               "seq": 0, "generation": 0, "prompts": []}
 

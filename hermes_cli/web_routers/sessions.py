@@ -849,7 +849,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     """
     from agent.compaction_display import project_compaction_message_for_display
     from session_rules.turns import (
-        is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
+        HOME_HISTORY_DIGEST, is_compaction_summary_message, is_compression_continuation_marker, steer_display_text,
+        withheld_prompt_text,
     )
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -869,6 +870,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
 
     projected_messages = []
     for message in messages:
+        if message.get('display_kind') == HOME_HISTORY_DIGEST:
+            continue
         message = _with_tool_call_labels(message)
         if coerce is not None:
             message = coerce(message)

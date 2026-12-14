@@ -8,7 +8,8 @@ import sqlite3
 import time
 from typing import Any, Optional
 from session_rules.turns import (
-    _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
+    _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, HOME_HISTORY_DIGEST, MODEL_ONLY_DISPLAY_METADATA_KEY,
+    split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
     mint_uid, coalesce_tool_call_id, COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
     restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND,
@@ -1085,7 +1086,8 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
 
 def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
-    return bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+    return (row["display_kind"] == HOME_HISTORY_DIGEST
+            or bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY)))
 
 
 def _display_identity(key: tuple[Any, ...]) -> bytes:

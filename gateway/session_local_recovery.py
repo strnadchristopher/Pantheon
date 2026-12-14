@@ -13,6 +13,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 # Every pre-multiplex standalone gateway wrote its local receipts under the default namespace,
 # whatever profile it was launched as. The suffix after this prefix is the receipt's own chat.
@@ -369,10 +370,10 @@ RESUME_HISTORY_BYTES = 3 * 1024 * 1024
 
 
 def _live_rows(store, target):
-    """The live transcript of physical *target* as replay dicts, each with its ``_row_id``."""
+    """Live rows for viewers, with durable row IDs for client actions."""
     from persistence.conversation.messages import ConversationRequest
     return [row.as_openai_message() for row in store.messages.read_conversation(
-        target, ConversationRequest(include_row_ids=True))]
+        target, ConversationRequest(include_row_ids=True)) if row.display_kind != HOME_HISTORY_DIGEST]
 
 
 class PreparedRows(NamedTuple):

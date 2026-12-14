@@ -6,14 +6,15 @@ that ran on another provider before ``/model`` switched to openai-codex, a sessi
 codex could not resume, or a thread retired mid-session (prompt composition change, wedged client)
 would otherwise start blind (#26035, #74712; direction from #26081 by @LeonSGP43).
 
-The seed rides on ``thread/start.developerInstructions`` after the prompt composition: codex inserts
-that as the first developer message of every request in the thread, so the cap below bounds a
-per-request cost and keeps the most recent turns (the ones the next answer depends on).
+The ordinary seed rides on ``thread/start.developerInstructions``. A Home digest and its neighboring
+turns instead provide historical context on the first input of a fresh thread.
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, List
+
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 # Tail cap on the rendered history; ~8k tokens, resent by codex on every request of the thread.
 MAX_HISTORY_SEED_CHARS = 32_000
@@ -35,7 +36,7 @@ def _text_of(content: Any) -> str:
 def _render_row(msg: dict[str, Any]) -> str:
     role = msg.get("role")
     content = msg.get("content")
-    if msg.get("display_kind") == "home_thread_boundary":
+    if msg.get("display_kind") == HOME_HISTORY_DIGEST:
         content = msg.get("api_content") or content
     text = _text_of(content).strip()
     if role == "user":
