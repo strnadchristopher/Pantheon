@@ -16,7 +16,7 @@ from agent.models_dev import ModelInfo
 class SelectionWarning:
     """A selection-time warning a surface must confirm before applying."""
 
-    kind: str  # "cost" | "data_policy" | "context_cache" | future guard kinds
+    kind: str  # "cost" | "data_policy" | "context" | "context_cache"
     title: str
     model: str
     provider: str
@@ -32,6 +32,8 @@ class SelectionContext:
 
     context_tokens: Optional[int] = None
     current_model: Optional[str] = None
+    target_context_window: Optional[int] = None
+    cache_threshold: Optional[int] = None
 
 
 def selection_context_for_agent(agent: object) -> Optional[SelectionContext]:
@@ -84,21 +86,44 @@ def _data_policy_guard(
 
 # Context-token threshold above which a mid-session switch asks for confirmation: providers key
 # prompt caches per model, so the first call after a switch re-reads the whole context uncached.
-DEFAULT_CONTEXT_CACHE_SWITCH_THRESHOLD = 100_000
+DEFAULT_CONTEXT_CACHE_SWITCH_THRESHOLD = 150_000
 
 
 def _context_cache_threshold() -> int:
-    """``model.switch_context_confirm_tokens`` from config.yaml (0 disables), else the default."""
     try:
         from hermes_cli.config import load_config
 
-        model_cfg = (load_config() or {}).get("model", {})
-        raw = model_cfg.get("switch_context_confirm_tokens") if isinstance(model_cfg, dict) else None
-        if raw is not None:
-            return max(0, int(raw))
+        config = load_config() or {}
+        model = config.get("model")
+        if isinstance(model, dict) and model.get("switch_context_confirm_tokens") is not None:
+            return max(0, int(model["switch_context_confirm_tokens"]))
+        return context_cache_threshold(config)
     except Exception:
-        pass
+        return DEFAULT_CONTEXT_CACHE_SWITCH_THRESHOLD
+
+
+def context_cache_threshold(config: dict) -> int:
+    """Use the owning profile's configured compaction cap, when present."""
+    compression = config.get("compression")
+    if isinstance(compression, dict) and compression.get("max_prompt_tokens") is not None:
+        try:
+            return max(0, int(compression["max_prompt_tokens"]))
+        except (TypeError, ValueError, OverflowError):
+            pass
     return DEFAULT_CONTEXT_CACHE_SWITCH_THRESHOLD
+
+
+def _context_window_guard(
+    model_name: str, provider: Optional[str], base_url: Optional[str], api_key: Optional[str],
+    model_info: Optional[ModelInfo], ctx: Optional[SelectionContext] = None) -> Optional[SelectionWarning]:
+    if ctx is None or ctx.context_tokens is None or not ctx.target_context_window:
+        return None
+    if ctx.context_tokens <= ctx.target_context_window:
+        return None
+    return SelectionWarning(
+        kind="context", title="Context Window Warning", model=model_name, provider=provider or "",
+        message=f"This chat has about {ctx.context_tokens:,} tokens, exceeding "
+                f"the {ctx.target_context_window:,}-token context window for {model_name}.")
 
 
 def _context_cache_guard(
@@ -113,7 +138,7 @@ def _context_cache_guard(
     current = (ctx.current_model or "").strip()
     if not target or (current and target == current):
         return None
-    threshold = _context_cache_threshold()
+    threshold = ctx.cache_threshold if ctx.cache_threshold is not None else _context_cache_threshold()
     tokens = int(ctx.context_tokens)
     if threshold <= 0 or tokens < threshold:
         return None
@@ -124,8 +149,7 @@ def _context_cache_guard(
         f"Switching to {target} makes the next reply re-read all of it uncached (providers key "
         "prompt caches per model) — a one-time full-price input cost.",
         "",
-        f"Threshold: model.switch_context_confirm_tokens (currently {threshold:,}; 0 disables this check).",
-        "Confirm only if you intend to switch now."])
+        f"The warning threshold is {threshold:,} tokens."])
     return SelectionWarning(
         kind="context_cache", title="Large Context Switch Warning", model=target,
         provider=(provider or "").strip(), message=message)
@@ -133,7 +157,7 @@ def _context_cache_guard(
 
 # Registry, evaluated in order. Add new guard classes here — never at the
 # individual surfaces.
-_GUARDS = (_cost_guard, _data_policy_guard, _context_cache_guard)
+_GUARDS = (_cost_guard, _data_policy_guard, _context_window_guard, _context_cache_guard)
 
 
 def selection_warnings(

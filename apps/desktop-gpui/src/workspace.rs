@@ -31,6 +31,8 @@ mod management;
 mod message_actions;
 #[path = "model_picker.rs"]
 mod model_picker;
+#[path = "model_switch_confirm.rs"]
+mod model_switch_confirm;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "pantheon_state.rs"]
@@ -304,7 +306,7 @@ pub struct Tile {
     pub(super) subscription_focus: FocusHandle,
     pub(super) subscription_index: usize,
     /// A guarded model pick the composer is asking about.
-    pub(super) model_confirm: Option<model_picker::ModelConfirm>,
+    model_confirm: Option<model_switch_confirm::ModelConfirm>,
     create_id: String,
     create_pending: bool,
     creating: Option<(String, bool)>,
@@ -909,6 +911,8 @@ enum Operation {
         session: String,
         choice: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     },
+    CompressForModel(u64),
+    ResumeAfterModelCompaction(u64, CompressionReceipt),
     ReadForkQuotas,
     /// A fresh quota read that a held send waits on to pick its subscription.
     RouteQuotas(u64),
@@ -1491,6 +1495,9 @@ The quick brown fox jumps over the lazy dog.
                 tile.subscription_pinned = pin;
                 tile.draft_model = previous;
             }
+            if tile.model_confirm.take().is_some() {
+                tile.notice = Some("Model change interrupted by a gateway disconnect".into());
+            }
             tile.prompts.clear();
         }
     }
@@ -1630,6 +1637,7 @@ The quick brown fox jumps over the lazy dog.
             Ok(id) => {
                 let timeout_secs = match &operation {
                     Operation::DecideUpstream => 1200,
+                    Operation::CompressForModel(_) => 1200,
                     Operation::Transcribe(_) => 120,
                     Operation::Native(pending) => u64::from(pending.request.timeout_secs()) + 5,
                     _ => 35,
@@ -1949,6 +1957,10 @@ The quick brown fox jumps over the lazy dog.
                 session,
                 choice,
             } => self.model_written(tile, &session, choice, reply, cx),
+            Operation::CompressForModel(key) => self.model_compressed(key, reply, cx),
+            Operation::ResumeAfterModelCompaction(key, receipt) => {
+                self.model_compaction_resumed(key, receipt, reply, cx)
+            }
             Operation::ReadModelCatalog => self.catalog_received(reply, cx),
             Operation::ReadForkQuotas => {
                 self.models.quotas = reply
@@ -3482,7 +3494,7 @@ The quick brown fox jumps over the lazy dog.
 
     pub fn click_send(&mut self, cx: &mut Context<Self>) {
         if self.can_send() {
-            self.send_tile(self.active, cx);
+            self.send_tile(self.active, false, cx);
         }
         cx.notify();
     }
@@ -3506,6 +3518,9 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
+        if tile.model_confirm.is_some() || tile.model_rollback.is_some() {
+            return false;
+        }
         if self.home_enabled()
             && self.home.saved.key == Some(tile.key)
             && !self.home.resolved
@@ -3569,12 +3584,12 @@ The quick brown fox jumps over the lazy dog.
                 self.answer(prompt.prompt_id.clone(), answer.text.clone(), cx);
             }
         } else if self.can_send() {
-            self.send_tile(self.active, cx);
+            self.send_tile(self.active, false, cx);
         }
         cx.notify();
     }
 
-    fn send_tile(&mut self, key: u64, cx: &mut Context<Self>) {
+    fn send_tile(&mut self, key: u64, use_selected_model: bool, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return;
         };
@@ -3612,6 +3627,10 @@ The quick brown fox jumps over the lazy dog.
             // Publish immediately. All admission paths share the same
             // settings and subscription fences, including retry.
             self.begin_optimistic_send(key, text, typed, cx);
+            if use_selected_model && let Some(tile) = self.tile_mut(key) {
+                // This send already has an explicit, confirmed route.
+                tile.routing = true;
+            }
             self.settle_composer_settings(key, true, cx);
         }
     }

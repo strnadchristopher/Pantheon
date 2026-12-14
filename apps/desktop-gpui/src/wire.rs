@@ -74,6 +74,8 @@ pub enum ModelReply {
 pub struct ModelReceipt {
     #[serde(default)]
     pub provider: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
     pub session_id: String,
     pub revision: u64,
     pub execution_generation: u64,
@@ -92,6 +94,68 @@ pub struct ModelConfirmation {
     pub confirm_message: String,
     #[serde(default)]
     pub target_model: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<ModelWarning>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModelWarning {
+    pub kind: String,
+}
+
+impl ModelConfirmation {
+    pub fn offers_compaction(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|warning| matches!(warning.kind.as_str(), "context" | "context_cache"))
+    }
+}
+
+method!(CompressSession, "session.mutate", CompressionReply, {
+    pub session_id: String,
+    pub request_id: String,
+    pub operation: &'static str,
+    pub expected_revision: u64,
+    pub expected_generation: u64,
+    pub payload: CompressPayload,
+});
+
+#[derive(Debug, Serialize)]
+pub struct CompressPayload {}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CompressionReply {
+    Unchanged(CompressionNoop),
+    Applied(CompressionReceipt),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionNoop {
+    pub status: Noop,
+    pub summary: CompressionSummary,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionSummary {
+    pub headline: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionReceipt {
+    pub session_id: String,
+    pub revision: u64,
+    pub execution_generation: u64,
+}
+
+impl CompressionReceipt {
+    pub fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
+        snapshot.session_id == self.session_id
+            && snapshot.revision == Some(self.revision)
+            && snapshot.execution_generation == self.execution_generation
+            && !snapshot.running
+    }
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1573,7 +1637,41 @@ mod model_reply_tests {
             "confirm_message": "This chat is larger than small's context window.",
             "warnings": [{"kind": "context", "title": "t", "message": "m"}]}));
         assert!(matches!(reply, ModelReply::Confirm(c) if c.confirm == "tok"
-            && c.target_model.as_deref() == Some("small")));
+            && c.target_model.as_deref() == Some("small") && c.offers_compaction()));
+    }
+
+    #[test]
+    fn a_completed_compaction_carries_the_fences_for_the_next_switch() {
+        let reply = serde_json::from_value::<super::CompressionReply>(json!({
+            "session_id": "s", "operation": "compress", "revision": 8, "execution_generation": 3,
+            "target_session_id": "continuation", "previous_target_session_id": "s",
+        }))
+        .unwrap();
+        let super::CompressionReply::Applied(receipt) = reply else {
+            panic!("expected a committed compression");
+        };
+        let mut snapshot = serde_json::from_value::<super::Snapshot>(json!({
+            "session_id": "s", "stored_session_id": "s", "revision": 8, "execution_generation": 3,
+            "running": false, "authority_epoch": 1, "replay_epoch": "1", "last_sequence": 7,
+            "subscription_id": "new-subscription", "info": {}
+        }))
+        .unwrap();
+        assert!(receipt.matches_snapshot(&snapshot));
+        snapshot.running = true;
+        assert!(!receipt.matches_snapshot(&snapshot));
+        snapshot.running = false;
+        snapshot.revision = Some(7);
+        assert!(!receipt.matches_snapshot(&snapshot));
+    }
+
+    #[test]
+    fn a_compression_noop_preserves_the_owners_reason() {
+        let reply = serde_json::from_value::<super::CompressionReply>(json!({
+            "status": "noop", "summary": {"headline": "Compression aborted", "note": "Summarizer unavailable"},
+        }))
+        .unwrap();
+        assert!(matches!(reply, super::CompressionReply::Unchanged(r)
+            if r.summary.note.as_deref() == Some("Summarizer unavailable")));
     }
 
     #[test]

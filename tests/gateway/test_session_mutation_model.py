@@ -692,21 +692,28 @@ async def test_guarded_model_target_commits_only_with_its_confirmation_token(tmp
 
 
 @pytest.mark.asyncio
-async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_agent(tmp_path, monkeypatch):
-    """The cached agent is evicted by every applied switch and absent after an owner restart, so the
-    large-context guard must measure from the session's persisted usage anchor; reading only a live
-    agent let the switch right after another one apply with no prompt."""
+@pytest.mark.parametrize(('tokens', 'window', 'cap', 'expected'), [
+    (80_000, 64_000, None, {'context'}),
+    (150_001, 1_000_000, None, {'context_cache'}),
+    (110_000, 1_000_000, None, set()),
+    (110_000, 1_000_000, 100_000, {'context_cache'}),
+    (160_000, 1_000_000, 200_000, set()),
+    (160_000, 64_000, None, {'context', 'context_cache'}),
+])
+async def test_model_switch_checks_the_persisted_context_without_a_resident_agent(
+    tmp_path, monkeypatch, tokens, window, cap, expected,
+):
+    """An evicted or restarted GUI chat still has the persisted occupancy and its profile's cap."""
     from types import SimpleNamespace
     from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
-    from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_authority import SessionAuthority
     from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
-    from hermes_cli import model_selection_guards, model_switch
-    monkeypatch.setattr(run, '_load_gateway_config', lambda *a: {})
-    monkeypatch.setattr(model_selection_guards, '_context_cache_threshold', lambda: 1000)
+    from agent import model_metadata
+    from hermes_cli import model_switch
+    monkeypatch.setattr(model_metadata, 'get_model_context_length', lambda *a, **k: window)
     monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
         success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
@@ -718,22 +725,28 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
     authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(db.scope.profile_dir),
                                  epoch=db.runtime.begin_epoch(instance_id='owner'))
     owner = AuthorityConnection(authority, object(), {'user_id': 'human'})
-    ref = create_local_session(authority, owner.actor, dict(request_id='m', source='cli', cwd=str(tmp_path),
+    ref = create_local_session(authority, owner.actor, dict(request_id='m', source='gui', cwd=str(tmp_path),
                                                             model='frozen', toolsets=[]))
     try:
+        if cap is not None:
+            (db.scope.profile_dir / 'config.yaml').write_text(
+                json.dumps({'compression': {'max_prompt_tokens': cap}}), encoding='utf-8')
         seed_messages(db, ref.session_id, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
         messages = conversation(db, ref.session_id)
         db.sessions.patch_model_config(ref.session_id, {
-            USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(250_000, 10, messages)})
+            USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(tokens, 10, messages)})
         snap = session_row(db, ref.session_id)
         response = await owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': {
             'session_id': ref.session_id, 'request_id': 'switch', 'operation': 'model',
             'payload': {'model': 'other-model'}, 'expected_revision': snap['runtime_revision'],
             'expected_generation': snap['runtime_generation']}})
         result = response['result']
-        assert result['status'] == 'confirmation_required', result
-        assert 'LARGE CONTEXT' in result['confirm_message']
-        assert session_row(db, ref.session_id)['model'] == snap['model']
+        if expected:
+            assert result.get('status') == 'confirmation_required', result
+            assert {warning['kind'] for warning in result['warnings']} == expected
+            assert session_row(db, ref.session_id)['model'] == snap['model']
+        else:
+            assert result.get('model') == 'other-model', result
     finally:
         await owner.close()
         store.close_all_db_handles()

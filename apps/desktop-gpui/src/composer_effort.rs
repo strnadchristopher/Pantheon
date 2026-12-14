@@ -28,6 +28,7 @@ impl Workspace {
             && !tile.routing
             && !tile.running
             && !tile.refreshing
+            && tile.model_confirm.is_none()
             && tile.model_rollback.is_none()
             && tile.submission.pending().is_none()
             && !tile

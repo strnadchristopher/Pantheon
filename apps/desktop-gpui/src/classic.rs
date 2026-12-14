@@ -200,7 +200,8 @@ impl Workspace {
             .as_ref()
             .and_then(|session| session.info.model.as_deref())
             .or(self.landing_model.as_deref());
-        column().gap(px(4.)).child(
+        let confirmation = self.model_confirmation(tile, palette, cx);
+        column().gap(px(4.)).children(confirmation).child(
             row()
                 .relative()
                 .min_h(px(38.))

@@ -76,6 +76,8 @@ async def prepare_model(authority, live, payload, prepared):
         resolution = {**resolution, 'fork_subscriptions': latest.get('fork_subscriptions')}
 
 
+    custom_providers = get_compatible_custom_providers(resolution)
+
     def switch(**kwargs):
         if fork_provider:
             result = switch_result(payload['model'], payload['provider'], resolution, current.provider)
@@ -86,12 +88,13 @@ async def prepare_model(authority, live, payload, prepared):
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
-        custom_providers=get_compatible_custom_providers(resolution))
+        custom_providers=custom_providers)
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed')
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
-        authority, live, payload, prepared['snapshot'], current, result)
+        authority, live, payload, prepared['snapshot'], current, result,
+        config=config, custom_providers=custom_providers, use_profile_config=not old.ignore_user_config)
     if refusal is not None:
         return refusal
     frozen = old.config()
@@ -364,6 +367,7 @@ def _alias_credential(authority, result):
 
 
 def _persisted_selection_context(authority, snapshot, current):
+    from agent.model_metadata import estimate_request_tokens_rough
     from agent.usage_anchor import persisted_anchor_tokens
     from gateway.session_persistence import authority_persistence
     from hermes_cli.model_selection_guards import SelectionContext
@@ -371,18 +375,24 @@ def _persisted_selection_context(authority, snapshot, current):
     store = authority_persistence(authority)
     history = [m.as_openai_message() for m in store.messages.read_conversation(target)]
     tokens = persisted_anchor_tokens(store, target, history, persistence=store)
+    if tokens is None and history:
+        tokens = estimate_request_tokens_rough(history)
     return SelectionContext(context_tokens=tokens, current_model=current.model or None) if tokens else None
 
 
-async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
-    """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
+async def _selection_guard_refusal(
+    authority, live, payload, snapshot, current, result, *, config, custom_providers, use_profile_config,
+):
+    """The shared model selection guards run before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
     token bound to the resolved target, the selection it replaces and the session revision; nothing
     is written. Only that exact token in ``payload['confirm']`` applies it: a stale or foreign
     token (target re-resolved elsewhere, another switch landed, a turn settled) gets a fresh
     refusal, never a silent apply."""
     import hashlib
-    from hermes_cli.model_selection_guards import combined_message, selection_context_for_agent, selection_warnings
+    from hermes_cli.model_selection_guards import (
+        combined_message, context_cache_threshold, selection_context_for_agent, selection_warnings)
+    from hermes_cli.model_switch import resolve_display_context_length_async
     from hermes_cli.route_identity import normalize_route_base_url
     lookup = (getattr(authority.runner, '_resident_agent_for', None)
               or getattr(authority.runner, '_cached_agent_for', None))
@@ -393,10 +403,26 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
         # persisted usage anchor still measures the context at stake, so the large-context guard
         # does not go quiet on exactly the switch that follows another one.
         context = await asyncio.to_thread(_persisted_selection_context, authority, snapshot, current)
+    base_url = result.base_url or current.base_url
+    api_key = result.api_key or current.api_key
+    if context is not None:
+        from gateway.session_policy import profile_config
+        # Model policy can be frozen for this conversation. The warning threshold belongs
+        # to the owning profile and should follow edits to its compaction settings.
+        warning_config = await asyncio.to_thread(profile_config, authority) if use_profile_config else config
+        model_cfg = config.get('model') or {}
+        window = await resolve_display_context_length_async(
+            result.new_model, result.target_provider, base_url=base_url, api_key=api_key,
+            model_info=result.model_info, custom_providers=custom_providers,
+            config_context_length=model_cfg.get('context_length'),
+            configured_model=current.model, configured_provider=current.provider,
+            configured_base_url=current.base_url)
+        context = replace(context, current_model=current.model, target_context_window=window,
+                          cache_threshold=context_cache_threshold(warning_config))
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,
-        base_url=result.base_url or current.base_url, api_key=result.api_key or current.api_key,
+        base_url=base_url, api_key=api_key,
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None
