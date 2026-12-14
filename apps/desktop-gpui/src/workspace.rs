@@ -13,6 +13,8 @@ mod busy_input;
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
+#[path = "prompt_cap_settings.rs"]
+mod prompt_cap;
 #[path = "composer_effort.rs"]
 mod composer_effort;
 #[path = "workspace_dictation.rs"]
@@ -891,6 +893,7 @@ enum Operation {
         session: String,
     },
     Cleanup(cleanup::Action),
+    PromptCap(prompt_cap::Action),
     ReadUiSettings,
     WriteUiSettings,
     ReadWritingStyle,
@@ -956,6 +959,7 @@ pub struct Workspace {
     pub machines: machines::Machines,
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
+    prompt_cap: prompt_cap::Settings,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -1112,6 +1116,7 @@ impl Workspace {
             machines,
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
+            prompt_cap: prompt_cap::Settings::new(cx),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
@@ -1324,6 +1329,7 @@ The quick brown fox jumps over the lazy dog.
         self.requests.clear();
         self.native.host.disconnect();
         self.cleanup.reset();
+        self.prompt_cap.reset();
         self.updates.busy = false;
         self.updates.opening = false;
         self.held.clear();
@@ -1425,6 +1431,7 @@ The quick brown fox jumps over the lazy dog.
         self.home_disconnected();
         self.native.host.disconnect();
         self.cleanup.reset();
+        self.prompt_cap.reset();
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
@@ -1719,6 +1726,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Activity(_)
                         | Operation::ActiveList
                         | Operation::Cleanup(..)
+                        | Operation::PromptCap(..)
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
@@ -1933,6 +1941,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::Cleanup(action) => {
                 self.finish_cleanup(action, action.decode(reply), cx);
             }
+            Operation::PromptCap(action) => self.finish_prompt_cap(action, reply, cx),
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());
                 self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
@@ -3984,6 +3993,7 @@ The quick brown fox jumps over the lazy dog.
                 self.settings_focus[self.settings_tab].focus(window);
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
+                self.request_prompt_cap(prompt_cap::Action::Read, cx);
                 self.read_board_settings(None, cx);
             }
             Overlay::History => {

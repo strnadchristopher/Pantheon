@@ -145,6 +145,21 @@ def test_digest_does_not_open_tail_on_a_tool_message():
     assert out[1]["role"] != "tool"
 
 
+def test_cold_review_digests_even_a_short_transcript_with_large_tool_results(monkeypatch):
+    from types import SimpleNamespace
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    monkeypatch.setattr("agent.prompt_cache_clock.prompt_cache_is_cold", lambda _agent: True)
+    messages = [_msg("user", "Review the packaging run"),
+                _msg("assistant", "", tool_calls=[{"function": {"name": "terminal", "arguments": "{}"}}]),
+                _msg("tool", "Packaging failed. " + "trace " * 120_000),
+                _msg("assistant", "The bundle was rebuilt.")]
+    result = br._review_history(SimpleNamespace(compression_max_prompt_tokens=150_000), messages, False)
+    assert estimate_messages_tokens_rough(result) < 12_000
+    assert "Packaging failed" in result[0]["content"]
+    assert result[-1] == messages[-1]
+
+
 
 
 # ---------------------------------------------------------------------------

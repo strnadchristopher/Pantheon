@@ -26,16 +26,20 @@ def test_attention_uses_full_agent_result_and_effective_profile_preferences(tmp_
 def test_scheduler_queues_attention_even_without_an_external_route(tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     text = 'The packaging routine found a failing check.'
-    monkeypatch.setattr(scheduler, 'run_job', lambda job, **kw: (True, 'audit output', text, None))
+    def run_job(job, **_kwargs):
+        job['_run_session_id'] = 'packaging-run'
+        return True, 'audit output', text, None
+    monkeypatch.setattr(scheduler, 'run_job', run_job)
     job = jobs.create_job(prompt='synthetic review', schedule='every 1h', deliver='local')
     scheduler.run_one_job(job)
     execution = executions.latest_execution(job['id'])
     assert delivery_queue.get_status(execution['id'])['status'] == 'pending'
     delivered = []
     monkeypatch.setattr('gateway.session_home.deliver_attention',
-                        lambda home, queued, content: delivered.append((home, queued['execution_id'], content)))
+                        lambda home, queued, content: delivered.append((home, queued, content)))
     scheduler.drain_delivery_queue({}, None)
-    assert delivered == [(tmp_path, execution['id'], text)]
+    assert delivered == [(tmp_path, {'execution_id': execution['id'], 'id': job['id'],
+                                     'session_id': 'packaging-run'}, text)]
     scheduler.drain_delivery_queue({}, None)
     assert len(delivered) == 1
 

@@ -258,6 +258,8 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
     multimodal turn's flattened injected context back)."""
     fields = scaffolding_replay_fields(msg)
+    if msg.get("display_kind") == "home_thread_boundary":
+        fields["display_kind"] = "home_thread_boundary"
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     return fields

@@ -28,6 +28,17 @@ def _compressor(protect_first_n: int = 1) -> ContextCompressor:
     )
 
 
+def test_large_carried_summary_keeps_room_for_new_turns():
+    compressor = _compressor()
+    compressor._previous_summary = "original decision\n" + "stale output " * 20_000 + "\nlatest status"
+    messages = compressor._build_summary_prompt("new result", 5_000, None, "", True)
+    source = messages[-1]["content"]
+    assert len(source) < 33_000
+    assert "original decision" in source
+    assert "latest status" in source
+    assert source.endswith("new result")
+
+
 def _messages_with_handoff(summary_body: str):
     return [
         {"role": "system", "content": "system prompt"},

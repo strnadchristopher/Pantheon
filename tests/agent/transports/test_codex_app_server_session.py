@@ -197,6 +197,18 @@ class TestLifecycle:
         assert "developerInstructions" not in params
         assert params["personality"] == "none"
 
+    @pytest.mark.parametrize("resume", [None, "stored-thread"])
+    def test_compaction_cap_reaches_native_thread_config(self, resume):
+        client = FakeClient()
+        if resume:
+            client.request = lambda method, params, **_kw: (
+                client.requests.append((method, params)) or {"thread": {"id": resume}})
+        session = make_session(client, resume_thread_id=resume, auto_compact_token_limit=150_000)
+        session.ensure_started()
+        method, params = client.requests[-1]
+        assert method == ("thread/resume" if resume else "thread/start")
+        assert params["config"] == {"model_auto_compact_token_limit": 150_000}
+
     def test_named_custom_provider_selects_codex_model_provider(self, monkeypatch):
         """#75186: for ``provider=custom`` + a configured ``providers.<name>`` entry, the session built by
         ``_ensure_codex_session`` sends ``model`` + ``modelProvider=<name>`` on thread/start and never the

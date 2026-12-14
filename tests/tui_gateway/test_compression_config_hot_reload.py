@@ -124,8 +124,8 @@ def _default_cap():
 
 
 def _with_default_cap(trigger: int) -> int:
-    cap = _default_cap()
-    return min(trigger, cap) if cap else trigger
+    from agent.compaction_config import max_prompt_tokens_from_config
+    return min(trigger, max_prompt_tokens_from_config({}), _default_cap() or trigger)
 
 
 def test_clearing_threshold_tokens_restores_default_cap(monkeypatch):
@@ -156,6 +156,7 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
         threshold_percent=0.85,
         config_context_length=1_000_000,
         threshold_tokens_cap=_default_cap(),
+        max_prompt_tokens=150_000,
         quiet_mode=True,
     )
     agent = SimpleNamespace(
@@ -180,6 +181,16 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
     assert compressor.threshold_tokens_cap == _default_cap()
     # threshold is absent too, so the derived 0.50 ratio applies under the default cap.
     assert compressor.threshold_tokens == _with_default_cap(500_000)
+
+
+def test_max_prompt_tokens_changes_apply_and_zero_restores_ratio(monkeypatch):
+    session, compressor = _session_with_compressor()
+    _sync_with_cfg(monkeypatch, session, {"compression": {"max_prompt_tokens": 125_000}})
+    assert compressor.threshold_tokens == 125_000
+    assert not compressor.should_defer_preflight_to_real_usage(125_000)
+
+    _sync_with_cfg(monkeypatch, session, {"compression": {"max_prompt_tokens": 0}})
+    assert compressor.threshold_tokens > 150_000
 
 
 

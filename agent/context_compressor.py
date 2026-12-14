@@ -2550,9 +2550,9 @@ class ContextCompressor(
         return base_percent, effective_percent, threshold
 
     def _effective_threshold_cap(self, context_length: int) -> int | None:
-        """The configured ``threshold_tokens`` cap clamped to the window; None when no cap is configured."""
-        cap = self.threshold_tokens_cap
-        return min(cap, context_length) if cap is not None and cap > 0 else None
+        """Both configured ceilings apply; a legacy cap can be stricter than the new limit."""
+        caps = [cap for cap in (self.threshold_tokens_cap, self.max_prompt_tokens) if cap and cap > 0]
+        return min(context_length, *caps) if caps else None
 
     def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
         """The trigger ``update_model`` would install, without mutating state."""
@@ -2653,6 +2653,7 @@ class ContextCompressor(
         base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
         api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
         model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        max_prompt_tokens: int | None = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,
@@ -2671,6 +2672,7 @@ class ContextCompressor(
         self.threshold_percent = self._base_threshold_percent
         # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        self.max_prompt_tokens = self._coerce_threshold_tokens_cap(max_prompt_tokens)
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
         self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n
@@ -2704,7 +2706,6 @@ class ContextCompressor(
         self._micro_compact_enabled = False
         self._reset_micro_compact_cursor_state()
         self._micro_compact_defrag_threshold_tokens = 2000
-        # Set when _defrag_rolling_summary pops _DB_PERSISTED_MARKER in place; finalize_turn resets the flush cursor.
         # Set by _defrag_rolling_summary when it pops _DB_PERSISTED_MARKER from a live dict in place;
         # consumed by finalize_turn to invalidate the agent's bounded flush-scan cursor (sibling of the
         # #75170 site).
@@ -2713,12 +2714,9 @@ class ContextCompressor(
         # Cadence dial: how often the cache-breaking pass is paid. 1 = every turn.
         self._micro_compact_every_n_turns: int = 1
         # Deferred: get_model_context_length() may issue a sync HTTP probe that must not block construction.
-        # Floor and cap are applied on first resolution (see _resolve_context_length / threshold_tokens).
         # The small-context threshold floor and the absolute threshold cap both need the resolved window, so
         # they are applied on first resolution (see _resolve_context_length / the threshold_tokens property)
-        # instead of here. update_model() re-derives the floor for a new window from
-        # _config_threshold_percent (the raw config value snapshotted above), so switching small -> large
-        # correctly drops back to the configured value. See #32221.
+        # instead of here. update_model() re-derives the floor from the raw config (#32221).
         self._config_context_length = config_context_length
         self._configured_threshold_percent = self.threshold_percent
         self._resolved_context_length: int | None = None
@@ -2830,6 +2828,8 @@ class ContextCompressor(
         usage, or the estimate would be the only signal and compression could never fire (#2153);
         the overflow handler compacts reactively in every case."""
         if rough_tokens < self.threshold_tokens:
+            return False
+        if self.max_prompt_tokens and rough_tokens >= self.max_prompt_tokens:
             return False
         if self.awaiting_real_usage_after_compression:
             return True
@@ -3621,8 +3621,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         _session_log_section = _LEAN_SESSION_LOG_SECTION if getattr(self, "tail_mode", "lean") == "lean" else ""
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
-            # Iterative update. Bound the previous summary too: a rehydrated handoff can be huge.
-            _bounded_previous_summary = self._bound_summary_input(self._previous_summary)
+            # A restored handoff must leave most of the auxiliary budget for the new turns.
+            _bounded_previous_summary = self._bound_summary_input(self._previous_summary, max_chars=32_000)
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.

@@ -18,7 +18,8 @@ def _tui_compression_config_signature(cfg: dict | None) -> tuple:
     keys = GatewayRunner._extract_cache_busting_config(cfg)
     picked = {k: v for k, v in keys.items() if k.startswith("compression.") or k == "model.context_length"}
     compression = cfg.get("compression") if isinstance(cfg, dict) and isinstance(cfg.get("compression"), dict) else {}
-    picked.update({f"compression.{k}": compression.get(k) for k in ("idle_compact_after_seconds", "tail_mode")})
+    picked.update({f"compression.{k}": compression.get(k)
+                   for k in ("idle_compact_after_seconds", "tail_mode", "max_prompt_tokens")})
     return tuple(sorted(picked.items()))
 
 
@@ -97,8 +98,10 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     cfg = cfg if isinstance(cfg, dict) else {}
     compression = cfg.get("compression") if isinstance(cfg.get("compression"), dict) else {}
     from agent.agent_init import config_context_length_for_runtime, set_config_context_length
+    from agent.compaction_config import apply_live_prompt_cap
     enabled_raw = compression.get("enabled", True)
     agent.compression_enabled = enabled_raw if isinstance(enabled_raw, bool) else str(enabled_raw).lower() in {"true", "1", "yes"}
+    apply_live_prompt_cap(agent, cfg)
     agent.codex_responses_native_compaction = is_truthy_value(compression.get("codex_responses_native", False))
     agent.compression_checkpoint_required = is_truthy_value(compression.get("checkpoint_required"), default=False)
     native_threshold_raw = compression.get("codex_responses_compact_threshold", 200_000)

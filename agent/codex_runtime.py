@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 from agent.activity_ledger import ActivityKind, observe_call, observe_tool_call
+from agent.compaction_config import compact_trigger
 from agent.continuation_liveness import NUDGE, check_false_continuation
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
@@ -658,16 +659,26 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
+    compact_limit = None
+    if (getattr(agent, "compression_enabled", True)
+            and getattr(agent, "compression_max_prompt_tokens", 0)
+            and getattr(agent, "codex_app_server_auto_compaction", "native") != "off"):
+        compact_limit = compact_trigger(agent, agent.context_compressor)
+    resume_for_limit_change = None
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an
         # in-place switch to or from a named custom provider retires the thread too.
         recorded = getattr(agent, "_codex_session_prompt", None)
-        if recorded is None or (recorded == developer_instructions
-                                and getattr(agent, "_codex_session_model_provider", None) == model_provider):
+        same_prompt = (recorded == developer_instructions
+                       and getattr(agent, "_codex_session_model_provider", None) == model_provider)
+        if recorded is None or (same_prompt and getattr(agent, "_codex_session_compact_limit", None) == compact_limit):
             return
+        if same_prompt:
+            resume_for_limit_change = _stored_codex_thread_id(agent)
         _close_codex_session(agent)
-    resume_thread_id = None if getattr(agent, "_codex_session_prompt", None) is not None else _stored_codex_thread_id(agent)
+    resume_thread_id = (resume_for_limit_change if getattr(agent, "_codex_session_prompt", None) is not None
+                        else _stored_codex_thread_id(agent))
     from agent.runtime_cwd import resolve_agent_cwd
     from agent.transports.codex_app_server_session import CodexAppServerSession, _ServerRequestRouting
     from hermes_cli.codex_runtime_switch import get_configured_codex_binary
@@ -701,6 +712,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # The recorded composition stays the bare prompt: the seed must not make the next turn retire the thread.
     agent._codex_session_prompt = developer_instructions
     agent._codex_session_model_provider = model_provider
+    agent._codex_session_compact_limit = compact_limit
     from agent.codex_runtime_history_seed import render_history_seed
     history_seed = render_history_seed(messages) or None
     # The model always rides along: codex's home is shared, while the Hermes model is per profile/session,
@@ -712,7 +724,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         on_event=make_codex_app_server_event_bridge(agent),
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
-        resume_thread_id=resume_thread_id, history_seed=history_seed,
+        resume_thread_id=resume_thread_id, history_seed=history_seed, auto_compact_token_limit=compact_limit,
     )
 
 

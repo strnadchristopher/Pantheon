@@ -576,11 +576,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # are floored at 0.75 (raise-only) so compaction doesn't fire with half the window free; set
         # above 0.75 to override the floor.
         "threshold": 0.50,
-        # threshold_tokens: optional absolute token cap — when set, compression triggers at the
-        # lower of the ratio threshold and this count. Clamped to the model's context length.
-        # Off by default: no single count suits windows from 64K to 1M+, so the ratio decides.
-        "threshold_tokens": None,
-        # "progress_notices": False,    # opt-in (#52995): when True, routine compression
+        "threshold_tokens": None,  # optional legacy ceiling on the ratio threshold
+        "max_prompt_tokens": 150_000,  # cap the trigger even on 1M models; 0 disables this ceiling
         "target_ratio": 0.20,         # fraction of threshold to preserve as recent tail
         # tail_mode: "lean" = clamped 2.5%-of-window tail (10K floor / 25K cap) plus chunked
         # digests, anchor index, verbatim user messages and session_search pointers in the summary
@@ -2105,6 +2102,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Automatic cleanup of ~/.hermes/state.db, which otherwise grows without bound and slows FTS5
     # inserts, /resume listing, and insights queries.
     "sessions": {
+        "home_thread_idle_seconds": 300,  # start a new Home thread after this idle gap; 0 disables
         # Prune ENDED sessions inactive for retention_days (activity = freshest of live activity /
         # latest message / creation) about once per min_interval_hours at CLI/gateway/cron startup.
         # Open, pinned, or mid-turn sessions are never deleted; stale automation sessions whose

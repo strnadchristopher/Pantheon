@@ -120,9 +120,14 @@ async def admit_attention(authority, job, text):
     async with async_owner_scope(authority):
         ref = await resolve(authority, actor)
         request_id = 'home:' + str(job['execution_id'])
+        metadata = {'home_result': True}
+        reference = {key: value for key, value in (('job', job.get('id')), ('session', job.get('session_id')))
+                     if isinstance(value, str) and value}
+        if reference:
+            metadata['home_routine'] = reference
         try:
             return await _admit_local_delivery(
-                authority, ref.session_id, text, {'home_result': True}, request_id=request_id)
+                authority, ref.session_id, text, metadata, request_id=request_id)
         except AuthorityRefusal as exc:
             if exc.reason != 'admission_conflict':
                 raise
