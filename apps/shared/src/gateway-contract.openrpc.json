@@ -7873,6 +7873,51 @@
         "title": "BoardConfigureParams",
         "type": "object"
       },
+      "BoardDeleteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ],
+        "title": "BoardDeleteParams",
+        "type": "object"
+      },
+      "BoardDeleteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "BoardDeleteResult",
+        "type": "object"
+      },
       "BoardListResult": {
         "additionalProperties": false,
         "properties": {
@@ -10927,6 +10972,11 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "home": {
+            "default": false,
+            "title": "Home",
+            "type": "boolean"
           },
           "session_id": {
             "default": "",
@@ -50011,6 +50061,18 @@
             ],
             "default": null,
             "title": "Child Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
           }
         },
         "required": [
@@ -56231,6 +56293,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.board.delete",
+      "summary": "Delete a To Do card. A chat it was linked to is kept.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardDeleteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardDeleteResult"
         }
       }
     },

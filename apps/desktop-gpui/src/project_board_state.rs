@@ -11,7 +11,8 @@ use gpui::{
 use hermes_desktop_gpui::{
     gateway::Reply,
     project_board::{
-        self as model, Action, Begin, Board, BoardSettings, Memory, PrMode, SavedDraft, Status,
+        self as model, Action, Begin, Board, BoardSettings, Delete, Memory, PrMode, SavedDraft,
+        Status,
     },
     sidebar_motion::Motion,
     workspace_lifecycle::OverlayAction,
@@ -53,6 +54,16 @@ pub(crate) enum BoardOp {
         project: Option<String>,
         token: u64,
     },
+    Delete {
+        project: String,
+        id: String,
+    },
+}
+
+/// The right-click menu on a To Do card.
+pub(crate) struct CardMenu {
+    pub card: String,
+    pub position: Point<Pixels>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +196,8 @@ pub(crate) struct Boards {
     focused_card: Option<String>,
     focus_next: Option<FocusNext>,
     pub confirm: Option<MergeConfirm>,
+    pub card_menu: Option<CardMenu>,
+    pub card_menu_focus: Option<FocusHandle>,
     pub global: Load<BoardSettings>,
     pub settings: BTreeMap<String, Load<BoardSettings>>,
     /// A refused settings change, by project ("" for the global default).
@@ -233,6 +246,8 @@ impl Boards {
             focused_card: None,
             focus_next: None,
             confirm: None,
+            card_menu: None,
+            card_menu_focus: None,
             global: Load::Idle,
             settings: BTreeMap::new(),
             settings_note: BTreeMap::new(),
@@ -323,6 +338,16 @@ impl Boards {
 }
 
 impl Workspace {
+    /// Older gateways have no `projects.board.delete`: they get no Delete.
+    pub(crate) fn board_delete_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == "project-board-delete-v1")
+        })
+    }
+
     pub(crate) fn board_supported(&self) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| {
             runtime
@@ -460,6 +485,7 @@ impl Workspace {
         }
         self.boards.picker = false;
         self.boards.confirm = None;
+        self.boards.card_menu = None;
         self.boards.board(&project);
         self.list_board(cx);
         self.read_board_settings(Some(project), cx);
@@ -481,6 +507,7 @@ impl Workspace {
         self.boards.open = false;
         self.boards.picker = false;
         self.boards.confirm = None;
+        self.boards.card_menu = None;
         self.boards.press = None;
         self.boards.drag = None;
         self.boards.focus_next = None;
@@ -577,6 +604,7 @@ impl Workspace {
         self.boards.closing = None;
         self.boards.confirm = None;
         self.boards.picker = false;
+        self.boards.card_menu = None;
         if !self.boards.panel_motion.open() {
             self.boards.panel_motion.set(
                 true,
@@ -1085,6 +1113,110 @@ impl Workspace {
         }
     }
 
+    /// Right-click (or the menu key) on a To Do card.
+    pub(crate) fn open_board_card_menu(
+        &mut self,
+        id: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.board_delete_supported() || self.boards.drag.is_some() {
+            return;
+        }
+        let todo = self.boards.current().is_some_and(|(project, board)| {
+            board
+                .view(project, &id)
+                .is_some_and(|view| view.status == Status::Todo && view.pending.is_none())
+        });
+        if !todo {
+            return;
+        }
+        self.boards.press = None;
+        self.boards.picker = false;
+        let focus = self
+            .boards
+            .card_menu_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.boards.card_menu = Some(CardMenu { card: id, position });
+        focus.focus(window);
+        cx.notify();
+    }
+
+    /// From the keyboard: at the card's lower right.
+    pub(crate) fn board_card_menu_from_keys(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.boards.card_bounds.borrow().get(&id).copied();
+        let position = bounds.map_or_else(
+            || gpui::point(gpui::px(240.), gpui::px(120.)),
+            |bounds| gpui::point(bounds.right() - gpui::px(6.), bounds.bottom() - gpui::px(4.)),
+        );
+        self.open_board_card_menu(id, position, window, cx);
+    }
+
+    /// Close the menu; focus goes back to its card.
+    pub(crate) fn close_board_card_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.boards.card_menu.take() else {
+            return false;
+        };
+        self.boards.focus_next = Some(FocusNext::Card(menu.card));
+        cx.notify();
+        true
+    }
+
+    /// Delete a To Do card. A chat it was shelved from stays a regular chat.
+    pub(crate) fn delete_board_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.boards.card_menu = None;
+        let Some(project) = self.boards.project.clone() else {
+            return;
+        };
+        let editing = self
+            .boards
+            .body
+            .as_ref()
+            .is_some_and(|(panel, _)| panel.project == project && panel.card == id);
+        if editing {
+            // Its words go with it; nothing is saved on the way out.
+            self.boards.body = None;
+        }
+        match self.boards.board(&project).delete(&id) {
+            Delete::Gone | Delete::AfterSave => {}
+            Delete::Send => self.send_board_delete(project, id, cx),
+            Delete::Busy => {
+                self.boards.focus_next = Some(FocusNext::Card(id));
+                cx.notify();
+                return;
+            }
+        }
+        // The panel shows nothing now if it showed this card.
+        self.sync_board_panel(cx);
+        self.boards.focus_next = Some(FocusNext::Board);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn send_board_delete(&mut self, project: String, id: String, cx: &mut Context<Self>) {
+        let sent = self.call(
+            Operation::Board(BoardOp::Delete {
+                project: project.clone(),
+                id: id.clone(),
+            }),
+            model::DeleteCard {
+                project_id: project.clone(),
+                id: id.clone(),
+            },
+            cx,
+        );
+        if !sent {
+            self.boards.board(&project).delete_refused(&id, "Offline");
+        }
+    }
+
     /// Merge shows exactly what will merge, and waits for the person.
     fn begin_merge(&mut self, id: String, cx: &mut Context<Self>) {
         let Some((project, board)) = self.boards.current() else {
@@ -1556,6 +1688,10 @@ impl Workspace {
             BoardOp::Save { project, id } => match reply.decode::<model::SaveCard>() {
                 Ok(saved) => {
                     let queued = self.boards.board(&project).save_done(saved.card);
+                    // A new item deleted while its first save was out goes now.
+                    if self.boards.board(&project).delete_after_save(&id) {
+                        self.send_board_delete(project.clone(), id.clone(), cx);
+                    }
                     // Words typed while that save was out follow it.
                     self.send_board_save(project.clone(), id.clone(), cx);
                     if queued.is_some() {
@@ -1623,6 +1759,20 @@ impl Workspace {
                     }
                     Err(reason) => self.configure_failed(key, token, reason, cx),
                 }
+            }
+            BoardOp::Delete { project, id } => {
+                match reply.decode::<model::DeleteCard>() {
+                    Ok(_) => {
+                        self.boards.board(&project).delete_done(&id);
+                        // A chat it was shelved from is listed again.
+                        self.refresh_list(false, cx);
+                    }
+                    Err(reason) => {
+                        self.boards.board(&project).delete_refused(&id, &reason);
+                        self.list_board(cx);
+                    }
+                }
+                self.sync_board_panel(cx);
             }
         }
         self.schedule_save(cx);
@@ -1882,6 +2032,9 @@ impl Workspace {
             return false;
         }
         if self.board_cancel_drag(cx) {
+            return true;
+        }
+        if self.close_board_card_menu(cx) {
             return true;
         }
         if self.boards.confirm.take().is_some() || std::mem::take(&mut self.boards.picker) {

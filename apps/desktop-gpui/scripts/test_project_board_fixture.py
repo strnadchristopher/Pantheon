@@ -26,6 +26,23 @@ class ProjectBoardFixture(unittest.TestCase):
                                                      "revision": revision, "action": "shelve"})["card"]
         self.assertEqual((stopped["title"], stopped["body"]), (body, body))
 
+    def test_delete_takes_only_to_do_and_unshelves_the_chat(self):
+        state = self.make()
+        lane = state.board
+        card = next(c for c in lane.cards.values() if c["session_id"] == "board-login")
+        stopped = lane.request("projects.board.act", {"project_id": "p_gimme", "id": card["id"],
+                                                     "revision": card["revision"], "action": "shelve"})["card"]
+        self.assertTrue(state.sessions["board-login"].get("board_shelved"))
+        busy = next(c for c in lane.cards.values() if c["status"] != "todo")
+        with self.assertRaises(ValueError):
+            lane.request("projects.board.delete", {"project_id": "p_gimme", "id": busy["id"]})
+        gone = {"project_id": "p_gimme", "id": stopped["id"]}
+        self.assertEqual(lane.request("projects.board.delete", gone), {"deleted": True})
+        self.assertEqual(lane.request("projects.board.delete", gone), {"deleted": False})
+        self.assertNotIn("board_shelved", state.sessions["board-login"])
+        shown = lane.request("projects.board.list", {"project_id": "p_gimme"})["cards"]
+        self.assertNotIn(stopped["id"], [c["id"] for c in shown])
+
     def make(self, seeded=True, directory=None):
         if directory is None:
             self.directory = tempfile.TemporaryDirectory()

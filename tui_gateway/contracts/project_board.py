@@ -49,6 +49,15 @@ class BoardSaveParams(BoardProjectParams):
     revision: int = 0
 
 
+class BoardDeleteParams(BoardProjectParams):
+    id: str
+
+
+class BoardDeleteResult(Result):
+    # False when the card was already gone: a retried delete is not an error.
+    deleted: bool
+
+
 class BoardActParams(BoardProjectParams):
     id: str
     revision: int
@@ -78,5 +87,7 @@ class BoardSettings(Result):
 canonical_method('projects.board.list', params=BoardProjectParams, result=BoardListResult)
 canonical_method('projects.board.save', params=BoardSaveParams, result=BoardCardResult)
 canonical_method('projects.board.act', params=BoardActParams, result=BoardCardResult)
+canonical_method('projects.board.delete', params=BoardDeleteParams, result=BoardDeleteResult,
+                 doc='Delete a To Do card. A chat it was linked to is kept.')
 canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)
 canonical_method('projects.board.configure', params=BoardConfigureParams, result=BoardSettings)

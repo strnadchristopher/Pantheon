@@ -2712,6 +2712,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
+  title?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
@@ -5195,6 +5196,14 @@ export interface BoardActParams {
   expected_head_sha?: string
   expected_base?: string
 }
+export interface BoardDeleteParams {
+  profile?: string | null
+  project_id: string
+  id: string
+}
+export interface BoardDeleteResult {
+  deleted: boolean
+}
 export interface BoardSettingsParams {
   profile?: string | null
   project_id?: string
@@ -5850,6 +5859,7 @@ export interface SessionProjectBadge {
 }
 export interface CanonicalResumeParams {
   profile?: string | null
+  home?: boolean
   session_id?: string
   title?: string | null
   latest?: 'cli' | 'tui' | null
@@ -7961,6 +7971,8 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   'projects.board.configure': { params: BoardConfigureParams; result: BoardSettings }
+  /** Delete a To Do card. A chat it was linked to is kept. */
+  'projects.board.delete': { params: BoardDeleteParams; result: BoardDeleteResult }
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
@@ -8064,6 +8076,7 @@ export const CANONICAL_RPC_METHODS = [
   'profiles.list',
   'projects.board.act',
   'projects.board.configure',
+  'projects.board.delete',
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',

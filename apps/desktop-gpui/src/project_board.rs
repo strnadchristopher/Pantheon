@@ -200,6 +200,13 @@ pub struct CardReply {
     pub card: Card,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeleteReply {
+    /// False when the card was already gone.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrMode {
@@ -261,6 +268,10 @@ board_method!(ActOnCard, "projects.board.act", CardReply, {
     pub expected_head_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
+});
+board_method!(DeleteCard, "projects.board.delete", DeleteReply, {
+    pub project_id: String,
+    pub id: String,
 });
 board_method!(ReadBoardSettings, "projects.board.settings", BoardSettings, {
     /// Absent: the profile's global `open_prs`.
@@ -424,6 +435,19 @@ pub enum Begin {
     Busy,
 }
 
+/// What deleting a To Do card needs from the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delete {
+    /// It never reached the gateway: it is gone already.
+    Gone,
+    /// Hidden now; send `projects.board.delete`.
+    Send,
+    /// Hidden now; its first save is out, and the delete follows that reply.
+    AfterSave,
+    /// Not a To Do card, or a move of it is on its way.
+    Busy,
+}
+
 /// A save to send now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Save {
@@ -444,6 +468,9 @@ pub struct Board {
     created: Vec<String>,
     pending: BTreeMap<String, Pending>,
     notes: BTreeMap<String, String>,
+    /// Cards the person deleted, hidden while the gateway decides. `None`: a
+    /// new item whose first save has not answered yet.
+    deleting: BTreeMap<String, Option<Card>>,
     pub loaded: bool,
     pub error: Option<String>,
 }
@@ -525,6 +552,9 @@ impl Board {
 
     /// The next save for `id`, if its text changed and none is in flight.
     pub fn take_save(&mut self, id: &str) -> Option<Save> {
+        if self.deleting.contains_key(id) {
+            return None;
+        }
         if !self.editable(id) && !matches!(self.pending.get(id), Some(Pending::Queued(_))) {
             return None;
         }
@@ -546,14 +576,99 @@ impl Board {
     pub fn dirty_ids(&self) -> Vec<String> {
         self.drafts
             .iter()
-            .filter(|(_, draft)| draft.dirty() && draft.in_flight.is_none())
+            .filter(|(id, draft)| {
+                draft.dirty() && draft.in_flight.is_none() && !self.deleting.contains_key(*id)
+            })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// The person deleted a To Do card. It leaves the board at once, its
+    /// unsent text with it; a refusal puts it back.
+    pub fn delete(&mut self, id: &str) -> Delete {
+        if self.deleting.contains_key(id)
+            || matches!(self.pending.get(id), Some(Pending::Sent { .. }))
+        {
+            return Delete::Busy;
+        }
+        let Some(card) = self.card(id).cloned() else {
+            let Some(draft) = self.drafts.get(id) else {
+                return Delete::Busy;
+            };
+            if draft.in_flight.is_some() {
+                // The create may land after a delete sent now: wait for it.
+                self.pending.remove(id);
+                self.deleting.insert(id.to_owned(), None);
+                return Delete::AfterSave;
+            }
+            self.forget(id);
+            return Delete::Gone;
+        };
+        if card.status != Status::Todo {
+            return Delete::Busy;
+        }
+        // An edit in flight doesn't hold the delete back: the delete isn't fenced
+        // on text, and the edit's reply finds the card hidden (`save_done`).
+        self.forget(id);
+        self.cards.retain(|known| known.id != id);
+        self.deleting.insert(id.to_owned(), Some(card));
+        Delete::Send
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.drafts.remove(id);
+        self.created.retain(|other| other != id);
+        self.pending.remove(id);
+        self.notes.remove(id);
+    }
+
+    /// A new item's first save answered while its delete waited: send it now.
+    pub fn delete_after_save(&mut self, id: &str) -> bool {
+        if !matches!(self.deleting.get(id), Some(None)) {
+            return false;
+        }
+        let Some(card) = self.card(id).cloned() else {
+            return false;
+        };
+        self.forget(id);
+        self.cards.retain(|known| known.id != id);
+        self.deleting.insert(id.to_owned(), Some(card));
+        true
+    }
+
+    pub fn delete_done(&mut self, id: &str) {
+        self.deleting.remove(id);
+        self.cards.retain(|known| known.id != id);
+    }
+
+    /// The gateway kept the card: it comes back, with why.
+    pub fn delete_refused(&mut self, id: &str, reason: &str) {
+        if let Some(Some(card)) = self.deleting.remove(id) {
+            self.upsert(card);
+            self.notes
+                .insert(id.to_owned(), format!("Not deleted · {}", short(reason)));
+        }
     }
 
     /// The gateway kept the text. Returns the action that waited on it.
     pub fn save_done(&mut self, card: Card) -> Option<Action> {
         let id = card.id.clone();
+        match self.deleting.get_mut(&id) {
+            // A new item's create answered: `delete_after_save` takes it from here.
+            Some(None) => {
+                self.created.retain(|other| *other != id);
+                self.upsert(card);
+                return None;
+            }
+            // An edit's reply for a card being deleted: keep the newest revision only.
+            Some(Some(known)) => {
+                if card.revision > known.revision {
+                    *known = card;
+                }
+                return None;
+            }
+            None => {}
+        }
         if let Some(draft) = self.drafts.get_mut(&id) {
             // What was sent is the baseline: a gateway that tidies the text
             // must not make it look unsaved forever.
@@ -575,6 +690,12 @@ impl Board {
 
     /// The gateway refused the text; it stays here, marked unsaved.
     pub fn save_refused(&mut self, id: &str, reason: String) {
+        if matches!(self.deleting.get(id), Some(None)) {
+            // The item it would have created was deleted: there is nothing to keep.
+            self.deleting.remove(id);
+            self.forget(id);
+            return;
+        }
         if let Some(draft) = self.drafts.get_mut(id) {
             draft.in_flight = None;
             draft.failed = Some(reason);
@@ -689,6 +810,15 @@ impl Board {
             if card.status == Status::Unknown {
                 continue;
             }
+            if let Some(slot) = self.deleting.get_mut(&card.id) {
+                // Hidden until the delete answers; a refusal shows the latest.
+                if let Some(known) = slot
+                    && known.revision < card.revision
+                {
+                    *known = card;
+                }
+                continue;
+            }
             match self.card(&card.id) {
                 Some(known) if known.revision > card.revision => next.push(known.clone()),
                 _ => next.push(card),
@@ -755,6 +885,14 @@ impl Board {
         }
         self.pending
             .retain(|_, pending| matches!(pending, Pending::Queued(_)));
+        // No answer will come: shown again, and the next read settles whether
+        // the gateway removed them.
+        for (id, card) in std::mem::take(&mut self.deleting) {
+            match card {
+                Some(card) => self.upsert(card),
+                None => self.forget(&id),
+            }
+        }
     }
 
     fn upsert(&mut self, card: Card) {
@@ -786,6 +924,7 @@ impl Board {
         });
         local
             .chain(self.cards.iter().cloned())
+            .filter(|card| !self.deleting.contains_key(&card.id))
             .filter_map(|card| self.view_of(card))
             .collect()
     }
@@ -1011,6 +1150,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.pr_mode, PrMode::Off);
+        assert_eq!(
+            params(DeleteCard {
+                project_id: "p".into(),
+                id: "a".into(),
+            }),
+            json!({"project_id": "p", "id": "a"})
+        );
+        assert_eq!(DeleteCard::NAME, "projects.board.delete");
+    }
+
+    fn shown(board: &Board) -> Vec<String> {
+        board.views("p").into_iter().map(|v| v.card.id).collect()
+    }
+
+    #[test]
+    fn deleting_hides_a_to_do_card_until_the_gateway_answers() {
+        let mut board = Board::default();
+        board.apply_list(
+            vec![card("a", Status::Todo, 1, "A"), card("b", Status::Running, 1, "B")],
+            0,
+        );
+        // Only To Do goes.
+        assert_eq!(board.delete("b"), Delete::Busy);
+        board.edit("a", "A, edited");
+        assert_eq!(board.delete("a"), Delete::Send);
+        assert_eq!(shown(&board), ["b"]);
+        assert_eq!(board.delete("a"), Delete::Busy);
+        // Unsent words went with it; a read that crossed the delete keeps it hidden.
+        assert!(board.dirty_ids().is_empty());
+        board.apply_list(vec![card("a", Status::Todo, 2, "A"), card("b", Status::Running, 1, "B")], 0);
+        assert_eq!(shown(&board), ["b"]);
+        board.delete_done("a");
+        board.apply_list(vec![card("b", Status::Running, 1, "B")], 0);
+        assert_eq!(shown(&board), ["b"]);
+    }
+
+    #[test]
+    fn a_refused_delete_puts_the_card_back_with_why() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Todo, 1, "A")], 0);
+        assert_eq!(board.delete("a"), Delete::Send);
+        // A newer read while the delete was out: the refusal shows that one.
+        board.apply_list(vec![card("a", Status::Todo, 3, "A2")], 0);
+        board.delete_refused("a", "Only To Do items can be deleted");
+        let view = board.view("p", "a").unwrap();
+        assert_eq!(view.card.revision, 3);
+        assert!(view.note.unwrap().starts_with("Not deleted"));
+        // A dropped connection shows it again; the next read settles it.
+        assert_eq!(board.delete("a"), Delete::Send);
+        board.interrupted();
+        assert_eq!(shown(&board), ["a"]);
+    }
+
+    #[test]
+    fn a_new_item_is_deleted_here_or_right_after_its_first_save() {
+        let mut board = Board::default();
+        board.create("n".into());
+        board.edit("n", "Never sent");
+        assert_eq!(board.delete("n"), Delete::Gone);
+        assert!(shown(&board).is_empty());
+        assert!(board.dirty_ids().is_empty());
+
+        board.create("m".into());
+        board.edit("m", "Sending");
+        assert!(board.take_save("m").is_some());
+        assert_eq!(board.delete("m"), Delete::AfterSave);
+        assert!(shown(&board).is_empty());
+        assert_eq!(board.save_done(card("m", Status::Todo, 1, "Sending")), None);
+        assert!(shown(&board).is_empty());
+        assert!(board.delete_after_save("m"));
+        assert!(!board.delete_after_save("m"));
+        board.delete_done("m");
+        assert!(shown(&board).is_empty());
     }
 
     #[test]
