@@ -257,7 +257,17 @@ Reasoning is off on voice turns by default, also when the slot is left on `auto`
 
 It applies to every chained voice turn: CLI and TUI voice mode, the Desktop voice conversation, and voice notes on messaging platforms. The voice turn has the full toolset; only the model answering it changes. The next typed message goes back to the session's model, and so do memory and skill reviews after the turn. Usage is recorded under the `voice_chat` task, so the session keeps the model you picked as its own.
 
-The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. GPT-Live voice chat ignores this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
+The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. Live voice engines (GPT-Live, ChatGPT, Grok, Gemini, ElevenLabs) never switch model through this slot, because the voice layer already is the fast model; a task they hand to Hermes runs on the session's own model but takes the slot's `reasoning_effort` (off by default) for that turn only, so the spoken answer starts sooner. The next typed turn uses the session's effort again.
+
+### Spoken replies
+
+A turn whose reply is heard (CLI and TUI voice mode, messaging `/voice` replies) carries a short note on its user message: answer in one to three spoken sentences, no markdown, no URLs read aloud, and start with the answer instead of announcing a plan. The note rides the user message only, so the system prompt and its cache stay the same. `voice.instructions` are your own words for every voice conversation; they ride the same note and every live voice persona.
+
+```yaml
+voice:
+  concise_responses: true   # false: spoken turns are treated like typed ones
+  instructions: "I speak English, sometimes Indonesian. Always reply in English."
+```
 
 ### Barge-in
 

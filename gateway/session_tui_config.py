@@ -185,7 +185,6 @@ def _authorize_write(connection, ref, params):
 # Profile settings main's sidecar wrote for Desktop's toggles (``tui_gateway/server.py::_DISPLAY_TOGGLE_KEYS``)
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
-_VOICE_CHAT_MODES = frozenset({'chained', 'gpt-live'})
 
 
 async def config_set(connection, ref, params):
@@ -360,8 +359,9 @@ def _set_profile_leaf(cfg, key, value):
             raise AuthorityRefusal('invalid_params')
         new = value
     elif key == 'voice.voice_chat_mode':
-        new = _word(value)
-        if new not in _VOICE_CHAT_MODES:
+        from speech.voice.live_engines import normalize_voice_chat_mode
+        new = normalize_voice_chat_mode(value)
+        if new is None:
             raise AuthorityRefusal('invalid_params')
     else:
         new = {**_BOOL_WORDS, '1': True, '0': False}.get(_word(value))
