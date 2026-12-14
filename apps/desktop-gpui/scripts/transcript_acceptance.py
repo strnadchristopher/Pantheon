@@ -35,6 +35,35 @@ def scroll_under_top(window):
     raise RuntimeError('no text crossed the top fade')
 
 
+def code_wrap_journey(window, out):
+    window.ids.move_in_client(window.window, 150, 400)
+    wheel(window, 85)
+    window.click('stored:transcript-polish')
+    window.wait(lambda f: 'code' in f['anchors'], 'PowerShell block missing')
+    window.runner.contract['viewports']['shell-760'] = [760, 720]
+    for view in ('wide', 'shell-760'):
+        window.resize(view)
+        time.sleep(.4)
+        frame = window.read()
+        code = frame['anchors']['code']
+        left, top, right, bottom = code['rect']
+        rows = code['text']['lineRects']
+        raw = code['text']['value']
+        window.png(out / f'code-{view}.png')
+        require(len(rows) > 1 and '\n' not in raw and raw.endswith("'Verified'"), 'expected soft wraps')
+        # The probe stops at the last glyph's origin on wrapped rows. Include
+        # its advance (0.6 em for JetBrains Mono ASCII), not just the origin.
+        advance = round(code['text']['size'] * .6)
+        require(all(left <= x <= end and end + (advance if i < len(rows) - 1 else 0) <= right
+                    and top <= y < base <= bottom for i, (x, y, end, base) in enumerate(rows)),
+                f'{view}: code rows escape content bounds: {rows} vs {code["rect"]}')
+    window.click('code-copy/25-2048')
+    window.wait(lambda f: 'code-copied' in f['anchors'], 'copy not acknowledged')
+    window.click('draft')
+    window.ids.key('v', 'Control_L')
+    window.wait(lambda f: f['state']['draft'] == raw, 'soft wraps changed clipboard text')
+
+
 def transcript_journey(window, out):
     window.ids.move_in_client(window.window, 150, 400)
     wheel(window, 85)

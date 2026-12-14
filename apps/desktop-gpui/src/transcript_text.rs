@@ -172,7 +172,12 @@ fn selection_runs(runs: Vec<TextRun>, selected: Range<usize>, color: Hsla) -> Ve
 impl TranscriptText {
     fn shape(&self, width: Pixels, window: &Window, selected: Range<usize>) -> Lines {
         let style = window.text_style();
-        let base_font = style.font();
+        // Taffy measures after the parent style scope has unwound. Use the
+        // same mono face here and during paint so wrapped rows get their full height.
+        let mut base_font = style.font();
+        if self.code {
+            base_font.family = "JetBrains Mono".into();
+        }
         let run = |len, color| TextRun {
             len,
             font: base_font.clone(),
@@ -321,7 +326,12 @@ impl Element for TranscriptText {
                 let width = known
                     .width
                     .unwrap_or_else(|| (shaped.width.ceil() + px(1.)).min(wrap_width));
-                size(width, shaped.height)
+                let height = if text.code {
+                    shaped.height.ceil()
+                } else {
+                    shaped.height
+                };
+                size(width, height)
             }),
             (),
         )
