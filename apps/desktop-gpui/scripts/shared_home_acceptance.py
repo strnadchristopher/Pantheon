@@ -1,7 +1,7 @@
 """Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
 import json
 
-from fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_RESULT
+from transcript_fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_RESULT
 from parity_driver import require
 
 

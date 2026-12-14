@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gateway import session_home_dispatch as dispatch
+from gateway import project_board_sessions, session_home_dispatch as dispatch
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
 from gateway.session_local import create_local_session
@@ -107,6 +107,10 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             child_started.set()
             await release.wait()
             answer = 'The sample is missing.' if fails else 'The sample passed.'
+            if not fails:
+                # A successful answer alone waits for review. Declare the finished board task
+                # just as the agent does through desktop_project complete.
+                await asyncio.to_thread(project_board_sessions.complete_from_agent, authority, sid)
             execution_result.get()['result'] = {'final_response': answer, 'failed': fails}
             seed_messages(store, sid, {'role': 'assistant', 'content': answer})
             return answer

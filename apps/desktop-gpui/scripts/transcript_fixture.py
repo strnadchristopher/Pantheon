@@ -74,3 +74,83 @@ def release_transcript_thinking(fixture):
     fixture.event(sid, "message.delta", {"text": text, "offset": 0})
     fixture.finish_reply(sid, text, "complete", row_id)
     return True
+
+
+HOME = "fixture-shared-home"
+FORMER_HOME = "fixture-former-home"
+HOME_QUESTION = "Can you check the packaging build?"
+HOME_ATTENTION = "The release review routine found a failing packaging check. Please review the build artifacts."
+HOME_TASK = "home-packaging-task"
+HOME_TASK_TITLE = "Investigate packaging check"
+HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
+HOME_TASK_RESULT = "Investigate packaging check — Task completed. The synthetic packaging check passes."
+
+
+def seed_home(fixture, sid, title, text=None):
+    messages = [{"role": "assistant", "content": text}] if text else []
+    if text and sid == HOME and fixture.home_migration:
+        messages[:0] = [
+            {"role": "user", "content": HOME_QUESTION, "archived": True},
+            {"role": "assistant", "content": "New thread started", "archived": True,
+             "display_kind": "home_thread_boundary", "api_content": "Private Home fixture digest"},
+        ]
+    fixture.sessions[sid] = {"title": title, "messages": messages, "running": False,
+                          "seq": 0, "generation": 0, "prompts": []}
+
+
+def home_request(fixture, method, p):
+    if fixture.home_dispatch_pending and fixture.quota_log_path:
+        release = fixture.quota_log_path.with_name("home-dispatch.release")
+        if release.exists():
+            release.unlink()
+            fixture.finish_home_dispatch()
+    if fixture.home_dispatch_fixture and fixture.quota_log_path and HOME_TASK in fixture.sessions:
+        release = fixture.quota_log_path.with_name("home-task.release")
+        if fixture.sessions[HOME_TASK]["running"] and release.exists():
+            release.unlink()
+            fixture.complete(HOME_TASK, "The synthetic packaging check passes.")
+            home_task_notice(fixture, "finished", HOME_TASK_RESULT)
+    if method != "session.resume":
+        return None
+    if p.get("home") is True:
+        if fixture.home_migration:
+            return fixture.snapshot(FORMER_HOME)
+        if HOME not in fixture.sessions:
+            fixture.seed_home(HOME, "Home")
+        return fixture.snapshot(HOME)
+    if p.get("session_id") == HOME:
+        fixture.home_migration = False
+    return None
+
+
+def submit_home_task(fixture, sid, text):
+    if not (fixture.home_dispatch_fixture and sid == HOME and text == HOME_TASK_PROMPT):
+        return False
+    fixture.home_dispatch_pending = True
+    fixture.event(HOME, "reasoning.delta", {"text": "Synthetic private thinking"})
+    fixture.event(HOME, "tool.start", {"name": "session_search", "call_id": "home-recall"})
+    fixture.event(HOME, "tool.complete", {"name": "session_search", "call_id": "home-recall"})
+    fixture.sessions[HOME]["messages"].extend([
+        {"role": "assistant", "reasoning_content": "Synthetic private thinking"},
+        {"role": "tool", "name": "session_search", "content": "Synthetic recall result"},
+    ])
+    return True
+
+
+def home_task_notice(fixture, phase, text):
+    fixture.append_message(HOME, "assistant", text)
+    fixture.sessions[HOME]["messages"][-1]["display_metadata"] = {
+        "home_task": {"session": HOME_TASK, "title": HOME_TASK_TITLE, "phase": phase},
+    }
+    fixture.event(HOME, "session.updated", {"transcript_changed": True})
+
+
+def finish_home_dispatch(fixture):
+    fixture.home_dispatch_pending = False
+    fixture.sessions[HOME_TASK] = {
+        "title": HOME_TASK_TITLE, "running": True, "seq": 0, "generation": 1, "prompts": [],
+        "project_id": fixture.sessions[HOME]["project_id"],
+        "messages": [{"role": "user", "content": HOME_TASK_PROMPT}],
+    }
+    fixture.complete(HOME, "I started a packaging investigation.")
+    home_task_notice(fixture, "started", "Investigate packaging check — Task started.")

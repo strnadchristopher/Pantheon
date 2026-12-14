@@ -6,6 +6,7 @@ from functools import partial
 import hashlib
 import json
 import logging
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -13,7 +14,7 @@ from gateway.owner_identity import same_owner
 from gateway.project_board_sessions import create_task_chat, database, sync_membership
 from gateway.project_intent import match_existing
 from gateway.session_authorities import async_owner_scope, require_serving
-from gateway.session_contract import SessionActor, Submission
+from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_home import admit_attention, host_owner_subject, is_home
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import tracked_write
@@ -21,12 +22,15 @@ from hermes_cli import projects_db
 from persistence.authority.bindings import local_session_id
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
 
+if TYPE_CHECKING:
+    from gateway.session_authority import SessionAuthority
+
 logger = logging.getLogger(__name__)
 TOOL = 'home_dispatch'
 _INPUT = 'home_dispatch_v1'
 _ACTIVE = 'home:active-dispatches'
 _CAPABILITIES = frozenset({'session:create', 'session:read', 'session:submit'})
-_input = ContextVar('home_dispatch_input', default=None)
+_input: ContextVar[tuple["SessionAuthority", SessionRef, dict] | None] = ContextVar('home_dispatch_input', default=None)
 
 
 class Task(BaseModel):

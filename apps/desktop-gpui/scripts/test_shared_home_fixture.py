@@ -3,7 +3,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from fixture import Fixture, FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_TITLE
+from fixture import Fixture
+from transcript_fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_TITLE
 
 
 class SharedHomeFixture(unittest.TestCase):
