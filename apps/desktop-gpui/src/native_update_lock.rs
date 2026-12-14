@@ -18,6 +18,11 @@ pub(super) struct UpdateLock {
 }
 
 impl UpdateLock {
+    #[cfg(windows)]
+    pub(super) fn try_clone_file(&self) -> io::Result<File> {
+        self._file.try_clone()
+    }
+
     pub(super) fn acquire(root: &Path) -> Result<Self, String> {
         let path = root.join(FILE_NAME);
         let open_error = |error: io::Error| format!("Could not lock {}: {error}", path.display());
@@ -67,7 +72,11 @@ mod tests {
 
     impl Holder {
         fn start(command: &mut Command, ready: &Path) -> Self {
-            let mut holder = Self(command.stdin(Stdio::piped()).spawn().unwrap());
+            Self::wait_until_ready(command.stdin(Stdio::piped()).spawn().unwrap(), ready)
+        }
+
+        fn wait_until_ready(child: Child, ready: &Path) -> Self {
+            let mut holder = Self(child);
             let deadline = Instant::now() + Duration::from_secs(30);
             while !ready.is_file() {
                 assert!(holder.0.try_wait().unwrap().is_none(), "lock holder exited");
@@ -167,6 +176,51 @@ mod tests {
         drop(UpdateLock::acquire(&root).unwrap());
         drop(desktop);
         assert_eq!(fs::read(path).unwrap(), b"lock");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_helper_child() {
+        let Some(root) = env::var_os("PANTHEON_TEST_JUNCTION_ROOT").map(PathBuf::from) else {
+            return;
+        };
+        fs::write(root.join("ready"), b"").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !root.join("finish").is_file() {
+            assert!(Instant::now() < deadline, "junction helper timed out");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_update_lock_stays_busy_until_junction_helper_exits() {
+        let root = fixture("junction helper");
+        let lock = UpdateLock::acquire(&root).unwrap();
+        let executable = env::current_exe().unwrap();
+        let child = super::super::windows::junction_command(&executable, &lock)
+            .unwrap()
+            .args(["junction_helper_child", "--nocapture"])
+            .env("PANTHEON_TEST_JUNCTION_ROOT", &root)
+            .spawn()
+            .unwrap();
+        let mut helper = Holder::wait_until_ready(child, &root.join("ready"));
+        drop(lock);
+        assert_eq!(UpdateLock::acquire(&root).unwrap_err(), BUSY);
+
+        fs::write(root.join("finish"), b"").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = helper.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "junction helper did not exit");
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(UpdateLock::acquire(&root).unwrap());
+        assert_eq!(fs::read(root.join(FILE_NAME)).unwrap(), b"legacy");
         fs::remove_dir_all(root).unwrap();
     }
 

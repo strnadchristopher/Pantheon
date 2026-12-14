@@ -91,14 +91,22 @@ On Windows, the app and PowerShell bootstrap open `.update-lock` with exclusive
 sharing. On Linux, the app and Bash bootstrap take an exclusive `flock` on
 `install.lock`. Leave these files in place. The operating system releases ownership
 when the handle closes or its owner exits. If an install or update reports that
-another one is running, retry when it finishes. A successful relaunch does not
-carry the lock into the new desktop process. A forced exit during activation can
-interrupt the two pointer writes. Inspect `current` and `previous` before choosing
-a recovery action in that case.
+another one is running, retry when it finishes. On Windows the native updater
+passes its lock handle to each junction helper, which holds it until it exits
+even if the updater exits first. The desktop relaunch and build subprocesses
+use their usual handles. The PowerShell bootstrap holds its own lock while
+waiting for the helper. If the bootstrap is forcibly stopped, let the helper
+finish before retrying an update. A forced exit during activation can interrupt
+the two pointer writes. Inspect `current` and `previous` before choosing a
+recovery action in that case.
 
 To migrate an older client, quit all older Pantheon instances and let any older
 bootstrap finish. Then run the updated bootstrap with a release containing the
-lock fix. An abandoned Windows `.update-lock` is reused as-is. On Linux an abandoned
+lock fix. The Windows bootstrap checks for desktop and junction-helper processes
+from the selected install root before touching releases or pointers. If it
+cannot verify a matching process's location, it stops and asks you to retry
+after Pantheon and the updater have exited. An abandoned Windows `.update-lock`
+is reused as-is. On Linux an abandoned
 `.update-lock` can be left in place because the app uses `install.lock`. Older
 Windows clients treat the persistent file as busy. Older Linux clients still use
 the separate marker and can race with the installer. Use the updated bootstrap

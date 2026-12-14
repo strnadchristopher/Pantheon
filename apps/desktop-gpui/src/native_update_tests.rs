@@ -223,10 +223,12 @@ fn windows_junctions_switch_and_rollback_with_the_bundled_helper() {
         helper.is_file(),
         "compile scripts/desktop-fork/fork-junction.cs to target/fork-junction.exe first"
     );
+    let lock = UpdateLock::acquire(&root).unwrap();
     let mut io = windows::Junctions {
         root: &root,
         helper: &helper,
         stage: &stage,
+        lock: Some(&lock),
     };
     activate(&mut io, &old, || Ok(())).unwrap();
     activate(&mut io, &new, || Ok(())).unwrap();
@@ -249,6 +251,7 @@ fn windows_junctions_switch_and_rollback_with_the_bundled_helper() {
         old.canonicalize().unwrap()
     );
     drop(io);
+    drop(lock);
     // Explicitly remove junctions before recursive cleanup, preserving both targets.
     fs::remove_dir(root.join("current")).unwrap();
     fs::remove_dir(root.join("previous")).unwrap();
@@ -600,11 +603,11 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         rollback_in(&root, Platform::Linux).unwrap_err(),
         UPDATE_BUSY
     );
-    prepared.switch().unwrap();
-    prepared.restore().unwrap();
+    prepared.switch(None).unwrap();
+    prepared.restore(None).unwrap();
     assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
     assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
-    prepared.switch().unwrap();
+    prepared.switch(None).unwrap();
     prune_releases(&root);
     assert_eq!(read_identity(&root.join("current")).unwrap().commit, sha);
     drop(prepared);

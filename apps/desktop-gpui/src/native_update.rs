@@ -779,14 +779,14 @@ pub const PREPARED_UPDATE_EXPIRED: &str =
 
 /// Activate the prepared release and launch it when the user requests an update.
 pub fn install_and_restart(prepared: &mut PreparedUpdate) -> Result<()> {
-    let _lock = prepared.reacquire()?;
-    prepared.switch()?;
-    restart_locked(prepared)
+    let lock = prepared.reacquire()?;
+    prepared.switch(lock.as_ref())?;
+    restart_locked(prepared, lock.as_ref())
 }
 
 pub fn apply_in(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare(root, platform, release)?;
-    prepared.switch()?;
+    prepared.switch(None)?;
     Ok(prepared)
 }
 
@@ -796,10 +796,6 @@ mod activation;
 /// Swap `current` and `previous` (manual rollback, and recovery from a failed launch).
 pub fn rollback_in(root: &Path, platform: Platform) -> Result<()> {
     let _lock = UpdateLock::acquire(root)?;
-    rollback_locked(root, platform)
-}
-
-fn rollback_locked(root: &Path, platform: Platform) -> Result<()> {
     match platform {
         #[cfg(unix)]
         Platform::Linux => {
@@ -818,6 +814,7 @@ fn rollback_locked(root: &Path, platform: Platform) -> Result<()> {
                 root,
                 helper: &helper,
                 stage: &stage,
+                lock: Some(&_lock),
             };
             let result = swap_pointers(&mut pointers);
             let _ = fs::remove_dir_all(stage);
@@ -843,11 +840,11 @@ fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
 /// Launch the newly activated build. When it cannot be started the pointers are rolled
 /// back so the previous release stays the default. The caller quits afterwards.
 pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-    let _lock = prepared.reacquire()?;
-    restart_locked(prepared)
+    let lock = prepared.reacquire()?;
+    restart_locked(prepared, lock.as_ref())
 }
 
-fn restart_locked(prepared: &PreparedUpdate) -> Result<()> {
+fn restart_locked(prepared: &PreparedUpdate, reacquired: Option<&UpdateLock>) -> Result<()> {
     let root = &prepared.root;
     let platform = prepared.platform;
     if prepared.before.is_none() || !same_release(&root.join("current"), &prepared.directory) {
@@ -856,7 +853,7 @@ fn restart_locked(prepared: &PreparedUpdate) -> Result<()> {
     let mut launch = launcher(root.join("current").join(platform.binary()));
     launch.args(std::env::args_os().skip(1));
     if let Err(error) = launch.spawn() {
-        return match prepared.restore() {
+        return match prepared.restore(reacquired) {
             Ok(()) => Err(format!(
                 "Could not restart Pantheon: {error}. Restored the previous install."
             )),
@@ -959,11 +956,22 @@ pub mod unix {
 pub mod windows {
     use super::*;
     use crate::local_runtime::command;
+    use std::process::{Command, Stdio};
+
+    pub(super) fn junction_command(helper: &Path, lock: &UpdateLock) -> Result<Command> {
+        let mut child = command(helper);
+        // Keep the exclusive file open if the updater exits during a pointer write.
+        child.stdin(Stdio::from(lock.try_clone_file().map_err(|error| {
+            format!("Could not retain the native update lock for junction switch: {error}")
+        })?));
+        Ok(child)
+    }
 
     pub struct Junctions<'a> {
         pub root: &'a Path,
         pub helper: &'a Path,
         pub stage: &'a Path,
+        pub(super) lock: Option<&'a UpdateLock>,
     }
     impl Pointers for Junctions<'_> {
         fn read(&mut self, name: &str) -> Result<Option<PathBuf>> {
@@ -986,6 +994,7 @@ pub mod windows {
             }
         }
         fn set(&mut self, name: &str, target: Option<&Path>) -> Result<()> {
+            let lock = self.lock.ok_or("Missing native update lock")?;
             let exists = self.read(name)?.is_some();
             let pointer = self.root.join(name);
             let Some(target) = target else {
@@ -1005,7 +1014,7 @@ pub mod windows {
                 return Err("Could not create native junction".into());
             }
             if exists {
-                if !command(self.helper)
+                if !junction_command(self.helper, lock)?
                     .args([&candidate, &pointer])
                     .status()
                     .map_err(|e| e.to_string())?

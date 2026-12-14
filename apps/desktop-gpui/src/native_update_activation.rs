@@ -2,7 +2,11 @@
 use super::*;
 
 impl PreparedUpdate {
-    fn with_pointers<T>(&self, f: impl FnOnce(&mut dyn Pointers) -> Result<T>) -> Result<T> {
+    fn with_pointers<T>(
+        &self,
+        _reacquired: Option<&UpdateLock>,
+        f: impl FnOnce(&mut dyn Pointers) -> Result<T>,
+    ) -> Result<T> {
         let root = &self.root;
         match self.platform {
             #[cfg(unix)]
@@ -12,6 +16,7 @@ impl PreparedUpdate {
                 root,
                 helper: &self.directory.join("fork-junction.exe"),
                 stage: &self.stage,
+                lock: self.lock.as_ref().or(_reacquired),
             }),
             #[allow(unreachable_patterns)]
             _ => Err("Native updates are not available on this platform".into()),
@@ -19,14 +24,14 @@ impl PreparedUpdate {
     }
 
     pub(super) fn release_preparation_lock(&mut self) -> Result<()> {
-        self.current_at_prepare = self.with_pointers(|io| io.read("current"))?;
+        self.current_at_prepare = self.with_pointers(None, |io| io.read("current"))?;
         self.lock = None;
         Ok(())
     }
 
-    pub(super) fn switch(&mut self) -> Result<()> {
+    pub(super) fn switch(&mut self, reacquired: Option<&UpdateLock>) -> Result<()> {
         if self.lock.is_none() {
-            let current = self.with_pointers(|io| io.read("current"))?;
+            let current = self.with_pointers(reacquired, |io| io.read("current"))?;
             let payload = if self.staged {
                 self.stage.join("unpacked")
             } else {
@@ -40,7 +45,7 @@ impl PreparedUpdate {
             }
         }
         self.publish()?;
-        let before = self.with_pointers(|io| {
+        let before = self.with_pointers(reacquired, |io| {
             let pair = (io.read("current")?, io.read("previous")?);
             activate(io, &self.directory, || {
                 #[cfg(windows)]
@@ -55,9 +60,9 @@ impl PreparedUpdate {
         Ok(())
     }
 
-    pub(super) fn restore(&self) -> Result<()> {
+    pub(super) fn restore(&self, reacquired: Option<&UpdateLock>) -> Result<()> {
         let (current, previous) = self.before.as_ref().ok_or("Missing original pointers")?;
-        self.with_pointers(|io| {
+        self.with_pointers(reacquired, |io| {
             let restore_current = io.set("current", current.as_deref());
             let restore_previous = io.set("previous", previous.as_deref());
             restore_current.and(restore_previous)

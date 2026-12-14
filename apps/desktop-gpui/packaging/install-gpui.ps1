@@ -14,8 +14,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Get-GpuiLink([string]$Pointer) {
-    $item = Get-Item -LiteralPath $Pointer -Force -ErrorAction SilentlyContinue
-    if (!$item) { return $null }
+    try { $item = Get-Item -LiteralPath $Pointer -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return $null }
     if ($item.LinkType -ne 'Junction') { throw "Refusing non-junction $Pointer" }
     return [string]@($item.Target)[0]
 }
@@ -71,6 +71,38 @@ function Open-GpuiUpdateLock([string]$InstallRoot) {
     }
 }
 
+function Get-GpuiFullPath([string]$Path) {
+    # Junction targets and process paths can use Win32 or NT path prefixes.
+    if ($Path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase) -or
+        $Path.StartsWith('\??\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $Path = '\\' + $Path.Substring(8)
+    } elseif ($Path.StartsWith('\\?\') -or $Path.StartsWith('\??\')) {
+        $Path = $Path.Substring(4)
+    }
+    if ($Path -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\])') { throw "Expected an absolute Windows path: $Path" }
+    return [IO.Path]::GetFullPath($Path)
+}
+
+function Assert-GpuiInstallIdle([string]$InstallRoot) {
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    $rootPrefix = (Get-GpuiFullPath $InstallRoot).TrimEnd('\') + '\'
+    # An executable launched through current may be reported under its release target.
+    $target = Get-GpuiLink (Join-Path $InstallRoot 'current')
+    if ($target -and !(Get-GpuiFullPath $target).StartsWith($rootPrefix, $comparison)) {
+        throw "Cannot verify the current Pantheon junction is inside '$InstallRoot'. Check the install path and retry."
+    }
+    $filter = "Name = 'hermes-desktop-gpui.exe' OR Name = 'fork-junction.exe'"
+    try { $processes = Get-CimInstance -ClassName Win32_Process -Filter $filter -ErrorAction Stop }
+    catch { throw "Cannot check whether Pantheon is running for '$InstallRoot'. Close Pantheon, let any updater finish, and retry. $($_.Exception.Message)" }
+    foreach ($process in $processes) {
+        try { $path = Get-GpuiFullPath $process.ExecutablePath }
+        catch { throw "Cannot verify the install path for $($process.Name) (PID $($process.ProcessId)). Close Pantheon, let any updater finish, and retry." }
+        if ($path.StartsWith($rootPrefix, $comparison)) {
+            throw "Pantheon is still running from '$InstallRoot' ($($process.Name), PID $($process.ProcessId)). Quit Pantheon, let any updater finish, and retry."
+        }
+    }
+}
+
 # Dot sourcing exposes the transaction for isolated runner tests only.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -79,10 +111,13 @@ if (!$Rollback -and $env:PANTHEON_CHANNEL -and $env:PANTHEON_CHANNEL -cne 'stabl
     throw 'Install the stable bootstrap, then choose Beta in Pantheon Settings.'
 }
 if (!$Feed) { $Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
-New-Item -ItemType Directory -Force -Path (Join-Path $Root 'releases') | Out-Null
+$Root = Get-GpuiFullPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root))
+New-Item -ItemType Directory -Force -Path $Root | Out-Null
 $stage = Join-Path $Root ('.stage-' + [Guid]::NewGuid().ToString())
 $lock = Open-GpuiUpdateLock $Root
 try {
+    Assert-GpuiInstallIdle $Root
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root 'releases') | Out-Null
     New-Item -ItemType Directory -Path $stage | Out-Null
     if ($Rollback) {
         $destination = Get-GpuiLink (Join-Path $Root 'previous')
