@@ -265,14 +265,17 @@ def journey(window, out, log):
     window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
                 "Escape did not close the panel back onto its card")
 
-    # Editing To Do text: Enter writes a line; nothing is sent to any chat.
+    # Editing To Do text: Shift+Enter writes a line (plain Enter starts the
+    # task); nothing is sent to any chat.
     window.click("board-card:Plan the onboarding tour")
     window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
     type_into_board_body(window, " with screenshots")
     messages = len(window.read()["state"]["messages"])
-    window.ids.key("Return")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Enter did not add a line")
-    require(len(window.read()["state"]["messages"]) == messages, "Enter in To Do text sent a message")
+    starts = sum(c["method"] == "projects.board.act" for c in calls(log))
+    window.ids.key("Return", "Shift_L")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Shift+Enter did not add a line")
+    require(len(window.read()["state"]["messages"]) == messages, "Shift+Enter in To Do text sent a message")
+    require(sum(c["method"] == "projects.board.act" for c in calls(log)) == starts, "Shift+Enter started the task")
     window.ids.key("BackSpace")
     window.wait(lambda f: card(f, "Plan the onboarding tour with screenshots")[1] is not None
                 and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
