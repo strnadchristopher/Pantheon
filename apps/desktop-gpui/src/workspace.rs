@@ -57,6 +57,8 @@ mod routine_hub;
 mod routines_ui;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
+#[path = "slash_ui.rs"]
+mod slash;
 #[path = "workspace_state.rs"]
 mod state;
 #[path = "status_stack_state.rs"]
@@ -289,6 +291,8 @@ pub struct Tile {
     pub(super) effort_drag: Option<f32>,
     pub(super) effort_pressed: Option<f32>,
     pub(super) effort_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// `/` skill completion above the composer.
+    pub(super) slash: slash::Slash,
     /// The subscription menu is open above its composer trigger.
     pub(super) subscription_open: bool,
     pub(super) subscription_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -450,6 +454,7 @@ impl Tile {
             effort_drag: None,
             effort_pressed: None,
             effort_bounds: Rc::new(Cell::new(Bounds::default())),
+            slash: slash::Slash::default(),
             subscription_open: false,
             subscription_bounds: Rc::new(Cell::new(Bounds::default())),
             subscription_pinned: false,
@@ -890,6 +895,12 @@ enum Operation {
     ReadApproval,
     WriteApproval,
     ReadEffort,
+    Slash(u64, String),
+    SkillDispatch {
+        tile: u64,
+        text: String,
+        typed: bool,
+    },
     WriteEffort {
         tile: u64,
         session: String,
@@ -959,6 +970,8 @@ enum Operation {
 pub struct Workspace {
     voice: voice::Voice,
     pub right_sidebar: right_sidebar::State,
+    /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
+    pub(super) known_skills: BTreeSet<String>,
     pub(super) native: plugin_ui::Native,
     pub launch: Launch,
     pub machines: machines::Machines,
@@ -1140,6 +1153,7 @@ impl Workspace {
             active: 1,
             sidebar: true,
             right_sidebar: right_sidebar::State::default(),
+            known_skills: BTreeSet::new(),
             overlay_surface: OverlaySurface::Hidden,
             theme: if probe.is_some() {
                 Theme::Dark
@@ -1739,6 +1753,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
+                        | Operation::Slash(..)
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
                         | Operation::NativeInventory
@@ -2091,6 +2106,10 @@ The quick brown fox jumps over the lazy dog.
                 self.message_rewound(key, text, typed, reply, cx)
             }
             Operation::Submit(key) => self.submitted(key, reply, cx),
+            Operation::Slash(key, query) => self.slash_completed(key, query, reply, cx),
+            Operation::SkillDispatch { tile, text, typed } => {
+                self.skill_dispatched(tile, text, typed, reply, cx)
+            }
             Operation::VoiceSubmit(key, call_id) => {
                 self.voice_submitted(key, call_id, &reply);
                 self.submitted(key, reply, cx);
@@ -3647,6 +3666,19 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) -> bool {
+        self.submit_prompt(key, text, None, typed, cx)
+    }
+
+    /// `expanded` is a dispatched skill body: the model receives it while the
+    /// bubble, recovery and retry keep the typed `/skill` invocation.
+    fn submit_prompt(
+        &mut self,
+        key: u64,
+        text: String,
+        expanded: Option<String>,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
             return false;
         };
@@ -3666,14 +3698,29 @@ The quick brown fox jumps over the lazy dog.
             }
             return staged;
         }
-        let submitted_text = std::iter::once(text.as_str())
-            .chain(
-                tile.images
-                    .iter()
-                    .filter_map(|image| image.reference.as_deref()),
-            )
+        if expanded.is_none()
+            && let Some(sent) = self.dispatch_skill(key, &text, typed, cx)
+        {
+            return sent;
+        }
+        let tile = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .expect("submitting tile");
+        let references = tile
+            .images
+            .iter()
+            .filter_map(|image| image.reference.as_deref());
+        let shown_text = std::iter::once(text.as_str())
+            .chain(references.clone())
             .collect::<Vec<_>>()
             .join("\n\n");
+        let submitted_text = std::iter::once(expanded.as_deref().unwrap_or(&text))
+            .chain(references)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let typed = typed && expanded.is_none();
         let mut attachments: Vec<Attachment> = tile
             .images
             .iter()
@@ -3695,7 +3742,7 @@ The quick brown fox jumps over the lazy dog.
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         if let Some(send) = self.tile_mut(key).and_then(|tile| tile.optimistic.as_mut()) {
             send.phase = hermes_desktop_gpui::optimistic_send::Phase::Sending;
-            send.text = submitted_text.clone();
+            send.text = shown_text.clone();
             send.attachments = attachments.clone();
         }
         if self.call(
@@ -3728,7 +3775,7 @@ The quick brown fox jumps over the lazy dog.
                 }
             });
             tile.transition_submission(Submission::AwaitingReceipt(Sent {
-                text: submitted_text,
+                text: shown_text,
                 sequence,
                 voice_input: None,
                 voice_generation: None,

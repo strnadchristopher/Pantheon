@@ -214,7 +214,8 @@ def install_fakes(port: int) -> None:
         rows = [subscriptions._row(key, now, subscriptions._window(used), subscriptions._window(20))
                 for key, used in (("claude-max", 10), ("claude-1", 30), ("claude-2", 40))]
         rows.append(subscriptions._row(subscriptions.CODEX, now, subscriptions.UNSUPPORTED, subscriptions._window(50)))
-        return subscriptions._with_age({"enabled": True, "ttl_s": subscriptions.TTL, "accounts": rows}, now)
+        return subscriptions.QuotaSummary(subscriptions._with_age(
+            {"enabled": True, "ttl_s": subscriptions.TTL, "accounts": rows}, now), subscriptions.bindings(config))
 
     def pinned_runtime(provider, config, model):
         if provider not in subscriptions.ROUTES:
@@ -259,6 +260,11 @@ def write_home(port: int) -> None:
             # REAL_PAIR_WS_WIRE_COMPRESSION=0: the gateway refuses the client's deflate-stream request.
             "dashboard": {"ws_wire_compression": os.environ.get("REAL_PAIR_WS_WIRE_COMPRESSION") != "0"},
         }), encoding="utf-8")
+    # One user skill for the composer's `/` list; its body proves the expansion reached the model.
+    skill = hermes_home() / "skills" / "real-pair-demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text("---\nname: real-pair-demo\ndescription: Real-pair fixture skill.\n---\n\n"
+                     "REAL_PAIR_SKILL_BODY: answer in one line.\n", encoding="utf-8")
     # The project evidence a new project needs: a repo in the dev folders.
     for repo in ("Gimme", "hermes-agent"):
         (Path(os.environ["HOME"]) / "GitHub" / repo / ".git").mkdir(parents=True, exist_ok=True)
