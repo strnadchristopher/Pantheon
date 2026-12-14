@@ -59,6 +59,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from agent.model_metadata import estimate_messages_tokens_rough
+from agent.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
 
 logger = logging.getLogger(__name__)
@@ -523,7 +524,7 @@ class PreparedCompaction:
             return True  # compression off, or a background-review fork of the live session
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
-            or getattr(agent, "codex_responses_native_compaction", False)
+            or native_compaction_enabled(agent)
             or getattr(compressor, "_micro_compact_enabled", False)
         ):
             return True  # another path owns compaction, or history is rewritten every turn
