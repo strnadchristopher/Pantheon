@@ -110,6 +110,51 @@ def test_a_replaced_request_drops_its_result_still_waiting_behind_the_voice(engi
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("engine", ["grok-live", "elevenlabs-live", "gemini-live"])
+def test_two_replies_waiting_behind_the_voice_both_run_one_per_turn_in_order(engine):
+    """Upstream #169617: two turns deferred while the voice was busy kept only the second, so one
+    reply never ran. Every waiting result runs, one per free turn, in the order it arrived."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    async def scenario():
+        socket = AsyncMock()
+        gemini = engine == "gemini-live"
+        if gemini:
+            stream = GeminiVoice(socket, {})
+            stream.busy = True
+        else:
+            stream = RealtimeVoice(socket, {}, eleven=engine == "elevenlabs-live")
+            stream.user_speaking = True
+        for call, content in (("a", "Lisbon is warmest."), ("b", "The meeting moved to Friday.")):
+            await stream.append({"type": "session.commentary.append", "delegation_id": call,
+                                 "content": content, "final": True})
+        assert not socket.send.await_args_list
+
+        def sent():
+            return json.dumps([call.args[0] for call in socket.send.await_args_list])
+
+        async def finish_turn(turn):
+            if gemini:
+                await stream.receive({"serverContent": {"turnComplete": True}})
+            else:
+                await stream.receive({"type": "response.created", "response": {"id": turn}})
+                await stream.receive({"type": "response.done", "response": {"id": turn, "status": "completed"}})
+
+        await finish_turn("r0")
+        if not gemini:
+            stream.user_speaking = False
+            await stream._drain_appends()
+        assert "Lisbon is warmest." in sent() and "Friday" not in sent()
+        await finish_turn("r1")
+        assert "Friday" in sent()
+        assert sent().index("Lisbon") < sent().index("Friday")
+        assert not stream.appends
+
+    asyncio.run(scenario())
+
+
 def test_a_rejected_key_ends_the_native_call_naming_the_key_to_replace(monkeypatch, gateway):
     """Upstream #168758 on the native path: a vendor refusing the key closes the call as
     ``api_key_rejected`` with the setting to replace, never as a missing credential or vendor text."""
