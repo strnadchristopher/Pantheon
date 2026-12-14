@@ -5195,7 +5195,7 @@ export interface BoardActParams {
   project_id: string
   id: string
   revision: number
-  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss'
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss' | 'complete'
   expected_head_sha?: string
   expected_base?: string
   model?: string

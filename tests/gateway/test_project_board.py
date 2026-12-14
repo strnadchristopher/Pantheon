@@ -265,6 +265,9 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
         assert (card['session_id'], card['body']) == (sid, 'Use the synthetic data')
         assert 'open a pull request' in project_guidance(authority, sid)
+        assert project_board.BOARD_GUIDANCE in project_guidance(authority, sid)
+        # A project chat with no card is told the repo policy only.
+        assert project_board.BOARD_GUIDANCE not in project_guidance(authority, old.session_id)
         await rpc(env, 'projects.board.configure', open_prs=False)
         assert 'edit directly' in project_guidance(authority, sid)
         await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='on')
@@ -274,11 +277,12 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         assert 'edit directly' in project_guidance(authority, sid)
         reset = await rpc(env, 'projects.board.configure', project_id=pid, repo='', base_branch='', pr_mode='inherit')
         assert reset == dict(open_prs=False, repo='', base_branch='', pr_mode='inherit')
-        assert project_guidance(authority, sid) == ''
+        # No repository, no pull request policy; a board task still learns how its card settles.
+        assert project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=other)
         assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
         moved, = (await rpc(env, 'projects.board.list', project_id=other))['cards']
-        assert moved['id'] == card['id'] and project_guidance(authority, sid) == ''
+        assert moved['id'] == card['id'] and project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=None)
         assert (await rpc(env, 'projects.board.list', project_id=other))['cards'] == []
     run(go(), env)

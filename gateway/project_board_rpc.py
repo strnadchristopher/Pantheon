@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
     'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
+    'complete': {'needs_you'},
 }
 
 
@@ -183,6 +184,14 @@ async def _act(connection, request):
             if authority._pending_rows(ref):
                 raise AuthorityRefusal('session_busy')
             return await asyncio.to_thread(_merge, authority, row, request)
+    if action == 'complete':
+        # Mark done: the person read the result and there is nothing left to do. It holds until
+        # they send this chat something new.
+        if ref and authority._handle(ref).execution_state == 'running':
+            raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
+        seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
+        return board.card(await asyncio.to_thread(read, _change, row, dict(
+            status='done', completed_by='user', completed_seq=seq)))
     if action == 'shelve':
         pending = getattr(authority, '_board_jobs', {}).get(row['attempt'])
         if pending is not None:
@@ -218,7 +227,8 @@ async def _act(connection, request):
     task = asyncio.create_task(_launch(connection, pid, cid, attempt, pick))
     jobs[attempt] = task
     task.add_done_callback(lambda done: jobs.pop(attempt, None))
-    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0)
+    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0,
+                   completed_by=None, completed_seq=None)
     if row['pr'] and (action == 'reopen' or project_pull_request.terminal_link(row['pr'])):
         changes['pr'] = None
     row = await asyncio.to_thread(read, _change, row, changes)

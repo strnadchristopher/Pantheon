@@ -65,7 +65,7 @@ class BoardDeleteResult(Result):
 class BoardActParams(BoardProjectParams):
     id: str
     revision: int
-    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge', 'dismiss']
+    action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge', 'dismiss', 'complete']
     expected_head_sha: str = ''
     expected_base: str = ''
     # Triage only: the person's model pick. Empty keeps automatic routing.

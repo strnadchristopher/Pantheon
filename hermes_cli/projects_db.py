@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS project_cards (
     created_at INTEGER,
     moved_at INTEGER,
     dismissed_at INTEGER,
+    completed_by TEXT,
+    completed_seq INTEGER,
+    scan_mark INTEGER,
     PRIMARY KEY(project_id, id)
 );
 
@@ -106,6 +109,9 @@ PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#f
            "#84cc16", "#94a3b8")
 # When a card was made, last changed column, and left the board (Done, dismissed).
 _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
+# Declared completion ('agent' or 'user', and the admission seq it covers) and how far the card's
+# chat was scanned for pull requests it opened (a messages row id). Legacy rows keep NULL: none yet.
+_CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"))
 _ACTIVE_META_KEY = "active_id"
 _DISCOVERY_POLICY_META_KEY = "repo_discovery_policy"
 
@@ -164,6 +170,9 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in _CARD_TIME_COLUMNS:
             if col not in card_cols:
                 _add_column_if_missing(conn, "project_cards", col, f"{col} INTEGER")
+        for col, kind in _CARD_STATE_COLUMNS:
+            if col not in card_cols:
+                _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)

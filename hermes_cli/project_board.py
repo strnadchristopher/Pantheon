@@ -45,15 +45,25 @@ def configure(db, pid, changes):
         return settings(db, pid)
 
 
-def guidance(config):
-    if not config['repo']:
-        return ''
-    repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
-    enabled = config['pr_mode'] == 'on' or (config['pr_mode'] == 'inherit' and config['open_prs'])
-    default = ('open a pull request and link its number to this chat with desktop_project link_pr'
-               if enabled else 'edit directly in the workspace')
-    return (f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
-            'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+BOARD_GUIDANCE = ('This chat is a project board task. When your turn ends its card waits in Needs You for the user: '
+                  'results, research reports, review findings, proposals and questions stay there. Call '
+                  'desktop_project complete only when the task is fully finished and verified and leaves nothing '
+                  'for the user to read, decide or approve.')
+
+
+def guidance(config, on_board=False):
+    """Repo policy for any project chat, plus how a board task's card is settled."""
+    parts = []
+    if config['repo']:
+        repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
+        enabled = config['pr_mode'] == 'on' or (config['pr_mode'] == 'inherit' and config['open_prs'])
+        default = ('open a pull request (one you open in this repository is linked to this chat automatically)'
+                   if enabled else 'edit directly in the workspace')
+        parts.append(f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
+                     'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+    if on_board:
+        parts.append(BOARD_GUIDANCE)
+    return ' '.join(parts)
 
 
 def title(body):
@@ -62,8 +72,8 @@ def title(body):
 
 def card(row):
     values = dict(row)
-    for key in ('owner', 'attempt', 'prior_seq', 'create_key'):
-        values.pop(key)
+    for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark'):
+        values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
     return values
 

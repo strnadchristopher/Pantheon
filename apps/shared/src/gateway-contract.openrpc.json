@@ -7787,7 +7787,8 @@
               "retry",
               "reopen",
               "merge",
-              "dismiss"
+              "dismiss",
+              "complete"
             ],
             "title": "Action",
             "type": "string"
