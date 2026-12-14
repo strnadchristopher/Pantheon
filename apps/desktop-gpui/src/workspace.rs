@@ -982,6 +982,10 @@ pub struct Workspace {
     pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
+    /// Tiles the person closed while a send was still in flight. They are off
+    /// the layout already; replies still reach them here, and the close
+    /// finishes (detach, park on failure) once nothing is in flight.
+    pub closing: Vec<Tile>,
     pub active: u64,
     pub sidebar: bool,
     overlay_surface: OverlaySurface<Overlay>,
@@ -1137,6 +1141,7 @@ impl Workspace {
             errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
+            closing: Vec::new(),
             active: 1,
             sidebar: true,
             right_sidebar: right_sidebar::State::default(),
@@ -1511,6 +1516,8 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
+        // A reply can no longer arrive: park whatever a closed tile still held.
+        self.finish_closing(true, cx);
         self.disconnected(reason, cx);
         if !self.opened_chat {
             return;
@@ -1804,6 +1811,13 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
+        self.route_response(operation, reply, cx);
+        if !self.closing.is_empty() {
+            self.finish_closing(false, cx);
+        }
+    }
+
+    fn route_response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
@@ -2509,7 +2523,9 @@ The quick brown fox jumps over the lazy dog.
                         tile.generation = generation;
                     }
                 }
-                if completed || spoken && ack.status == "terminal" {
+                if (completed || spoken && ack.status == "terminal")
+                    && !self.closing.iter().any(|tile| tile.key == key)
+                {
                     self.resume(key, cx);
                 }
             }
@@ -2940,7 +2956,17 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub(crate) fn tile_mut(&mut self, key: u64) -> Option<&mut Tile> {
-        self.tabs.iter_mut().find(|tile| tile.key == key)
+        self.tabs
+            .iter_mut()
+            .chain(self.closing.iter_mut())
+            .find(|tile| tile.key == key)
+    }
+
+    pub(crate) fn tile_ref(&self, key: u64) -> Option<&Tile> {
+        self.tabs
+            .iter()
+            .chain(self.closing.iter())
+            .find(|tile| tile.key == key)
     }
 
     fn finish_startup(&mut self, fresh: bool, cx: &mut Context<Self>) {
@@ -3386,15 +3412,13 @@ The quick brown fox jumps over the lazy dog.
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
-        let tile = &mut self.tabs[index];
-        if tile.submission.pending().is_some()
-            || tile.refreshing
-            || tile
-                .outbox
-                .first()
-                .is_some_and(|entry| entry.delivery == OutboxDelivery::Sending)
-        {
-            tile.notice = Some("Wait for the chat request before closing this tile".into());
+        let tile = &self.tabs[index];
+        // A send still on its way does not hold the tile open: the tile leaves
+        // the layout now and finishes closing once the request settles.
+        let in_flight = Self::in_flight(tile);
+        if !in_flight && Self::needs_parking(tile, cx) && self.parked_drafts.len() >= 32 {
+            self.tabs[index].notice =
+                Some("Open or clear a saved draft before closing this tile".into());
             cx.notify();
             return;
         }
@@ -3402,20 +3426,52 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
-        if tile.submission.recovery().is_some()
+        if in_flight {
+            self.closing.push(tile);
+        } else {
+            self.retire_tile(tile, cx);
+        }
+        if self.fullscreen == Some(key) {
+            self.fullscreen = None;
+        }
+        self.schedule_save(cx);
+        self.route_back.retain(|id| *id != key);
+        self.route_forward.retain(|id| *id != key);
+        if key == self.active {
+            self.active = self.tabs[..index]
+                .iter()
+                .rev()
+                .chain(&self.tabs[index..])
+                .find(|tile| !self.is_board_tile(tile.key))
+                .map(|tile| tile.key)
+                .unwrap_or_else(|| self.blank_tile(cx));
+            self.resume_active(cx);
+            self.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn in_flight(tile: &Tile) -> bool {
+        tile.submission.pending().is_some()
+            || tile.refreshing
+            || tile
+                .outbox
+                .first()
+                .is_some_and(|entry| entry.delivery == OutboxDelivery::Sending)
+    }
+
+    fn needs_parking(tile: &Tile, cx: &gpui::App) -> bool {
+        tile.submission.recovery().is_some()
             || tile.optimistic.as_ref().is_some_and(|send| send.visible())
             || !tile.draft.read(cx).text.is_empty()
             || !tile.outbox.is_empty()
-        {
-            let saved = Self::draft_values(&tile, cx);
-            if self.parked_drafts.len() >= 32 {
-                self.tabs.insert(index, tile);
-                self.tabs[index].notice =
-                    Some("Open or clear a saved draft before closing this tile".into());
-                cx.notify();
-                return;
-            }
-            self.parked_drafts.push(saved);
+    }
+
+    /// The rest of closing a tile once it is off the layout: unsent words are
+    /// parked, the transcript is kept for a quick reopen, the stream detaches.
+    fn retire_tile(&mut self, tile: Tile, cx: &mut Context<Self>) {
+        if Self::needs_parking(&tile, cx) {
+            self.parked_drafts.push(Self::draft_values(&tile, cx));
         }
         let detach = tile.session.as_ref().map(|snapshot| {
             (
@@ -3439,23 +3495,23 @@ The quick brown fox jumps over the lazy dog.
                 cx,
             );
         }
-        if self.fullscreen == Some(key) {
-            self.fullscreen = None;
+    }
+
+    /// Finishes closing tiles whose send has settled. `all` retires every one
+    /// (the connection is gone, so no reply is coming); a send whose outcome
+    /// is unknown is parked as a draft that says so.
+    fn finish_closing(&mut self, all: bool, cx: &mut Context<Self>) {
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing)
+            .into_iter()
+            .partition(|tile| all || !Self::in_flight(tile));
+        self.closing = waiting;
+        if done.is_empty() {
+            return;
+        }
+        for tile in done {
+            self.retire_tile(tile, cx);
         }
         self.schedule_save(cx);
-        self.route_back.retain(|id| *id != key);
-        self.route_forward.retain(|id| *id != key);
-        if key == self.active {
-            self.active = self.tabs[..index]
-                .iter()
-                .rev()
-                .chain(&self.tabs[index..])
-                .find(|tile| !self.is_board_tile(tile.key))
-                .map(|tile| tile.key)
-                .unwrap_or_else(|| self.blank_tile(cx));
-            self.resume_active(cx);
-            self.focus.focus(window);
-        }
         cx.notify();
     }
 
@@ -3601,7 +3657,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn send_tile(&mut self, key: u64, use_selected_model: bool, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if self.can_queue_offline(tile) && tile.editing_message.is_none() {
@@ -3647,7 +3703,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn submit_text(&mut self, key: u64, text: String, typed: bool, cx: &mut Context<Self>) -> bool {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         let Some(session) = &tile.session else {
@@ -3900,7 +3956,7 @@ The quick brown fox jumps over the lazy dog.
             self.resolve_home(key, true, cx);
             return;
         }
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if text.is_none() && tile.outbox.is_empty() && !self.voice.creating(key) {

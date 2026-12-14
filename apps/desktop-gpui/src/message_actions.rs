@@ -68,7 +68,7 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn retry_message(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(user) = tile.messages[..index.min(tile.messages.len())]
@@ -137,7 +137,7 @@ impl Workspace {
         pending: Pending,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         if tile.running

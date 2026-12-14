@@ -542,7 +542,7 @@ impl Workspace {
         confirm: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         let Some(snapshot) = &tile.session else {
@@ -633,7 +633,10 @@ impl Workspace {
             Ok(ModelReply::Applied(receipt)) => {
                 receipt.session_id == session
                     && receipt.execution_generation >= tile.generation
-                    && tile.session.as_ref().and_then(|snapshot| snapshot.revision)
+                    && tile
+                        .session
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.revision)
                         .is_none_or(|revision| receipt.revision >= revision)
                     && choice.as_ref().is_none_or(|c| {
                         model_routing::seat_matches(
@@ -723,7 +726,8 @@ impl Workspace {
             if applied_now {
                 self.send_confirmed_draft(key, draft, cx);
             } else if let Some(tile) = self.tile_mut(key) {
-                tile.notice = Some("Model change deferred. Your draft is still in the composer.".into());
+                tile.notice =
+                    Some("Model change deferred. Your draft is still in the composer.".into());
             }
         }
         self.schedule_save(cx);

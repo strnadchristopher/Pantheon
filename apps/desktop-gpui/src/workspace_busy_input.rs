@@ -50,7 +50,7 @@ impl Workspace {
     }
 
     pub(super) fn send_busy(&mut self, key: u64, queued: bool, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if !self.can_send_tile(tile) || !tile.running || tile.busy_input {
