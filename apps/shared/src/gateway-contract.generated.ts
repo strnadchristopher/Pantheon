@@ -5198,6 +5198,8 @@ export interface BoardActParams {
   action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss'
   expected_head_sha?: string
   expected_base?: string
+  model?: string
+  provider?: string
 }
 export interface BoardDeleteParams {
   profile?: string | null

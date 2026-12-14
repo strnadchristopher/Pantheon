@@ -3636,9 +3636,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                // Enter in the To Do editor starts it, and Enter in a project
-                // field saves that field.
-                if a.board_body_enter(w, cx) || a.board_fields_enter(w, cx) {
+                // Enter in the board composer adds a task to Triage, Enter in the
+                // To Do editor starts it, and Enter in a project field saves that field.
+                if a.board_composer_send(w, cx)
+                    || a.board_body_enter(w, cx)
+                    || a.board_fields_enter(w, cx)
+                {
                     cx.notify();
                 } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);

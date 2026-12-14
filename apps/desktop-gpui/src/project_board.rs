@@ -282,6 +282,11 @@ board_method!(ActOnCard, "projects.board.act", CardReply, {
     pub expected_head_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
+    /// Triage only: the person's model pick. Absent keeps automatic routing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 });
 board_method!(DeleteCard, "projects.board.delete", DeleteReply, {
     pub project_id: String,
@@ -1282,6 +1287,8 @@ mod tests {
                 action: Action::Merge,
                 expected_head_sha: Some("abc".into()),
                 expected_base: Some("main".into()),
+                model: None,
+                provider: None,
             }),
             json!({"project_id": "p", "id": "a", "revision": 2, "action": "merge",
                    "expected_head_sha": "abc", "expected_base": "main"})
@@ -1294,8 +1301,24 @@ mod tests {
                 action: Action::Shelve,
                 expected_head_sha: None,
                 expected_base: None,
+                model: None,
+                provider: None,
             }),
             json!({"project_id": "p", "id": "a", "revision": 2, "action": "shelve"})
+        );
+        assert_eq!(
+            params(ActOnCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                revision: 1,
+                action: Action::Triage,
+                expected_head_sha: None,
+                expected_base: None,
+                model: Some("claude-haiku-5-5".into()),
+                provider: Some("claude-1".into()),
+            }),
+            json!({"project_id": "p", "id": "a", "revision": 1, "action": "triage",
+                   "model": "claude-haiku-5-5", "provider": "claude-1"})
         );
         assert_eq!(params(ReadBoardSettings { project_id: None }), json!({}));
         assert_eq!(

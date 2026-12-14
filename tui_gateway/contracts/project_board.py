@@ -68,6 +68,9 @@ class BoardActParams(BoardProjectParams):
     action: Literal['triage', 'shelve', 'retry', 'reopen', 'merge', 'dismiss']
     expected_head_sha: str = ''
     expected_base: str = ''
+    # Triage only: the person's model pick. Empty keeps automatic routing.
+    model: str = ''
+    provider: str = ''
 
 
 class BoardSettingsParams(ProfileParams):

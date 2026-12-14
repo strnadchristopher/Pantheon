@@ -294,7 +294,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "project-board", None))
                         .child(self.board_header(palette, width, cx))
                         .children(self.board_error(palette, cx))
-                        .child(self.board_body(palette, width, cx)),
+                        .child(self.board_body(palette, width, cx))
+                        .children(self.board_composer(palette, cx)),
                 )
                 .into_any_element(),
         )
@@ -656,9 +657,6 @@ impl Workspace {
                         )
                     }),
             )
-            .when(status == Status::Todo, |column| {
-                column.child(self.board_new_button(palette, cx))
-            })
             .child(
                 column()
                     .id(("board-column-cards", index))
@@ -683,25 +681,187 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn board_new_button(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        div().flex_none().px(px(8.)).pb(px(8.)).child(
-            button("board-new", "", palette)
+    /// The composer along the bottom: every send is a new task that goes
+    /// straight to Triage, run by the model picked beside it (Auto routes it).
+    fn board_composer(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.boards.composer.clone()?;
+        crate::ui::tint_editor(&editor, palette, cx);
+        let ready = self.boot == super::Boot::Ready && self.boards.project.is_some();
+        let empty = editor.read(cx).text.trim().is_empty();
+        let picked = self.boards.composer_model.as_ref();
+        let label = picked.map_or_else(
+            || "Auto".to_owned(),
+            |choice| {
+                self.composer_model_rows()
+                    .into_iter()
+                    .find(|row| row.model == choice.model)
+                    .map_or_else(|| choice.model.clone(), |row| row.label)
+            },
+        );
+        let pill = button("board-composer-model", "", palette)
+            .relative()
+            .flex_none()
+            .h(px(30.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .max_w(px(220.))
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .when(self.boards.composer_menu, |pill| pill.bg(palette.selected))
+            .children(probe::region(&self.probe, "board-composer-model", None))
+            .when(picked.is_none(), |pill| {
+                pill.child(crate::icons::icon("wand", palette.muted, 13.))
+            })
+            .child(row_title(label))
+            .child(crate::icons::icon("chevron-up", palette.muted, 13.))
+            .tooltip(tooltip("Model for new tasks", palette))
+            .on_click(cx.listener(|app, _, _, cx| app.toggle_composer_menu(cx)));
+        let send = icon_button("board-composer-send", "arrow-up", palette)
+            .children(probe::region(&self.probe, "board-composer-send", None))
+            .tooltip(tooltip_with("Send to Triage", Some("Enter"), palette))
+            .when(empty || !ready, |send| send.opacity(0.45).cursor_default())
+            .on_click(cx.listener(|app, _, _, cx| app.submit_board_composer(cx)));
+        Some(
+            div()
+                .id("board-composer")
                 .relative()
-                .w_full()
-                .h(px(36.))
-                .px(px(10.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .text_size(px(13.))
-                .text_color(palette.muted)
-                .when_some(self.boards.new_focus.as_ref(), |button, focus| {
-                    button.track_focus(focus)
+                .flex_none()
+                .px(px(BOARD_PAD))
+                .pb(px(BOARD_PAD))
+                .child(
+                    row()
+                        .relative()
+                        .gap(px(8.))
+                        .pl(px(14.))
+                        .pr(px(6.))
+                        .py(px(6.))
+                        .rounded(px(12.))
+                        .bg(card_fill(palette))
+                        .border_1()
+                        .border_color(palette.line)
+                        .children(probe::region(&self.probe, "board-composer", None))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_h(px(160.))
+                                .py(px(4.))
+                                .text_size(px(14.))
+                                .child(editor),
+                        )
+                        .child(pill)
+                        .child(send),
+                )
+                .when(self.boards.composer_menu, |bar| {
+                    bar.child(self.board_composer_menu(palette, cx))
                 })
-                .children(probe::region(&self.probe, "board-new", None))
-                .child(crate::icons::icon("plus", palette.muted, 14.))
-                .child("New task")
-                .on_click(cx.listener(|app, _, window, cx| app.new_board_card(window, cx))),
+                .into_any_element(),
         )
+    }
+
+    fn composer_model_rows(&self) -> Vec<hermes_desktop_gpui::model_routing::ModelRow> {
+        match &self.models.catalog {
+            Some(Ok(catalog)) => {
+                hermes_desktop_gpui::model_routing::model_rows(catalog, "", &self.models.favorites)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn board_composer_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        use hermes_desktop_gpui::{model_catalog::ModelChoice, model_routing};
+        let rows = self.composer_model_rows();
+        let current = self.boards.composer_model.clone();
+        let status = match &self.models.catalog {
+            None => Some("Loading models…".to_owned()),
+            Some(Err(e)) => Some(e.clone()),
+            _ if rows.is_empty() => Some("No models found".to_owned()),
+            _ => None,
+        };
+        let item = |id: ElementId,
+                    label: String,
+                    hint: String,
+                    chosen: bool,
+                    choice: Option<ModelChoice>,
+                    cx: &mut Context<Self>| {
+            button(id, "", palette)
+                .relative()
+                .h(px(30.))
+                .mx(px(4.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("board-composer-option:{label}"),
+                    None,
+                ))
+                .when(choice.is_none(), |r| {
+                    r.child(crate::icons::icon("wand", palette.muted, 14.))
+                })
+                .child(row_title(label).flex_1().text_color(palette.ink))
+                .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
+                    mark.child(crate::icons::icon("check", palette.brand_ink, 14.))
+                }))
+                .tooltip(tooltip(hint, palette))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.choose_composer_model(choice.clone(), window, cx)
+                }))
+        };
+        let auto = item(
+            "board-composer-auto".into(),
+            "Auto".to_owned(),
+            model_routing::AUTO_MODEL_HINT.to_owned(),
+            current.is_none(),
+            None,
+            cx,
+        );
+        let models: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let provider = model_routing::pick_seat(&row.providers, &self.models.quotas, None)
+                    .unwrap_or_else(|| row.providers[0].clone());
+                let chosen = current
+                    .as_ref()
+                    .is_some_and(|c| c.model == row.model && row.providers.contains(&c.provider));
+                item(
+                    ("board-composer-choice", index).into(),
+                    row.label.clone(),
+                    format!("{} · {}", row.group, row.model),
+                    chosen,
+                    Some(ModelChoice {
+                        model: row.model,
+                        provider,
+                    }),
+                    cx,
+                )
+            })
+            .collect();
+        column()
+            .id("board-composer-menu")
+            .absolute()
+            .bottom(px(BOARD_PAD + 50.))
+            .right(px(BOARD_PAD))
+            .w(px(280.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.line)
+            .occlude()
+            .children(probe::region(&self.probe, "board-composer-menu", None))
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.boards.close_composer_menu();
+                cx.notify();
+            }))
+            .child(auto)
+            .children(status.map(|s| muted(s, palette).px(px(12.)).py(px(6.))))
+            .children(models)
     }
 
     fn board_card(&self, view: &CardView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
