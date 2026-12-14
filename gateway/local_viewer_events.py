@@ -126,14 +126,14 @@ def _publish_subagent(turn, event_type, payload) -> None:
         stream.publish(session_id, payload, event_type=event_type, execution={})
 
 
-def publish_progress(turn, event_type, name, preview, kwargs) -> None:
-    """``subagent.*``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown."""
+def publish_progress(turn, event_type, name, preview, kwargs, args=None) -> None:
+    """``subagent.*``, ``reasoning.available`` and the MoA facade events from the agent's progress callback; a classic CLI renders MoA references whatever its reasoning display (main's ``_on_tool_progress``), while other viewers get them only with reasoning shown. *args*: a child tool call's arguments, of which ``subagent.tool`` relays only the phrasable, redacted ``tool_args``."""
     if isinstance(event_type, str) and event_type.startswith("subagent."):
         if event_type == "subagent.text":
             return
         from tui_gateway.tool_progress import _subagent_payload
         _publish_subagent(turn, event_type, _subagent_payload(
-            event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
+            event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn), args=args))
         return
     if event_type == "tool.progress":
         from tools.context import tool_progress_payload

@@ -25,7 +25,7 @@ Pantheon is an independently maintained fork of **[Hermes Agent](https://github.
 
 **Change course without starting over.** While the agent works, Send becomes **Steer**. Give it the Windows detail now, or press **Alt+Enter** to queue a separate request for later. Stop is still there when you actually want to stop.
 
-**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. The top edge shows estimated progress when there’s a plan to measure against. The transcript tells you what happened in plain language. Open a step to inspect the command and its output.
+**Keep the evidence close.** Every tool call is one plain line in the transcript, like “Reading logs on archie”. Click it to see the command and its output right there. Thinking folds into one line, or turn on **Expand thinking** in Settings to read it in full. While a turn runs, the composer’s top edge shows its progress, and each subagent sits above the composer showing what it’s doing now. Click one to open its session.
 
 **Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
 

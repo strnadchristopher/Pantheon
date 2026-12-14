@@ -706,6 +706,10 @@ class SubagentEventPayload(Payload):
     summary: str | None = None
     duration_seconds: float | None = None
     tool_preview: str | None = None
+    # ``subagent.tool`` only: the call's phrasable arguments (``tool_progress._subagent_tool_args``:
+    # whitelisted keys, redacted and bounded; a URL's origin, a code block's first line). Absent from
+    # older emitters.
+    tool_args: dict[str, JsonValue] | None = None
 
 
 for _name, _doc in (

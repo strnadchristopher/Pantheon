@@ -1,8 +1,6 @@
-//! Praxis: a turn's thinking and tool use, gathered into one run.
-//!
-//! The transcript shows one compact widget per run (a status line and a pill
-//! per step); the full steps live in the right sidebar's Praxis view. Pure
-//! data here, so the grouping, wording and pill wrapping are testable.
+//! A turn's thinking and tool use, as transcript steps: one thinking row per
+//! reasoning message and one quiet explanation line per tool call. Pure data
+//! here, so the grouping, wording and open-state rules are testable.
 use crate::{
     activity_state::{result_failed, tool_input},
     activity_summary::{self, Summary},
@@ -48,21 +46,21 @@ impl Step {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Run {
-    /// The first step's message: where the widget sits in the transcript.
-    pub anchor: usize,
-    /// The turn is still producing steps.
-    pub live: bool,
-    pub steps: Vec<Step>,
-}
-
 fn boundary(message: &Message) -> bool {
     message.role == "user" || is_machine_notice(message)
 }
 
 fn hidden(message: &Message) -> bool {
     message.display_kind.as_deref() == Some("hidden")
+}
+
+/// The message carries (or is) the model's thinking: reasoning text, or a
+/// thinking phase the provider timed without returning any text.
+pub fn has_thinking(message: &Message) -> bool {
+    message.role == "assistant"
+        && (!message.reasoning_text().trim().is_empty()
+            || message.thinking_started_at.is_some()
+            || message.thinking_duration_s.is_some())
 }
 
 /// The step a message contributes, if any.
@@ -96,7 +94,7 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
             summary,
         });
     }
-    if message.role == "assistant" && !message.reasoning_text().trim().is_empty() {
+    if has_thinking(message) {
         let state = if live && message.thinking_started_at.is_some() {
             State::Active
         } else {
@@ -114,43 +112,6 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
     None
 }
 
-/// The turn containing `index`: from just after its opening boundary to the
-/// next one (exclusive).
-fn turn(messages: &[Message], index: usize) -> (usize, usize) {
-    let start = messages[..index]
-        .iter()
-        .rposition(boundary)
-        .map_or(0, |i| i + 1);
-    let end = messages[index..]
-        .iter()
-        .position(boundary)
-        .map_or(messages.len(), |i| index + i);
-    (start, end.max(index + 1).min(messages.len()))
-}
-
-fn run_in(messages: &[Message], start: usize, end: usize, running: bool) -> Option<Run> {
-    // Only the newest turn of a running chat can still be working.
-    let live = running && end == messages.len();
-    let steps: Vec<Step> = (start..end)
-        .filter_map(|index| step(messages, index, live))
-        .collect();
-    Some(Run {
-        anchor: steps.first()?.message,
-        live,
-        steps,
-    })
-}
-
-/// The run whose widget belongs at `index`, if `index` is its first step.
-pub fn anchored_at(messages: &[Message], index: usize, running: bool) -> Option<Run> {
-    if index >= messages.len() || boundary(&messages[index]) {
-        return None;
-    }
-    step(messages, index, false)?;
-    let (start, end) = turn(messages, index);
-    run_in(messages, start, end, running).filter(|run| run.anchor == index)
-}
-
 /// The step at `index`, live only when it belongs to a running chat's newest turn.
 pub fn step_at(messages: &[Message], index: usize, running: bool) -> Option<Step> {
     if index >= messages.len() || boundary(&messages[index]) {
@@ -163,18 +124,27 @@ pub fn step_at(messages: &[Message], index: usize, running: bool) -> Option<Step
     )
 }
 
-/// True when `index` is a thinking or tool step (its own row is folded into
-/// the run's widget).
+/// True when `index` is a thinking or tool step.
 pub fn is_step(messages: &[Message], index: usize) -> bool {
     messages.get(index).is_some_and(is_step_message)
 }
 
-fn is_step_message(message: &Message) -> bool {
-    (message.role == "tool" && !hidden(message))
-        || (message.role == "assistant" && !message.reasoning_text().trim().is_empty())
+/// True when the next message the transcript shows after `index` is a step
+/// too, so `index`'s line stacks tightly on it (tool-call scaffolding the
+/// transcript never shows is skipped).
+pub fn next_is_step(messages: &[Message], index: usize) -> bool {
+    messages
+        .iter()
+        .skip(index + 1)
+        .find(|message| !crate::activity_state::scaffolding(message))
+        .is_some_and(is_step_message)
 }
 
-/// Existence checks never need to build a run or format a tool result.
+fn is_step_message(message: &Message) -> bool {
+    (message.role == "tool" && !hidden(message)) || has_thinking(message)
+}
+
+/// Existence checks never need to build a step or format a tool result.
 pub fn has_current(messages: &[Message]) -> bool {
     messages
         .iter()
@@ -183,88 +153,10 @@ pub fn has_current(messages: &[Message]) -> bool {
         .any(is_step_message)
 }
 
-/// The newest turn's run, when that turn has any thinking or tool use yet.
-pub fn current(messages: &[Message], running: bool) -> Option<Run> {
-    let start = messages.iter().rposition(boundary).map_or(0, |i| i + 1);
-    run_in(messages, start, messages.len(), running)
-}
-
-/// Every run in the chat, oldest first.
-pub fn runs(messages: &[Message], running: bool) -> Vec<Run> {
-    let mut runs = Vec::new();
-    let mut start = 0;
-    for (index, message) in messages.iter().enumerate() {
-        if boundary(message) {
-            runs.extend(run_in(messages, start, index, running));
-            start = index + 1;
-        }
-    }
-    runs.extend(run_in(messages, start, messages.len(), running));
-    runs
-}
-
-/// A tool name as a person would say it: `mcp__hermes__web_search` → "web search".
-pub fn tool_label(name: &str) -> String {
-    let name = name.rsplit("__").next().unwrap_or(name);
-    let words: Vec<&str> = name
-        .split(['_', '-', '.'])
-        .filter(|word| !word.is_empty())
-        .collect();
-    if words.is_empty() {
-        "a tool".into()
-    } else {
-        words.join(" ")
-    }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// The widget's main line: what is happening now, or what happened.
-pub fn status(run: &Run) -> String {
-    if run.live {
-        return match run
-            .steps
-            .iter()
-            .rev()
-            .find(|step| step.state == State::Active)
-        {
-            Some(step) => format!("{}…", step.summary.live()),
-            None => "Working…".into(),
-        };
-    }
-    let tools = run.steps.iter().filter(|s| s.kind == Kind::Tool).count();
-    let thoughts = run.steps.len() - tools;
-    match (thoughts, tools) {
-        (_, 0) => "Thought it through".into(),
-        (0, tools) => format!("Used {}", plural(tools, "tool", "tools")),
-        (_, tools) => format!("Thought and used {}", plural(tools, "tool", "tools")),
-    }
-}
-
-/// The quiet figures on the widget's right: steps, then time once settled.
-pub fn meta(run: &Run) -> String {
-    let steps = plural(run.steps.len(), "step", "steps");
-    if run.live {
-        return steps;
-    }
-    let seconds: f64 = run.steps.iter().filter_map(|step| step.seconds).sum();
-    if seconds >= 1. {
-        format!(
-            "{steps} · {}",
-            crate::transcript::elapsed_label(seconds.round() as u64)
-        )
-    } else {
-        steps
-    }
-}
-
-pub fn failures(run: &Run) -> usize {
-    run.steps
-        .iter()
-        .filter(|step| step.state == State::Failed)
-        .count()
+/// Whether a thinking row is open: the "Expand thinking" setting, flipped
+/// when the reader clicked that row.
+pub fn thinking_open(expand_setting: bool, flipped: bool) -> bool {
+    expand_setting != flipped
 }
 
 /// How far along the live turn is, for the composer's top-border meter.
@@ -296,24 +188,6 @@ pub fn progress(live: bool, done: usize, total: usize) -> Progress {
     let fraction = done.min(total) as f32 / total as f32;
     // A small floor so a started list reads as started.
     Progress::Estimate((0.04 + fraction * (LIVE_CEILING - 0.04)).min(LIVE_CEILING))
-}
-
-/// Narrowest a pill may get before the bar wraps onto another line.
-pub const PILL_MIN: f32 = 22.;
-pub const PILL_GAP: f32 = 3.;
-
-/// Pills per line for `count` steps across `width` px: one line while every
-/// pill stays at least `PILL_MIN` wide, else as many even lines as needed.
-pub fn pills_per_line(width: f32, count: usize) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    let fits = (((width + PILL_GAP) / (PILL_MIN + PILL_GAP)).floor() as usize).max(1);
-    if count <= fits {
-        return count;
-    }
-    let lines = count.div_ceil(fits);
-    count.div_ceil(lines)
 }
 
 #[cfg(test)]
@@ -353,6 +227,7 @@ mod tests {
         let step = step_at(&rows, 2, true).unwrap();
         assert_eq!(step.state, State::Failed);
         assert_eq!(step.name, "terminal");
+        assert_eq!(step.line(), "Couldn't build the project");
         rows.push(user("next"));
         assert!(!has_current(&rows));
         rows.push(thought("plan"));
@@ -360,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn one_run_per_turn_anchored_at_its_first_step() {
+    fn every_thinking_and_tool_message_is_its_own_step_in_order() {
         let messages = vec![
             user("a"),
             thought("plan"),
@@ -368,76 +243,60 @@ mod tests {
             answer("Looking"),
             tool("2", "terminal", "done"),
             answer("Done"),
-            user("b"),
-            answer("Plain reply"),
-            user("c"),
-            tool("3", "web_search", "done"),
         ];
-        let runs = runs(&messages, false);
-        assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].anchor, 1);
+        let steps: Vec<_> = (0..messages.len())
+            .filter_map(|i| step_at(&messages, i, false))
+            .map(|s| (s.message, s.kind))
+            .collect();
         assert_eq!(
-            runs[0].steps.iter().map(|s| s.message).collect::<Vec<_>>(),
-            [1, 2, 4]
+            steps,
+            [(1, Kind::Thinking), (2, Kind::Tool), (4, Kind::Tool)]
         );
-        assert_eq!(runs[1].anchor, 9);
-        assert!(anchored_at(&messages, 1, false).is_some());
-        assert!(anchored_at(&messages, 2, false).is_none());
-        assert!(anchored_at(&messages, 3, false).is_none());
-        assert!(anchored_at(&messages, 7, false).is_none());
         assert!(is_step(&messages, 4) && !is_step(&messages, 5));
+        assert!(next_is_step(&messages, 1) && !next_is_step(&messages, 2));
     }
 
     #[test]
-    fn the_live_turn_names_what_it_is_doing() {
-        let mut messages = vec![user("a"), thought("plan")];
-        messages[1].thinking_started_at = Some(std::time::Instant::now());
-        let run = current(&messages, true).unwrap();
-        assert!(run.live);
-        assert_eq!(status(&run), "Thinking…");
-        messages[1].thinking_started_at = None;
-        messages.push(tool("1", "mcp__hermes__web_search", "running"));
-        let run = current(&messages, true).unwrap();
-        assert_eq!(status(&run), "Searching the web…");
-        assert_eq!(run.steps[1].state, State::Active);
-        assert_eq!(run.steps[1].line(), "Searching the web");
-        assert_eq!(run.steps[0].line(), "Thought it through");
-        // A finished chat never shows a step as active, even if stale.
-        let run = current(&messages, false).unwrap();
-        assert!(!run.live && run.steps.iter().all(|s| s.state != State::Active));
-    }
-
-    #[test]
-    fn settled_runs_summarise_and_count_failures() {
+    fn next_step_skips_scaffolding_the_transcript_never_shows() {
         let messages = vec![
             user("a"),
-            thought("plan"),
             tool("1", "read_file", "done"),
-            tool("2", "terminal", "failed"),
+            msg(json!({"role":"assistant","content":"","tool_calls":[{"id":"2"}]})),
+            tool("2", "read_file", "done"),
+            answer("Done"),
         ];
-        let run = current(&messages, false).unwrap();
-        assert_eq!(status(&run), "Thought and used 2 tools");
-        assert_eq!(failures(&run), 1);
-        assert_eq!(meta(&run), "3 steps");
-        let only = current(&[user("a"), tool("1", "x", "done")], false).unwrap();
-        assert_eq!(status(&only), "Used 1 tool");
-        assert_eq!(
-            status(&current(&[user("a"), thought("t")], false).unwrap()),
-            "Thought it through"
-        );
-        assert!(current(&[user("a"), answer("hi")], false).is_none());
+        assert!(next_is_step(&messages, 1));
+        assert!(!next_is_step(&messages, 3));
     }
 
     #[test]
-    fn pills_stay_on_one_line_until_they_would_get_too_small() {
-        assert_eq!(pills_per_line(600., 0), 0);
-        assert_eq!(pills_per_line(600., 7), 7);
-        // 600px fits 24 pills of 22px with 3px gaps.
-        assert_eq!(pills_per_line(600., 24), 24);
-        // 25 wraps to two even lines of 13, not 24 + 1.
-        assert_eq!(pills_per_line(600., 25), 13);
-        assert_eq!(pills_per_line(600., 80), 20);
-        assert_eq!(pills_per_line(5., 3), 1);
+    fn the_live_step_names_what_it_is_doing() {
+        let mut messages = vec![user("a"), thought("plan")];
+        messages[1].thinking_started_at = Some(std::time::Instant::now());
+        let step = step_at(&messages, 1, true).unwrap();
+        assert_eq!((step.kind, step.state), (Kind::Thinking, State::Active));
+        messages[1].thinking_started_at = None;
+        messages.push(tool("1", "mcp__hermes__web_search", "running"));
+        let step = step_at(&messages, 2, true).unwrap();
+        assert_eq!(step.state, State::Active);
+        assert_eq!(step.line(), "Searching the web");
+        assert_eq!(step_at(&messages, 1, true).unwrap().line(), "Thought it through");
+        // A finished chat never shows a step as active, even if stale.
+        assert_eq!(step_at(&messages, 2, false).unwrap().state, State::Done);
+        // An older turn of a running chat is settled too.
+        messages.push(user("b"));
+        assert_eq!(step_at(&messages, 2, true).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn thinking_without_text_is_still_one_line() {
+        let mut timed = answer("");
+        timed.thinking_duration_s = Some(4);
+        let messages = vec![user("a"), timed, answer("reply")];
+        let step = step_at(&messages, 1, false).unwrap();
+        assert_eq!(step.kind, Kind::Thinking);
+        assert!(messages[1].reasoning_text().trim().is_empty());
+        assert!(!has_thinking(&messages[2]));
     }
 
     #[test]
@@ -447,10 +306,19 @@ mod tests {
         let mut failed = tool("2", "read_file", "failed");
         failed.tool_args = Some(json!({"path": "/srv/app/.env"}));
         let messages = vec![user("a"), terminal, failed];
-        let run = current(&messages, false).unwrap();
-        assert_eq!(run.steps[0].line(), "Read the Home directory");
-        assert_eq!(run.steps[1].line(), "Couldn't read a private file");
-        assert!(run.steps.iter().all(|s| !s.line().contains("ls ")));
+        assert_eq!(step_at(&messages, 1, false).unwrap().line(), "Read the Home directory");
+        assert_eq!(
+            step_at(&messages, 2, false).unwrap().line(),
+            "Couldn't read a private file"
+        );
+    }
+
+    #[test]
+    fn thinking_rows_follow_the_setting_unless_the_reader_flipped_them() {
+        assert!(!thinking_open(false, false));
+        assert!(thinking_open(false, true));
+        assert!(thinking_open(true, false));
+        assert!(!thinking_open(true, true));
     }
 
     #[test]
@@ -470,12 +338,5 @@ mod tests {
         // Every task done but the turn still live: short of full.
         assert!(all <= LIVE_CEILING && all < 1.);
         assert_eq!(progress(true, 9, 4), progress(true, 4, 4));
-    }
-
-    #[test]
-    fn tool_labels_read_naturally() {
-        assert_eq!(tool_label("mcp__hermes__browser_exec"), "browser exec");
-        assert_eq!(tool_label("read-file"), "read file");
-        assert_eq!(tool_label(""), "a tool");
     }
 }
