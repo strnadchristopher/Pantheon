@@ -1,9 +1,11 @@
 //! Native Live voice transport and device-independent audio processing.
 mod continuity;
+mod promise;
 mod spoken;
 use crate::wire::{Message, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use continuity::*;
+pub use promise::*;
 pub use spoken::*;
 use serde_json::{Value, json};
 use std::{
@@ -280,6 +282,33 @@ pub fn corrected_reply(
     }
 }
 
+/// The voice's reply is over once it has been quiet this long.
+const REPLY_QUIET_MS: u64 = 700;
+/// How long the voice's reply to words it did not hand off is awaited before judging them.
+pub const UNDELEGATED_WAIT: Duration = Duration::from_secs(4);
+
+/// What becomes of words the live voice answered without opening a delegation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undelegated {
+    /// The voice's reply to them is not over yet.
+    Wait,
+    /// It promised work only the agent can do ("Sure, I'll check that.") and never handed it
+    /// off: the words go to the agent as the request the voice promised.
+    Recover,
+    /// The voice answered them itself.
+    Voice,
+}
+
+pub fn judge_undelegated(reply: &str, quiet: bool, waited: Duration) -> Undelegated {
+    if !(quiet && !reply.is_empty() || waited >= UNDELEGATED_WAIT) {
+        Undelegated::Wait
+    } else if promises_work(reply) {
+        Undelegated::Recover
+    } else {
+        Undelegated::Voice
+    }
+}
+
 #[derive(Debug)]
 struct Fragment {
     start: u64,
@@ -301,6 +330,7 @@ pub struct Conversation {
     consumed: Option<u64>,
     discarded_through: Option<u64>,
     last_input: Option<Instant>,
+    last_output: Option<Instant>,
     seen: HashSet<String>,
     pub pending: VecDeque<Delegation>,
 }
@@ -319,6 +349,8 @@ impl Conversation {
         {
             if user {
                 self.last_input = Some(now);
+            } else {
+                self.last_output = Some(now);
             }
             self.fragments.push_back(Fragment {
                 start,
@@ -408,6 +440,22 @@ impl Conversation {
             stream,
             target: ReplyTarget::Transcript(last),
         })
+    }
+
+    /// What the voice said since `start` on the input timeline (its reply to words said then),
+    /// and whether it has been quiet long enough for that reply to be over.
+    pub fn voice_reply(&self, start: u64, now: Instant) -> (String, bool) {
+        let mut parts: Vec<_> = self
+            .fragments
+            .iter()
+            .filter(|item| !item.user && item.start >= start)
+            .collect();
+        parts.sort_by_key(|item| (item.start, item.end));
+        let reply: String = parts.into_iter().flat_map(|item| item.text.chars()).collect();
+        let quiet = self
+            .last_output
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(REPLY_QUIET_MS));
+        (reply.trim().to_owned(), quiet)
     }
 
     pub fn consume(&mut self, speech: &Speech) {
@@ -1262,6 +1310,33 @@ mod tests {
             settled_reply(&snapshot, &snapshot.messages, Some(7), 14, "Read my notes"),
             None
         );
+    }
+
+    #[test]
+    fn a_hand_off_the_voice_promised_but_never_opened_is_recovered_once_its_reply_ends() {
+        let mut conversation = Conversation::default();
+        let now = Instant::now();
+        conversation.transcript(
+            &json!({"start_ms":0,"end_ms":900,"delta":"What's the weather on Mount Fuji?"}),
+            true,
+            now,
+        );
+        conversation.transcript(
+            &json!({"start_ms":1200,"end_ms":1200,"delta":"Sure, I'll check that."}),
+            false,
+            now + Duration::from_millis(300),
+        );
+        let early = now + Duration::from_millis(500);
+        let (reply, quiet) = conversation.voice_reply(0, early);
+        assert_eq!(reply, "Sure, I'll check that.");
+        assert_eq!(judge_undelegated(&reply, quiet, Duration::from_millis(500)), Undelegated::Wait);
+        let later = now + Duration::from_millis(1100);
+        let (reply, quiet) = conversation.voice_reply(0, later);
+        assert_eq!(judge_undelegated(&reply, quiet, Duration::from_secs(1)), Undelegated::Recover);
+        // The voice answered itself; and with no reply at all, the words stay the voice's.
+        assert_eq!(judge_undelegated("Mount Fuji.", true, Duration::from_secs(1)), Undelegated::Voice);
+        assert_eq!(judge_undelegated("", true, Duration::from_secs(1)), Undelegated::Wait);
+        assert_eq!(judge_undelegated("", true, UNDELEGATED_WAIT), Undelegated::Voice);
     }
 
     #[test]

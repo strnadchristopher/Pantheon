@@ -67,6 +67,9 @@ struct Call {
     task: Option<AgentTask>,
     /// The last settled task's request anchor and when it settled (voice::line_anchor).
     settled: Option<(Anchor, Instant)>,
+    /// Words the voice answered without a delegation, waiting on its reply to be judged
+    /// (voice::judge_undelegated): their input range and when judging began.
+    undelegated: Option<((u64, u64), Instant)>,
     replies: Replies,
     steering: Option<Steering>,
 }
@@ -85,6 +88,9 @@ struct AgentTask {
     /// When the gateway accepted a spoken correction: from then on only the reply after the
     /// correction's row is voiced (voice::corrected_reply), never the answer it replaced.
     corrected: Option<Instant>,
+    /// Submitted from a hand-off the voice promised but never opened; a delegation it opens late
+    /// for those words joins this task instead of being dropped.
+    recovered: bool,
 }
 
 /// A corrected task whose correction never got an answer stops holding the call after this.
@@ -172,8 +178,11 @@ impl Workspace {
         let (at, pending) = if flush {
             (now + Duration::from_secs(60), None)
         } else {
-            let pending = call.conversation.pending.front();
-            (now, pending.map(|item| now.duration_since(item.heard_at)))
+            // Words awaiting a delegation, or a judgement of the voice's reply to them, may still
+            // become a request row: their lines wait.
+            let pending = call.conversation.pending.front().map(|item| item.heard_at);
+            let judging = call.undelegated.map(|(_, since)| since);
+            (now, pending.or(judging).map(|since| now.duration_since(since)))
         };
         let ready = call.captions.take_timed(at, pending);
         if ready.is_empty() {
@@ -381,6 +390,7 @@ impl Workspace {
             upload: VecDeque::new(),
             task: None,
             settled: None,
+            undelegated: None,
             replies: Replies::default(),
             steering: None,
         });
@@ -483,6 +493,7 @@ impl Workspace {
         call.commentary_at = None;
         call.can_interrupt = false;
         call.conversation = Conversation::default();
+        call.undelegated = None;
         call.captions.restart();
         call.speech = Speech::default();
         // The wire does not identify which output a PCM chunk belongs to. Even after
@@ -762,7 +773,13 @@ impl Workspace {
             call.conversation
                 .superseded(delegation.offset, &call.speech)
         }) {
-            call.conversation.pending.pop_front();
+            let late = call.conversation.pending.pop_front().expect("superseded delegation");
+            // The voice opened the hand-off it promised after its words were recovered: it is
+            // that task, and its result answers this delegation.
+            if let Some(task) = call.task.as_mut().filter(|task| task.recovered) {
+                task.route = Route::new(call.stream, &late.id);
+                task.recovered = false;
+            }
         }
         let delegation = call.conversation.pending.front();
         let Some(text) =
@@ -797,6 +814,7 @@ impl Workspace {
         let local_reply = call
             .conversation
             .question_route(call.stream, intent, &call.speech);
+        let mut recovered = None;
         if delegation.is_none()
             && local_reply.is_none()
             && !matches!(
@@ -805,14 +823,46 @@ impl Workspace {
             )
             && !(owned && voice::steers_task(intent, &text))
         {
-            return;
+            // A request the voice answered without a delegation. GPT-Live sometimes says its
+            // hand-off line ("Sure, I'll check that.") and never opens one: judged by its reply.
+            let Some(range) = call
+                .speech
+                .range()
+                .filter(|_| intent == Intent::Request && !owned && voice::request_words(&text))
+            else {
+                return;
+            };
+            let since = match call.undelegated {
+                Some((judged, since)) if judged == range => since,
+                _ => call.undelegated.insert((range, now)).1,
+            };
+            let (reply, quiet) = call.conversation.voice_reply(range.0, now);
+            let quiet = quiet && !call.duplex.speaking(now);
+            match voice::judge_undelegated(&reply, quiet, now.duration_since(since)) {
+                voice::Undelegated::Wait => return,
+                voice::Undelegated::Voice => {
+                    call.undelegated = None;
+                    call.conversation.consume(&call.speech);
+                    return;
+                }
+                voice::Undelegated::Recover => {
+                    call.undelegated = None;
+                    hermes_desktop_gpui::kpi::mark("voice_handoff_recovered", call.stream);
+                    recovered = Some(Route {
+                        stream: call.stream,
+                        target: voice::ReplyTarget::Transcript(range.1),
+                    });
+                }
+            }
         }
+        let recovering = recovered.is_some();
         call.conversation.consume(&call.speech);
         let route = call
             .conversation
             .pending
             .pop_front()
-            .map(|item| Route::new(call.stream, &item.id));
+            .map(|item| Route::new(call.stream, &item.id))
+            .or(recovered);
         hermes_desktop_gpui::kpi::mark("voice_utterance_routed", call.stream);
         let key = call.tile;
         let id = call.id;
@@ -995,6 +1045,7 @@ impl Workspace {
                     progress: "The agent is working on your request.",
                     prompt: None,
                     corrected: None,
+                    recovered: recovering,
                 });
             }
             if let Some(tile) = self.tile_mut(key) {
