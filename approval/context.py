@@ -8,12 +8,17 @@ gate in :mod:`approval.gate`.
 import contextvars
 import logging
 import os
+from typing import TYPE_CHECKING, cast
+
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
+
+if TYPE_CHECKING:
+    from gateway.session_policy import LocalSessionPolicy
 
 logger = logging.getLogger("approval.gate")
 
@@ -101,7 +106,8 @@ def is_local_interactive_session(policy=BOUND_POLICY) -> bool:
         except ImportError:  # install without the gateway package: no local session can be running
             return False
         policy = active_policy()
-    return policy is not None and policy.source in _LOCAL_INTERACTIVE_SOURCES
+    launch_policy = cast("LocalSessionPolicy | None", policy)
+    return launch_policy is not None and launch_policy.source in _LOCAL_INTERACTIVE_SOURCES
 
 
 def is_viewer_turn_with_approver() -> bool:

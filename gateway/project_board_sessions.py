@@ -13,6 +13,7 @@ from hermes_cli.github_pr_preview import PrPreviewError
 from hermes_cli.sqlite_util import write_txn
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.core.errors import AuthorityRefusal
+from persistence.core.identity import MessageId
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +432,7 @@ def _scan_opened_pull_requests(authority, row, config):
     if sid is None or not repo or row['status'] in {'todo', 'triage'}:
         return row
     store = authority_persistence(authority)
-    mark = row['scan_mark'] or 0
+    mark = MessageId(row['scan_mark'] or 0)
     top, opened = mark, None
     for segment in store.lineage.chain(sid) or (sid,):
         after, calls = mark, {}

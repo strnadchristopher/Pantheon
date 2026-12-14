@@ -18,7 +18,7 @@ from functools import cached_property
 from pathlib import Path
 from rich import box as rich_box
 from rich.panel import Panel
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
 
@@ -54,6 +54,9 @@ def _media_path_notes(audio, video) -> str:
 
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
+
+    if TYPE_CHECKING:
+        agent: Any  # Initialized by CLIInitMixin and populated by CLIAgentSetupMixin.
 
     # Last completed turn's raw agent result. chat() returns only the rendered
     # response string, so one-shot callers that must map an outcome onto a

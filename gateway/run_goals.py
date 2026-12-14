@@ -13,8 +13,9 @@ import functools
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
@@ -26,6 +27,8 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
 
+    _Result = TypeVar("_Result")
+
 # Log-record parity with the origin module.
 # A queued tick's admission commits right after its claim is saved; never release a claim younger than this.
 _QUEUED_TICK_GRACE_SECONDS = 30.0
@@ -35,6 +38,9 @@ logger = logging.getLogger("gateway.run")
 
 class GatewayGoalsMixin:
     """Goal/heartbeat continuation, post-turn hooks and loop-wakeup watcher methods for GatewayRunner."""
+
+    if TYPE_CHECKING:
+        async def _run_in_executor_with_context(self, func: Callable[..., _Result], *args: Any) -> _Result: ...
 
     # ── /goal — persistent cross-turn goals (Ralph-style loop) ──────────
     def _goal_max_turns_from_config(self) -> int:
@@ -603,7 +609,7 @@ class GatewayGoalsMixin:
         if route.get("platform") and route.get("chat_id"):
             source, session_key = self._loop_route_source(route, route.get("profile") or profile)
         else:  # route-less: the classic CLI's, ours only once no viewer drives it and its chat is open
-            source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            source, session_key = await self._run_in_executor_with_context(
                 self._orphaned_loop_source, sid, profile)
         if source is None:
             return

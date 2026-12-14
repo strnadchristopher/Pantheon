@@ -34,6 +34,8 @@ def quota_until(store, session_id, now=None):
         if row.role != 'assistant' or row.display_kind != 'failed_turn':
             return None
         surface = (row.display_metadata or {}).get('error_surface')
+        if not isinstance(surface, dict):
+            return None
         until = quota_reset_at(surface)
         if until is None or until <= now:
             return None

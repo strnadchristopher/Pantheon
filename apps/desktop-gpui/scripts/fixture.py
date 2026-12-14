@@ -354,6 +354,9 @@ class Fixture:
 
     def voice_accounts(self, method, key, value):
         """Settings → Voice: ``voice.live_access`` and the per-engine ``voice.<engine>.auth``."""
+        voice = self.voice
+        if voice is None:
+            return None
         auth = self.__dict__.setdefault("voice_auth", {"gpt-live": "auto", "grok-live": "auto"})
         engines = {"voice.gpt_live.auth": "gpt-live", "voice.grok_live.auth": "grok-live"}
         if method == "config.get" and key == "voice.live_access":
@@ -368,7 +371,7 @@ class Fixture:
             if value not in ("auto", "subscription", "api_key", *(("nous",) if key == "voice.gpt_live.auth" else ())):
                 raise ValueError("invalid params")
             auth[engines[key]] = value
-            self.voice.log.with_name("voice-auth.json").write_text(json.dumps(auth), encoding="utf-8")
+            voice.log.with_name("voice-auth.json").write_text(json.dumps(auth), encoding="utf-8")
             return {"key": key, "value": value}
         return None
 
@@ -383,7 +386,7 @@ class Fixture:
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             return self.shell_ui_settings
         key = p.get("key")
-        if self.voice is not None and (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
+        if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
             return accounts
         if method == "config.get" and key in self.shell_config:
             return {"key": key, "value": self.shell_config[key]}

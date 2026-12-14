@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import mimetypes
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,7 @@ def _attachment(path: str, mime: str | None) -> dict[str, str]:
             "ref": f"@{kind}:{format_reference_value(path)}"}
 
 
-def user_echo(text: Any, *, attachments: list[tuple[str, str | None]] = (), submission_id: str | None = None,
+def user_echo(text: Any, *, attachments: Sequence[tuple[str | None, str | None]] = (), submission_id: str | None = None,
               message_uid: str | None = None) -> dict[str, Any] | None:
     """The ``user_message`` object, or ``None`` when there is no person text to show."""
     if not isinstance(text, str):
