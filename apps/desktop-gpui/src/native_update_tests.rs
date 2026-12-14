@@ -584,7 +584,8 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         &root,
         Platform::Linux,
         &release,
-        |_, _, _, dest, identity| {
+        |_, _, _, dest, release| {
+            let identity = &release.identity;
             for (name, bytes, _) in payload(&identity.build_id, &identity.commit, b"new") {
                 fs::write(dest.join(name), bytes).unwrap();
             }
@@ -634,7 +635,8 @@ fn startup_preparation_yields_to_other_updates_and_retries_restart() {
         .unwrap()
         .unwrap();
     let mut prepared =
-        prepare_staged_with(&root, Platform::Linux, &offer, |_, _, _, dest, identity| {
+        prepare_staged_with(&root, Platform::Linux, &offer, |_, _, _, dest, release| {
+            let identity = &release.identity;
             for (name, bytes, _) in
                 payload(&identity.build_id, &identity.commit, b"#!/bin/sh\nexit 0\n")
             {
@@ -676,5 +678,72 @@ fn startup_preparation_yields_to_other_updates_and_retries_restart() {
     assert_eq!(fs::read_link(root.join("previous")).unwrap(), old);
     drop(UpdateLock::acquire(&root).unwrap());
     drop(prepared);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stable_retry_preserves_rollback_after_another_installer_selects_the_offer() {
+    let root = temp("stable-retry");
+    let platform = Platform::Linux;
+    let old_build = "20261207.1200-aaaaaaaaaaaa";
+    let current = root.join("current");
+    let previous = root.join("previous");
+    let baseline = || stable_baseline(Some(&current), Channel::Stable, Some(old_build));
+    assert_eq!(baseline().as_deref(), Some(old_build));
+
+    let write_tree = |dir: &Path, build: &str, commit: &str, binary: &'static [u8]| {
+        for (name, bytes, _) in payload(build, commit, binary) {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
+    let old = root.join("releases").join(old_build);
+    fs::create_dir_all(&old).unwrap();
+    write_tree(&old, old_build, COMMIT, b"old");
+    std::os::unix::fs::symlink(&old, &current).unwrap();
+
+    let offer = Release::parse(&serde_json::to_vec(&manifest()).unwrap(), platform).unwrap();
+    assert!(newer(&offer.identity.build_id, baseline().as_deref()));
+    let mut prepared = prepare_staged_with(&root, platform, &offer, |_, _, _, dest, release| {
+        let identity = &release.identity;
+        write_tree(dest, &identity.build_id, &identity.commit, b"staged");
+        Ok(())
+    })
+    .unwrap();
+    prepared.release_preparation_lock().unwrap();
+
+    let installed = root.join("releases").join(format!("{BUILD}-external"));
+    {
+        let _lock = UpdateLock::acquire(&root).unwrap();
+        fs::create_dir(&installed).unwrap();
+        write_tree(&installed, BUILD, COMMIT, b"installed");
+        activate(&mut unix::Symlinks { root: &root }, &installed, || Ok(())).unwrap();
+    }
+
+    assert_eq!(
+        install_and_restart(&mut prepared).unwrap_err(),
+        PREPARED_UPDATE_EXPIRED
+    );
+    drop(prepared);
+    assert!(!newer(&offer.identity.build_id, baseline().as_deref()));
+    assert_eq!(
+        stable_baseline(Some(&current), Channel::Beta, None).as_deref(),
+        Some(BUILD)
+    );
+
+    // An offer already in flight must also be rejected before staging starts.
+    let retry = prepare_staged_with(&root, platform, &offer, |_, _, _, _, _| {
+        panic!("the current release must not be staged again")
+    });
+    assert_eq!(
+        retry.unwrap_err(),
+        "This native release is already current."
+    );
+    assert_eq!(fs::read_link(&current).unwrap(), installed);
+    assert_eq!(fs::read_link(&previous).unwrap(), old);
+    assert_eq!(fs::read_dir(root.join("releases")).unwrap().count(), 2);
+    rollback_in(&root, platform).unwrap();
+    assert_eq!(fs::read_link(&current).unwrap(), old);
+    assert_eq!(fs::read_link(&previous).unwrap(), installed);
     fs::remove_dir_all(root).unwrap();
 }

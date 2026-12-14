@@ -335,8 +335,8 @@ pub fn installed_build_id() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Check the installed build's own channel feed (`HERMES_FORK_UPDATE_FEED` overrides it) for
-/// this platform, relative to the build installed alongside this binary.
+/// Check the running build's channel feed (`HERMES_FORK_UPDATE_FEED` overrides Stable) for
+/// this platform, relative to the selected install when available.
 pub fn check_latest() -> Result<Option<Release>> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
@@ -362,16 +362,34 @@ pub fn check_channel(
             )
         }
         Channel::Stable => {
-            let installed = if installed_channel() == Channel::Beta {
-                None
-            } else {
-                installed_build_id()
-            };
+            let current = root(platform).ok().map(|root| root.join("current"));
+            let installed = stable_baseline(
+                current.as_deref(),
+                installed_channel(),
+                installed_build_id(),
+            );
             let feed =
                 std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| channel.feed().into());
-            check(&feed, platform, installed)
+            check(&feed, platform, installed.as_deref())
         }
     }
+}
+
+fn stable_baseline(
+    current: Option<&Path>,
+    running_channel: Channel,
+    running_build: Option<&str>,
+) -> Option<String> {
+    if let Some(current) = current
+        && let Some(identity) = read_identity(current)
+    {
+        return (!identity.is_beta() && read_installed_channel(Some(current)) == Channel::Stable)
+            .then_some(identity.build_id);
+    }
+    if running_channel == Channel::Stable {
+        return running_build.map(str::to_owned);
+    }
+    None
 }
 
 pub fn check_beta(installed: Option<&str>) -> Result<Option<Release>> {
@@ -634,7 +652,7 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
 }
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
-    let mut prepared = prepare_staged_with(root, platform, release, beta::build)?;
+    let mut prepared = prepare_staged_with(root, platform, release, prepare_payload)?;
     prepared.publish()?;
     Ok(prepared)
 }
@@ -643,7 +661,7 @@ fn prepare_staged_with(
     root: &Path,
     platform: Platform,
     release: &Release,
-    build_beta: impl FnOnce(&Path, Platform, &Path, &Path, &BuildIdentity) -> Result<()>,
+    stage_payload: impl FnOnce(&Path, Platform, &Path, &Path, &Release) -> Result<()>,
 ) -> Result<PreparedUpdate> {
     // Validate again at the filesystem boundary, even for callers constructing Release.
     match &release.asset {
@@ -659,13 +677,25 @@ fn prepare_staged_with(
         _ => return Err("Invalid native release".into()),
     }
     fs::create_dir_all(root.join("releases")).map_err(|e| e.to_string())?;
+    let lock = UpdateLock::acquire(root)?;
+    // An installer can select this release after the offer was checked.
+    let current = root.join("current");
+    if fs::read_link(&current).is_ok()
+        && read_identity(&current).as_ref() == Some(&release.identity)
+        && platform
+            .required_files()
+            .iter()
+            .all(|name| current.join(name).is_file())
+    {
+        return Err("This native release is already current.".into());
+    }
     let mut prepared = PreparedUpdate {
         directory: root.join("releases").join(&release.identity.build_id),
         root: root.to_path_buf(),
         platform,
         identity: release.identity.clone(),
         stage: root.join(format!(".stage-{:016x}", rand::random::<u64>())),
-        lock: Some(UpdateLock::acquire(root)?),
+        lock: Some(lock),
         stage_created: false,
         staged: false,
         current_at_prepare: None,
@@ -675,19 +705,23 @@ fn prepare_staged_with(
     prepared.stage_created = true;
     let unpacked = prepared.stage.join("unpacked");
     fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
-    match &release.asset {
-        Some(asset) => prepare_archive(platform, &prepared.stage, &unpacked, asset)?,
-        None => build_beta(
-            root,
-            platform,
-            &prepared.stage,
-            &unpacked,
-            &release.identity,
-        )?,
-    }
+    stage_payload(root, platform, &prepared.stage, &unpacked, release)?;
     verify_tree(platform, &unpacked, &release.identity)?;
     prepared.staged = true;
     Ok(prepared)
+}
+
+fn prepare_payload(
+    root: &Path,
+    platform: Platform,
+    stage: &Path,
+    unpacked: &Path,
+    release: &Release,
+) -> Result<()> {
+    match &release.asset {
+        Some(asset) => prepare_archive(platform, stage, unpacked, asset),
+        None => beta::build(root, platform, stage, unpacked, &release.identity),
+    }
 }
 
 fn prepare_archive(platform: Platform, stage: &Path, unpacked: &Path, asset: &Asset) -> Result<()> {
@@ -734,7 +768,7 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
 pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
-    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, beta::build)?;
+    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, prepare_payload)?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
 }
