@@ -981,6 +981,8 @@ impl Workspace {
         };
         if self.call(Operation::VoiceSubmit(key, call_id), turn, cx) {
             if let Some(call) = &mut self.voice.call {
+                // An answer still unheard is not read ahead of this request's answer.
+                call.replies.hold_unheard();
                 call.task = Some(AgentTask {
                     route,
                     input: input.clone(),
@@ -1044,6 +1046,7 @@ impl Workspace {
             }
         } else {
             let task = call.task.take().expect("active voice task");
+            call.replies.release_held(false);
             call.replies.push(
                 task.route,
                 "The chat could not confirm the request. Check the chat.",
@@ -1165,6 +1168,7 @@ impl Workspace {
         {
             if snapshot.execution_generation > generation {
                 call.task = None;
+                call.replies.release_held(false);
                 return;
             }
             if let Some(text) = voice::settled_reply(
@@ -1181,8 +1185,9 @@ impl Workspace {
             return;
         }
         let task = call.task.take().expect("terminal voice task");
-        let result = match task.terminal.expect("terminal receipt") {
-            Terminal::Result(text) => text,
+        // `answered`: the request has an answer of its own to say, replacing held earlier ones.
+        let (result, answered) = match task.terminal.expect("terminal receipt") {
+            Terminal::Result(text) => (text, true),
             Terminal::Completed => refreshed
                 .then(|| {
                     let tile = self.tabs.iter().find(|tile| tile.key == key)?;
@@ -1195,12 +1200,17 @@ impl Workspace {
                     )
                 })
                 .flatten()
-                .unwrap_or_else(|| "The request finished. Review the result in the chat.".into()),
-            Terminal::Stopped => "The chat stopped the request.".into(),
-            Terminal::Failed => {
-                "The chat could not complete this request. Details are in the chat.".into()
-            }
+                .map_or_else(
+                    || ("The request finished. Review the result in the chat.".into(), false),
+                    |text| (text, true),
+                ),
+            Terminal::Stopped => ("The chat stopped the request.".into(), false),
+            Terminal::Failed => (
+                "The chat could not complete this request. Details are in the chat.".into(),
+                false,
+            ),
         };
+        call.replies.release_held(answered);
         hermes_desktop_gpui::kpi::mark("voice_task_settled", call.stream);
         call.settled = Some((
             Anchor::Request {
@@ -1237,7 +1247,7 @@ impl Workspace {
             return;
         };
         // The voice reads this result next: its words are already in the chat as the answer.
-        call.captions.handed(&text, now);
+        call.captions.handed(&text, now, call.speech.uploaded());
         let stream = call.stream;
         call.replies.sent(stream, now);
         if self.send_voice(frame) {

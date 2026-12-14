@@ -599,6 +599,11 @@ impl Speech {
         !self.voiced.is_empty() && !self.ended
     }
 
+    /// Milliseconds of microphone audio sent on this stream: where transcript timing stands now.
+    pub fn uploaded(&self) -> u64 {
+        self.uploaded
+    }
+
     pub fn upload_at(&mut self, frame: &[i16], speaking: bool, now: Instant) {
         let start = self.uploaded;
         self.uploaded += u64::from(FRAME_MS);

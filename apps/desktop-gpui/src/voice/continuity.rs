@@ -236,6 +236,9 @@ struct Unheard {
     text: String,
     sent: Option<Instant>,
     last_audio: Option<Instant>,
+    /// A newer request superseded this answer before it was heard: it is not read while that
+    /// request runs, and only if the request ends with nothing to say.
+    held: bool,
 }
 
 impl Unheard {
@@ -265,14 +268,38 @@ impl Replies {
             text: spoken_result(text),
             sent: None,
             last_audio: None,
+            held: false,
         });
+    }
+
+    /// A new request starts while earlier answers are still unheard: the voice never reads them
+    /// out ahead of the new answer (a correction GPT-Live delegated as a new request).
+    pub fn hold_unheard(&mut self) {
+        for reply in self.queue.iter_mut().filter(|reply| reply.sent.is_none()) {
+            reply.held = true;
+        }
+    }
+
+    /// The superseding request settled: its answer replaces the held ones; with nothing to say
+    /// (stopped, failed, no reply) they are heard after all.
+    pub fn release_held(&mut self, answered: bool) {
+        if answered {
+            self.queue.retain(|reply| !reply.held);
+        } else {
+            for reply in &mut self.queue {
+                reply.held = false;
+            }
+        }
     }
 
     pub fn next(&self, stream: u64) -> Option<(&Route, &str)> {
         if self.airing() {
             return None;
         }
-        let reply = self.queue.iter().find(|reply| reply.has_route(stream))?;
+        let reply = self
+            .queue
+            .iter()
+            .find(|reply| !reply.held && reply.has_route(stream))?;
         Some((reply.route.as_ref()?, &reply.text))
     }
 
@@ -285,14 +312,16 @@ impl Replies {
     }
 
     pub fn waiting_for_route(&self, stream: u64) -> bool {
-        self.queue.iter().any(|reply| !reply.has_route(stream))
+        self.queue
+            .iter()
+            .any(|reply| !reply.held && !reply.has_route(stream))
     }
 
     pub fn bind_unheard(&mut self, route: Route) -> bool {
         if let Some(reply) = self
             .queue
             .iter_mut()
-            .find(|reply| !reply.has_route(route.stream))
+            .find(|reply| !reply.held && !reply.has_route(route.stream))
         {
             reply.route = Some(route);
             return true;
@@ -301,7 +330,11 @@ impl Replies {
     }
 
     pub fn sent(&mut self, stream: u64, now: Instant) {
-        if let Some(reply) = self.queue.iter_mut().find(|reply| reply.has_route(stream)) {
+        if let Some(reply) = self
+            .queue
+            .iter_mut()
+            .find(|reply| !reply.held && reply.has_route(stream))
+        {
             reply.sent = Some(now);
         }
     }
@@ -407,6 +440,30 @@ mod tests {
             spoken_result("Ready at 3.14 seconds. The test passed. The output is in the report."),
             "Ready at 3.14 seconds. The test passed. The full result is in the chat."
         );
+    }
+
+    #[test]
+    fn an_answer_a_new_request_superseded_is_read_only_if_that_request_says_nothing() {
+        let now = Instant::now();
+        let paris = Route::new(4, "paris");
+        let rome = Route::new(4, "rome");
+        let mut replies = Replies::default();
+        replies.push(paris.clone(), "Paris is warmest.");
+        replies.hold_unheard();
+        assert_eq!(replies.next(4), None);
+        assert!(!replies.waiting_for_route(4));
+        replies.release_held(true);
+        replies.push(rome.clone(), "Lisbon is warmest.");
+        assert_eq!(replies.next(4), Some((&rome, "Lisbon is warmest.")));
+        replies.sent(4, now);
+        replies.audio(now);
+        assert!(replies.quiet(now + Duration::from_secs(1)));
+        assert!(!replies.waiting());
+        // The new request stopped with nothing to say: the earlier answer is heard after all.
+        replies.push(paris.clone(), "Paris is warmest.");
+        replies.hold_unheard();
+        replies.release_held(false);
+        assert_eq!(replies.next(4), Some((&paris, "Paris is warmest.")));
     }
 
     #[test]

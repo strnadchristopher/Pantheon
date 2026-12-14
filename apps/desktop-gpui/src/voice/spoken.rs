@@ -75,7 +75,9 @@ pub struct Captions {
     open: Option<Line>,
     queue: VecDeque<Line>,
     seen: VecDeque<(bool, u64, u64, String)>,
-    handed: Option<(String, Instant)>,
+    /// The result the voice is reading, when it was handed over, and where the microphone
+    /// timeline stood then.
+    handed: Option<(String, Instant, u64)>,
 }
 
 impl Captions {
@@ -107,8 +109,9 @@ impl Captions {
         {
             self.close();
         }
-        if user {
-            // A reply after the user speaks answers them; it is not the handed result.
+        if user && self.handed.as_ref().is_none_or(|(_, _, at)| start >= *at) {
+            // A reply after the user speaks answers them; it is not the handed result. A late
+            // transcript of words said before the hand-off does not end the reading.
             self.handed = None;
         }
         let line = self.open.get_or_insert_with(|| Line {
@@ -138,9 +141,10 @@ impl Captions {
 
     /// The voice is about to read the agent's result: end its current line (an "On it." before
     /// it stays its own) and leave out what only repeats the result.
-    pub fn handed(&mut self, text: &str, now: Instant) {
+    /// `input_ms`: the microphone timeline (as transcript deltas are timed) at the hand-off.
+    pub fn handed(&mut self, text: &str, now: Instant, input_ms: u64) {
         self.close();
-        self.handed = Some((text.to_owned(), now));
+        self.handed = Some((text.to_owned(), now, input_ms));
     }
 
     /// The user's words over this input range became a task, a correction or an answer: they show
@@ -162,7 +166,7 @@ impl Captions {
             && self
                 .handed
                 .as_ref()
-                .is_some_and(|(handed, at)| line.last.duration_since(*at) < HANDED_FOR && echoes(&line.text, handed));
+                .is_some_and(|(handed, at, _)| line.last.duration_since(*at) < HANDED_FOR && echoes(&line.text, handed));
         if !echo && !line.text.is_empty() && !private_text(&line.text) {
             self.queue.push_back(line);
         }
@@ -319,13 +323,35 @@ mod tests {
         let now = Instant::now();
         let mut captions = Captions::default();
         captions.transcript(false, &delta(0, 100, "On it."), now);
-        captions.handed("The build passed and the preview is ready.", now);
+        captions.handed("The build passed and the preview is ready.", now, 0);
         captions.transcript(false, &delta(100, 900, "The build passed, and the preview is ready."), now);
         captions.transcript(true, &delta(0, 100, "My password is hunter2"), now + Duration::from_secs(2));
         captions.transcript(false, &delta(900, 1200, "Anything else?"), now + Duration::from_secs(3));
         assert_eq!(
             captions.take(now + Duration::from_secs(10), None),
             vec![(Speaker::Voice, "On it.".into()), (Speaker::Voice, "Anything else?".into())]
+        );
+    }
+
+    #[test]
+    fn a_late_transcript_of_earlier_words_keeps_the_reading_out_of_the_captions() {
+        let now = Instant::now();
+        let answer = "Lisbon is warmest this weekend.";
+        let mut captions = Captions::default();
+        captions.handed(answer, now, 5_000);
+        // Words said at 3.2 s, transcribed only now: the voice is still reading Hermes' answer.
+        captions.transcript(true, &delta(3_200, 3_900, "Thanks"), now);
+        captions.transcript(false, &delta(5_000, 6_000, "Lisbon is warmest this weekend."), now);
+        // Words said after the hand-off end the reading: the reply answers them.
+        captions.transcript(true, &delta(7_000, 7_600, "And Madrid?"), now + Duration::from_secs(3));
+        captions.transcript(false, &delta(7_700, 8_000, "Lisbon is warmer."), now + Duration::from_secs(4));
+        assert_eq!(
+            captions.take(now + Duration::from_secs(10), None),
+            vec![
+                (Speaker::User, "Thanks".into()),
+                (Speaker::User, "And Madrid?".into()),
+                (Speaker::Voice, "Lisbon is warmer.".into()),
+            ]
         );
     }
 
