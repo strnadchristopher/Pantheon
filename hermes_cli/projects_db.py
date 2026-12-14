@@ -569,13 +569,13 @@ def _checkout_main_root(path: str) -> Optional[str]:
         dot_git = os.path.join(cur, ".git")
         if os.path.isfile(dot_git):
             try:
-                with open(dot_git, encoding="utf-8", errors="replace") as fh:
+                with open(dot_git, encoding="utf-8-sig", errors="replace") as fh:
                     first = fh.readline().strip()
                 if not first.startswith("gitdir:"):
                     return None
                 gitdir = first[len("gitdir:"):].strip()
                 gitdir = os.path.normpath(gitdir if os.path.isabs(gitdir) else os.path.join(cur, gitdir))
-                with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as fh:
+                with open(os.path.join(gitdir, "commondir"), encoding="utf-8-sig") as fh:
                     common = fh.read().strip()
             except OSError:
                 return None
