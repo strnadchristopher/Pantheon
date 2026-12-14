@@ -1985,10 +1985,14 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
+        failure = _failed_turn_display_metadata(agent, result)
+        from agent.turn_failure_copy import quota_failure_line
         boundary = {
-            "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
+            "role": "assistant", "display_kind": FAILED_TURN_DISPLAY_KIND,
+            # A quota failure says what happened and when it lifts; every other failure keeps the generic boundary.
+            "content": quota_failure_line(failure.get("error_surface")) or failed_turn_notice(turn_messages),
         }
-        if failure := _failed_turn_display_metadata(agent, result):
+        if failure:
             boundary["display_metadata"] = failure
         append_message(messages, boundary)
         agent._flush_messages_to_session_db(messages)
