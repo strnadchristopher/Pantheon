@@ -109,8 +109,41 @@ def voice_settings(window, out, log):
                "the Grok plan-first choice was not written")
     time.sleep(0.6)  # the read-back of the next call's account repaints the status line
     window.png(out / "voice-settings.png")
+    nous_credits(window, out, saved)
     window.ids.key("Escape")
     window.ready()
+
+
+def nous_credits(window, out, saved):
+    """Upstream #169675: GPT-Live offers the Nous credits where the gateway reports a Nous route;
+    picked, the consent panel preselects them for the next call. Restores Plan first after."""
+    anchors(window, "voice-auth-gpt-nous-credits", "voice-auth-gpt-plan-first")
+    window.click("voice-auth-gpt-nous-credits")
+    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "nous", bool,
+               "the GPT-Live Nous-credits choice was not written")
+    time.sleep(0.6)
+    window.png(out / "voice-settings-nous.png")
+    window.ids.key("Escape")
+    window.ready()
+    window.click("noah-home")
+    window.state(home=True)
+    window.click("voice-toggle")
+
+    def nous_selected(frame):
+        controls = frame["anchors"]
+        marker, choice = controls.get("voice-provider-selected"), controls.get("voice-provider/nous-live")
+        return marker and choice and marker["rect"] == choice["rect"]
+    window.wait(nous_selected, "the consent panel did not preselect GPT-Live on Nous credits")
+    window.png(out / "voice-consent-nous.png")
+    window.click("voice-cancel")
+    window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("settings-tab-4")
+    window.state(settingsTab=4)
+    window.click("voice-auth-gpt-plan-first")
+    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "auto", bool,
+               "the GPT-Live plan-first choice was not restored")
 
 
 def voice(window, out, log):
