@@ -10928,6 +10928,11 @@
             "default": null,
             "title": "Profile"
           },
+          "home": {
+            "default": false,
+            "title": "Home",
+            "type": "boolean"
+          },
           "session_id": {
             "default": "",
             "title": "Session Id",
@@ -11463,6 +11468,30 @@
           "source": {
             "title": "Source",
             "type": "string"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Session Id"
+          },
+          "parent_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Title"
           },
           "model": {
             "anyOf": [
@@ -12441,6 +12470,30 @@
             ],
             "default": null,
             "title": "Source"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Session Id"
+          },
+          "parent_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Title"
           },
           "model": {
             "anyOf": [
@@ -49692,6 +49745,19 @@
             ],
             "default": null,
             "title": "Tool Preview"
+          },
+          "tool_args": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Args"
           }
         },
         "required": [
@@ -50011,6 +50077,18 @@
             ],
             "default": null,
             "title": "Child Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
           }
         },
         "required": [

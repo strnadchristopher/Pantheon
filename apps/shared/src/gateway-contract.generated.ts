@@ -2712,6 +2712,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
+  title?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
@@ -5347,6 +5348,8 @@ export interface CanonicalSessionInfo {
   unknown_toolsets?: string[] | null
   usage?: Usage | null
   source: string
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy: boolean
   profile_id: string
@@ -5815,6 +5818,8 @@ export interface CanonicalSnapshotInfo {
   usage?: Usage | null
   desktop_protocol: 'hermes-gateway-v1'
   source?: string | null
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy?: boolean | null
   profile_id?: string | null
@@ -5850,6 +5855,7 @@ export interface SessionProjectBadge {
 }
 export interface CanonicalResumeParams {
   profile?: string | null
+  home?: boolean
   session_id?: string
   title?: string | null
   latest?: 'cli' | 'tui' | null
@@ -6925,6 +6931,7 @@ export interface SubagentEventPayload {
   summary?: string | null
   duration_seconds?: number | null
   tool_preview?: string | null
+  tool_args?: Record<string, unknown> | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {
