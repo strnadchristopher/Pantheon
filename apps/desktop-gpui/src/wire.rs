@@ -38,6 +38,39 @@ method!(SetPromptCap, "config.set", PromptCap, { pub key: &'static str, pub valu
 pub struct PromptCap {
     pub value: u64,
 }
+method!(ReadLiveAccess, "config.get", LiveAccess, { pub key: &'static str });
+method!(SetLiveAuth, "config.set", LiveAuth, { pub key: &'static str, pub value: &'static str });
+
+/// `config.get voice.live_access`: each subscription-capable live engine's sign-in choice.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LiveAccess {
+    #[serde(default)]
+    pub engines: std::collections::BTreeMap<String, EngineAccess>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EngineAccess {
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub credentials: AccessCredentials,
+    /// `subscription` | `api_key`: what the next native call bills; `None` when none can start.
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct AccessCredentials {
+    #[serde(default)]
+    pub subscription: bool,
+    #[serde(default)]
+    pub api_key: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAuth {
+    pub value: String,
+}
 method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub session_id: String,
     pub request_id: String,

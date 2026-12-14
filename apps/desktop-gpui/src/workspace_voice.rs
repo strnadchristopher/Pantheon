@@ -9,8 +9,8 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::{Mode, Reply},
     voice::{
-        self, Anchor, Captions, Conversation, Duplex, EngineChoice, Incoming, Intent, Replies,
-        Route, Speech, SpokenLine, Update,
+        self, Anchor, Billing, Captions, Conversation, Duplex, EngineChoice, Incoming, Intent,
+        Replies, Route, Speech, SpokenLine, Update,
     },
     voice_io::Devices,
     wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceTurn},
@@ -34,6 +34,8 @@ pub(super) struct Voice {
     next_stream: u64,
     consent_for: Option<u64>,
     choice: EngineChoice,
+    /// The user picked a provider in this consent panel; a late account read leaves it alone.
+    choice_touched: bool,
     call: Option<Call>,
     /// Display-only spoken lines per stored chat, laid into its transcript on every install.
     spoken: HashMap<String, Vec<SpokenLine>>,
@@ -50,6 +52,7 @@ struct Call {
     muted: bool,
     speaking: bool,
     engine: Option<EngineChoice>,
+    billing: Option<Billing>,
     can_interrupt: bool,
     first_audio: bool,
     commentary_at: Option<Instant>,
@@ -282,9 +285,38 @@ impl Workspace {
             self.end_voice(None);
         } else if key == self.active && self.boot == Boot::Ready {
             self.voice.consent_for = (self.voice.consent_for != Some(key)).then_some(key);
-            self.voice.choice = EngineChoice::default();
+            self.voice.choice_touched = false;
+            self.voice.choice = self.preferred_engine();
+            if self.voice.consent_for.is_some() {
+                // Settings → Voice may put a plan first: the panel names what the call bills.
+                self.request_voice_access(super::voice_settings::Action::Read, cx);
+            }
         }
         cx.notify();
+    }
+
+    /// GPT-Live's default in the consent panel: the ChatGPT plan when Settings → Voice puts the
+    /// plan first and the profile is signed in, else the API engine.
+    fn preferred_engine(&self) -> EngineChoice {
+        if self.has_voice_capability(ENGINE_CAPABILITY)
+            && self.voice_access.next("gpt-live") == Some(Billing::Subscription)
+        {
+            EngineChoice::ChatGpt
+        } else {
+            EngineChoice::Gpt
+        }
+    }
+
+    /// What a call on `choice` bills, when it can carry a disclosed source (Grok).
+    fn disclosed_billing(&self, choice: EngineChoice) -> Option<Billing> {
+        (choice == EngineChoice::Grok && self.voice_accounts_supported())
+            .then(|| self.voice_access.next("grok-live").unwrap_or(Billing::ApiKey))
+    }
+
+    pub(super) fn voice_access_loaded(&mut self) {
+        if self.voice.consent_for.is_some() && !self.voice.choice_touched {
+            self.voice.choice = self.preferred_engine();
+        }
     }
 
     fn start_voice(&mut self, key: u64, cx: &mut Context<Self>) {
@@ -326,6 +358,7 @@ impl Workspace {
             muted: false,
             speaking: false,
             engine: (self.voice.choice != EngineChoice::Gpt).then_some(self.voice.choice),
+            billing: self.disclosed_billing(self.voice.choice),
             can_interrupt: false,
             first_audio: false,
             commentary_at: None,
@@ -393,6 +426,7 @@ impl Workspace {
             &identity.2,
             &history,
             call.engine,
+            call.billing,
         )) {
             self.end_voice(Some("Could not connect voice to the gateway."));
             return;
@@ -443,7 +477,14 @@ impl Workspace {
         call.speech = Speech::default();
         // The wire does not identify which output a PCM chunk belongs to. Even after
         // best-effort provider interruption, only a new stream fences queued old audio.
-        let open = voice::open_frame(call.stream, session, subscription, &[], call.engine);
+        let open = voice::open_frame(
+            call.stream,
+            session,
+            subscription,
+            &[],
+            call.engine,
+            call.billing,
+        );
         if let Some(interrupt) = interrupt {
             self.send_voice(interrupt);
         }
@@ -1349,6 +1390,7 @@ impl Workspace {
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if app.voice.consent_for == Some(key) {
                                 app.voice.choice = choice;
+                                app.voice.choice_touched = true;
                                 cx.notify();
                             }
                         }))
@@ -1356,7 +1398,9 @@ impl Workspace {
                 .child(div().text_color(palette.muted).child(
                     "Voice shares microphone audio, recent chat messages, and agent replies that can include fresh tool results. Keep approvals and secrets in the chat. You can mute or end voice anytime.",
                 ))
-                .child(div().text_color(palette.muted).child(selected.disclosure()))
+                .child(div().relative().text_color(palette.muted)
+                    .children(probe::region(&self.probe, "voice-disclosure", None))
+                    .child(selected.disclosure_for(self.disclosed_billing(selected))))
                 .child(row().gap(px(6.))
                     .child(button("voice-confirm", "Start voice", palette).relative()
                         .children(probe::region(&self.probe, "voice-confirm", None))

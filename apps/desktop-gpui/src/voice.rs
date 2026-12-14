@@ -77,6 +77,41 @@ impl EngineChoice {
     pub fn uses_gpt_live(self) -> bool {
         matches!(self, Self::Gpt | Self::ChatGpt)
     }
+
+    /// What the consent panel says this call bills. Grok can run on the SuperGrok plan when
+    /// Settings → Voice puts the plan first and the profile is signed in.
+    pub fn disclosure_for(self, billing: Option<Billing>) -> &'static str {
+        match (self, billing) {
+            (Self::Grok, Some(Billing::Subscription)) => {
+                "xAI receives the audio and text. This uses the gateway profile’s SuperGrok plan allowance only."
+            }
+            _ => self.disclosure(),
+        }
+    }
+}
+
+/// The credential a native call bills, disclosed before consent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Billing {
+    Subscription,
+    ApiKey,
+}
+
+impl Billing {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Subscription => "subscription",
+            Self::ApiKey => "api_key",
+        }
+    }
+
+    pub fn parse(value: Option<&str>) -> Option<Self> {
+        match value? {
+            "subscription" => Some(Self::Subscription),
+            "api_key" => Some(Self::ApiKey),
+            _ => None,
+        }
+    }
 }
 
 pub fn open_frame(
@@ -85,11 +120,16 @@ pub fn open_frame(
     subscription_id: &str,
     history: &[(String, String)],
     engine: Option<EngineChoice>,
+    billing: Option<Billing>,
 ) -> Value {
     let mut frame = json!({"voice_live": "open", "stream": stream, "session_id": session_id,
                            "subscription_id": subscription_id, "history": history});
     if let Some(engine) = engine {
         frame["engine"] = json!(engine.wire());
+    }
+    // Only Grok takes a disclosed source; the GPT engines name theirs.
+    if let (Some(EngineChoice::Grok), Some(billing)) = (engine, billing) {
+        frame["billing"] = json!(billing.wire());
     }
     frame
 }
@@ -857,6 +897,9 @@ pub fn failure_label(reason: &str) -> &'static str {
         }
         "missing_webrtc" => "The gateway needs WebRTC support for the selected voice provider.",
         "allowance" => "The selected voice account’s allowance is unavailable or exhausted.",
+        "billing_choice" => {
+            "Settings → Voice sets this provider to the other account. Change it there or pick the other provider."
+        }
         "unsupported_engine" => "This gateway does not support the selected voice provider.",
         "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
@@ -877,13 +920,29 @@ mod tests {
     #[test]
     fn default_open_omits_engine_and_explicit_subscription_is_never_rewritten() {
         assert!(
-            open_frame(1, "chat", "sub", &[], None)
+            open_frame(1, "chat", "sub", &[], None, None)
                 .get("engine")
                 .is_none()
         );
         assert_eq!(
-            open_frame(2, "chat", "sub", &[], Some(EngineChoice::ChatGpt))["engine"],
+            open_frame(2, "chat", "sub", &[], Some(EngineChoice::ChatGpt), None)["engine"],
             "chatgpt-live"
+        );
+        // Only Grok carries the disclosed billing source.
+        let plan = Some(Billing::Subscription);
+        assert_eq!(
+            open_frame(3, "chat", "sub", &[], Some(EngineChoice::Grok), plan)["billing"],
+            "subscription"
+        );
+        assert!(
+            open_frame(4, "chat", "sub", &[], Some(EngineChoice::ChatGpt), plan)
+                .get("billing")
+                .is_none()
+        );
+        assert!(EngineChoice::Grok.disclosure_for(plan).contains("SuperGrok plan"));
+        assert_eq!(
+            EngineChoice::Grok.disclosure_for(Some(Billing::ApiKey)),
+            EngineChoice::Grok.disclosure()
         );
         assert!(
             started_engine(Some(EngineChoice::ChatGpt), &json!({"engine":"gpt-live"})).is_none()

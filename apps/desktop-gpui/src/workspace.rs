@@ -69,6 +69,8 @@ mod update_panel;
 mod updates;
 #[path = "workspace_voice.rs"]
 mod voice;
+#[path = "voice_settings.rs"]
+pub(crate) mod voice_settings;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
@@ -935,6 +937,7 @@ enum Operation {
     },
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
+    VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
     ReadWritingStyle,
@@ -1004,6 +1007,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
+    voice_access: voice_settings::State,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -1030,7 +1034,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 6],
+    pub(crate) settings_focus: [FocusHandle; 7],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -1161,6 +1165,7 @@ impl Workspace {
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
+            voice_access: Default::default(),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
@@ -1775,6 +1780,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ActiveList
                         | Operation::Cleanup(..)
                         | Operation::PromptCap(..)
+                        | Operation::VoiceAccess(..)
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
@@ -1990,6 +1996,7 @@ The quick brown fox jumps over the lazy dog.
                 self.finish_cleanup(action, action.decode(reply), cx);
             }
             Operation::PromptCap(action) => self.finish_prompt_cap(action, reply, cx),
+            Operation::VoiceAccess(action) => self.finish_voice_access(action, reply, cx),
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());
                 self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;

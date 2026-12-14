@@ -185,6 +185,22 @@ def _authorize_write(connection, ref, params):
 # Profile settings main's sidecar wrote for Desktop's toggles (``tui_gateway/server.py::_DISPLAY_TOGGLE_KEYS``)
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
+# Settings → Voice: which credential each subscription-capable live engine bills (speech/voice/live_auth.py).
+_LIVE_VOICE_AUTH_KEYS = frozenset({'voice.gpt_live.auth', 'voice.grok_live.auth'})
+
+
+def _set_live_voice_auth(cfg, key, value):
+    from speech.voice.live_auth import AUTH_MODES
+    word = _word(value).replace('-', '_')
+    if word not in AUTH_MODES:
+        raise AuthorityRefusal('invalid_params')
+    _, engine, leaf = key.split('.')
+    if not isinstance(cfg.get('voice'), dict):
+        cfg['voice'] = {}
+    voice = cfg['voice']
+    section = voice[engine] if isinstance(voice.get(engine), dict) else {}
+    voice[engine] = {**section, leaf: word}
+    return {'value': word}, (key,)
 
 
 async def config_set(connection, ref, params):
@@ -220,6 +236,9 @@ async def config_set(connection, ref, params):
     if key == 'compression.max_prompt_tokens':
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
+    if key in _LIVE_VOICE_AUTH_KEYS:
+        return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
+                                                      lambda cfg: _set_live_voice_auth(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
                                      lambda cfg: _set_display(cfg, key, value))
     if key == 'focus' and ref.session_id and 'tool_progress' in result:

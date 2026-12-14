@@ -241,6 +241,20 @@ How it works: pressing the voice button opens a WebRTC session from the desktop 
 
 Not supported in this mode: the Nous-managed audio proxy (direct key only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
 
+### Live voice accounts (ChatGPT / SuperGrok plan first)
+
+GPT-Live and Grok can run on your ChatGPT or SuperGrok / X Premium+ sign-in instead of a metered API key. Each engine has its own choice in the desktop's Settings → Voice, or in config.yaml:
+
+```yaml
+voice:
+  gpt_live:
+    auth: auto          # auto (plan first) | subscription (plan only) | api_key (key only)
+  grok_live:
+    auth: auto
+```
+
+`auto` uses the plan when the profile is signed in (`hermes auth add openai-codex`, `hermes auth add xai-oauth`), else the key. The native desktop names the account a call uses before it starts, and a call never moves to the other account on its own: a plan that refuses or runs out ends the call with a message instead of billing the key. Gemini and ElevenLabs always use the profile's API key.
+
 ### Voice chat model
 
 Spoken turns can run on a different (usually faster) model than the one you type to. Set the `voice_chat` auxiliary slot, in Settings → Models → Auxiliary models on Desktop, in `hermes model` → Auxiliary models, or in config.yaml:

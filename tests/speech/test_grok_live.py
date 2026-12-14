@@ -94,6 +94,28 @@ def test_native_grok_bills_only_the_disclosed_api_key(xai):
     assert xai.sent == [API_KEY]
 
 
+@pytest.mark.parametrize("auth", ["auto", "subscription"])
+def test_native_grok_bills_the_disclosed_supergrok_plan_and_never_the_key(xai, auth):
+    """Subscription first: a native call that disclosed the SuperGrok plan mints on the sign-in, and
+    a refused or spent plan never falls through to the paid key."""
+    voice = {"grok_live": {"auth": auth}}
+    assert grok_live.native_access(voice)["next"] == live_auth.KIND_SUBSCRIPTION
+    grok_live.create_grok_session(voice, native=True, billing="subscription")
+    assert xai.sent == [OAUTH]
+    xai.refuse = {OAUTH: 429}
+    with pytest.raises(live_auth.LiveAllowance):
+        grok_live.create_grok_session(voice, native=True, billing="subscription")
+    assert xai.sent == [OAUTH, OAUTH]
+
+
+def test_native_grok_refuses_a_plan_the_profile_pinned_to_its_key(xai):
+    voice = {"grok_live": {"auth": "api_key"}}
+    assert grok_live.native_access(voice)["next"] == live_auth.KIND_API_KEY
+    with pytest.raises(live_auth.BillingChoice):
+        grok_live.create_grok_session(voice, native=True, billing="subscription")
+    assert xai.sent == []
+
+
 @pytest.mark.parametrize("status, tried", [
     (400, [OAUTH]), (403, [OAUTH, REFRESHED]), (429, [OAUTH])])
 def test_refused_or_spent_sign_in_never_uses_the_api_key(xai, caplog, status, tried):

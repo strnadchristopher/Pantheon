@@ -313,3 +313,42 @@ def test_chatgpt_subscription_is_scoped_and_never_dials_paid(
         assert body["session"]["delegation"] == {"type": "client"}
     assert "private-" not in caplog.text
     assert "fixture-subscription" not in caplog.text
+
+
+@pytest.mark.parametrize("engine, billing, config, expected", [
+    # Settings → Voice pinned Grok to its API key: a call disclosing the SuperGrok plan is refused.
+    ("grok-live", "subscription", "voice:\n  grok_live:\n    auth: api_key\n", "billing_choice"),
+    # Pinned to the ChatGPT plan: the API-key engine is refused, and the reverse.
+    ("gpt-live", None, "voice:\n  gpt_live:\n    auth: subscription\n", "billing_choice"),
+    ("chatgpt-live", None, "voice:\n  gpt_live:\n    auth: api_key\n", "billing_choice"),
+    # Only Grok takes a disclosed billing source; the GPT engines name theirs.
+    ("gemini-live", "api_key", "", "unsupported_engine"),
+    ("grok-live", "plan", "", "unsupported_engine"),
+])
+def test_a_native_call_bills_only_what_settings_allow(monkeypatch, gateway, engine, billing, config, expected):
+    launch, served = gateway
+    (served / "config.yaml").write_text(config)
+
+    def vendor_call(*_, **__):
+        pytest.fail("a refused billing source reached a vendor")
+
+    for module in (grok_live, gemini_live, live_webrtc):
+        monkeypatch.setattr(module, "open_credentialed_url", vendor_call)
+    monkeypatch.setattr(native_voice, "_FixedOrigin", vendor_call)
+    monkeypatch.setattr("hermes_cli.auth_codex.resolve_codex_runtime_credentials", vendor_call)
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            frame = open_frame(engine, launch)
+            if billing is not None:
+                frame["billing"] = billing
+            await peer.inbound.put(frame)
+            assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": expected}
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())

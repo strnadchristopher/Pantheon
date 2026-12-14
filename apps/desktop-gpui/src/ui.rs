@@ -204,7 +204,7 @@ fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
 }
 
 /// Settings' Errors tab: after the five fixed tabs, shown while the tray holds any.
-pub(crate) const ERRORS_TAB: usize = 5;
+pub(crate) const ERRORS_TAB: usize = 6;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.

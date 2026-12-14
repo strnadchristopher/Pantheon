@@ -91,6 +91,28 @@ def praxis(window, out, log):
     log.with_name("activity-stage").unlink()
 
 
+def voice_settings(window, out, log):
+    """Settings → Voice: GPT-Live and Grok each show their sign-in, key and the account the next
+    call bills, and the per-engine choice is written to the profile."""
+    saved = log.with_name("voice-auth.json")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("settings-tab-4")
+    window.state(settingsTab=4)
+    anchors(window, "voice-auth-gpt-row", "voice-auth-grok-row", "voice-auth-grok-plan-first",
+            "voice-auth-grok-plan-only", "voice-auth-grok-api-key")
+    window.click("voice-auth-grok-api-key")
+    eventually(lambda: saved.exists() and json.loads(saved.read_text())["grok-live"] == "api_key", bool,
+               "the Grok key-only choice was not written")
+    window.click("voice-auth-grok-plan-first")
+    eventually(lambda: json.loads(saved.read_text())["grok-live"] == "auto", bool,
+               "the Grok plan-first choice was not written")
+    time.sleep(0.6)  # the read-back of the next call's account repaints the status line
+    window.png(out / "voice-settings.png")
+    window.ids.key("Escape")
+    window.ready()
+
+
 def voice(window, out, log):
     window.click("noah-home")
     window.state(home=True)
@@ -101,6 +123,14 @@ def voice(window, out, log):
     window.click("voice-toggle")
     anchors(window, "voice-confirm", "voice-cancel")
     require(not active.exists() and not events(log), "voice opened before consent")
+    # Plan first with a SuperGrok sign-in: the panel names the plan Grok's call would bill.
+    window.click("voice-provider/grok-live")
+    anchors(window, "voice-disclosure")
+    window.png(out / "voice-consent-grok-plan.png")
+    window.click("voice-cancel")
+    window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
+    window.click("voice-toggle")
+    anchors(window, "voice-confirm", "voice-cancel")
     window.click("voice-cancel")
     window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
     require(not active.exists() and not events(log), "cancel opened the microphone or gateway")
@@ -360,6 +390,7 @@ def journey(window, out, log):
     praxis(window, out, log)
     # Switch directly from the completed activity to Bot Chat via the sidebar.
     window.wait(lambda f: not f["state"]["refreshing"], "activity history did not settle")
+    voice_settings(window, out, log)
     voice(window, out, log)
     conversation_continuity(window, out, log)
     print("Praxis and duplex voice exercised by XTest", flush=True)

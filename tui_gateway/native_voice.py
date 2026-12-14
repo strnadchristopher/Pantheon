@@ -20,7 +20,8 @@ from hermes_constants import profile_name_for_home
 from persistence.core.errors import AuthorityRefusal
 from speech.voice import elevenlabs_live, gemini_live, grok_live, live_webrtc
 from speech.voice.live import NATIVE_LIVE_URL, NativeLiveOriginError, native_live_config, native_live_credentials
-from speech.voice.live_auth import KeyRejected, LiveAllowance, LiveOriginError
+from speech.voice.live_auth import (
+    KIND_API_KEY, KIND_SUBSCRIPTION, BillingChoice, KeyRejected, LiveAllowance, LiveOriginError)
 from speech.voice.live_policy import MissingLiveCredential, voice_section
 from speech.voice.native_gemini import GeminiVoice
 from speech.voice.native_realtime import RealtimeVoice
@@ -83,23 +84,26 @@ def _public_session(path):
 def _startup(home, recent):
     path = Path(home)
     with profile_config_scope(path):
+        live_webrtc.require_native_billing(KIND_API_KEY)
         key = native_live_credentials()
         public = _public_session(path)
         return key, native_live_config(public["agent"], recent), public
 
 
-def _provider_startup(home, recent, engine):
+def _provider_startup(home, recent, engine, billing=None):
     path = Path(home)
     with profile_config_scope(path):
         public = _public_session(path)
         if engine == _CHATGPT_LIVE:
+            live_webrtc.require_native_billing(KIND_SUBSCRIPTION)
             config = live_webrtc.chatgpt_session_config(native_live_config(public["agent"], recent))
             return config, public
         history = [{"role": role, "text": body} for role, body in recent]
         if engine == _GEMINI_LIVE:
             return gemini_live.create_gemini_session(history, native=True), public
-        start = grok_live.create_grok_session if engine == "grok-live" else elevenlabs_live.create_elevenlabs_session
-        return start(voice_section(), history, native=True), public
+        if engine == "grok-live":
+            return grok_live.create_grok_session(voice_section(), history, native=True, billing=billing), public
+        return elevenlabs_live.create_elevenlabs_session(voice_section(), history, native=True), public
 
 
 def _negotiate_chatgpt(home, config, sdp_offer):
@@ -152,6 +156,7 @@ class NativeVoice:
         self.input_tail = ""
         self.input_end = -1
         self.engine = _GPT_LIVE
+        self.billing = None
         self.explicit_engine = False
         self.append_sequence = 0
 
@@ -193,7 +198,15 @@ class NativeVoice:
                 self._reset()
                 await self._emit("closed", stream, reason="unsupported_engine")
                 return
+            # The billing source the client disclosed before consent (Grok only: the GPT engines
+            # name theirs, gpt-live the key and chatgpt-live the ChatGPT plan).
+            billing = frame.get("billing")
+            if billing is not None and (engine != "grok-live" or billing not in (KIND_API_KEY, KIND_SUBSCRIPTION)):
+                self._reset()
+                await self._emit("closed", stream, reason="unsupported_engine")
+                return
             self.engine = engine
+            self.billing = billing
             self.explicit_engine = "engine" in frame
             self.queue = asyncio.Queue(50)
             self.task = asyncio.create_task(self._run(stream, _history(frame.get("history"))))
@@ -373,7 +386,7 @@ class NativeVoice:
             if not self._attached():
                 return None, {}, {}
             return await self.dial(key), config, public
-        grant, public = await asyncio.to_thread(_provider_startup, home, recent, self.engine)
+        grant, public = await asyncio.to_thread(_provider_startup, home, recent, self.engine, self.billing)
         if not self._attached():
             return None, {}, {}
         if self.engine == _CHATGPT_LIVE:
@@ -418,6 +431,9 @@ class NativeVoice:
             reason = await self._exchange(stream, recent)
         except (NativeLiveOriginError, LiveOriginError):
             reason = "custom_origin"
+        except BillingChoice:
+            # Settings → Voice pins this engine to the other credential.
+            reason = "billing_choice"
         except (MissingLiveCredential, KeyRejected):
             reason = "missing_credential" if self.explicit_engine else "no_key"
         except MissingWebRTC:
@@ -455,6 +471,7 @@ class NativeVoice:
         self.input_end = -1
         self.append_sequence = 0
         self.engine = _GPT_LIVE
+        self.billing = None
         self.explicit_engine = False
 
     async def close(self):

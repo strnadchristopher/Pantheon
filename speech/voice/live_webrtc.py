@@ -136,6 +136,22 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def native_access(voice: dict[str, Any]) -> dict[str, Any]:
+    """Native readiness under ``voice.gpt_live.auth`` (unset = auto: the ChatGPT sign-in first).
+    The native client discloses ``source`` before a call and bills exactly that kind."""
+    live = _live_section(voice)
+    preference = live_auth.auth_preference(live)
+    sign_in, key = _status_sign_in(), _api_key(live)
+    return {**live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
+            "next": live_auth.next_kind(preference, sign_in, key)}
+
+
+def require_native_billing(kind: str) -> None:
+    """A native GPT-Live call (``gpt-live`` bills the key, ``chatgpt-live`` the sign-in) must be one
+    ``voice.gpt_live.auth`` allows: the per-engine choice pins one source and nothing overrides it."""
+    live_auth.require_billing(ACCESS, live_auth.auth_preference(_live_section()), kind)
+
+
 def _browser_history(history: Optional[list]) -> list[dict]:
     """Keep recent user and assistant text in the two supported message shapes."""
     items = []

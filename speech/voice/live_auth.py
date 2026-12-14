@@ -72,6 +72,23 @@ def auth_preference(section: dict[str, Any]) -> str:
     return raw if raw in AUTH_MODES else AUTH_AUTO
 
 
+def next_kind(preference: str, subscription: Optional[LiveCredential],
+              api_key: Optional[LiveCredential]) -> Optional[str]:
+    """The credential kind the next call starts on under ``preference`` (subscription first), or None."""
+    candidates = ordered(preference, subscription, api_key)
+    return candidates[0].kind if candidates else None
+
+
+class BillingChoice(ValueError):
+    """A native call asked to bill a credential kind the engine's ``voice.<engine>.auth`` excludes."""
+
+
+def require_billing(access: "EngineAccess", preference: str, kind: str) -> None:
+    """A native call bills exactly the kind its consent named; the profile's choice may exclude it."""
+    if kind not in _ORDER[preference]:
+        raise BillingChoice(f"{access.engine} is set to {preference.replace('_', ' ')} in {access.config_key}")
+
+
 def ordered(preference: str, subscription: Optional[LiveCredential],
             api_key: Optional[LiveCredential]) -> list[LiveCredential]:
     """The credentials to try, in ``preference`` order, skipping the ones that do not exist."""

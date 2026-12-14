@@ -53,6 +53,10 @@ SOURCE_API_KEY = "xAI API key"
 ACCESS = live_auth.EngineAccess(engine="Grok Voice", account="SuperGrok / X Premium+", vendor="xAI",
                                 config_key="voice.grok_live.auth", sign_in="hermes auth add xai-oauth")
 
+class NativeBillingRefused(MissingLiveCredential, live_auth.BillingChoice):
+    """The disclosed billing source is one ``voice.grok_live.auth`` excludes."""
+
+
 _RESULT_DELIVERY = (
     "The task's result is spoken to the user automatically, word for word, as soon as it arrives; do "
     "not repeat or summarize it unless the user asks you to."
@@ -131,6 +135,13 @@ def grok_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def native_access(voice: dict[str, Any]) -> dict[str, Any]:
+    """``grok_live_status`` plus the credential kind the next native call starts on."""
+    preference, _candidates, sign_in, key = _credentials(_section(voice), read_only=True)
+    return {**live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
+            "next": live_auth.next_kind(preference, sign_in, key)}
+
+
 def build_session_update(section: dict[str, Any], history: Optional[list[Any]] = None,
                          *, native: bool = False) -> dict[str, Any]:
     """The ``session.update`` the renderer sends right after the socket opens."""
@@ -199,15 +210,18 @@ def _mint_signed_in(cred: LiveCredential) -> dict[str, Any]:
 
 
 def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = None,
-                         *, native: bool = False) -> dict[str, Any]:
+                         *, native: bool = False, billing: Optional[str] = None) -> dict[str, Any]:
     """Mint a realtime client secret on the selected xAI billing source."""
     section = _section(voice)
     if native:
-        # Native consent is specifically for API billing. Neither spend a
-        # subscription nor override a subscription-only profile with a key.
-        if live_auth.auth_preference(section) == live_auth.AUTH_SUBSCRIPTION:
-            raise MissingLiveCredential("Native Grok requires an API-enabled profile")
-        section = {**section, "auth": live_auth.AUTH_API_KEY}
+        # Native consent names one billing source: the API key unless the call disclosed the
+        # SuperGrok plan. Never switch sources, and never override what voice.grok_live.auth pins.
+        kind = billing if billing == live_auth.KIND_SUBSCRIPTION else live_auth.KIND_API_KEY
+        try:
+            live_auth.require_billing(ACCESS, live_auth.auth_preference(section), kind)
+        except live_auth.BillingChoice as exc:
+            raise NativeBillingRefused(str(exc)) from None
+        section = {**section, "auth": kind}
     preference, candidates, sign_in, key = _credentials(section)
     if not candidates:
         reason = live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON)["reason"]
