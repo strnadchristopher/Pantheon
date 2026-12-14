@@ -5,11 +5,74 @@ from __future__ import annotations
 import base64
 import re
 from collections import deque
+from time import monotonic
 from urllib.parse import urlencode
 
 from speech.voice import gemini_live
 from speech.voice.live_auth import LiveOriginError
-from speech.voice.native_vendor import NativeVendor, array_field, event_id, object_field, pcm16_at_16khz
+from speech.voice.native_vendor import (NativeVendor, array_field, drop_stale_progress, event_id, object_field,
+                                        pcm16_at_16khz)
+
+
+_NO_SPEECH = re.compile(r"<no speech>(\{[^}]*\})?", re.IGNORECASE)
+# A tool call Gemini transcribed as speech, with its glued run of stray non-ASCII characters
+# ("াবাদcall:ask_hermes{request:What's the weather"), up to its `}` or the chunk's end (still open).
+# ASCII word boundaries, as the vendor glues non-ASCII letters straight onto "call".
+_TOOL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall:\s*[a-z_]+\s*\{[^}]*(\}|$)", re.IGNORECASE | re.ASCII)
+# A chunk ending where a tool call may be starting ("…call", "…call:ask_hermes"): held back.
+_PARTIAL_CALL = re.compile(r"[^\s\x00-\x7f]*\bcall(:\s*[a-z_]*\s*)?$", re.IGNORECASE | re.ASCII)
+_OPEN_LEAK_MAX_CHARS = 200
+_REPLY_START_S = 3.0
+
+
+class CaptionFilter:
+    """Gemini Live's output transcription, cleaned to the words the voice said (upstream
+    gemini-live-captions.ts). A leaked tool call may arrive split before its `{`, with its `}`
+    chunks later, or never closed; `<no speech>` tokens are dropped too."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.open = False
+        self.open_chars = 0
+        self.held = ""
+
+    def push(self, chunk: str, with_audio: bool) -> str:
+        """The spoken text of one chunk. ``with_audio``: it came with model audio (speech; a leak
+        arrives without), which ends an open leak."""
+        text, self.held = self.held + chunk, ""
+        if self.open:
+            text = self._leak_tail(text, len(chunk), with_audio)
+
+        def drop(leak):
+            self.open = not leak.group(1)
+            self.open_chars = len(leak.group(0))
+            return ""
+
+        text = _TOOL_CALL.sub(drop, _NO_SPEECH.sub("", text))
+        partial = None if self.open else _PARTIAL_CALL.search(text)
+        if partial:
+            self.held = partial.group(0)
+            text = text[:partial.start()]
+        return text
+
+    def end(self) -> str:
+        """The turn ended: whatever was held is speech after all."""
+        held = self.held
+        self.reset()
+        return _NO_SPEECH.sub("", held)
+
+    def _leak_tail(self, text: str, chunk_chars: int, with_audio: bool) -> str:
+        close = text.find("}")
+        if close >= 0:
+            self.open = False
+            return text[close + 1:]
+        self.open_chars += chunk_chars
+        if with_audio or self.open_chars > _OPEN_LEAK_MAX_CHARS:
+            self.open = False
+            return text if with_audio else ""
+        return ""
 
 
 class GeminiVoice(NativeVendor):
@@ -33,19 +96,44 @@ class GeminiVoice(NativeVendor):
         self.finished_input = False
         self.busy = False
         self.appends: deque[dict] = deque()
+        self.captions = CaptionFilter()
+        # A result went out and Gemini's reply to it has not started: until then (bounded) the next
+        # one waits, as text sent before the reply starts interrupts it and only the last is said.
+        self.reply_due = 0.0
+        self.reading_result = False
 
     async def microphone(self, pcm, encoded):
         encoded = base64.b64encode(pcm16_at_16khz(pcm)).decode("ascii")
         await self.transmit({"realtimeInput": {"audio": {"data": encoded, "mimeType": "audio/pcm;rate=16000"}}})
 
     async def append(self, event):
+        if event.get("final"):
+            drop_stale_progress(self.appends)
         if len(self.appends) == 32:
             raise RuntimeError("Voice output backlog")
         self.appends.append(event)
         await self._drain_appends()
 
+    async def drop_queued(self):
+        reading = self.busy and self.reading_result
+        await super().drop_queued()
+        if reading:
+            # Gemini cannot be cancelled: tell it the result it is saying predates the change.
+            self.reading_result = False
+            await self.transmit({"clientContent": {"turnComplete": False, "turns": [{"role": "user", "parts": [
+                {"text": "[Task status] The result you are reading predates the user's latest change. "
+                         "Stop reading it and do not repeat it; the new result follows."}]}]}})
+
+    def _held(self):
+        # Busy with a reply, or waiting (at most _REPLY_START_S) for the reply to a sent result.
+        if self.reply_due and monotonic() >= self.reply_due:
+            # No reply started: the queue must not strand behind it.
+            self.busy = self.reading_result = False
+            self.reply_due = 0.0
+        return self.busy
+
     async def _drain_appends(self):
-        while self.appends and not self.busy:
+        while self.appends and not self._held():
             event = self.appends.popleft()
             text = event["content"]
             if event["type"] == "session.thinking.append":
@@ -53,7 +141,8 @@ class GeminiVoice(NativeVendor):
                     {"role": "user", "parts": [{"text": f"[Task status] {text}"}]},
                 ]}})
             else:
-                self.busy = True
+                self.busy = self.reading_result = True
+                self.reply_due = monotonic() + _REPLY_START_S
                 await self.transmit({"realtimeInput": {"text": f"[Task result] {text}"}})
 
     async def _ack(self, call, status):
@@ -103,9 +192,11 @@ class GeminiVoice(NativeVendor):
     async def _content(self, content):
         if content.get("interrupted") is True:
             self.audio.clear()
-            self.busy = False
+            self.busy = self.reading_result = False
+            self.reply_due = 0.0
             self.call = ""
             self._clear_input()
+            self.captions.reset()
 
         transcript = object_field(content.get("inputTranscription"))
         text = transcript.get("text")
@@ -124,19 +215,24 @@ class GeminiVoice(NativeVendor):
                     self.finished_input = True
             await self._hand_off()
 
+        with_audio = False
         for part in map(object_field, array_field(object_field(content.get("modelTurn")).get("parts"))[:32]):
             inline = object_field(part.get("inlineData"))
             if inline.get("mimeType") in ("audio/pcm", "audio/pcm;rate=24000"):
-                self.busy = True
+                self.busy = with_audio = True
+                self.reply_due = 0.0  # the reply started: it holds the queue until turnComplete
                 self.output_audio(inline.get("data"))
 
-        spoken = object_field(content.get("outputTranscription")).get("text")
-        if isinstance(spoken, str):
-            self.output_transcript(re.sub(r"<no speech>(\{[^}]*\})?", "", spoken, flags=re.IGNORECASE))
+        chunk = object_field(content.get("outputTranscription")).get("text")
+        spoken = self.captions.push(chunk, with_audio) if isinstance(chunk, str) and chunk else ""
+        if content.get("turnComplete") is True:
+            spoken += self.captions.end()
+        self.output_transcript(spoken)
 
         if content.get("turnComplete") is True:
             self.finish_audio()
-            self.busy = False
+            self.busy = self.reading_result = False
+            self.reply_due = 0.0
             await self._hand_off(turn_complete=True)
             self.call = ""
             if self.input_anchor == self.clock.start:

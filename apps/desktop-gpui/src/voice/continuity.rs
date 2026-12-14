@@ -28,17 +28,12 @@ pub fn intent(text: &str) -> Intent {
     if private_text(text) {
         return Intent::Private;
     }
+    if status_question(text) {
+        return Intent::Status;
+    }
     match text {
         "cancel that" | "cancel that task" | "cancel this task" | "stop the task"
         | "stop working" => Intent::Cancel,
-        "status"
-        | "what's the status"
-        | "what is the status"
-        | "how far along are you"
-        | "how is it going"
-        | "are you done"
-        | "is it done"
-        | "any progress" => Intent::Status,
         "repeat the result" | "what was the result" | "read the result" => Intent::Replay,
         "stop" | "wait" | "okay" | "ok" | "thanks" | "thank you" | "yes" | "no" | "go ahead"
         | "yes, go ahead" | "approve" | "deny" | "allow once" => Intent::Aside,
@@ -72,6 +67,78 @@ pub fn intent(text: &str) -> Intent {
                 Intent::Request
             }
         }
+    }
+}
+
+/// Said while a task runs, these ask how it is going: the voice answers them from the task's
+/// state, they never become work. Whole utterance (or sentence) only, after punctuation becomes
+/// spaces ("how's" is "how s"); a leading reaction ("Okay.", "Thanks.") does not make one a
+/// request. English only, like the other spoken commands (upstream #168903).
+static STATUS_QUESTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"^(?:(?:so|and|um|uh|okay|ok|hey|hermes|thanks|thank you|great|cool|nice|alright|all right|got it|perfect) )*",
+        r"(?:how far(?: along| on| in)? (?:are you|are we|is it|have you got)(?: with (?:it|that|this))?",
+        r"|how (?:s|is) (?:it|that|this) (?:going|coming|coming along)",
+        r"|(?:are you|is it) (?:done|finished|ready)",
+        r"|(?:any|got any) (?:update|updates|news|progress)",
+        r"|what (?:s|is) the (?:status|update|progress)",
+        r"|status(?: update| check)?",
+        r"|(?:are you )?still (?:working|on it|working on it)",
+        r"|how much longer",
+        r"|what s taking so long",
+        r"|where are you (?:at|with (?:it|that)))",
+        r"(?: (?:yet|now|so far|there))?$",
+    ))
+    .expect("status question pattern")
+});
+
+pub fn status_question(text: &str) -> bool {
+    let normalized = text
+        .to_lowercase()
+        .split(|ch: char| ch.is_whitespace() || ch.is_ascii_punctuation() || ch == '\u{2019}')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    STATUS_QUESTION.is_match(&normalized)
+}
+
+/// `text` without its sentences that only ask how the task is going. GPT-Live's utterance settle
+/// joins "Actually, swap Paris for Rome." and "How's it going?" said just after into one: a change
+/// for Hermes and a status question for the voice. Empty when every sentence is a status question.
+pub fn without_status_questions(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        let end = index + ch.len_utf8();
+        let boundary = matches!(ch, '.' | '?' | '!')
+            && chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+        if boundary {
+            kept.push(&text[start..end]);
+            start = end;
+        }
+    }
+    kept.push(&text[start..]);
+    kept.into_iter()
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty() && !status_question(sentence))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "Okay." / "Thanks!" said over a task is a reaction, not a change to it.
+const ASIDE_MIN_WORDS: usize = 3;
+
+/// Words the live voice answered itself without opening a delegation, said while the agent is
+/// still on the task the call gave it. GPT-Live often replies "Okay, I'll compare Lisbon, Madrid
+/// and Rome" to "Actually, swap Paris for Rome" and never hands the change off, so the task never
+/// hears it. A correction, or any request long enough not to be a reaction, joins the task as a
+/// spoken aside (the gateway frames it: apply a change, ignore what the voice already answered).
+pub fn steers_task(intent: Intent, text: &str) -> bool {
+    match intent {
+        Intent::Steer => true,
+        Intent::Request => text.split_whitespace().count() >= ASIDE_MIN_WORDS,
+        _ => false,
     }
 }
 
@@ -220,6 +287,9 @@ struct Unheard {
     text: String,
     sent: Option<Instant>,
     last_audio: Option<Instant>,
+    /// A newer request superseded this answer before it was heard: it is not read while that
+    /// request runs, and only if the request ends with nothing to say.
+    held: bool,
 }
 
 impl Unheard {
@@ -249,14 +319,38 @@ impl Replies {
             text: spoken_result(text),
             sent: None,
             last_audio: None,
+            held: false,
         });
+    }
+
+    /// A new request starts while earlier answers are still unheard: the voice never reads them
+    /// out ahead of the new answer (a correction GPT-Live delegated as a new request).
+    pub fn hold_unheard(&mut self) {
+        for reply in self.queue.iter_mut().filter(|reply| reply.sent.is_none()) {
+            reply.held = true;
+        }
+    }
+
+    /// The superseding request settled: its answer replaces the held ones; with nothing to say
+    /// (stopped, failed, no reply) they are heard after all.
+    pub fn release_held(&mut self, answered: bool) {
+        if answered {
+            self.queue.retain(|reply| !reply.held);
+        } else {
+            for reply in &mut self.queue {
+                reply.held = false;
+            }
+        }
     }
 
     pub fn next(&self, stream: u64) -> Option<(&Route, &str)> {
         if self.airing() {
             return None;
         }
-        let reply = self.queue.iter().find(|reply| reply.has_route(stream))?;
+        let reply = self
+            .queue
+            .iter()
+            .find(|reply| !reply.held && reply.has_route(stream))?;
         Some((reply.route.as_ref()?, &reply.text))
     }
 
@@ -269,14 +363,16 @@ impl Replies {
     }
 
     pub fn waiting_for_route(&self, stream: u64) -> bool {
-        self.queue.iter().any(|reply| !reply.has_route(stream))
+        self.queue
+            .iter()
+            .any(|reply| !reply.held && !reply.has_route(stream))
     }
 
     pub fn bind_unheard(&mut self, route: Route) -> bool {
         if let Some(reply) = self
             .queue
             .iter_mut()
-            .find(|reply| !reply.has_route(route.stream))
+            .find(|reply| !reply.held && !reply.has_route(route.stream))
         {
             reply.route = Some(route);
             return true;
@@ -285,7 +381,11 @@ impl Replies {
     }
 
     pub fn sent(&mut self, stream: u64, now: Instant) {
-        if let Some(reply) = self.queue.iter_mut().find(|reply| reply.has_route(stream)) {
+        if let Some(reply) = self
+            .queue
+            .iter_mut()
+            .find(|reply| !reply.held && reply.has_route(stream))
+        {
             reply.sent = Some(now);
         }
     }
@@ -354,6 +454,57 @@ mod tests {
     }
 
     #[test]
+    fn a_status_question_said_with_a_change_stays_the_voices_and_only_the_change_steers() {
+        // Upstream #168903: GPT-Live's settle joined the change and the status question said 1.4 s
+        // later into one utterance, and Hermes answered "How's it going?" as work.
+        for text in [
+            "How's it going?",
+            "How\u{2019}s it coming along?",
+            "Thanks. How's it going?",
+            "Okay, any updates yet?",
+            "What's the status?",
+            "Status",
+        ] {
+            assert_eq!(intent(text), Intent::Status, "{text}");
+        }
+        for text in ["How do I stop a running process?", "Is it done in Rust or Python?"] {
+            assert_eq!(intent(text), Intent::Request, "{text}");
+        }
+        for (said, change) in [
+            (
+                "Actually, swap Paris for Rome. How's it going?",
+                "Actually, swap Paris for Rome.",
+            ),
+            ("Use Rome. How's it going?", "Use Rome."),
+            ("Use Rome. Are you done yet? Thanks.", "Use Rome. Thanks."),
+            ("Swap Paris for Rome.", "Swap Paris for Rome."),
+            ("Version 1.5 please", "Version 1.5 please"),
+            ("How's it going?", ""),
+        ] {
+            assert_eq!(without_status_questions(said), change, "{said}");
+        }
+        // Judged whole: the short change still joins the task.
+        let said = "Use Rome. How's it going?";
+        assert!(steers_task(intent(said), said));
+    }
+
+    #[test]
+    fn undelegated_words_join_the_task_unless_they_are_a_reaction_or_a_control() {
+        for (text, steers) in [
+            ("Actually, swap Paris for Rome.", true),
+            ("Swap Paris for Rome.", true),
+            ("Okay.", false),
+            ("Thanks a lot", true),
+            ("Sounds good", false),
+            ("How far along are you?", false),
+            ("Cancel that task.", false),
+            ("My password is synthetic.", false),
+        ] {
+            assert_eq!(steers_task(intent(text), text), steers, "{text}");
+        }
+    }
+
+    #[test]
     fn spoken_result_uses_complete_sentences_and_leaves_verbose_material_in_chat() {
         let text = format!(
             "```sh\nfixture command\n```\nDone. Résumé saved! {}. Another result.",
@@ -375,6 +526,30 @@ mod tests {
             spoken_result("Ready at 3.14 seconds. The test passed. The output is in the report."),
             "Ready at 3.14 seconds. The test passed. The full result is in the chat."
         );
+    }
+
+    #[test]
+    fn an_answer_a_new_request_superseded_is_read_only_if_that_request_says_nothing() {
+        let now = Instant::now();
+        let paris = Route::new(4, "paris");
+        let rome = Route::new(4, "rome");
+        let mut replies = Replies::default();
+        replies.push(paris.clone(), "Paris is warmest.");
+        replies.hold_unheard();
+        assert_eq!(replies.next(4), None);
+        assert!(!replies.waiting_for_route(4));
+        replies.release_held(true);
+        replies.push(rome.clone(), "Lisbon is warmest.");
+        assert_eq!(replies.next(4), Some((&rome, "Lisbon is warmest.")));
+        replies.sent(4, now);
+        replies.audio(now);
+        assert!(replies.quiet(now + Duration::from_secs(1)));
+        assert!(!replies.waiting());
+        // The new request stopped with nothing to say: the earlier answer is heard after all.
+        replies.push(paris.clone(), "Paris is warmest.");
+        replies.hold_unheard();
+        replies.release_held(false);
+        assert_eq!(replies.next(4), Some((&paris, "Paris is warmest.")));
     }
 
     #[test]

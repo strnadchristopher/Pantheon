@@ -13,6 +13,10 @@ VOICE_DEFAULTS = {
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
+        # optional "auth" (speech/voice/live_auth.py) picks what a native call bills:
+        #   auto (unset)  — your ChatGPT sign-in, then the OpenAI API key, then a Nous account with
+        #                   paid access (its credits, per second, through the Nous tool gateway)
+        #   subscription  — the ChatGPT sign-in only;  api_key — the key only;  nous — Nous credits only
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
@@ -26,6 +30,11 @@ VOICE_DEFAULTS = {
     # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over
     # authenticated REST at session start) instead of relaying via the gateway.
     "client_direct": True,
+    # Brief, speakable reply guidance on spoken voice turns (agent/voice_turn_route.py).
+    "concise_responses": True,
+    # Your own words for every voice conversation (language, tone, pace): added to each spoken turn
+    # (chained mode) and to every live engine's persona. Typed turns never see them.
+    "instructions": "",
     "beep_enabled": True,  # record start/stop beeps in CLI voice mode
     "beep_volume": 0.3,  # beep amplitude multiplier, 0.0-1.0
     "thinking_sound": True,  # ambient bubble sound while the agent works (volume = beep_volume)

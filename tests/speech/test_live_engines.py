@@ -51,6 +51,7 @@ def keys(monkeypatch):
         return live_auth.LiveCredential(key, base, live_auth.KIND_API_KEY, source, key_name) if key else None
 
     monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(live.live_nous, "nous_login", lambda _read_only: None)
     monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://api.openai.com/v1", live.SOURCE_API_KEY,
                                                           "OPENAI_API_KEY"))
     monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
@@ -112,7 +113,9 @@ def test_auto_does_not_mount_a_metered_engine(keys, available, expected):
     assert status["selected"] == "auto"
     assert status["mode"] == expected
     assert status["available"] is (expected != "chained")
-    assert {mode: row["available"] for mode, row in status["engines"].items() if mode != "chatgpt-live"} == {
+    # The plan engines (ChatGPT, Nous credits) are covered by their own tests.
+    assert {mode: row["available"] for mode, row in status["engines"].items()
+            if mode not in ("chatgpt-live", "nous-live")} == {
         mode: mode in available for mode in _ENGINES}
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 
@@ -135,7 +138,7 @@ def test_mode_spellings(raw, expected):
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypatch, engine):
-    """The "answer simple things yourself, delegate real work" policy is in the instructions each
+    """The "Hermes answers every question, the voice keeps the conversation" policy is in the instructions each
     vendor receives, and the function-calling engines declare the same hand-off tools."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -160,8 +163,9 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
-    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
-    keeps answering side questions and status asks (from Hermes' progress notes, never invented),
+    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, side
+    questions join the running task for Hermes to answer, status asks are answered (from Hermes'
+    progress notes, never invented),
     and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -177,9 +181,21 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
+    # Hermes answers a side question too (it joins the running task as a note); the voice never does.
+    assert "never answer it yourself" in sent and "hermes answers it" in sent
+    if engine != "gpt-live":
+        # A function-calling engine has no quiet note path: any tool call mid-task interrupts it.
+        assert "call no tool for a side question" in sent and "right after the result" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
     assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent
+
+
+def test_native_engines_leave_a_side_question_to_the_running_task():
+    """The GPUI native engines declare only ask_hermes; the client steers words the voice keeps to
+    itself into the running task, so a tool call mid-task for a side question would be refused."""
+    guidance = live_policy.tool_guidance("", native=True).lower()
+    assert "call no tool for a side question" in guidance and "running task" in guidance
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
@@ -498,6 +514,9 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 
     assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
     assert result["session"] == {"id": "rtc_sub123"}
+    # The subscription call speaks Codex's frameless dialect, not the Live API's session.* events:
+    # the client must be told, or every append it sends is rejected and no caption arrives.
+    assert result["protocol"] == "frameless_bidi"
     assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
     assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
     assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"

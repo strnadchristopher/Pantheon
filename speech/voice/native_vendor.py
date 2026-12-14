@@ -29,6 +29,15 @@ def event_id(value: Any) -> str:
     return value if isinstance(value, str) and 0 < len(value) <= 128 and value.isascii() else ""
 
 
+def drop_stale_progress(waiting: deque) -> None:
+    """Hermes' answer is here: a status note or progress line still waiting behind the voice would
+    be said around the answer as if the task were still running, and the voice would restate the
+    answer from it. Only other results stay queued."""
+    kept = [event for event in waiting if event.get("final")]
+    waiting.clear()
+    waiting.extend(kept)
+
+
 def pcm16_at_16khz(frame: bytes) -> bytes:
     """Convert each 20 ms 24 kHz frame to 16 kHz by averaging over the target sample intervals."""
     samples = struct.unpack("<480h", frame)
@@ -133,6 +142,17 @@ class NativeVendor(ABC):
             await self.append(event)
         elif kind == "session.interrupt" and self.can_interrupt:
             await self.interrupt()
+        elif kind == "session.speech.drop":
+            await self.drop_queued()
+
+    async def drop_queued(self):
+        """The request a queued result answered was replaced: results still waiting behind the
+        voice are dropped, so the voice never reads one after the correction."""
+        waiting = getattr(self, "appends", None)
+        if waiting:
+            kept = [event for event in waiting if not event.get("final")]
+            waiting.clear()
+            waiting.extend(kept)
 
     async def recv(self):
         while not self.events:

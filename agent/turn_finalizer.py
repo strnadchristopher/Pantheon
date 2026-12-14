@@ -648,6 +648,18 @@ def _mirror_turn_to_memory(
             )
 
 
+def _settle_leftover_steer(agent, result) -> None:
+    """A /steer landing after the final assistant turn has no tool batch to drain into; hand it back
+    so it becomes the next user turn instead of being lost. A gateway transfer (ticketed) stays
+    buffered: the claim's settlement returns it to its own queue place. A leftover said aloud to a
+    voice chat comes back as a voice aside (agent/voice_turn_route.py)."""
+    leftover = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
+    if leftover:
+        result["pending_steer"] = leftover
+        from agent.voice_turn_route import note_leftover_aside
+        note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -881,9 +893,7 @@ def finalize_turn(
     # A /steer landing after the final assistant turn has no tool batch to drain into;
     # hand it back so it becomes the next user turn instead of being lost. A gateway transfer
     # (ticketed) stays buffered: the claim's settlement returns it to its own queue place.
-    _leftover_steer = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
+    _settle_leftover_steer(agent, result)
     agent._response_was_previewed = False
     agent._reused_response_text = None
     if interrupted and agent._interrupt_message:

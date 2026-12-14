@@ -635,7 +635,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             authority, session_id, _ = self._approval_owner
             if guidance := project_guidance(authority, session_id):
                 notes = [*notes, guidance]
-        arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn)
+        arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn,
+                         spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.

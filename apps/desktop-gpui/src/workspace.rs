@@ -71,6 +71,8 @@ mod update_panel;
 mod updates;
 #[path = "workspace_voice.rs"]
 mod voice;
+#[path = "voice_settings.rs"]
+pub(crate) mod voice_settings;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
@@ -665,6 +667,45 @@ impl Tile {
         }
     }
 
+    /// Lay a live call's display-only spoken lines into the transcript: earlier caption rows go,
+    /// each line lands at its anchor. The reader's scroll position is kept.
+    pub(super) fn place_spoken(&mut self, lines: &[hermes_desktop_gpui::voice::SpokenLine]) {
+        use hermes_desktop_gpui::voice::{ROLE, placements};
+        let had = self.messages.iter().any(|message| message.role == ROLE);
+        if lines.is_empty() && !had {
+            return;
+        }
+        // Rows that already arrived must not replay their entrance because captions moved them.
+        let settled = self.animated_from >= self.messages.len();
+        let (messages, parsed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .zip(std::mem::take(&mut self.parsed_messages))
+            .filter(|(message, _)| message.role != ROLE)
+            .unzip();
+        let placed = placements(&messages, lines);
+        let mut placed = placed.into_iter().peekable();
+        for (index, (message, cell)) in messages.into_iter().zip(parsed).enumerate() {
+            while let Some((_, line)) = placed.next_if(|(at, _)| *at == index) {
+                self.messages.push(line.message());
+                self.parsed_messages.push(OnceCell::new());
+            }
+            self.messages.push(message);
+            self.parsed_messages.push(cell);
+        }
+        for (_, line) in placed {
+            self.messages.push(line.message());
+            self.parsed_messages.push(OnceCell::new());
+        }
+        if settled {
+            self.animated_from = self.messages.len();
+        }
+        let position = self.is_scrolled_up().then(|| self.list.logical_scroll_top());
+        self.reset_list();
+        if let Some(position) = position {
+            self.list.scroll_to(position);
+        }
+    }
+
     fn reset_list(&mut self) {
         self.visible_messages =
             hermes_desktop_gpui::activity_state::visible_indices(&self.messages, self.running);
@@ -907,6 +948,7 @@ enum Operation {
     },
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
+    VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
     ReadWritingStyle,
@@ -978,6 +1020,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
+    voice_access: voice_settings::State,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -1008,7 +1051,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 6],
+    pub(crate) settings_focus: [FocusHandle; 7],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -1139,6 +1182,7 @@ impl Workspace {
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
+            voice_access: Default::default(),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
@@ -1757,6 +1801,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ActiveList
                         | Operation::Cleanup(..)
                         | Operation::PromptCap(..)
+                        | Operation::VoiceAccess(..)
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
@@ -1980,6 +2025,7 @@ The quick brown fox jumps over the lazy dog.
                 self.finish_cleanup(action, action.decode(reply), cx);
             }
             Operation::PromptCap(action) => self.finish_prompt_cap(action, reply, cx),
+            Operation::VoiceAccess(action) => self.finish_voice_access(action, reply, cx),
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());
                 self.chrome.writing_style_request = chrome::WritingStyleRequest::Idle;
@@ -2402,6 +2448,7 @@ The quick brown fox jumps over the lazy dog.
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
+        let spoken = self.voice.spoken_lines(&stored_session_id).to_vec();
         if let Some(tile) = self.tile_mut(key) {
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
@@ -2418,6 +2465,7 @@ The quick brown fox jumps over the lazy dog.
                 }
             });
             tile.install(hydrated);
+            tile.place_spoken(&spoken);
             if let Some(text) = tile
                 .messages
                 .iter()

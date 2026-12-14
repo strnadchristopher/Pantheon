@@ -3127,6 +3127,7 @@ export interface PromptSubmitParams {
   surface?: string | null
   voice_context?: string | null
   voice_turn?: boolean | null
+  voice_aside?: VoiceAside | null
   title_preview?: string | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
@@ -3135,6 +3136,11 @@ export interface PromptSubmitParams {
   confirm_empty_truncate?: boolean | null
   confirm_deep_truncate?: boolean | null
   rebind_survivor_row_ids?: number[] | null
+}
+/** Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` / ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live voice (GPT-Live, ChatGPT, Grok, Gemini, ElevenLabs) already answered the user aloud, ``chained`` for STT -> Hermes -> TTS voice, where Hermes still owes the spoken answer. */
+export interface VoiceAside {
+  spoken: boolean
+  mode?: 'live' | 'chained' | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -4034,6 +4040,7 @@ export interface SessionCorrectionParams {
   session_id: string
   profile?: string | null
   text: string
+  voice_aside?: VoiceAside | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -5945,6 +5952,7 @@ export interface CanonicalCorrectionParams {
   session_id: string
   execution_generation: number
   text: string
+  voice_aside?: VoiceAside | null
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -6002,6 +6010,7 @@ export interface CanonicalSubmitParams {
   voice_context?: string | null
   interrupted?: boolean
   voice_turn?: boolean
+  voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
   turn_author?: CanonicalTurnAuthor | null

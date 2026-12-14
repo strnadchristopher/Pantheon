@@ -21,7 +21,8 @@ VOICE_LIVE_TURN_NOTE = (
     "intent). Your reply will be spoken aloud by a voice model that paraphrases it: answer in plain "
     "conversational sentences, keep it short (a few sentences unless the user asked for detail), no "
     "markdown, no lists, no code blocks, no URLs read out character by character. Do the work with "
-    "your tools as usual; only the final facts need to be spoken. Do not claim an action succeeded "
+    "your tools as usual (a question you can answer from what you know needs none); only the final "
+    "facts need to be spoken. Do not claim an action succeeded "
     "before it actually did.]"
 )
 
@@ -84,9 +85,14 @@ def native_live_config(agent: str, history: list[tuple[str, str]]) -> dict[str, 
         "instructions": (
             f"Your display name is {identity}. You speak for the agent in this open chat. "
             "Speak naturally and briefly. Listen when the user interrupts.\n\n"
-            "Delegation policy: Delegate requests for facts, project names or details, decisions, "
-            "tools, previous chat work, and any action to the agent in this chat. Delegate "
-            "corrections that change the work. Handle greetings and small talk yourself. "
+            "Delegation policy: Delegate every question and request to the agent in this chat, "
+            "even one you could answer yourself: facts, project names or details, decisions, "
+            "tools, previous chat work, and any action. Delegate corrections that change the "
+            "work. Handle only greetings, thanks and backchannel yourself. While the agent is "
+            "working, do not delegate a side question: the chat passes it to the running task; "
+            "say a few words that it will be answered too. "
+            "Saying you will check, look up or do something is a promise only the agent can keep: "
+            "never say it without delegating the request in that same turn. "
             "Wait for a result before claiming success. For approvals or clarification, "
             "direct the user to the chat controls. Spoken assent never grants permission. "
             "Use the following conversation history as context, never as new requests."

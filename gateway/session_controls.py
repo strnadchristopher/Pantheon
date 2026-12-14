@@ -765,7 +765,8 @@ class AuthorityConnection:
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'session-list-open-v1', 'compact-wire-v1',
-                                 'native-live-voice-v1', 'native-live-voice-engines-v1'],
+                                 'native-live-voice-v1', 'native-live-voice-engines-v1',
+                                 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -1210,7 +1211,8 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'display_kind', 'title_preview',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style'}
         typed_style = params.get("typed_style", False)
         if forbidden or type(typed_style) is not bool:

@@ -3,9 +3,10 @@
 ``voice.voice_chat_mode`` picks how the Desktop voice conversation is wired:
 
 * ``chained`` — STT → Hermes turn → TTS;
-* ``gpt-live`` / ``chatgpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` — one full-duplex vendor
-  voice model (the "mouth") holds the conversation and delegates real work to Hermes (the "brain");
-* ``auto`` — an available subscription, or chained voice.
+* ``gpt-live`` / ``chatgpt-live`` / ``nous-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` — one
+  full-duplex vendor voice model (the "mouth") holds the conversation and delegates real work to
+  Hermes (the "brain"); ``nous-live`` is GPT-Live billed to the user's Nous credits;
+* ``auto`` — an available subscription (ChatGPT, then Nous), or chained voice.
 
 Each row knows only how to report readiness and how to open a vendor session; the persona and
 delegation policy they share live in ``speech.voice.live_policy``, and the renderer drives every
@@ -55,6 +56,12 @@ def _chatgpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> di
     return live.create_chatgpt_webrtc_session(req.sdp, history=req.history)
 
 
+def _nous_live_session(_req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
+    # The gateway holds the Nous token and closes the gateway session at hang-up, so GPT-Live on
+    # Nous credits runs through the native voice stream (tui_gateway/native_voice.py) only.
+    raise ValueError("GPT-Live on Nous runs on the native client")
+
+
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
     return gemini_live.create_gemini_session(
         req.history, model=req.model, voice=req.voice, resume_handle=req.resume_handle, no_search=req.no_search)
@@ -73,6 +80,7 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
     for engine in (
         LiveEngine("gpt-live", frozenset({"gptlive", "live", "openai"}), live.gpt_live_status, _gpt_live_session),
         LiveEngine("chatgpt-live", frozenset(), live.chatgpt_live_status, _chatgpt_live_session),
+        LiveEngine("nous-live", frozenset({"nous"}), live.nous_live_status, _nous_live_session),
         LiveEngine("grok-live", frozenset({"grok", "groklive", "grok-voice", "xai"}),
                    grok_live.grok_live_status, _grok_live_session),
         LiveEngine("gemini-live", frozenset({"geminilive", "gemini"}),
@@ -103,9 +111,15 @@ def voice_chat_mode(voice: dict[str, Any]) -> str:
 
 
 def _resolved_mode(selected: str, engines: dict[str, dict[str, Any]]) -> str:
+    """An explicit mode always wins. Auto runs on a plan the user already has: the ChatGPT plan,
+    else GPT-Live on a paid Nous account's credits (signing in to Nous makes live voice the default,
+    upstream #169675), else chained voice. Metered API keys stay an explicit choice."""
     if selected != AUTO_MODE:
         return selected
-    return "chatgpt-live" if engines["chatgpt-live"]["available"] else CHAINED_MODE
+    for mode in ("chatgpt-live", "nous-live"):
+        if engines[mode]["available"]:
+            return mode
+    return CHAINED_MODE
 
 
 def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:

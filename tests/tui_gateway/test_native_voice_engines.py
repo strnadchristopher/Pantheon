@@ -46,6 +46,147 @@ def test_gemini_untimed_late_events_cannot_target_a_new_utterance():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("engine", ["grok-live", "gemini-live"])
+def test_hermes_answer_drops_a_progress_line_still_waiting_for_the_voice(engine):
+    """Upstream #168833: a progress line queued while the voice talked ran once Hermes' answer had
+    been read, and the voice restated the answer from it. The answer arriving drops what waits."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    def update(kind, content, **extra):
+        return {"type": kind, "delegation_id": "call", "content": content, **extra}
+
+    async def scenario():
+        socket = AsyncMock()
+        if engine == "gemini-live":
+            stream = GeminiVoice(socket, {})
+            stream.busy = True
+        else:
+            stream = RealtimeVoice(socket, {}, eleven=False)
+            stream.user_speaking = True
+        await stream.append(update("session.thinking.append", "The agent is using a tool."))
+        await stream.append(update("session.commentary.append", "Approval is waiting in the chat."))
+        await stream.append(update("session.commentary.append", "Lisbon is warmest.", final=True))
+        assert [event["content"] for event in stream.appends] == ["Lisbon is warmest."]
+        if engine == "gemini-live":
+            stream.busy = False
+        else:
+            stream.user_speaking = False
+        await stream._drain_appends()
+        sent = [json.loads(call.args[0]) for call in socket.send.await_args_list]
+        assert len(sent) == 1 and "Lisbon is warmest." in json.dumps(sent[0])
+        assert "using a tool" not in json.dumps(sent)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("engine", ["grok-live", "gemini-live"])
+def test_a_replaced_request_drops_its_result_still_waiting_behind_the_voice(engine):
+    """Upstream #169021: the Paris answer waited behind the voice's turn as the user said "swap
+    Paris for Rome" and was read anyway. The client's drop_queued drops it; Gemini, which cannot
+    be cancelled, is told a result it is already reading predates the change."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    async def scenario():
+        socket = AsyncMock()
+        gemini = engine == "gemini-live"
+        stream = GeminiVoice(socket, {}) if gemini else RealtimeVoice(socket, {}, eleven=False)
+        if gemini:
+            await stream.append({"type": "session.commentary.append", "delegation_id": "a",
+                                 "content": "Lisbon is warmest.", "final": True})
+        else:
+            stream.user_speaking = True
+        await stream.append({"type": "session.commentary.append", "delegation_id": "old",
+                             "content": "Paris is warmest.", "final": True})
+        await stream.send(json.dumps({"type": "session.speech.drop"}))
+        assert not stream.appends
+        sent = json.dumps([call.args[0] for call in socket.send.await_args_list])
+        assert "Paris is warmest" not in sent
+        assert ("predates the user's latest change" in sent) is gemini
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("engine", ["grok-live", "elevenlabs-live", "gemini-live"])
+def test_two_replies_waiting_behind_the_voice_both_run_one_per_turn_in_order(engine):
+    """Upstream #169617: two turns deferred while the voice was busy kept only the second, so one
+    reply never ran. Every waiting result runs, one per free turn, in the order it arrived."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    async def scenario():
+        socket = AsyncMock()
+        gemini = engine == "gemini-live"
+        if gemini:
+            stream = GeminiVoice(socket, {})
+            stream.busy = True
+        else:
+            stream = RealtimeVoice(socket, {}, eleven=engine == "elevenlabs-live")
+            stream.user_speaking = True
+        for call, content in (("a", "Lisbon is warmest."), ("b", "The meeting moved to Friday.")):
+            await stream.append({"type": "session.commentary.append", "delegation_id": call,
+                                 "content": content, "final": True})
+        assert not socket.send.await_args_list
+
+        def sent():
+            return json.dumps([call.args[0] for call in socket.send.await_args_list])
+
+        async def finish_turn(turn):
+            if gemini:
+                await stream.receive({"serverContent": {"turnComplete": True}})
+            else:
+                await stream.receive({"type": "response.created", "response": {"id": turn}})
+                await stream.receive({"type": "response.done", "response": {"id": turn, "status": "completed"}})
+
+        await finish_turn("r0")
+        if not gemini:
+            stream.user_speaking = False
+            await stream._drain_appends()
+        assert "Lisbon is warmest." in sent() and "Friday" not in sent()
+        await finish_turn("r1")
+        assert "Friday" in sent()
+        assert sent().index("Lisbon") < sent().index("Friday")
+        assert not stream.appends
+
+    asyncio.run(scenario())
+
+
+def test_a_rejected_key_ends_the_native_call_naming_the_key_to_replace(monkeypatch, gateway):
+    """Upstream #168758 on the native path: a vendor refusing the key closes the call as
+    ``api_key_rejected`` with the setting to replace, never as a missing credential or vendor text."""
+    launch, _served = gateway
+
+    def refuse(req, **_):
+        body = json.dumps({"error": "Incorrect API key provided: xai-private-fixture."}).encode()
+        raise HTTPError(req.full_url, 401, "private-refusal", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(grok_live, "open_credentialed_url", refuse)
+
+    async def vendor_call(*_, **__):
+        pytest.fail("a refused key reached the vendor socket")
+
+    monkeypatch.setattr(native_voice, "_FixedOrigin", vendor_call)
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            await peer.inbound.put(open_frame("grok-live", launch))
+            closed = await peer.frame()
+            assert closed == {"audio_in": "closed", "stream": 1, "reason": "api_key_rejected", "key": "XAI_API_KEY"}
+            assert "private" not in json.dumps(closed)
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())
+
+
 @pytest.fixture
 def gateway(monkeypatch, tmp_path):
     launch, served = tmp_path / "launch", tmp_path / "profiles" / "served"
@@ -230,6 +371,90 @@ def test_streams_scoped_pcm_transcript_and_agent_result(
 
 
 @pytest.mark.parametrize("scenario, expected", [
+    ("success", None), ("refused", "nous_refused_403"), ("no_credits", "allowance"),
+    ("signed_out", "missing_credential"), ("pinned_to_key", "billing_choice"),
+])
+def test_gpt_live_on_nous_credits_runs_scoped_and_closes_its_gateway_session(monkeypatch, gateway, scenario, expected):
+    """Upstream #169675 on the native path: ``nous-live`` negotiates WebRTC through the Nous tool
+    gateway with the served profile's Nous token (the Live API dialect, not Codex's), never dials a
+    paid OpenAI socket, and closes the gateway session once at hang-up."""
+    from speech.voice import live_auth, live_nous
+
+    launch, served = gateway
+    if scenario == "pinned_to_key":
+        (served / "config.yaml").write_text("voice:\n  gpt_live:\n    auth: api_key\n")
+    vendor = Provider()
+    calls = []
+    offer, answer = "v=0\r\nprivate-offer\r\n", "v=0\r\nprivate-answer\r\n"
+    gateway_v1 = "https://tool-gateway.example/api/passthrough/openai-live/v1"
+
+    def login(read_only):
+        assert get_hermes_home() == served and read_only is False
+        return None if scenario == "signed_out" else live_auth.LiveCredential(
+            "fixture-nous-token", gateway_v1, live_auth.KIND_NOUS, live_nous.SOURCE_NOUS)
+
+    def exchange(req, **_):
+        calls.append((req.full_url, req.get_header("Authorization"), json.loads(req.data or b"{}")))
+        if req.full_url.endswith("/close"):
+            return Reply(b"{}")
+        if scenario in ("refused", "no_credits"):
+            status = 403 if scenario == "refused" else 402
+            raise HTTPError(req.full_url, status, "private-error", {}, io.BytesIO(b"private-error"))
+        return Reply(json.dumps({"session": {"id": "nous_sess_1"},
+                                 "transport": {"type": "webrtc", "sdp": answer}}).encode())
+
+    async def rtc(negotiate, protocol="live"):
+        assert protocol == "live"  # the gateway speaks the Live API's session.* events
+        assert await negotiate(offer) == answer
+        return vendor
+
+    async def paid(*_, **__):
+        pytest.fail("A Nous selection dialed a paid OpenAI socket")
+
+    monkeypatch.setattr(live_nous, "nous_login", login)
+    monkeypatch.setattr(live_nous, "open_credentialed_url", exchange)
+    monkeypatch.setattr(live_nous.managed_tool_gateway, "read_nous_access_token", lambda: None)
+    monkeypatch.setattr(native_voice, "_FixedOrigin", paid)
+    monkeypatch.setitem(sys.modules, "speech.voice.native_rtc", SimpleNamespace(connect_rtc=rtc))
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            await peer.inbound.put(open_frame("nous-live", launch))
+            if expected:
+                assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": expected}
+                return
+            start = await vendor.command()
+            assert start["type"] == "session.start"
+            await vendor.inbound.put({"type": "session.started"})
+            ready = await peer.frame()
+            assert ready["message"]["engine"] == "nous-live"
+            await peer.inbound.put({"voice_live": "close", "stream": 1})
+            for _ in range(50):
+                if any(url.endswith("/close") for url, *_ in calls):
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())
+    opened = [call for call in calls if call[0].endswith("/live/sessions")]
+    if scenario in ("signed_out", "pinned_to_key"):
+        assert not calls
+        return
+    url, bearer, body = opened[0]
+    assert (url, bearer) == (f"{gateway_v1}/live/sessions", "Bearer fixture-nous-token")
+    assert body["transport"] == {"type": "webrtc", "sdp": offer}
+    assert "store" not in body["session"] and "format" not in body["session"]["audio"]
+    closes = [call for call in calls if call[0].endswith("/close")]
+    assert closes == ([(f"{gateway_v1}/live/sessions/nous_sess_1/close", "Bearer fixture-nous-token", {})]
+                      if scenario == "success" else [])
+
+
+@pytest.mark.parametrize("scenario, expected", [
     ("allowance", "allowance"), ("missing_credential", "missing_credential"),
     ("missing_webrtc", "missing_webrtc"), ("unsupported_engine", "unsupported_engine"),
     ("wrong_origin", "custom_origin"), ("success", None),
@@ -264,9 +489,11 @@ def test_chatgpt_subscription_is_scoped_and_never_dials_paid(
             raise HTTPError(req.full_url, 429, "private-error", {}, io.BytesIO(b"private-error"))
         return Reply(answer.encode())
 
-    async def rtc(negotiate):
+    async def rtc(negotiate, protocol="live"):
         if scenario == "missing_webrtc":
             raise ImportError("private dependency detail")
+        # Upstream #169089: the ChatGPT call speaks Codex's frameless dialect.
+        assert protocol == "frameless_bidi"
         assert await negotiate(offer) == answer
         return vendor
 
@@ -313,3 +540,42 @@ def test_chatgpt_subscription_is_scoped_and_never_dials_paid(
         assert body["session"]["delegation"] == {"type": "client"}
     assert "private-" not in caplog.text
     assert "fixture-subscription" not in caplog.text
+
+
+@pytest.mark.parametrize("engine, billing, config, expected", [
+    # Settings → Voice pinned Grok to its API key: a call disclosing the SuperGrok plan is refused.
+    ("grok-live", "subscription", "voice:\n  grok_live:\n    auth: api_key\n", "billing_choice"),
+    # Pinned to the ChatGPT plan: the API-key engine is refused, and the reverse.
+    ("gpt-live", None, "voice:\n  gpt_live:\n    auth: subscription\n", "billing_choice"),
+    ("chatgpt-live", None, "voice:\n  gpt_live:\n    auth: api_key\n", "billing_choice"),
+    # Only Grok takes a disclosed billing source; the GPT engines name theirs.
+    ("gemini-live", "api_key", "", "unsupported_engine"),
+    ("grok-live", "plan", "", "unsupported_engine"),
+])
+def test_a_native_call_bills_only_what_settings_allow(monkeypatch, gateway, engine, billing, config, expected):
+    launch, served = gateway
+    (served / "config.yaml").write_text(config)
+
+    def vendor_call(*_, **__):
+        pytest.fail("a refused billing source reached a vendor")
+
+    for module in (grok_live, gemini_live, live_webrtc):
+        monkeypatch.setattr(module, "open_credentialed_url", vendor_call)
+    monkeypatch.setattr(native_voice, "_FixedOrigin", vendor_call)
+    monkeypatch.setattr("hermes_cli.auth_codex.resolve_codex_runtime_credentials", vendor_call)
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            frame = open_frame(engine, launch)
+            if billing is not None:
+                frame["billing"] = billing
+            await peer.inbound.put(frame)
+            assert await peer.frame() == {"audio_in": "closed", "stream": 1, "reason": expected}
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())

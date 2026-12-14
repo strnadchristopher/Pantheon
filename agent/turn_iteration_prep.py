@@ -287,8 +287,8 @@ def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text
     for _si in range(len(messages) - 1, -1, -1):
         _sm = messages[_si]
         if isinstance(_sm, dict) and _sm.get("role") == "tool":
-            from agent.prompt_builder import steer_user_row
-            messages.insert(_si + 1, steer_user_row(steer_text))
+            from agent.voice_turn_route import spoken_steer_row
+            messages.insert(_si + 1, spoken_steer_row(agent, steer_text))
             logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
             return
     from agent.agent_runtime_helpers import _requeue_pending_steer
@@ -480,7 +480,9 @@ def apply_retry_restarts(
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
             _unapplied = agent._drain_pending_redirect()
             if _unapplied:
-                agent.steer(_unapplied)
+                from agent.voice_turn_route import spoken_mode
+                _voice = spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None])
+                agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

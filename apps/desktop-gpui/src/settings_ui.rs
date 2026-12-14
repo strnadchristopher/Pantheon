@@ -70,7 +70,7 @@ impl Workspace {
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "About"];
+        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "Voice", "About"];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
             labels.push("Errors");
         }
@@ -120,6 +120,7 @@ impl Workspace {
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.settings_tab = index;
                         app.settings_focus[index].focus(w);
+                        app.settings_tab_shown(cx);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
@@ -132,6 +133,7 @@ impl Workspace {
                         };
                         app.settings_tab = next;
                         app.settings_focus[next].focus(w);
+                        app.settings_tab_shown(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }))
@@ -399,6 +401,9 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
+            crate::workspace::voice_settings::VOICE_TAB => {
+                rows.extend(self.voice_settings_rows(palette, cx));
+            }
             _ => {
                 rows.push(
                     row()
@@ -445,6 +450,13 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// A tab that reads gateway settings loads them when it is shown.
+    pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_tab == crate::workspace::voice_settings::VOICE_TAB {
+            self.request_voice_access(crate::workspace::voice_settings::Action::Read, cx);
+        }
+    }
+
     /// One "who follows which channel" row: a label and a Stable/Beta choice.
     fn channel_row(
         &self,

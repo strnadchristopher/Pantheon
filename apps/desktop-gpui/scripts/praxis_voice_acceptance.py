@@ -91,6 +91,61 @@ def praxis(window, out, log):
     log.with_name("activity-stage").unlink()
 
 
+def voice_settings(window, out, log):
+    """Settings → Voice: GPT-Live and Grok each show their sign-in, key and the account the next
+    call bills, and the per-engine choice is written to the profile."""
+    saved = log.with_name("voice-auth.json")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("settings-tab-4")
+    window.state(settingsTab=4)
+    anchors(window, "voice-auth-gpt-row", "voice-auth-grok-row", "voice-auth-grok-plan-first",
+            "voice-auth-grok-plan-only", "voice-auth-grok-api-key")
+    window.click("voice-auth-grok-api-key")
+    eventually(lambda: saved.exists() and json.loads(saved.read_text())["grok-live"] == "api_key", bool,
+               "the Grok key-only choice was not written")
+    window.click("voice-auth-grok-plan-first")
+    eventually(lambda: json.loads(saved.read_text())["grok-live"] == "auto", bool,
+               "the Grok plan-first choice was not written")
+    time.sleep(0.6)  # the read-back of the next call's account repaints the status line
+    window.png(out / "voice-settings.png")
+    nous_credits(window, out, saved)
+    window.ids.key("Escape")
+    window.ready()
+
+
+def nous_credits(window, out, saved):
+    """Upstream #169675: GPT-Live offers the Nous credits where the gateway reports a Nous route;
+    picked, the consent panel preselects them for the next call. Restores Plan first after."""
+    anchors(window, "voice-auth-gpt-nous-credits", "voice-auth-gpt-plan-first")
+    window.click("voice-auth-gpt-nous-credits")
+    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "nous", bool,
+               "the GPT-Live Nous-credits choice was not written")
+    time.sleep(0.6)
+    window.png(out / "voice-settings-nous.png")
+    window.ids.key("Escape")
+    window.ready()
+    window.click("noah-home")
+    window.state(home=True)
+    window.click("voice-toggle")
+
+    def nous_selected(frame):
+        controls = frame["anchors"]
+        marker, choice = controls.get("voice-provider-selected"), controls.get("voice-provider/nous-live")
+        return marker and choice and marker["rect"] == choice["rect"]
+    window.wait(nous_selected, "the consent panel did not preselect GPT-Live on Nous credits")
+    window.png(out / "voice-consent-nous.png")
+    window.click("voice-cancel")
+    window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("settings-tab-4")
+    window.state(settingsTab=4)
+    window.click("voice-auth-gpt-plan-first")
+    eventually(lambda: json.loads(saved.read_text())["gpt-live"] == "auto", bool,
+               "the GPT-Live plan-first choice was not restored")
+
+
 def voice(window, out, log):
     window.click("noah-home")
     window.state(home=True)
@@ -101,6 +156,14 @@ def voice(window, out, log):
     window.click("voice-toggle")
     anchors(window, "voice-confirm", "voice-cancel")
     require(not active.exists() and not events(log), "voice opened before consent")
+    # Plan first with a SuperGrok sign-in: the panel names the plan Grok's call would bill.
+    window.click("voice-provider/grok-live")
+    anchors(window, "voice-disclosure")
+    window.png(out / "voice-consent-grok-plan.png")
+    window.click("voice-cancel")
+    window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
+    window.click("voice-toggle")
+    anchors(window, "voice-confirm", "voice-cancel")
     window.click("voice-cancel")
     window.wait(lambda f: "voice-confirm" not in f["anchors"], "voice consent did not dismiss")
     require(not active.exists() and not events(log), "cancel opened the microphone or gateway")
@@ -190,6 +253,40 @@ def voice(window, out, log):
     eventually(active.exists, lambda present: not present, "recovered call kept the microphone open")
 
 
+def spoken_rows(frame):
+    return [text for role, text in frame["state"]["messages"] if role == "voice"]
+
+
+def spoken_in_order(window, out):
+    """What the call said that is not the agent's answer reaches the transcript, display-only, in
+    the order it was said: the user's status question, then the voice's reply."""
+    def heard(frame):
+        rows = frame["state"]["messages"]
+        if ["voice", "How far along are you?"] not in rows:
+            return False
+        question = rows.index(["voice", "How far along are you?"])
+        reply = [i for i, (role, text) in enumerate(rows) if role == "voice" and "using a tool" in text]
+        shown = [item for name, item in frame["anchors"].items() if name.startswith("voice-spoken-line/")]
+        return any(i > question for i in reply) and len(shown) >= 2
+    frame = window.wait(heard, "the spoken question and the voice's reply did not reach the chat in order")
+    shown = sorted((apply_rect(item)[1], item["text"]) for name, item in frame["anchors"].items()
+                   if name.startswith("voice-spoken-line/"))
+    speakers = [body["speaker"] for _, body in shown]
+    require("user" in speakers and "voice" in speakers[speakers.index("user"):],
+            "spoken lines did not paint as the user's words followed by the voice's reply")
+    window.png(out / "voice-spoken-lines.png")
+
+
+def spoken_without_duplicates(window, summary):
+    """Words that became the task or the correction show as their own rows, never as captions too,
+    and the result the voice read aloud is not drawn a second time."""
+    texts = spoken_rows(window.read())
+    require("Fixture continuity" not in texts and "Actually, use the preview." not in texts,
+            "words that became the task or the correction were also drawn as captions")
+    require(not any(text in summary for text in texts if len(text) > 20),
+            "the result read aloud was drawn a second time")
+
+
 def conversation_continuity(window, out, log):
     log = log.with_name("voice-events.jsonl")
     mic = window.observe.parent / "voice-mic.fixture"
@@ -252,6 +349,7 @@ def conversation_continuity(window, out, log):
     wait_event(log, "session.commentary.append", stream=status_stream, delegation="task-status",
                content="The agent is using a tool for your request.", final=None)
     anchors(window, "voice-user-caption", "voice-output-caption", "voice-listening")
+    spoken_in_order(window, out)
     say("correct", "Actually, use the preview.", delegate=False)
     wait_event(log, "steer", text="Actually, use the preview.", stream=status_stream)
     require(len(records("submit")) == 1 and len(records("steer")) == 1, "duplicate routing changed the active turn")
@@ -275,6 +373,7 @@ def conversation_continuity(window, out, log):
     require(len([row for row in records("session.commentary.append") if row["content"] == summary]) == 1,
             "one interrupted result was spoken more than once")
     window.png(out / "voice-continuity.png")
+    spoken_without_duplicates(window, summary)
     require(CONTINUITY_RESULT not in [row.get("content") for row in records("session.commentary.append")],
             "the detailed chat result was forwarded verbatim")
 
@@ -324,6 +423,7 @@ def journey(window, out, log):
     praxis(window, out, log)
     # Switch directly from the completed activity to Bot Chat via the sidebar.
     window.wait(lambda f: not f["state"]["refreshing"], "activity history did not settle")
+    voice_settings(window, out, log)
     voice(window, out, log)
     conversation_continuity(window, out, log)
     print("Praxis and duplex voice exercised by XTest", flush=True)

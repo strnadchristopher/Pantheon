@@ -66,8 +66,12 @@ def rows_inside(window, count, where):
     require("error-list-more" not in frame["anchors"], f"{where}: a fade shows with nothing below")
 
 
+ERRORS_TAB = 6  # after Appearance, Chats, Status bar, System, Voice, About
+
+
 def tour_tabs(window, out, suffix):
-    for index, name in ((0, "appearance"), (1, "chats"), (2, "status-bar"), (3, "system"), (4, "about")):
+    for index, name in ((0, "appearance"), (1, "chats"), (2, "status-bar"), (3, "system"), (4, "voice"),
+                        (5, "about")):
         window.click(f"settings-tab-{index}")
         window.state(settingsTab=index)
         shot(window, out, f"tab-{name}{suffix}")
@@ -105,7 +109,7 @@ def tray_journey(window, out):
 
     settings = "rail-settings" if "rail-settings" in frame["anchors"] else "sidebar-settings"
     window.click(settings)
-    frame = window.state(overlay="appearance", settingsTab=5, errorsUnread=False)
+    frame = window.state(overlay="appearance", settingsTab=ERRORS_TAB, errorsUnread=False)
     require("clear-errors" in frame["anchors"] and "error-list" in frame["anchors"], "the error list is missing")
     size = "x".join(map(str, frame["viewport"]))
     check_card(window, size)
@@ -129,8 +133,8 @@ def tray_journey(window, out):
     window.state(settingsTab=0)
     window.click("appearance-light")
     window.wait(lambda f: f["state"]["shell"].get("appearance") == "Light", "Light did not apply")
-    window.click("settings-tab-5")
-    window.state(settingsTab=5)
+    window.click(f"settings-tab-{ERRORS_TAB}")
+    window.state(settingsTab=ERRORS_TAB)
     shot(window, out, "list-light")
     window.click("settings-tab-1")
     window.state(settingsTab=1)
@@ -145,8 +149,8 @@ def tray_journey(window, out):
         time.sleep(0.4)
         check_card(window, f"{width}x{height}")
         tour_tabs(window, out, suffix)
-        window.click("settings-tab-5")
-        window.state(settingsTab=5)
+        window.click(f"settings-tab-{ERRORS_TAB}")
+        window.state(settingsTab=ERRORS_TAB)
         time.sleep(0.3)
         rows_inside(window, 8, f"{width}x{height}")
         shot(window, out, f"list{suffix}")
@@ -159,7 +163,7 @@ def tray_journey(window, out):
     for index in range(8):
         refuse_archive(window, rows[index % min(3, len(rows))])
     window.click(settings)
-    window.state(overlay="appearance", settingsTab=5, errors=16)
+    window.state(overlay="appearance", settingsTab=ERRORS_TAB, errors=16)
     frame = window.wait(lambda f: "error-list-more" in f["anchors"], "an overflowing list shows no fade")
     rect = apply_rect(frame["anchors"]["error-list"])
     shot(window, out, "list-overflow")
@@ -175,7 +179,7 @@ def tray_journey(window, out):
     window.wait(lambda f: f["state"]["shell"].get("appearance") == "Dark", "Dark did not apply")
     window.ids.key("Escape")
     window.ready()
-    require("settings-tab-5" not in window.read()["anchors"], "an empty tray still shows its tab")
+    require(f"settings-tab-{ERRORS_TAB}" not in window.read()["anchors"], "an empty tray still shows its tab")
     window.ids.resize(window.window, *viewport)
     window.viewport = viewport
     window.wait(lambda f: f["viewport"] == viewport, "window did not resize back")

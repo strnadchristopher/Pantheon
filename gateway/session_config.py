@@ -82,6 +82,8 @@ async def config_get(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     if key == 'voice':
         return _voice(connection, ref)
+    if key == 'voice.live_access':
+        return await asyncio.to_thread(_live_voice_access, Path(connection.authority.profile_id))
     agent = connection.authority.agent(ref) if ref.session_id else None
 
     def read():
@@ -126,6 +128,20 @@ async def config_get(connection, ref, params):
                 raise AuthorityRefusal('invalid_params')
             return getters[key]()
     return await asyncio.to_thread(read)
+
+
+def _live_voice_access(home):
+    """Each live engine with a subscription sign-in: its ``voice.<engine>.auth`` choice, which
+    credentials exist and the one the next native call bills. Non-secret, resolved under the same
+    profile scope a native call uses (tui_gateway/native_voice.py), so what Settings shows is what
+    the call bills."""
+    from speech.voice import grok_live, live_webrtc
+    from speech.voice.live_policy import voice_section
+    from tui_gateway.launch_profile_policy import profile_config_scope
+    with profile_config_scope(home):
+        voice = voice_section()
+        return {'engines': {'gpt-live': live_webrtc.native_access(voice),
+                            'grok-live': grok_live.native_access(voice)}}
 
 
 def session_voice_mode(connection, ref):

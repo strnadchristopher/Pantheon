@@ -338,6 +338,32 @@ class Fixture:
                 {"role": "user", "content": title}, {"role": "assistant", "content": "Done."}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
 
+    # Live voice accounts: no ChatGPT sign-in and a paid Nous sign-in (GPT-Live stays on its API
+    # key under auto, the journey's default: Nous credits come after the user's own key), a
+    # SuperGrok sign-in and no xAI key (Grok's next call is the plan).
+    VOICE_CREDENTIALS = {"gpt-live": {"subscription": False, "api_key": True, "nous": True},
+                         "grok-live": {"subscription": True, "api_key": False}}
+
+    def voice_accounts(self, method, key, value):
+        """Settings → Voice: ``voice.live_access`` and the per-engine ``voice.<engine>.auth``."""
+        auth = self.__dict__.setdefault("voice_auth", {"gpt-live": "auto", "grok-live": "auto"})
+        engines = {"voice.gpt_live.auth": "gpt-live", "voice.grok_live.auth": "grok-live"}
+        if method == "config.get" and key == "voice.live_access":
+            def access(engine):
+                has = self.VOICE_CREDENTIALS[engine]
+                order = {"auto": ("subscription", "api_key", "nous"), "subscription": ("subscription",),
+                         "api_key": ("api_key",), "nous": ("nous",)}[auth[engine]]
+                return {"auth": auth[engine], "credentials": dict(has),
+                        "next": next((kind for kind in order if has.get(kind)), None)}
+            return {"engines": {engine: access(engine) for engine in auth}}
+        if method == "config.set" and key in engines:
+            if value not in ("auto", "subscription", "api_key", *(("nous",) if key == "voice.gpt_live.auth" else ())):
+                raise ValueError("invalid params")
+            auth[engines[key]] = value
+            self.voice.log.with_name("voice-auth.json").write_text(json.dumps(auth), encoding="utf-8")
+            return {"key": key, "value": value}
+        return None
+
     def shell_request(self, method, p):
         """Shell-lane RPCs. Returns None for anything else."""
         if method == "desktop.ui_settings.get":
@@ -349,6 +375,8 @@ class Fixture:
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             return self.shell_ui_settings
         key = p.get("key")
+        if self.voice is not None and (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
+            return accounts
         if method == "config.get" and key in self.shell_config:
             return {"key": key, "value": self.shell_config[key]}
         if method == "config.set" and key in self.shell_config:
@@ -1124,7 +1152,8 @@ class Fixture:
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
-                    + (["native-live-voice-v1", "native-live-voice-engines-v1"] if self.voice else []),
+                    + (["native-live-voice-v1", "native-live-voice-engines-v1",
+                        "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -1333,6 +1362,12 @@ class Fixture:
                 raise ValueError("stale generation")
             if self.voice and self.voice.session == sid and self.held_voice_task == sid:
                 self.voice.record("steer", generation=row["generation"], text=p["text"])
+            if p.get("voice_aside"):
+                # Like the gateway (#168609): a spoken correction persists as the user's own words,
+                # marked so the voice reads only the reply that follows it (voice::corrected_reply).
+                self.append_message(sid, "user", p["text"])
+                self.sessions[sid]["messages"][-1].update(display_kind="steer",
+                                                          display_metadata={"voice_aside": True})
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,

@@ -38,6 +38,44 @@ method!(SetPromptCap, "config.set", PromptCap, { pub key: &'static str, pub valu
 pub struct PromptCap {
     pub value: u64,
 }
+method!(ReadLiveAccess, "config.get", LiveAccess, { pub key: &'static str });
+method!(SetLiveAuth, "config.set", LiveAuth, { pub key: &'static str, pub value: &'static str });
+
+/// `config.get voice.live_access`: each subscription-capable live engine's sign-in choice.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LiveAccess {
+    #[serde(default)]
+    pub engines: std::collections::BTreeMap<String, EngineAccess>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EngineAccess {
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub credentials: AccessCredentials,
+    /// `subscription` | `api_key` | `nous` (GPT-Live only): what the next native call bills;
+    /// `None` when none can start.
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct AccessCredentials {
+    #[serde(default)]
+    pub subscription: bool,
+    #[serde(default)]
+    pub api_key: bool,
+    /// GPT-Live only: a Nous account with paid access on the gateway profile. `None` from a
+    /// gateway or engine without a Nous route.
+    #[serde(default)]
+    pub nous: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAuth {
+    pub value: String,
+}
 method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub session_id: String,
     pub request_id: String,
@@ -442,7 +480,23 @@ method!(Steer, "session.steer", SteerReply, {
     pub session_id: String,
     pub execution_generation: u64,
     pub text: String,
+    /// Said aloud to a voice chat (agent/voice_turn_route.py): the row keeps the user's
+    /// words, the model's copy carries the mode's note. Absent for typed steers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_aside: Option<VoiceAside>,
 });
+/// `{spoken: true, mode}`: `live` when a live voice already answered the user aloud.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VoiceAside {
+    pub spoken: bool,
+    pub mode: &'static str,
+}
+impl VoiceAside {
+    pub const LIVE: Self = Self {
+        spoken: true,
+        mode: "live",
+    };
+}
 #[derive(Debug, Deserialize)]
 pub struct SteerReply {
     pub status: String,
@@ -1226,6 +1280,21 @@ mod pending_admission_tests {
         serde_json::from_value::<PendingAdmission>(value)
             .unwrap()
             .is_human_input()
+    }
+
+    #[test]
+    fn a_spoken_steer_says_so_and_a_typed_one_stays_bare() {
+        let steer = |voice_aside| Steer {
+            session_id: "s".into(),
+            execution_generation: 3,
+            text: "Swap Paris for Rome.".into(),
+            voice_aside,
+        };
+        assert_eq!(
+            serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],
+            json!({"spoken": true, "mode": "live"})
+        );
+        assert!(serde_json::to_value(steer(None)).unwrap().get("voice_aside").is_none());
     }
 
     #[test]
