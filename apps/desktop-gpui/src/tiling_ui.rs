@@ -191,7 +191,7 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, (key, bounds))| {
-                        let tile = self.tabs.iter().find(|tile| tile.key == key)?;
+                        let tile = self.tile_ref(key)?;
                         let header_only = self.fullscreen.is_some_and(|focused| key != focused);
                         let header = if !self.classic && bounds.y == 0. {
                             landing::CHAT_BAR_HEIGHT

@@ -629,7 +629,7 @@ impl Workspace {
     }
 
     fn press_key(&self, key: u64, down: bool, cx: &mut Context<Self>) {
-        if let Some(tile) = self.tabs.iter().find(|t| t.key == key) {
+        if let Some(tile) = self.tile_ref(key) {
             tile.strike.update(cx, |s, cx| {
                 if s.pressed != down {
                     s.pressed = down;

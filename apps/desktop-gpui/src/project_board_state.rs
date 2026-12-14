@@ -2043,7 +2043,7 @@ impl Workspace {
                 FocusNext::Draft => self
                     .boards
                     .shown
-                    .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+                    .and_then(|key| self.tile_ref(key))
                     .map(|tile| tile.draft.read(cx).focus.clone()),
                 FocusNext::Card(id) => self.boards.card_focus.get(&id).cloned(),
                 FocusNext::Board => None,
@@ -2246,7 +2246,7 @@ impl Workspace {
                 "bodyFocused": body.is_some_and(|(_, editor)| editor.read(cx).focus.is_focused(window)),
                 "tile": boards.shown,
                 "ownTile": boards.tile.is_some() && boards.tile == boards.shown,
-                "session": boards.shown.and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+                "session": boards.shown.and_then(|key| self.tile_ref(key))
                     .and_then(|tile| tile.stored.clone()),
             })
         });
