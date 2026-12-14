@@ -1300,6 +1300,19 @@ def focused_update_journey(window, out):
     return False
 
 
+def turn_activity_focus(window, out, log, mode):
+    """Turn-activity iteration (thinking, tool lines, subagent cards). `activity` runs the
+    activity journey alone, `all` runs it after the transcript journey, anything else runs the
+    transcript journey alone. The env name predates the rename."""
+    if mode != "activity":
+        from transcript_details_acceptance import transcript_details_journey
+        reset_journey_chat(window)
+        transcript_details_journey(window, out)
+    if mode in ("activity", "all"):
+        reset_journey_chat(window)
+        activity_journey(window, out, log)
+
+
 def journey(window, out, log):
     ready_for_journey(window)
     if focused_update_journey(window, out):
@@ -1345,20 +1358,8 @@ def journey(window, out, log):
         reset_journey_chat(window)
         quota_tab_journey(window, out, log)
         return
-    if os.environ.get("PARITY_PRAXIS_ONLY") == "activity":
-        reset_journey_chat(window)
-        activity_journey(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return
-    if os.environ.get("PARITY_PRAXIS_ONLY"):
-        # Turn-activity iteration (thinking, tool lines, subagent cards): the
-        # transcript and activity journeys. The env name predates the rename.
-        from transcript_details_acceptance import transcript_details_journey
-        reset_journey_chat(window)
-        transcript_details_journey(window, out)
-        if os.environ["PARITY_PRAXIS_ONLY"] == "all":
-            reset_journey_chat(window)
-            activity_journey(window, out, log)
+    if mode := os.environ.get("PARITY_PRAXIS_ONLY"):
+        turn_activity_focus(window, out, log, mode)
         window.png(out / "shell-quota-refreshed.png")
         return
     if os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
