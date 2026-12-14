@@ -203,7 +203,7 @@ class GatewayTurnProgressMixin:
         if local_viewer_turn(self):
             try:
                 from gateway import local_viewer_events
-                local_viewer_events.publish_progress(self, event_type, tool_name, preview, kwargs)
+                local_viewer_events.publish_progress(self, event_type, tool_name, preview, kwargs, args)
             except Exception:
                 # Best-effort: a viewer frame never blocks the failure notice below, but a lost one is logged.
                 logger.debug("Local viewer progress publish failed for %s", event_type, exc_info=True)

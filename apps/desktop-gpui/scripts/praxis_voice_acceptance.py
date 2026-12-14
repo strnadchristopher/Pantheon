@@ -47,47 +47,35 @@ def wrapped_up(window):
     require(prior == 0, "Up did not reach the first wrapped row and then the start")
 
 
-def praxis(window, out, log):
+def turn_activity(window, out, log):
+    """A running turn: tool lines in the transcript, the progress on the input's
+    top border from send until the turn ends, and only worker cards docked."""
     draft(window, "fixture activity")
-    window.png(out / "praxis-send-ready.png")
+    window.png(out / "activity-send-ready.png")
     window.click("send")
-    expanded = anchors(window, "praxis-dock", "praxis-dock-toggle", "composer-input-surface",
-                       "praxis-progress-estimate")
-    left, top, right, bottom = apply_rect(expanded["praxis-dock"])
-    editor_left, editor_top, editor_right, _ = apply_rect(expanded["composer-input-surface"])
-    # Current beta inserts a flush row of worker cards between Praxis and the editor.
-    dock_edge = editor_top
-    if "session-cards" in expanded:
-        card_left, dock_edge, card_right, card_bottom = apply_rect(expanded["session-cards"])
+    live = anchors(window, "turn-progress", "turn-progress-estimate", "composer-input-surface")
+    require(not any(key.startswith("praxis-") for key in live), "the removed activity dock came back")
+    editor_left, editor_top, editor_right, _ = apply_rect(live["composer-input-surface"])
+    track_left, track_top, track_right, _ = apply_rect(live["turn-progress"])
+    estimate_left, estimate_top, estimate_right, _ = apply_rect(live["turn-progress-estimate"])
+    require(abs(track_top - editor_top) <= 2 and abs(track_left - editor_left) <= 2
+            and abs(track_right - editor_right) <= 2, "progress is not on the input's top border")
+    require(estimate_top == track_top and estimate_left == track_left and estimate_right < track_right,
+            "live estimate does not occupy part of the composer's top border")
+    if "session-cards" in live:
+        card_left, _, card_right, card_bottom = apply_rect(live["session-cards"])
         require(abs(card_bottom - editor_top) <= 2 and abs(card_left - editor_left) <= 2
                 and abs(card_right - editor_right) <= 2, "worker cards are detached from the editor")
-    require(abs(bottom - dock_edge) <= 2 and abs(left - editor_left) <= 2
-            and abs(right - editor_right) <= 2, "expanded Praxis is detached from the composer")
-    summaries = [item["text"]["summary"] for key, item in expanded.items() if key.startswith("praxis-line/")]
-    require(summaries and any("building the project" in line.casefold() for line in summaries)
+    lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
+                        "the running turn shows no tool line")["anchors"]
+    summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]
+    require(any("building the project" in line.casefold() for line in summaries)
             and not any("cargo check" in line for line in summaries), "raw tool command leaked into transcript summary")
-    window.png(out / "praxis-expanded.png")
-    window.click("praxis-dock-toggle")
-    thin = anchors(window, "praxis-dock-thin", "praxis-progress", "praxis-progress-estimate")
-    _, thin_top, _, thin_bottom = apply_rect(thin["praxis-dock-thin"])
-    require(thin_bottom - thin_top < bottom - top, "collapsed Praxis did not shrink")
-    track_left, track_top, track_right, _ = apply_rect(thin["praxis-progress"])
-    estimate_left, estimate_top, estimate_right, _ = apply_rect(thin["praxis-progress-estimate"])
-    track_edge = track_top
-    if "session-cards" in thin:
-        _, track_edge, _, card_bottom = apply_rect(thin["session-cards"])
-        require(abs(card_bottom - track_top) <= 2, "worker cards are detached from progress")
-    require(abs(thin_bottom - track_edge) <= 2 and estimate_top == track_top
-            and estimate_left == track_left and estimate_right < track_right,
-            "live estimate does not occupy part of the composer's top border")
-    window.png(out / "praxis-collapsed.png")
-    window.click("praxis-dock-toggle")
-    window.wait(lambda f: "praxis-dock" in f["anchors"] and "praxis-dock-thin" not in f["anchors"],
-                "Praxis did not expand again")
+    window.png(out / "activity-running.png")
     log.with_name("activity-stage").write_text("finished", encoding="utf-8")
     window.ids.key("Escape")
-    window.wait(lambda f: not f["state"]["running"] and "praxis-dock" not in f["anchors"],
-                "finished Praxis remained docked")
+    window.wait(lambda f: not f["state"]["running"] and "turn-progress" not in f["anchors"],
+                "the progress border outlived the turn")
     log.with_name("activity-stage").unlink()
 
 
@@ -222,6 +210,11 @@ def conversation_continuity(window, out, log):
         window.wait(selected, "provider selection did not paint on the selected choice")
         require(not active.exists(), "provider selection activated the microphone before consent")
 
+    def aired():
+        # Let a spoken reply finish. Speech over it is a barge-in: the stream rotates and the
+        # reply stays unheard, so a later status question replays it.
+        time.sleep(1.7)
+
     provider("gemini-live")
     window.click("voice-cancel")
     require(not records("open"), "cancelled consent opened voice")
@@ -251,6 +244,7 @@ def conversation_continuity(window, out, log):
     require(not records("agent_interrupt"), "speech barge-in stopped agent work")
     wait_event(log, "session.commentary.append", stream=status_stream, delegation="task-status",
                content="The agent is using a tool for your request.", final=None)
+    aired()
     anchors(window, "voice-user-caption", "voice-output-caption", "voice-listening")
     say("correct", "Actually, use the preview.", delegate=False)
     wait_event(log, "steer", text="Actually, use the preview.", stream=status_stream)
@@ -278,11 +272,14 @@ def conversation_continuity(window, out, log):
     require(CONTINUITY_RESULT not in [row.get("content") for row in records("session.commentary.append")],
             "the detailed chat result was forwarded verbatim")
 
+    aired()
     say("clarify", "Fixture clarify")
     anchors(window, "voice-clarify-choice", "voice-waiting")
     say("choice", "Answer option two.")
     wait_event(log, "prompt_answer", session=session, prompt_kind="clarify", value="Preview")
     window.state(running=False)
+    wait_event(log, "session.commentary.append", session=session, delegation="task-choice", final=True)
+    aired()
     anchors(window, "voice-listening")
 
     say("approval", "Fixture approval")
@@ -321,9 +318,9 @@ def journey(window, out, log):
 
     reset_journey_chat(window)
     wrapped_up(window)
-    praxis(window, out, log)
+    turn_activity(window, out, log)
     # Switch directly from the completed activity to Bot Chat via the sidebar.
     window.wait(lambda f: not f["state"]["refreshing"], "activity history did not settle")
     voice(window, out, log)
     conversation_continuity(window, out, log)
-    print("Praxis and duplex voice exercised by XTest", flush=True)
+    print("Turn activity and duplex voice exercised by XTest", flush=True)

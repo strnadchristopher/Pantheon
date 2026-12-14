@@ -362,6 +362,7 @@ impl Workspace {
                         ))),
                 )
             })
+            .children(self.subagent_lineage(tile, palette, cx))
             .child(
                 crate::ui::pantheon_ui::chat_name(
                     project.as_ref(),
@@ -426,6 +427,92 @@ impl Workspace {
             .when(caption_edge && cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(8.)).flex_none())
             })
+    }
+
+    /// A subagent session's header names its parent, quietly, before the
+    /// title: "Subagent of Release notes /". The parent's name opens (or
+    /// focuses) the parent session. Read from the session itself, so it shows
+    /// however the tile was opened, restored or reopened.
+    fn subagent_lineage(
+        &self,
+        tile: &crate::workspace::Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let info = &tile.session.as_ref()?.info;
+        let parent = hermes_desktop_gpui::activity_state::subagent_parent(
+            info.source.as_deref(),
+            info.parent_session_id.as_deref(),
+        )?
+        .to_owned();
+        let known = info
+            .parent_title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| self.known_session_title(&parent));
+        let (lead, name) = hermes_desktop_gpui::activity_state::parent_label(known);
+        let key = tile.key;
+        let openable = !parent.is_empty();
+        // The parent's tab is titled by its own resume; until then, its name.
+        let title = known.unwrap_or("Parent session").trim().to_owned();
+        Some(
+            row()
+                .relative()
+                .flex_shrink()
+                .min_w(px(0.))
+                .max_w(relative(0.5))
+                .gap(px(4.))
+                .text_size(px(12.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("subagent-header/{key}"),
+                    None,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.muted.opacity(0.8))
+                        .child(lead),
+                )
+                .child(
+                    div()
+                        .id(("subagent-parent", key as usize))
+                        .relative()
+                        .flex_shrink()
+                        .min_w_0()
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .text_color(palette.muted)
+                        .children(probe::region(
+                            &self.probe,
+                            format!("subagent-parent/{key}"),
+                            None,
+                        ))
+                        .child(name)
+                        .when(openable, |link| {
+                            link.cursor_pointer()
+                                .hover(move |s| s.text_color(palette.ink))
+                                .tooltip(tooltip_with(
+                                    "Open the parent session",
+                                    None::<&str>,
+                                    palette,
+                                ))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.open_stored(parent.clone(), title.clone(), window, cx);
+                                    app.focus_draft(window, cx);
+                                }))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(2.))
+                        .text_color(palette.muted.opacity(0.8))
+                        .child("/"),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn sidebar_sash(&self, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {

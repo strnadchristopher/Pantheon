@@ -36,6 +36,10 @@ pub struct Subagent {
     pub text: String,
     #[serde(deserialize_with = "null_string")]
     pub summary: String,
+    /// The current tool call's safe arguments (`subagent.tool`'s optional
+    /// `tool_args`), so its card can say "Reading ui.rs" rather than
+    /// "Reading a file". Absent from older backends.
+    pub tool_args: Option<Value>,
     pub duration_seconds: Option<f64>,
     pub started_at: Option<f64>,
     #[serde(deserialize_with = "null_values")]
@@ -175,6 +179,11 @@ impl Activity {
         }
         if !incoming.status.is_empty() {
             previous.status = incoming.status;
+        } else if previous.status == "queued"
+            && matches!(kind, "subagent.start" | "subagent.tool" | "subagent.thinking")
+        {
+            // A queued child that reports work has started.
+            previous.status = "running".into();
         }
         if previous.status.is_empty() {
             previous.status = if kind == "subagent.spawn_requested" {
@@ -192,6 +201,11 @@ impl Activity {
         previous.duration_seconds = incoming.duration_seconds.or(previous.duration_seconds);
         if !incoming.tool_name.is_empty() {
             previous.tool_name = incoming.tool_name.clone();
+            previous.tool_args = incoming.tool_args.take();
+        } else if kind == "subagent.thinking" {
+            // Between tool calls the child is thinking again.
+            previous.tool_name.clear();
+            previous.tool_args = None;
         }
         for text in [incoming.tool_name, incoming.text, incoming.summary.clone()] {
             if !text.is_empty() && previous.lines.last() != Some(&text) {
@@ -216,6 +230,7 @@ impl Activity {
         }
         if previous.terminal() {
             previous.tool_name.clear();
+            previous.tool_args = None;
             previous.stopping = false;
             previous
                 .leaving_at
@@ -288,6 +303,47 @@ pub fn card_title(title: Option<&str>, goal: &str) -> String {
         "{}…",
         cut.trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
     )
+}
+
+/// A subagent card's second line: what the child is doing now, in the same
+/// words as the transcript's tool lines ("Reading ui.rs…", "Thinking…"),
+/// "Starting…" while queued, and a short settled word while it fades out.
+pub fn card_action(child: &Subagent) -> String {
+    match child.status.as_str() {
+        "completed" => return "Done".into(),
+        "failed" | "error" => return "Failed".into(),
+        "timeout" => return "Timed out".into(),
+        "interrupted" | "cancelled" | "canceled" => return "Stopped".into(),
+        "queued" | "" => return "Starting…".into(),
+        _ => {}
+    }
+    if child.tool_name.is_empty() {
+        return "Thinking…".into();
+    }
+    let args = child.tool_args.as_ref().unwrap_or(&Value::Null);
+    format!(
+        "{}…",
+        crate::activity_summary::tool(&child.tool_name, args).live()
+    )
+}
+
+/// The quiet label on a subagent session's header, as its lead-in and the
+/// parent's name (the click target): "Subagent of" + "Release notes", or
+/// "another session" when the parent's title is unknown.
+pub fn parent_label(parent_title: Option<&str>) -> (&'static str, String) {
+    let title = parent_title
+        .and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
+    ("Subagent of", title.unwrap_or("another session").to_owned())
+}
+
+/// A session's parent, when the session is a subagent's: `source` is
+/// "subagent", or the backend named its parent (it only does for subagents).
+pub fn subagent_parent<'a>(
+    source: Option<&str>,
+    parent_session_id: Option<&'a str>,
+) -> Option<&'a str> {
+    let parent = parent_session_id.filter(|id| !id.trim().is_empty());
+    (source == Some("subagent") || parent.is_some()).then_some(parent.unwrap_or(""))
 }
 
 /// Which top corners of card `index` (of `count`) are rounded: only the
@@ -464,7 +520,7 @@ pub fn result_failed(value: Option<&Value>, text: &str) -> bool {
 }
 
 /// Tool-only assistant scaffolding carries arguments, never its own blank transcript row.
-fn scaffolding(message: &Message) -> bool {
+pub fn scaffolding(message: &Message) -> bool {
     message.reasoning_text().trim().is_empty()
         && (message.display_kind.as_deref() == Some("hidden")
             || message.role == "assistant"
@@ -648,6 +704,79 @@ mod tests {
             card_title(None, &unbroken).chars().count(),
             CARD_FALLBACK_CHARS + 1
         );
+    }
+
+    #[test]
+    fn cards_say_what_each_child_is_doing_in_transcript_words() {
+        let mut state = Activity::default();
+        state.subagent_event(
+            "subagent.spawn_requested",
+            &json!({"subagent_id":"a", "goal":"Audit"}),
+        );
+        assert_eq!(card_action(&state.subagents["a"]), "Starting…");
+        state.subagent_event("subagent.start", &json!({"subagent_id":"a"}));
+        assert_eq!(card_action(&state.subagents["a"]), "Thinking…");
+        state.subagent_event(
+            "subagent.tool",
+            &json!({"subagent_id":"a", "tool_name":"read_file", "text":"ui.rs",
+                    "tool_args": {"path": "apps/desktop-gpui/src/ui.rs"}}),
+        );
+        assert_eq!(card_action(&state.subagents["a"]), "Reading ui.rs…");
+        state.subagent_event(
+            "subagent.tool",
+            &json!({"subagent_id":"a", "tool_name":"terminal",
+                    "tool_args": {"command": "ssh archie journalctl -u x"}}),
+        );
+        assert_eq!(card_action(&state.subagents["a"]), "Reading logs on archie…");
+        // An older backend sends no arguments: still the tool's own wording,
+        // never the preview text.
+        state.subagent_event(
+            "subagent.tool",
+            &json!({"subagent_id":"a", "tool_name":"read_file", "text":"/home/me/secret.txt"}),
+        );
+        assert_eq!(card_action(&state.subagents["a"]), "Reading a file…");
+        state.subagent_event(
+            "subagent.thinking",
+            &json!({"subagent_id":"a", "text":"hmm"}),
+        );
+        assert_eq!(card_action(&state.subagents["a"]), "Thinking…");
+        for (status, word) in [
+            ("completed", "Done"),
+            ("failed", "Failed"),
+            ("timeout", "Timed out"),
+            ("interrupted", "Stopped"),
+        ] {
+            let mut child = state.subagents["a"].clone();
+            child.status = status.into();
+            assert_eq!(card_action(&child), word);
+        }
+        state.subagent_event(
+            "subagent.complete",
+            &json!({"subagent_id":"a", "status":"completed"}),
+        );
+        assert!(state.subagents["a"].tool_args.is_none());
+        assert_eq!(card_action(&state.subagents["a"]), "Done");
+    }
+
+    #[test]
+    fn subagent_sessions_name_their_parent() {
+        assert_eq!(
+            parent_label(Some("Release notes\nmore")),
+            ("Subagent of", "Release notes".to_owned())
+        );
+        assert_eq!(
+            parent_label(Some("  ")),
+            ("Subagent of", "another session".to_owned())
+        );
+        assert_eq!(
+            parent_label(None),
+            ("Subagent of", "another session".to_owned())
+        );
+        assert_eq!(subagent_parent(Some("subagent"), Some("p1")), Some("p1"));
+        assert_eq!(subagent_parent(Some("subagent"), None), Some(""));
+        assert_eq!(subagent_parent(None, Some("p1")), Some("p1"));
+        assert_eq!(subagent_parent(Some("gui"), None), None);
+        assert_eq!(subagent_parent(Some("gui"), Some(" ")), None);
     }
 
     #[test]

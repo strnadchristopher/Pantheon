@@ -5356,6 +5356,8 @@ export interface CanonicalSessionInfo {
   unknown_toolsets?: string[] | null
   usage?: Usage | null
   source: string
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy: boolean
   profile_id: string
@@ -5824,6 +5826,8 @@ export interface CanonicalSnapshotInfo {
   usage?: Usage | null
   desktop_protocol: 'hermes-gateway-v1'
   source?: string | null
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy?: boolean | null
   profile_id?: string | null
@@ -6935,6 +6939,7 @@ export interface SubagentEventPayload {
   summary?: string | null
   duration_seconds?: number | null
   tool_preview?: string | null
+  tool_args?: Record<string, unknown> | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {

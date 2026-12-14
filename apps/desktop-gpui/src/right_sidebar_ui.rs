@@ -37,7 +37,6 @@ pub struct State {
     pub drag: Option<(Pixels, f32)>,
     animation: Option<(Instant, f32, f32)>,
     animation_task: Option<Task<()>>,
-    pub(crate) praxis: super::praxis_ui::View,
     quota: quota::Quota,
 }
 #[derive(Default)]
@@ -757,7 +756,6 @@ impl Workspace {
             RightTab::Routines => panel.when(self.visible_page().is_none(), |panel| {
                 panel.child(self.routines_panel(false, palette, cx))
             }),
-            RightTab::Praxis => panel.child(self.right_praxis(palette, cx)),
             RightTab::Quota => panel.child(self.right_quota(palette)),
         };
         // Previews belong to the chat tabs; Quota has none.

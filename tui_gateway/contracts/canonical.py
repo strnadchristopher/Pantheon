@@ -199,6 +199,9 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     """``gateway/session_local_inventory.py::snapshot_info``: ``local_session_info`` + the inventory."""
 
     source: str
+    # A delegated child's stored lineage (``gateway.session_local.subagent_lineage``).
+    parent_session_id: str | None = None
+    parent_title: str | None = None
     model: str | None = None
     lazy: bool
     profile_id: str
