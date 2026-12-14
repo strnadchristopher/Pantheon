@@ -235,10 +235,15 @@ def test_a_silent_background_turn_does_not_move_the_card(env):
         before = await listed(env, pid)
         assert (before['status'], before['detail']) == ('needs_you', 'Review findings: two issues. Approve the fix?')
         for reply in ('[SILENT]', ''):
-            turn(env, sid, 'Background process proc_1 finished', reply, automation=True)
+            claimed = start(env, sid, 'Background process proc_1 finished', automation=True)
+            during = await listed(env, pid)
+            write(env, sid, {'role': 'user', 'content': 'Background process proc_1 finished',
+                             'display_kind': 'process_complete'}, {'role': 'assistant', 'content': reply})
+            finish(env, claimed, reply)
             after = await listed(env, pid)
-            assert (after['status'], after['detail'], after['revision']) == (
-                'needs_you', before['detail'], before['revision'])
+            for card in (during, after):
+                assert (card['status'], card['detail'], card['revision']) == (
+                    'needs_you', before['detail'], before['revision']), card
     run(go(), env)
 
 

@@ -360,7 +360,8 @@ def session_projection(authority, row, link=None):
     declared = _declared(store, sid, row, latest)
     cleared = {} if declared or not row['completed_by'] else dict(completed_by=None, completed_seq=None)
     if admission.status in {'started', 'queued'}:
-        return dict(status='running', detail=None, **cleared)
+        # A background notification usually ends silently: the card waits for what it says.
+        return {} if _machinery(admission) else dict(status='running', detail=None, **cleared)
     judged = _substantive(store, sid, admission)
     if judged is None:
         return cleared  # nothing but silent turns since the card last moved
