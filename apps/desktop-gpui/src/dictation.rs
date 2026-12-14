@@ -36,6 +36,34 @@ pub fn wav(samples: &[f32], rate: u32, channels: u16) -> Result<Vec<u8>, String>
     Ok(out)
 }
 
+/// How both transports report a transcription the backend refused, keeping its
+/// reason (`transcription_failed: <detail>`). Every other failure stays a code.
+pub const TRANSCRIPTION_FAILED: &str = "transcription_failed: ";
+
+/// The backend's reason as one short line, or `None` when it carries nothing to show.
+pub fn refusal_reason(detail: &str) -> Option<String> {
+    let line: String = detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect();
+    (!line.is_empty()).then_some(line)
+}
+
+/// The notice for a failed transcription reply.
+pub fn failure_notice(reason: &str) -> String {
+    match reason
+        .strip_prefix(TRANSCRIPTION_FAILED)
+        .and_then(refusal_reason)
+    {
+        Some(detail) => format!("Could not transcribe · {detail}"),
+        None => format!("Dictation unavailable · {reason}"),
+    }
+}
+
 pub fn upload_data_url(wav: &[u8]) -> String {
     format!(
         "data:audio/wav;base64,{}",
@@ -208,6 +236,23 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, encoded);
     }
+    #[test]
+    fn a_refused_transcription_says_why_and_other_failures_stay_codes() {
+        assert_eq!(
+            failure_notice("transcription_failed: Groq rejected the key:\n  check GROQ_API_KEY"),
+            "Could not transcribe · Groq rejected the key: check GROQ_API_KEY"
+        );
+        assert_eq!(
+            failure_notice("transcription_failed:   "),
+            "Dictation unavailable · transcription_failed:   "
+        );
+        assert_eq!(
+            failure_notice("gateway_read_failed"),
+            "Dictation unavailable · gateway_read_failed"
+        );
+        assert_eq!(refusal_reason(&"x".repeat(500)).unwrap().len(), 200);
+    }
+
     #[test]
     fn invalid_audio_is_rejected_and_nonfinite_samples_are_silent() {
         assert!(wav(&[], 16000, 1).is_err());

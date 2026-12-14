@@ -293,6 +293,53 @@ impl Session {
         Err(Failure::SignInRequired)
     }
 
+    /// Like `plugin_request`, but a refused request (400/413/422) keeps the
+    /// server's `detail`, so a failed transcription can say why. Only the
+    /// transcription upload uses it.
+    pub async fn detailed_request(
+        shared: SharedSession,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, (Failure, Option<String>)> {
+        for force in [false, true] {
+            let (http, endpoint, tokens) = {
+                let session = shared.lock().await;
+                if session.backoff.blocked(Instant::now()) {
+                    return Err((Failure::SignInRequired, None));
+                }
+                (
+                    session.http.clone(),
+                    session.endpoint(path),
+                    session.access(force).await.map_err(|failure| (failure, None))?,
+                )
+            };
+            let mut request = http
+                .request(method.clone(), endpoint)
+                .bearer_auth(&tokens.access_token);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let response = request.send().await.map_err(|_| (Failure::Network, None))?;
+            let status = response.status().as_u16();
+            if matches!(status, 400 | 413 | 422) {
+                let detail = response
+                    .bytes()
+                    .await
+                    .ok()
+                    .filter(|bytes| bytes.len() <= 16 * 1024)
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| value["detail"].as_str().map(str::to_owned));
+                return Err((Failure::Http(status), detail));
+            }
+            let result = response_json(response).await;
+            if result != Err(Failure::Http(401)) || force {
+                return result.map_err(|failure| (failure, None));
+            }
+        }
+        Err((Failure::SignInRequired, None))
+    }
+
     pub async fn ticket(&mut self) -> Result<String, Failure> {
         let mut last = Failure::Network;
         for delay in [0, 250, 750] {

@@ -13,7 +13,7 @@ use std::time::Instant;
 
 impl Workspace {
     /// The machine and profile this connection serves, as the draft store keys it.
-    fn prompt_scope(&self) -> Option<String> {
+    pub(super) fn prompt_scope(&self) -> Option<String> {
         let identity = self.identity.as_ref()?;
         Some(match &self.launch.remote {
             Some(remote) => format!("{}\n{}", remote.base, identity.profile_id),

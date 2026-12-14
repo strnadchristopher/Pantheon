@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    dictation::{Recorder, upload_data_url},
+    dictation::{Recorder, failure_notice, upload_data_url},
     gateway::{Mode, Reply},
     wire::{Transcribe, Transcription},
 };
@@ -135,7 +135,8 @@ impl Workspace {
                 tile.notice = Some("No speech detected · try again".into())
             }
             Ok(_) => tile.notice = Some("Could not transcribe · try again".into()),
-            Err(reason) => tile.notice = Some(format!("Dictation unavailable · {reason}")),
+            // A refused recording says why (the provider's own reason); transport failures stay codes.
+            Err(reason) => tile.notice = Some(failure_notice(&reason)),
         }
         cx.notify();
     }

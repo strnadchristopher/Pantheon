@@ -70,7 +70,7 @@ impl Workspace {
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "About"];
+        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "Voice", "About"];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
             labels.push("Errors");
         }
@@ -399,6 +399,7 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
+            4 => rows.extend(self.voice_settings_rows(palette, cx)),
             _ => {
                 rows.push(
                     row()

@@ -73,6 +73,8 @@ mod update_panel;
 mod updates;
 #[path = "workspace_voice.rs"]
 mod voice;
+#[path = "workspace_voice_settings.rs"]
+mod voice_settings;
 #[path = "workflow_pages.rs"]
 mod workflow;
 
@@ -950,6 +952,9 @@ enum Operation {
     /// `prompt.history.list` for the machine and profile scope it was asked for.
     PromptHistory(String),
     PromptHistoryAdd,
+    /// Settings → Voice: the profile's speech-to-text rows, and a pick of one by name.
+    ReadStt,
+    PickStt(String),
     BusyInput {
         tile: u64,
         session: String,
@@ -975,6 +980,9 @@ enum Operation {
 pub struct Workspace {
     voice: voice::Voice,
     prompt_history: hermes_desktop_gpui::prompt_history::PromptHistory,
+    stt: hermes_desktop_gpui::stt_settings::SttSettings,
+    /// The machine and profile `stt` was read for.
+    stt_scope: Option<String>,
     pub right_sidebar: right_sidebar::State,
     /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
     pub(super) known_skills: BTreeSet<String>,
@@ -1014,7 +1022,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 6],
+    pub(crate) settings_focus: [FocusHandle; 7],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -1237,6 +1245,8 @@ impl Workspace {
             profile_name: None,
             voice: Default::default(),
             prompt_history: Default::default(),
+            stt: Default::default(),
+            stt_scope: None,
             stage_height: px(0.),
             status_open: true,
             status_menu: None,
@@ -1770,6 +1780,9 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Slash(..)
                         | Operation::PromptHistory(_)
                         | Operation::PromptHistoryAdd
+                        // Settings → Voice shows its own reasons beside the list.
+                        | Operation::ReadStt
+                        | Operation::PickStt(_)
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
                         | Operation::NativeInventory
@@ -2127,6 +2140,8 @@ The quick brown fox jumps over the lazy dog.
             Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply),
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
+            Operation::ReadStt => self.stt_read(reply),
+            Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {
                 self.message_rewound(key, text, typed, reply, cx)
@@ -4134,6 +4149,7 @@ The quick brown fox jumps over the lazy dog.
                 self.load_writing_style(cx);
                 self.read_auto_archive(cx);
                 self.request_prompt_cap(prompt_cap::Action::Read, cx);
+                self.read_stt_providers(cx);
                 self.read_board_settings(None, cx);
             }
             Overlay::History => {

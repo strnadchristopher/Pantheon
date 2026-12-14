@@ -333,7 +333,8 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                 # The native Live lane shares the authenticated, optionally compressed socket.
                 await send_gateway_frame(ws, line, codec)
                 continue
-            if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
+            if (b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line
+                    and b'"http_put"' not in line):
                 # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
@@ -348,7 +349,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                     payload = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
                     await ws.send(codec.encode(payload) if codec is not None else payload)
                     continue
-            if "http_get" in frame or "http_post" in frame or "native_plugin" in frame:
+            if {"http_get", "http_post", "http_put", "native_plugin"} & frame.keys():
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -376,6 +377,19 @@ def endpoint_profile(endpoint):
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
     return profile
+
+
+def transcription_refusal(body):
+    """A refused upload's ``detail`` as one short printable line, or None."""
+    if len(body) > 16 * 1024:
+        return None
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    return "".join(ch for ch in " ".join(detail.split()) if ch.isprintable())[:200] or None
 
 
 def read_workflow(frame, endpoint):
@@ -406,6 +420,12 @@ def read_workflow(frame, endpoint):
                 if (response.status == 404 and frame.get("native_plugin", {}).get("plugin") == "hermes-genui"
                         and frame["native_plugin"]["route"].get("path", "").startswith("/blocks/")):
                     error = "board_unavailable"
+                if frame.get("http_post") == "/api/audio/transcribe" and response.status in (400, 413, 422):
+                    # A refused recording keeps the backend's reason for the composer notice.
+                    detail = transcription_refusal(response.read(16 * 1024 + 1))
+                    if detail:
+                        return {"jsonrpc": "2.0", "id": frame["id"], "error": {
+                            "code": response.status, "message": "transcription_failed", "data": {"detail": detail}}}
                 return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
             encoding = (response.getheader("Content-Encoding") or "").lower()

@@ -2,6 +2,10 @@
 import json
 from urllib.parse import quote, urlencode
 
+# Settings → Voice: the profile's speech-to-text rows, and a pick written the way `hermes tools` writes it.
+STT_CONFIG = "/api/tools/toolsets/stt/config"
+STT_PICK = "/api/tools/toolsets/stt/provider"
+
 
 def workflow_path(frame, profile):
     route = frame["http_get"]
@@ -11,7 +15,7 @@ def workflow_path(frame, profile):
         route = f"/api/sessions/{quote(session_id, safe='')}/messages"
     elif route not in ("/api/profiles/sessions", "/api/cron/jobs", "/api/routines", "/api/hermes/fork-runtime/check",
                        "/api/git/status", "/api/git/review/list", "/api/git/file-diff",
-                       "/api/fs/read-text", "/api/fs/read-data-url"):
+                       "/api/fs/read-text", "/api/fs/read-data-url", STT_CONFIG):
         raise ValueError("unsupported_request")
     return f"{route}?{urlencode({**params, 'profile': profile})}"
 
@@ -19,6 +23,11 @@ def workflow_path(frame, profile):
 def workflow_request(frame, profile):
     if "http_get" in frame:
         return "GET", workflow_path(frame, profile), None
+    if "http_put" in frame:
+        params = dict(frame["params"])
+        if frame["http_put"] != STT_PICK or set(params) != {"provider"} or not isinstance(params["provider"], str):
+            raise ValueError("unsupported_request")
+        return "PUT", STT_PICK + "?" + urlencode({"profile": profile}), json.dumps(params).encode()
     route = frame.get("http_post")
     if route not in ("/api/routines/action", "/api/cron/jobs", "/api/audio/transcribe", "/api/hermes/fork-runtime/update",
                      "/api/git/review/stage", "/api/git/review/revert", "/api/git/review/commit"):
