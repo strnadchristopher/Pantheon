@@ -194,8 +194,7 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let dock = self.praxis_dock(tile, palette, cx);
-        let progress = dock.as_ref().map(|_| self.praxis_progress(tile));
+        let progress = self.turn_progress(tile);
         let cards = self.session_cards(tile, palette, cx);
         column()
             .relative()
@@ -368,9 +367,9 @@ impl Workspace {
                     }),
             )
             .child(
-                // The live Praxis run docks above the session cards, which
-                // sit flush on the input's top edge.
-                column().w_full().children(dock).children(cards).child(
+                // Subagent cards are the only thing docked above the input,
+                // flush on its top edge.
+                column().w_full().children(cards).child(
                     column()
                         .w_full()
                         .relative()

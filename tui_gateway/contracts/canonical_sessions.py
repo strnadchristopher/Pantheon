@@ -140,6 +140,10 @@ class SessionProjectBadge(Result):
 class CanonicalSnapshotInfo(SessionInventoryFields):
     desktop_protocol: Literal['hermes-gateway-v1']
     source: str | None = None
+    # A delegated child's stored lineage (``gateway.session_local.subagent_lineage``): only subagent
+    # sessions carry them. Absent from an owner that predates them.
+    parent_session_id: str | None = None
+    parent_title: str | None = None
     model: str | None = None
     lazy: bool | None = None
     profile_id: str | None = None

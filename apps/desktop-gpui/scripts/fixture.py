@@ -1043,6 +1043,13 @@ class Fixture:
                         route_tier=row.get("route_tier"), route_reason=row.get("route_reason"),
                         session_project=self.r5_ref(row.get("project_id")),
                         project={"name": "home", "path": "/synthetic/home"})
+        if row.get("source") == "subagent":
+            # A delegated child's stored lineage (gateway.session_local.subagent_lineage).
+            info["source"] = "subagent"
+            if parent := row.get("parent"):
+                info["parent_session_id"] = parent
+                if title := (self.sessions.get(parent) or {}).get("title"):
+                    info["parent_title"] = title
         return info
 
     def event(self, sid, kind, payload):
@@ -1738,7 +1745,7 @@ class Fixture:
     # --- Activity lane: synthetic live stack and durable report/tool history ---
     def start_activity_worker(self, parent, ident, goal, title, row):
         child_sid = f"activity-{ident}"
-        self.sessions[child_sid] = {"title": title, "source": "subagent", "running": False, "seq": 0,
+        self.sessions[child_sid] = {"title": title, "source": "subagent", "parent": parent, "running": False, "seq": 0,
                                     "generation": 0, "prompts": [], "messages": [
                                         {"role": "user", "text": goal, "row_id": 930001 + 2 * row},
                                         {"role": "assistant", "text": "Working on it.", "row_id": 930002 + 2 * row}]}
@@ -1756,9 +1763,19 @@ class Fixture:
         workers = (("reader", "Review the activity lifecycle", "Lifecycle review"),
                    ("tester", "Verify session recovery after reopening the chat and confirm that every worker "
                               "comes back with its own controls.\n\nContext: the activity shelf moved.", ""))
+        # The turn thinks first: a live, collapsed thinking row above its tool lines.
+        self.event(sid, "reasoning.delta", {"text": "Check the activity contracts before touching the shelf.\n\n"
+                                                    "The cards must say what each worker is doing."})
+        # Each child's call carries its phrasable `tool_args`, so its card can name the object.
+        calls = {"reader": ("read_file", {"path": "apps/desktop-gpui/src/ui.rs"}),
+                 "tester": ("terminal", {"command": "ssh archie journalctl -u hermes-gateway -n 50"})}
         for row, (ident, goal, title) in enumerate(workers):
             self.start_activity_worker(sid, ident, goal, title, row)
-            self.event(sid, "subagent.tool", {"subagent_id": ident, "tool_name": "read_file", "text": "Checking the session boundary"})
+            tool, args = calls[ident]
+            self.event(sid, "subagent.tool", {"subagent_id": ident, "tool_name": tool, "text": "Checking the session boundary",
+                                              "tool_args": args})
+            # subagent.list (a reopened tile) recovers the same current call.
+            self.activity["children"][ident].update(tool_name=tool, tool_args=args)
         todo_state = {"revision": 1, "todos": [
             {"content": "Read the existing activity contracts", "status": "completed"},
             {"content": "Build the compact activity shelf", "status": "completed"},

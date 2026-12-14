@@ -41,6 +41,8 @@ The desktop and gateway used to resend whole transcripts, full session lists and
 
 The biggest phases were opening chats (940 KB → 32 KB), a streamed turn with a tool call (885 KB → 35 KB) and reconnecting three tabs (1.06 MB → 36 KB).
 
+**Keep the evidence close.** Every tool call is one plain line in the transcript, like “Reading logs on archie”. Click it to see the command and its output right there. Thinking folds into one line, or turn on **Expand thinking** in Settings to read it in full. While a turn runs, the composer’s top edge shows its progress, and each subagent sits above the composer showing what it’s doing now. Click one to open its session.
+
 ### Where the agent's time goes
 
 Every tool call costs more than the command itself. The model reads its instructions, decides, waits and reads the result back. Pantheon trims each part of that loop:

@@ -1042,6 +1042,12 @@ pub struct SessionInfo {
     /// folder project the cwd falls in) and is not read.
     #[serde(default)]
     pub session_project: Option<ProjectRef>,
+    /// A subagent session's parent (only subagent sessions carry it) and that
+    /// parent's title. Absent from older backends.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub parent_title: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1810,5 +1816,20 @@ mod shared_home_tests {
         assert_eq!(value["home"], true);
         assert_eq!(value["session_id"], "old-local-home");
         assert!(value.get("request_id").is_none());
+    }
+
+    #[test]
+    fn subagent_lineage_is_optional_on_session_info() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "source": "subagent", "parent_session_id": "p1", "parent_title": "Release notes"
+        }))
+        .unwrap();
+        assert_eq!(info.source.as_deref(), Some("subagent"));
+        assert_eq!(info.parent_session_id.as_deref(), Some("p1"));
+        assert_eq!(info.parent_title.as_deref(), Some("Release notes"));
+        let older: SessionInfo =
+            serde_json::from_value(serde_json::json!({"desktop_protocol": "hermes-gateway-v1"}))
+                .unwrap();
+        assert!(older.parent_session_id.is_none() && older.parent_title.is_none());
     }
 }

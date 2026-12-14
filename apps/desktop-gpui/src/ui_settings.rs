@@ -196,6 +196,10 @@ pub struct UiSettings {
     /// `prompt.submit { enhance }` when the backend offers it.
     #[serde(default = "yes")]
     pub enhance_prompts: bool,
+    /// Sessions show the model's thinking in full (each row can still be
+    /// folded or opened on its own).
+    #[serde(default)]
+    pub expand_thinking: bool,
     /// Sidebar grouping: by date (the original) or by project.
     #[serde(default)]
     pub session_grouping: SessionGrouping,
@@ -224,6 +228,7 @@ impl Default for UiSettings {
             walglass_transparency: GLASS_DEFAULT,
             auto_archive_inactive: true,
             enhance_prompts: true,
+            expand_thinking: false,
             session_grouping: SessionGrouping::Date,
             update_channel: None,
             backend_update_channel: None,
@@ -327,6 +332,18 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["enhancePrompts"], false);
         assert!(!UiSettings::from_value(value).enhance_prompts);
+    }
+
+    #[test]
+    fn expand_thinking_is_off_by_default_and_round_trips() {
+        assert!(!UiSettings::default().expand_thinking);
+        // A document saved before the toggle existed keeps thinking folded.
+        assert!(!UiSettings::from_value(serde_json::json!({"statusOpen": false})).expand_thinking);
+        let mut settings = UiSettings::default();
+        settings.expand_thinking = true;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["expandThinking"], true);
+        assert!(UiSettings::from_value(value).expand_thinking);
     }
 
     #[test]

@@ -182,4 +182,3 @@ def test_plugin_stt_readiness_runs_in_the_target_profiles_secret_scope(client, h
         assert status("") == "needs_setup"
     finally:
         transcription_registry._reset_for_tests()
-

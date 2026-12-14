@@ -1486,27 +1486,58 @@ impl Workspace {
                         self.thread_row_tight(line)
                     };
                 }
-                // Praxis: each step of thinking or tool use reads as one quiet
-                // line ("Read the Home directory"); the live run's widget docks
-                // atop the composer and the full rows live in the Praxis view.
+                // Thinking reads as its own row (open per the Expand thinking
+                // setting); each tool call as one quiet explanation line
+                // ("Read the Home directory") that unfolds its details.
                 let step =
                     hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
                 let step_only =
                     item.role == "tool" || (item.text_str().trim().is_empty() && step.is_some());
                 if step_only {
-                    return match step {
-                        Some(step) => {
-                            let line = self.praxis_line(key, &step, palette, cx);
-                            // The run's last line keeps the turn gap before the reply.
-                            let last =
-                                !hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix + 1);
-                            if last {
-                                self.thread_row(line)
-                            } else {
-                                self.thread_row_tight(line)
-                            }
+                    let Some(step) = step else {
+                        return div().into_any_element();
+                    };
+                    let (body, end) = match step.kind {
+                        hermes_desktop_gpui::praxis::Kind::Thinking => {
+                            (self.thinking_row(key, msg_ix, item, palette, cx), msg_ix)
                         }
-                        None => div().into_any_element(),
+                        hermes_desktop_gpui::praxis::Kind::Tool => {
+                            // A settled group's later calls have no rows of
+                            // their own: this row carries every call's line.
+                            let group = if hermes_desktop_gpui::activity_state::group_tools(
+                                &tile.messages,
+                                msg_ix,
+                                tile.running,
+                            ) {
+                                hermes_desktop_gpui::activity_state::tool_group_indices(
+                                    &tile.messages,
+                                    msg_ix,
+                                )
+                            } else {
+                                vec![msg_ix]
+                            };
+                            let end = group.last().copied().unwrap_or(msg_ix).max(msg_ix);
+                            let lines: Vec<AnyElement> = group
+                                .into_iter()
+                                .filter_map(|index| {
+                                    hermes_desktop_gpui::praxis::step_at(
+                                        &tile.messages,
+                                        index,
+                                        tile.running,
+                                    )
+                                })
+                                .map(|step| {
+                                    self.tool_line(key, &step, &tile.messages, palette, cx)
+                                })
+                                .collect();
+                            (column().w_full().children(lines).into_any_element(), end)
+                        }
+                    };
+                    // The last step before the reply keeps the turn gap.
+                    return if hermes_desktop_gpui::praxis::next_is_step(&tile.messages, end) {
+                        self.thread_row_tight(body)
+                    } else {
+                        self.thread_row(body)
                     };
                 }
                 let animate = msg_ix >= tile.animated_from
@@ -1730,11 +1761,9 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
-                let reasoning = step.map(|step| {
-                    div()
-                        .pb(px(6.))
-                        .child(self.praxis_line(key, &step, palette, cx))
-                });
+                let reasoning = step
+                    .filter(|step| step.kind == hermes_desktop_gpui::praxis::Kind::Thinking)
+                    .map(|_| self.thinking_row(key, msg_ix, item, palette, cx));
                 let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
@@ -1937,7 +1966,7 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
-                // Once the turn has thinking or tool use, its widget says it.
+                // Once the turn has thinking or tool use, its rows say it.
                 if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
                     return div().into_any_element();
                 }
@@ -2323,7 +2352,15 @@ impl Workspace {
                 "id": child.subagent_id,
                 "title": self.session_card_title(child),
                 "session": child.child_session_id,
+                "action": hermes_desktop_gpui::activity_state::card_action(child),
             })).collect::<Vec<_>>(),
+            "expandThinking": self.ui_settings.expand_thinking,
+            "subagentParent": tile.session.as_ref().and_then(|session| {
+                hermes_desktop_gpui::activity_state::subagent_parent(
+                    session.info.source.as_deref(),
+                    session.info.parent_session_id.as_deref(),
+                )
+            }),
             "todos": tile.live_activity.todos.len(),
             "processes": tile.live_activity.processes.len(),
             "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),

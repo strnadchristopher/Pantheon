@@ -153,4 +153,3 @@ class TestPluginSttRows:
             assert provider_readiness_status(row, {}) == "needs_setup"
         finally:
             transcription_registry._reset_for_tests()
-

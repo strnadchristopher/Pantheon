@@ -888,7 +888,10 @@ class AuthorityConnection:
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None:
-            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            # A history mount (a delegated child's window among them): only its stored lineage.
+            from gateway.session_local import subagent_lineage
+            lineage = await asyncio.to_thread(subagent_lineage, self.authority, ref.session_id)
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, **lineage}
         if live.source.platform != Platform.LOCAL:
             from gateway.session_local import is_canonical_bot_chat
 

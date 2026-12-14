@@ -277,8 +277,6 @@ pub struct Tile {
     /// Talk was pressed while dictating: the call starts once the words land.
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
-    // Different-width live tiles must not continually invalidate each other.
-    pub(crate) praxis_width: Rc<Cell<f32>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -443,7 +441,6 @@ impl Tile {
             live_words: None,
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
-            praxis_width: Rc::new(Cell::new(0.)),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),

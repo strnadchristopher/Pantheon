@@ -289,6 +289,21 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                rows.push(
+                    switch(
+                        "setting-expand-thinking",
+                        "Expand thinking",
+                        self.ui_settings.expand_thinking,
+                        palette,
+                    )
+                    .description("Show the model's thinking in full in sessions.")
+                    .probe(probe::region(&self.probe, "setting-expand-thinking", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        let on = !app.ui_settings.expand_thinking;
+                        app.set_expand_thinking(on, cx);
+                    }))
+                    .into_any_element(),
+                );
                 let this = cx.entity().downgrade();
                 rows.push(
                     row()

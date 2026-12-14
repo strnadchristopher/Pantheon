@@ -94,4 +94,3 @@ def test_hermes_tools_marks_the_row_the_default_runs(home, monkeypatch):
     assert rows[_detect_active_provider_index(rows, load_config())].get("stt_provider") == "local"
     _sign_in_to_nous(monkeypatch)
     assert rows[_detect_active_provider_index(rows, load_config())].get("managed_nous_feature") == "stt"
-
