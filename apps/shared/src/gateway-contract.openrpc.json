@@ -12129,6 +12129,18 @@
             "default": null,
             "title": "Display Messages"
           },
+          "stream_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stream Text"
+          },
           "message_count": {
             "title": "Message Count",
             "type": "integer"

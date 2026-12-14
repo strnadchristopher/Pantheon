@@ -5760,6 +5760,7 @@ export interface CanonicalSnapshot {
   messages: TranscriptMessage[]
   messages_omitted?: boolean | null
   display_messages?: TranscriptMessage[] | null
+  stream_text?: string | null
   message_count: number
   running: boolean
   authority_epoch: number

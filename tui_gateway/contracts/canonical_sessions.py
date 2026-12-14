@@ -182,6 +182,10 @@ class CanonicalSnapshot(Result):
     messages_omitted: bool | None = None
     # Present only when ``display_projection`` was asked: the rows as main's TUI rendered them.
     display_messages: list[TranscriptMessage] | None = None
+    # With ``display_projection`` while a turn runs: the active display segment so far at the snapshot's
+    # watermark (``session_events.stream_text_at``). ``None`` when the replay ring no longer holds it
+    # (epoch moved); ``''`` when the segment has no text yet. Absent when the session is not running.
+    stream_text: str | None = None
     message_count: int
     running: bool
     authority_epoch: int
