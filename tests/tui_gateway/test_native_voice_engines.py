@@ -405,9 +405,11 @@ def test_chatgpt_subscription_is_scoped_and_never_dials_paid(
             raise HTTPError(req.full_url, 429, "private-error", {}, io.BytesIO(b"private-error"))
         return Reply(answer.encode())
 
-    async def rtc(negotiate):
+    async def rtc(negotiate, protocol="live"):
         if scenario == "missing_webrtc":
             raise ImportError("private dependency detail")
+        # Upstream #169089: the ChatGPT call speaks Codex's frameless dialect.
+        assert protocol == "frameless_bidi"
         assert await negotiate(offer) == answer
         return vendor
 

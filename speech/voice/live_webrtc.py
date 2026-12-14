@@ -39,6 +39,11 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
 CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
+# The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
+# (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live
+# API's ``session.*`` events, which it rejects. The native socket translates at the wire
+# (speech/voice/native_rtc.py); the API key's ``/live/sessions`` keeps the Live API events.
+CHATGPT_WIRE_PROTOCOL = "frameless_bidi"
 _SDP_LIMIT = 256 * 1024
 
 SOURCE_CONFIG = "voice.gpt_live.api_key"
@@ -237,7 +242,7 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, session: dict[str, Any])
     if len(answer) > _SDP_LIMIT or not answer.startswith(b"v=0"):
         raise RuntimeError("ChatGPT Voice returned an invalid SDP answer")
     provider_id = location.rstrip("/").rsplit("/", 1)[-1]
-    return _answer(provider_id, answer.decode("utf-8"), default_id=call_id)
+    return {**_answer(provider_id, answer.decode("utf-8"), default_id=call_id), "protocol": CHATGPT_WIRE_PROTOCOL}
 
 
 def _answer(session_id, answer, *, default_id=""):

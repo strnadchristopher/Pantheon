@@ -151,6 +151,127 @@ def test_rtc_requires_provider_started_and_preserves_the_live_dialect(rtc):
     asyncio.run(exercise())
 
 
+# Verbatim from a live gpt-live-1.1-codex call on the ChatGPT sign-in (upstream #169089).
+_FRAMELESS = {
+    "user": {"type": "input_transcript.added", "start_ms": 7400, "end_ms": 7600,
+             "item": {"id": "item_EuYMr8GWQgqtYRXq1EvEK", "text": " Hey", "type": "input_transcript"}},
+    "voice": {"type": "output_transcript.added", "start_ms": 12200, "end_ms": 12400,
+              "item": {"id": "item_EuYPXAY8BYcCXBoItKO6Q", "text": " Sure,", "type": "output_transcript"}},
+    "delegation": {"type": "delegation.created", "item": {
+        "content": [{"text": "Hey, can you ask Hermes to check what time it is", "type": "input_text"}],
+        "handoff_id": "handoff_1", "id": "item_EuYPXj7G5hQwJJlx3Shdn", "target": "client", "type": "delegation"}},
+}
+
+
+def test_rtc_on_the_chatgpt_sign_in_speaks_codexs_frameless_dialect(rtc):
+    """Upstream #169089: the ChatGPT call rejects every ``session.*.append`` and sends
+    ``input_transcript.added`` / ``output_transcript.added`` / ``delegation.created``. Without the
+    translation no caption arrives for either side and no hand-off reaches Hermes."""
+    from speech.voice.native_rtc import FRAMELESS_BIDI, connect_rtc
+
+    async def exercise():
+        provider = _Provider(rtc)
+        socket = None
+        try:
+            async with asyncio.timeout(8):
+                socket = await connect_rtc(provider.negotiate, FRAMELESS_BIDI)
+                await provider.channel_open.wait()
+                provider.send(type="session.started")
+                assert json.loads(await socket.recv())["type"] == "session.started"
+
+                for frame in ("user", "voice", "delegation"):
+                    provider.send(**_FRAMELESS[frame])
+                assert [json.loads(await anext(socket)) for _ in range(3)] == [
+                    {"type": "session.input_transcript.delta", "delta": " Hey", "start_ms": 7400, "end_ms": 7600},
+                    {"type": "session.output_transcript.delta", "delta": " Sure,", "start_ms": 12200, "end_ms": 12400},
+                    # Codex names no input offset: the hand-off binds to the user's latest words.
+                    {"type": "session.delegation.created", "offset_ms": 7600,
+                     "delegation": {"id": "item_EuYPXj7G5hQwJJlx3Shdn", "target": "client", "type": "delegation"}},
+                ]
+                provider.send(type="delegation.created", item={"id": "server", "target": "server", "type": "delegation"})
+                provider.send(type="error", error={"code": "invalid_value", "client_event_id": "append_3_1"})
+                assert json.loads(await socket.recv()) == {
+                    "type": "error", "error": {"code": "invalid_value", "client_event_id": "append_3"}}
+
+                item = _FRAMELESS["delegation"]["item"]["id"]
+                await socket.send(json.dumps({"type": "session.commentary.append", "delegation_id": item,
+                                              "event_id": "append_1", "content": "It is 11:42 PM."}))
+                await socket.send(json.dumps({"type": "session.thinking.append", "delegation_id": None,
+                                              "event_id": "append_2", "content": "Hermes is reading the clock."}))
+                answer = "é" * 400
+                await socket.send(json.dumps({"type": "session.commentary.append", "delegation_id": item,
+                                              "event_id": "append_3", "content": answer}))
+                await socket.send('{"type":"session.close"}')
+                sent = []
+                while not sent or sent[-1]["type"] != "session.close":
+                    sent.append(await provider.commands.get())
+                # The set the call accepts (its own error lists them).
+                accepted = {"session.context.append", "delegation.context.append", "input_audio.pause",
+                            "input_audio.resume", "session.close"}
+                assert {frame["type"] for frame in sent} <= accepted
+                assert sent[0] == {"event_id": "append_1", "type": "delegation.context.append",
+                                   "delegation_item_id": item, "channel": "speakable",
+                                   "content": [{"type": "input_text", "text": "It is 11:42 PM."}]}
+                assert sent[1] == {"event_id": "append_2", "type": "session.context.append", "channel": "commentary",
+                                   "content": [{"type": "input_text", "text": "Hermes is reading the clock."}]}
+                pieces = sent[2:-1]
+                assert [piece["event_id"] for piece in pieces] == ["append_3", "append_3_1"]
+                texts = [piece["content"][0]["text"] for piece in pieces]
+                assert "".join(texts) == answer
+                assert all(len(text.encode()) <= 500 for text in texts)
+        finally:
+            if socket is not None:
+                await socket.close()
+            await provider.peer.close()
+
+    asyncio.run(exercise())
+
+
+def test_frameless_translation_without_webrtc_dependencies():
+    """The same #169089 translation, exercised on the socket's handlers without aiortc (the loopback
+    test above skips where aiortc is not installed)."""
+    from collections import deque
+    from types import SimpleNamespace
+    from speech.voice import native_rtc
+
+    sent = []
+    socket = SimpleNamespace(
+        _close_task=None, _closing=False, _started=True, _events=deque(), _changed=asyncio.Event(),
+        _frameless=True, _heard_ms=0, _send_control=sent.append)
+    for frame in ("voice", "delegation", "user", "delegation"):
+        native_rtc._RTCSocket._on_message(socket, json.dumps(_FRAMELESS[frame]))
+    native_rtc._RTCSocket._on_message(socket, json.dumps(
+        {"type": "delegation.created", "item": {"id": "x", "target": "server", "type": "delegation"}}))
+    events = [json.loads(raw) for raw in socket._events]
+    assert [event["type"] for event in events] == [
+        "session.output_transcript.delta", "session.delegation.created",
+        "session.input_transcript.delta", "session.delegation.created"]
+    # A hand-off before any user words binds to no utterance (the client never files it as theirs).
+    assert events[1]["offset_ms"] == 0 and events[3]["offset_ms"] == 7600
+
+    native_rtc._RTCSocket._append_context(socket, {"type": "session.commentary.append", "delegation_id": "d1",
+                                                   "event_id": "append_9", "content": "€" * 200})
+    assert [frame["event_id"] for frame in sent] == ["append_9", "append_9_1"]
+    assert {(frame["type"], frame["channel"], frame["delegation_item_id"]) for frame in sent} == {
+        ("delegation.context.append", "speakable", "d1")}
+    assert "".join(frame["content"][0]["text"] for frame in sent) == "€" * 200
+    assert all(len(frame["content"][0]["text"].encode()) <= 500 for frame in sent)
+
+    assert native_rtc.chunk_utf8("") == []
+    assert native_rtc._control_event({"type": "error", "client_event_id": "append_9_1",
+                                      "error": {"code": "invalid_value", "client_event_id": "append_9_1"}}) == {
+        "type": "error", "client_event_id": "append_9",
+        "error": {"code": "invalid_value", "client_event_id": "append_9"}}
+
+    # The API key's Live API keeps its own session.* events unchanged.
+    live = SimpleNamespace(**{**vars(socket), "_frameless": False, "_events": deque()})
+    sent.clear()
+    native_rtc._RTCSocket._on_message(live, json.dumps(_FRAMELESS["user"]))
+    assert not live._events
+    native_rtc._RTCSocket._append_context(live, {"type": "session.thinking.append", "content": "Ready."})
+    assert sent == [{"type": "session.thinking.append", "content": "Ready.", "delegation_id": None}]
+
+
 def test_microphone_burst_preserves_first_and_last_frames(rtc):
     from speech.voice import native_rtc
 

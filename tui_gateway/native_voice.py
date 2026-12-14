@@ -381,7 +381,7 @@ class NativeVoice:
         try:
             from speech.voice.native_rtc import connect_rtc  # ty: ignore[import-not-found]
 
-            return await connect_rtc(negotiate)
+            return await connect_rtc(negotiate, live_webrtc.CHATGPT_WIRE_PROTOCOL)
         except ImportError:
             raise MissingWebRTC from None
 

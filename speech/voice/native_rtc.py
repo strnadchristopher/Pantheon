@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import sys
 from array import array
 from collections import deque
@@ -26,6 +27,63 @@ _CLOSE = "session.close"
 _CLOSED = "session.closed"
 _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.delta"}
 _APPENDS = {"session.thinking.append", "session.commentary.append"}
+# The ChatGPT sign-in's call (codex/realtime/calls, architecture=avas) speaks openai/codex's
+# frameless bidi dialect (codex-rs/codex-api/src/endpoint/realtime_websocket/
+# protocol_frameless_bidi.rs): it rejects every ``session.*.append`` and sends
+# ``input_transcript.added`` / ``output_transcript.added`` / ``delegation.created`` instead of the
+# Live API's ``session.*`` events. Upstream hermes-agent #169089 (voice-live-wire.ts).
+FRAMELESS_BIDI = "frameless_bidi"
+_FRAMELESS_APPEND_MAX_BYTES = 500  # Codex's CONTEXT_APPEND_MAX_BYTES
+# Words to say go on ``speakable``; quiet task status on ``commentary`` (Codex's own channels).
+_FRAMELESS_CHANNEL = {"session.commentary.append": "speakable", "session.thinking.append": "commentary"}
+_FRAMELESS_TRANSCRIPTS = {"input_transcript.added": "session.input_transcript.delta",
+                          "output_transcript.added": "session.output_transcript.delta"}
+_CHUNK_ID = re.compile(r"(append_\d{1,20})_\d{1,6}")
+
+
+def chunk_utf8(text, limit=_FRAMELESS_APPEND_MAX_BYTES):
+    """UTF-8-safe pieces of at most ``limit`` bytes."""
+    chunks, current, size = [], [], 0
+    for char in text:
+        width = len(char.encode("utf-8", "replace"))
+        if current and size + width > limit:
+            chunks.append("".join(current))
+            current, size = [], 0
+        current.append(char)
+        size += width
+    return [*chunks, "".join(current)] if current else chunks
+
+
+def frameless_appends(event):
+    """The frameless wire frames for one Live API append (a long one splits at 500 bytes)."""
+    delegation = event.get("delegation_id")
+    event_id = event.get("event_id")
+    target = ({"type": "delegation.context.append", "delegation_item_id": delegation}
+              if isinstance(delegation, str) and delegation else {"type": "session.context.append"})
+    return [{
+        **({"event_id": f"{event_id}_{index}" if index else event_id} if isinstance(event_id, str) else {}),
+        **target,
+        "channel": _FRAMELESS_CHANNEL[event["type"]],
+        "content": [{"type": "input_text", "text": piece}],
+    } for index, piece in enumerate(chunk_utf8(event["content"]))]
+
+
+def decode_frameless(event, heard_ms):
+    """A frameless server event in the Live API shape, or the event unchanged. ``heard_ms`` is the
+    end of the user's latest transcribed words: Codex's hand-off names no input offset, and the
+    client binds a delegation to the utterance that ends there."""
+    kind = event.get("type")
+    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+    if kind in _FRAMELESS_TRANSCRIPTS:
+        return {"type": _FRAMELESS_TRANSCRIPTS[kind], "delta": item.get("text"),
+                **_fields(event, time=("start_ms", "end_ms"))}
+    if kind == "delegation.created":
+        # Codex hands off only a client-targeted delegation item.
+        if item.get("type") != "delegation" or item.get("target") != "client" or not isinstance(item.get("id"), str):
+            return {}
+        return {"type": "session.delegation.created", "offset_ms": heard_ms,
+                "delegation": {"id": item["id"], "target": "client", "type": "delegation"}}
+    return event
 
 
 def _fresh_audio(queue, now):
@@ -112,8 +170,13 @@ def _control_event(event):
         if delegation.get("target") == "client" and 0 < len(delegation.get("id", "")) <= 128:
             return {"type": kind, "delegation": delegation, **_fields(event, time=("offset_ms",))}
     if kind == "error":
-        return {"type": kind, "error": _fields(event.get("error"), text=("code", "client_event_id")),
-                **_fields(event, text=("client_event_id",))}
+        # A split frameless append answers to its first piece's id ("append_7_1" is append_7's).
+        def own_id(fields):
+            if chunk := _CHUNK_ID.fullmatch(fields.get("client_event_id", "")):
+                fields["client_event_id"] = chunk[1]
+            return fields
+        return {"type": kind, "error": own_id(_fields(event.get("error"), text=("code", "client_event_id"))),
+                **own_id(_fields(event, text=("client_event_id",)))}
     if kind == _CLOSED:
         usage = _fields(event.get("usage"), time=("seconds",))
         return {"type": kind, **_fields(event, text=("reason",)), **({"usage": usage} if usage else {})}
@@ -121,8 +184,10 @@ def _control_event(event):
 
 
 class _RTCSocket:
-    def __init__(self, peer):
+    def __init__(self, peer, protocol="live"):
         self._peer = peer
+        self._frameless = protocol == FRAMELESS_BIDI
+        self._heard_ms = 0
         self._loop = asyncio.get_running_loop()
         self._changed = asyncio.Event()
         self._input = deque(maxlen=_AUDIO_FRAMES)
@@ -155,7 +220,10 @@ class _RTCSocket:
     def _on_message(self, raw):
         if self._close_task is not None:
             return
-        event = _control_event(_parse(raw))
+        event = _parse(raw)
+        if self._frameless:
+            event = decode_frameless(event, self._heard_ms)
+        event = _control_event(event)
         if event is None:
             return
         kind = event["type"]
@@ -168,6 +236,8 @@ class _RTCSocket:
         if len(self._events) == _EVENT_CAPACITY:
             self._fail("WebRTC event backlog exceeded")
             return
+        if kind == "session.input_transcript.delta" and type(event.get("end_ms")) is int:
+            self._heard_ms = max(self._heard_ms, event["end_ms"])
         self._events.append(json.dumps(event))
         self._changed.set()
         if kind == _STARTED:
@@ -248,8 +318,10 @@ class _RTCSocket:
             raise ValueError("Expected voice append content")
         if delegation is not None and not isinstance(delegation, str):
             raise ValueError("Invalid voice delegation ID")
-        self._send_control({"type": event["type"], "content": content, "delegation_id": delegation,
-                            **_fields(event, text=("event_id",))})
+        append = {"type": event["type"], "content": content, "delegation_id": delegation,
+                  **_fields(event, text=("event_id",))}
+        for frame in frameless_appends(append) if self._frameless else [append]:
+            self._send_control(frame)
 
     def _send_control(self, event):
         if self._channel.readyState != "open":
@@ -331,11 +403,13 @@ class _RTCSocket:
             raise
 
 
-async def connect_rtc(negotiate: Callable[[str], Awaitable[str]]) -> _RTCSocket:
+async def connect_rtc(negotiate: Callable[[str], Awaitable[str]], protocol: str = "live") -> _RTCSocket:
     """Apply the subscription negotiator's answer and return a native voice socket.
 
     The first ``recv()`` observes the provider's data-channel handshake. The
     caller owns negotiation and handshake deadlines and closes the socket on exit.
+    ``protocol`` is the call's data-channel dialect (``FRAMELESS_BIDI`` for the ChatGPT
+    sign-in); the socket translates it to and from the native voice events.
     """
     from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from aiortc.exceptions import OperationError
@@ -348,7 +422,7 @@ async def connect_rtc(negotiate: Callable[[str], Awaitable[str]]) -> _RTCSocket:
     peer = PrivatePeer(RTCConfiguration(iceServers=[]))
     socket = None
     try:
-        socket = _RTCSocket(peer)
+        socket = _RTCSocket(peer, protocol)
         await peer.setLocalDescription(await peer.createOffer())
         answer = await negotiate(peer.localDescription.sdp)
         if not isinstance(answer, str) or not answer.strip():
