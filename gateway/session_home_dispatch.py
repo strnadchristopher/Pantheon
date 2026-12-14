@@ -130,9 +130,12 @@ def tool_scope(ctx, owner, policy):
             task = Task.model_validate(args)
         except ValidationError:
             return json.dumps({'error': 'Provide a short title, a task brief, and an existing project when applicable.'})
+        loop = authority._loop
+        if loop is None or not loop.is_running():
+            return json.dumps({'error': 'The Home session is offline. No task was started.'})
         # A new owner-loop operation binds its own scope and carries no agent, approval or tool ContextVars.
         future = Context().run(asyncio.run_coroutine_threadsafe,
-                               dispatch(authority, ref, row, owner[2], task), authority._loop)
+                               dispatch(authority, ref, row, owner[2], task), loop)
         try:
             return json.dumps(future.result())
         except AuthorityRefusal as exc:

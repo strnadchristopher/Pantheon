@@ -93,6 +93,10 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
                     seed_messages(store, sid, {'role': 'assistant', 'content': 'Yes.'})
                     return 'Yes.'
                 args = dict(title='Check release packaging', brief=brief, project='packaging')
+                with monkeypatch.context() as offline:
+                    offline.setattr(authority, '_loop', None)
+                    refused = await asyncio.to_thread(_tool, authority, runner, event, args)
+                    assert 'No task was started' in refused['error']
                 invalid = await asyncio.to_thread(_tool, authority, runner, event, dict(args, project='unknown'))
                 assert 'error' in invalid
                 for title in (args['title'], 'A duplicate title for the same work'):
