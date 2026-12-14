@@ -776,43 +776,60 @@ impl Workspace {
         } else {
             (&self.rows, self.listing, &self.cursor)
         };
+        // Set once the Drafts heading is drawn, so the first chat group below
+        // it gets the roomier gap between groups.
+        let mut headed = false;
         if !history {
-            rows.extend(
-                self.parked_drafts
-                    .iter()
-                    .rev()
-                    // A board chat's words wait for that chat, not in the list.
-                    .filter(|draft| !draft.board)
-                    .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
-                    .filter(|draft| {
-                        draft
-                            .stored
-                            .as_ref()
-                            .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
-                    })
-                    .map(|draft| {
-                        let id = draft.key;
-                        let title = draft
-                            .text
-                            .lines()
-                            .next()
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or(draft.title.as_str())
-                            .to_owned();
-                        button(("open-draft", id), "", palette)
-                            .relative()
-                            .w_full()
-                            .flex_none()
-                            .child(row_title(title))
-                            .children(probe::region(
-                                &self.probe,
-                                format!("parked-draft-{id}"),
-                                None,
-                            ))
-                            .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
-                            .into_any_element()
-                    }),
-            );
+            let drafts: Vec<_> = self
+                .parked_drafts
+                .iter()
+                .rev()
+                // A board chat's words wait for that chat, not in the list.
+                .filter(|draft| !draft.board)
+                .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
+                .filter(|draft| {
+                    draft
+                        .stored
+                        .as_ref()
+                        .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
+                })
+                .collect();
+            if !drafts.is_empty() {
+                headed = true;
+                rows.push(
+                    muted("Drafts", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "group-Drafts", None))
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(10.))
+                        .pt(px(4.))
+                        .text_size(px(12.))
+                        .into_any_element(),
+                );
+            }
+            rows.extend(drafts.into_iter().map(|draft| {
+                let id = draft.key;
+                let title = draft
+                    .text
+                    .lines()
+                    .next()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(draft.title.as_str())
+                    .to_owned();
+                button(("open-draft", id), "", palette)
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(row_title(title))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("parked-draft-{id}"),
+                        None,
+                    ))
+                    .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
+                    .into_any_element()
+            }));
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -893,7 +910,7 @@ impl Workspace {
                     (label.to_owned(), label.to_owned())
                 };
                 if key != group {
-                    let first = group.is_empty();
+                    let first = group.is_empty() && !headed;
                     group = key;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
