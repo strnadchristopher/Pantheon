@@ -46,7 +46,9 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
+from agent.turn_failure_copy import (
+    FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, quota_failure_line, site_copy,
+)
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -55,7 +57,7 @@ from agent.turn_iteration_prep import (
     begin_iteration,
     prepare_iteration,
 )
-from agent.turn_loop_errors import handle_outer_loop_error
+from agent.turn_loop_errors import _failed_turn_display_metadata, handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
 from agent.turn_proactive_prune import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
@@ -1903,50 +1905,6 @@ def run_conversation(
     return result
 
 
-_FAILED_TURN_ERROR_MAX_CHARS = 2000
-
-
-def _failed_turn_display_metadata(agent, result: dict) -> dict:
-    """The error text and ``error_surface`` a client needs to redraw the failed turn's error
-    card from the transcript, after the live ``message.complete`` frame is gone. Every
-    string is redacted with ``force=True``: the error came from a provider/tool, so a
-    secret echoed in it must not reach the durable store (the redaction e2e boundary)."""
-    from agent.error_surface import build_error_surface_from_result
-
-    try:
-        surface = build_error_surface_from_result(
-            result, provider=agent.provider or "", model=agent.model or ""
-        )
-    except Exception:
-        logger.debug("failed-turn error surface unavailable", exc_info=True)
-        surface = None
-    error = str(result.get("error") or "").strip()[:_FAILED_TURN_ERROR_MAX_CHARS]
-    metadata = {k: v for k, v in (("error", error), ("error_surface", surface)) if v}
-    return _redact_display_metadata(metadata)
-
-
-def _redact_display_metadata(metadata: dict) -> dict:
-    """Force-redact every string in a display_metadata payload (dicts and lists included).
-
-    display_metadata is persisted via ``SessionDB.append_message`` and re-delivered to
-    clients, so it sits downstream of the turn's own content redaction: an error string
-    that escaped a provider or tool would otherwise reach the 'store' and 'export' sinks
-    verbatim. ``force=True`` keeps the boundary closed even when ``security.redact_secrets``
-    is off, matching the compressor's persistence boundary."""
-    from agent.redact import redact_sensitive_text
-
-    def _redact(value):
-        if isinstance(value, str):
-            return redact_sensitive_text(value, force=True)
-        if isinstance(value, dict):
-            return {k: _redact(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [_redact(v) for v in value]
-        return value
-
-    return {k: _redact(v) for k, v in metadata.items()}
-
-
 def _close_durable_failed_turn(agent, result: Any) -> None:
     """Append a Hermes-authored assistant boundary when a failed turn left its durable tail open
     (``OPEN_TURN_TAIL_ROLES``: the accepted ``user`` row, or a ``tool`` row when a call ran before
@@ -1994,7 +1952,6 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
         failure = _failed_turn_display_metadata(agent, result)
-        from agent.turn_failure_copy import quota_failure_line
         boundary = {
             "role": "assistant", "display_kind": FAILED_TURN_DISPLAY_KIND,
             # A quota failure says what happened and when it lifts; every other failure keeps the generic boundary.

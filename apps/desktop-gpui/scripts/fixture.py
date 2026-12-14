@@ -1152,10 +1152,20 @@ class Fixture:
         if gate.exists():
             raise ValueError("navigation resume gate timed out")
 
+    def prompt_history_request(self, method, p):
+        if method == "prompt.history.list" and not p:
+            return {"entries": list(self.prompt_history)}
+        if method == "prompt.history.add" and set(p) == {"text"} and isinstance(p["text"], str):
+            text = p["text"].strip()
+            if text and self.prompt_history[:1] != [text]:
+                self.prompt_history.insert(0, text)
+            return {"ok": True}
+        return None
+
     def request(self, method, p):
         self.composer_log(method, p)
         for handler in (self.composer_request, self.shell_request, self.r5_request, self.home_request,
-                        self.board.request, self.goal.request):  # None: not theirs
+                        self.board.request, self.goal.request, self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1208,14 +1218,6 @@ class Fixture:
         if method == "mcp.servers.remove":
             del self.connections[p["name"]]
             return {"ok": True}
-        if method == "prompt.history.list" and not p:
-            return {"entries": list(self.prompt_history)}
-        if method == "prompt.history.add" and set(p) == {"text"} and isinstance(p["text"], str):
-            text = p["text"].strip()
-            if text and self.prompt_history[:1] != [text]:
-                self.prompt_history.insert(0, text)
-            return {"ok": True}
-
         if method == "setup.status":
             return {"provider_configured": True}
         if method in {"config.get", "config.set"} and self.desktop:

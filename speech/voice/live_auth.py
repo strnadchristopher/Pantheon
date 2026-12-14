@@ -112,7 +112,7 @@ class BillingChoice(ValueError):
     """A native call asked to bill a credential kind the engine's ``voice.<engine>.auth`` excludes."""
 
 
-def require_billing(access: "EngineAccess", preference: str, kind: str) -> None:
+def require_billing(access: EngineAccess, preference: str, kind: str) -> None:
     """A native call bills exactly the kind its consent named; the profile's choice may exclude it."""
     if kind not in _ORDER[preference]:
         raise BillingChoice(f"{access.engine} is set to {preference.replace('_', ' ')} in {access.config_key}")

@@ -12,6 +12,7 @@ import logging
 import os
 from typing import Callable, Optional
 
+from gateway import project_board_sessions
 from gateway.local_desktop_ui import project_session, project_turn
 from hermes_cli import project_board as board, projects_db as pdb
 from tools.registry import registry
@@ -199,7 +200,6 @@ def _repository_action(args, task_id):
 
 def _complete_action(args, task_id):
     """The board task this chat runs is finished: its card goes to Done instead of Needs You."""
-    from gateway import project_board_sessions
     turn = project_turn(task_id)
     if turn is None:
         return json.dumps({'success': False, 'error': 'Only a project board task can be completed'})

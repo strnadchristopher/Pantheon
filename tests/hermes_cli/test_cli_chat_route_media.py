@@ -19,7 +19,7 @@ def test_text_mode_image_beside_native_audio_is_described_not_dropped(tmp_path, 
     image.write_bytes(b"\xff\xd8\xff\xe0 not really a jpeg")
     with wave.open(str(audio), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(16_000), w.writeframes(b"\0\0" * 16_000)
-    import cli  # noqa: F401  -- import the CLI module under the real config, before load_config is stubbed
+    import cli
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"agent": {"image_input_mode": "text", "audio_input_mode": "native"}})
 
     parts = _CLI()._chat_route_images("compare these", [image, audio])

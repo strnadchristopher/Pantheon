@@ -159,6 +159,15 @@ async def _listed_card(authority, row, config):
         lock.release()
 
 
+def _model_pick(request):
+    model, provider = request.model.strip(), request.provider.strip()
+    if not (model or provider):
+        return None
+    if request.action != 'triage' or not (model and provider):
+        raise AuthorityRefusal('invalid_params', field='model')
+    return {'model': model, 'provider': provider}
+
+
 async def _act(connection, request):
     actor, authority = connection.actor, connection.authority
     pid, cid, action = request.project_id, request.id, request.action
@@ -201,11 +210,7 @@ async def _act(connection, request):
         return await _shelve(connection, ref, row)
     if not row['body'].strip():
         raise AuthorityRefusal('invalid_params', field='body')
-    pick = None
-    if request.model.strip() or request.provider.strip():
-        if action != 'triage' or not (request.model.strip() and request.provider.strip()):
-            raise AuthorityRefusal('invalid_params', field='model')
-        pick = {'model': request.model.strip(), 'provider': request.provider.strip()}
+    pick = _model_pick(request)
     prior = None
     if ref:
         handle = authority._handle(ref)

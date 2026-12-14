@@ -9,7 +9,10 @@ import pytest
 
 from tui_gateway import server
 from tui_gateway.transport import FanoutTransport
-from tests.tui_gateway.test_auto_continue import _session, marker_home
+from tests.tui_gateway import test_auto_continue
+from tests.tui_gateway.test_auto_continue import _session
+
+marker_home = test_auto_continue.marker_home
 
 
 class Peer:

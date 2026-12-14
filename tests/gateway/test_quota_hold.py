@@ -8,6 +8,7 @@ from gateway import quota_hold
 from gateway.platforms.event import MessageEvent
 from gateway.session_home_threads import _idle_gap_elapsed
 from session_rules.turns import HOME_HISTORY_DIGEST
+from tests.waiting import async_wait_until
 
 
 def _row(role, kind=None, metadata=None, text=''):
@@ -23,8 +24,13 @@ class _Store:
     def __init__(self, rows, model='claude-opus'):
         self.rows = rows
         self.model = model
-        self.messages = SimpleNamespace(read_conversation=lambda sid, request: tuple(self.rows))
+        self.reads = 0
+        self.messages = SimpleNamespace(read_conversation=self.read_conversation)
         self.sessions = SimpleNamespace(get=lambda sid: SimpleNamespace(model=self.model))
+
+    def read_conversation(self, sid, request):
+        self.reads += 1
+        return tuple(self.rows)
 
 
 def _notice(n):
@@ -66,11 +72,12 @@ async def test_notices_after_a_quota_failure_are_held_then_delivered_once(clock,
     for n in range(5):
         event, evt = _notice(n)
         assert await quota_hold.hold_if_exhausted(runner, None, object(), event, evt, f'id{n}', 's', admit)
-    await asyncio.sleep(0.05)
+    release = runner._quota_held['s'].task
+    await async_wait_until(lambda: store.reads >= 3, what='the release task to poll again')
     assert admitted == []  # no wake, so no provider call and no boundary row
     assert [r.display_kind for r in store.rows] == [None, 'failed_turn']
     clock[0] = 2001.0
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(release, timeout=10)
     assert len(admitted) == 1
     event, _evt, _identity = admitted[0]
     assert all(f'process {n} finished' in event.text for n in range(5))
@@ -84,8 +91,9 @@ async def test_a_successful_reply_releases_the_hold_early(clock, monkeypatch):
     for n in range(2):
         event, evt = _notice(n)
         assert await quota_hold.hold_if_exhausted(runner, None, object(), event, evt, f'id{n}', 's', admit)
+    release = runner._quota_held['s'].task
     store.rows.append(_row('assistant', text='fine'))  # the user's prompt succeeded
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(release, timeout=10)
     assert len(admitted) == 1
 
 

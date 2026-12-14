@@ -384,9 +384,9 @@ def session_projection(authority, row, link=None):
 # GitHub tool that creates one. A URL in prose, the user's words or any other tool's output never links.
 _PR_URL = re.compile(r'https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/(\d{1,9})\b')
 _GH_PR_CREATE = re.compile(r'\bgh\s+pr\s+create\b')
-_GH_API_PULLS = re.compile(r'\bgh\s+api\b.*?\brepos/[^/\s"\']+/[^/\s"\']+/pulls(?![/\w])', re.S)
-_GH_API_WRITE = re.compile(r'(?:\s-X\s*|--method[\s=]+)POST\b|\s(?:-f|-F|--field|--raw-field|--input)\s', re.I)
-_CREATE_TOOL = re.compile(r'create_?pull_?request|pull_?request_?create|create_pr\b', re.I)
+_GH_API_PULLS = re.compile(r'\bgh\s+api\b.*?\brepos/[^/\s"\']+/[^/\s"\']+/pulls(?![/\w])', re.DOTALL)
+_GH_API_WRITE = re.compile(r'(?:\s-X\s*|--method[\s=]+)POST\b|\s(?:-f|-F|--field|--raw-field|--input)\s', re.IGNORECASE)
+_CREATE_TOOL = re.compile(r'create_?pull_?request|pull_?request_?create|create_pr\b', re.IGNORECASE)
 _SCAN_PAGE = 500
 
 

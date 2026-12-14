@@ -2,7 +2,6 @@
 
 
 from __future__ import annotations
-import hashlib
 import json
 import sqlite3
 import time
@@ -27,8 +26,8 @@ from persistence.sqlite.conversation._store.compaction_display import (
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
-    _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
-    _tool_call_uids_json, _uid_list,
+    _absorbed_uids_json, _display_identity, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map,
+    _tool_call_uid_or_none, _tool_call_uids_json, _uid_list,
 )
 from persistence.sqlite.conversation._store.messages_sql import (
     DISPLAY_VISIBLE_SQL, _ACTIVE_IDS_SQL, _ARCHIVE_ACTIVE_SQL, _BUMP_GENERATION_SQL, _DELETE_COMPRESSION_LOCK_SQL,
@@ -1088,11 +1087,6 @@ def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
     return (row["display_kind"] == HOME_HISTORY_DIGEST
             or bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY)))
-
-
-def _display_identity(key: tuple[Any, ...]) -> bytes:
-    """Fixed-width durable identity for indexed display-generation lookup."""
-    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
 
 
 # The frame's ASCII lead: a JSON-encoded parts list stores the frame's em dash as ``\u2014``.

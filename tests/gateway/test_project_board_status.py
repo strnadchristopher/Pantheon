@@ -12,10 +12,12 @@ from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.conversation.messages import NewMessage
-from tests.gateway.test_project_board import assist_environment, env  # noqa: F401  (fixtures)
+from tests.gateway import test_project_board as board_tests
 from tests.gateway.test_session_assist import create, rpc, run
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
+assist_environment = board_tests.assist_environment
+env = board_tests.env
 
 REPO = 'example/test'
 

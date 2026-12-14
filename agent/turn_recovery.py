@@ -635,6 +635,23 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
     logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
 
 
+def _recover_oversized_images(agent, api_error, classified, api_messages, retry):
+    """Shrink oversized native image parts in-place and retry once."""
+    if classified.reason != FailoverReason.image_too_large or retry.image_shrink_retry_attempted:
+        return False
+    retry.image_shrink_retry_attempted = True
+    if agent._try_shrink_image_parts_in_messages(
+        api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000
+    ):
+        _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
+        return True
+    logger.info(
+        "image-shrink recovery: no data-URL image parts found "
+        "or shrink didn't reduce size; surfacing original error."
+    )
+    return False
+
+
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -684,18 +701,8 @@ def recover_after_classification(
     if recovered_with_pool:
         return True, recovered_with_pool
 
-    # Shrink oversized native image parts in-place and retry once.
-    if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
-        _retry.image_shrink_retry_attempted = True
-        if agent._try_shrink_image_parts_in_messages(
-            api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000
-        ):
-            _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
-            return True, recovered_with_pool
-        logger.info(
-            "image-shrink recovery: no data-URL image parts found "
-            "or shrink didn't reduce size; surfacing original error."
-        )
+    if _recover_oversized_images(agent, api_error, classified, api_messages, _retry):
+        return True, recovered_with_pool
 
     # Over the request's decoded-audio cap (``audio_too_large``): retire older clips, retry once.
     if recover_audio_too_large(agent, api_error, api_messages, _retry):

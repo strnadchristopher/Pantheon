@@ -256,6 +256,37 @@ def check_clear_done(window, out):
     shot(window, out, "cleared")
 
 
+def check_board_settings(window, out):
+    # Settings: the global default and this project's override and repository.
+    window.click("board-settings")
+    window.wait(lambda f: f["state"]["overlay"] == "appearance" and "setting-open-prs" in f["anchors"]
+                and isinstance(board(f)["global"], dict) and "project-repo" in f["anchors"]
+                and (board(f)["fields"] or {}).get("filled"), "the board settings did not load")
+    require(board(window.read())["fields"]["repo"] == "acme/gimme", "the repository field is not the project's")
+    scroll_into_sheet(window, "setting-open-prs", "setting-open-prs")
+    window.click("setting-open-prs")
+    window.wait(lambda f: board(f)["global"].get("openPrs") is False, "Open pull requests did not turn off")
+    window.click("setting-open-prs")
+    window.wait(lambda f: board(f)["global"].get("openPrs") is True, "Open pull requests did not turn on")
+    window.wait(lambda f: board(f)["global"].get("openPrs") is True and "project-pr-mode-off" in f["anchors"],
+                "the project controls did not return")
+    scroll_into_sheet(window, "project-pr-mode-off", "setting-open-prs")
+    time.sleep(0.25)  # let the settings sheet finish scrolling before the click
+    window.click("project-pr-mode-off")
+    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("prMode") == "off", "the override did not save")
+    shot(window, out, "settings")
+    window.click("project-pr-mode-default")
+    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("prMode") == "inherit", "Default did not save")
+    window.click("project-base-branch")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("release")
+    window.ids.key("Return")
+    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("baseBranch") == "release",
+                "the base branch did not save")
+    window.ids.key("Escape")
+    window.wait(lambda f: f["state"]["overlay"] is None and board(f)["open"], "Settings did not return to the board")
+
+
 def journey(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
@@ -469,34 +500,7 @@ def journey(window, out, log):
 
     check_dates_and_dismiss(window, out, log)
 
-    # Settings: the global default and this project's override and repository.
-    window.click("board-settings")
-    window.wait(lambda f: f["state"]["overlay"] == "appearance" and "setting-open-prs" in f["anchors"]
-                and isinstance(board(f)["global"], dict) and "project-repo" in f["anchors"]
-                and (board(f)["fields"] or {}).get("filled"), "the board settings did not load")
-    require(board(window.read())["fields"]["repo"] == "acme/gimme", "the repository field is not the project's")
-    scroll_into_sheet(window, "setting-open-prs", "setting-open-prs")
-    window.click("setting-open-prs")
-    window.wait(lambda f: board(f)["global"].get("openPrs") is False, "Open pull requests did not turn off")
-    window.click("setting-open-prs")
-    window.wait(lambda f: board(f)["global"].get("openPrs") is True, "Open pull requests did not turn on")
-    window.wait(lambda f: board(f)["global"].get("openPrs") is True and "project-pr-mode-off" in f["anchors"],
-                "the project controls did not return")
-    scroll_into_sheet(window, "project-pr-mode-off", "setting-open-prs")
-    time.sleep(0.25)  # let the settings sheet finish scrolling before the click
-    window.click("project-pr-mode-off")
-    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("prMode") == "off", "the override did not save")
-    shot(window, out, "settings")
-    window.click("project-pr-mode-default")
-    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("prMode") == "inherit", "Default did not save")
-    window.click("project-base-branch")
-    window.ids.key("a", "Control_L")
-    window.ids.type_ascii("release")
-    window.ids.key("Return")
-    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("baseBranch") == "release",
-                "the base branch did not save")
-    window.ids.key("Escape")
-    window.wait(lambda f: f["state"]["overlay"] is None and board(f)["open"], "Settings did not return to the board")
+    check_board_settings(window, out)
 
     # Narrow: the panel takes the board; Back returns to the columns.
     close_panel(window)
