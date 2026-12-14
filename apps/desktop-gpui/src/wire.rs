@@ -756,6 +756,48 @@ where
     Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub color: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub auto_created: bool,
+}
+
+impl Project {
+    pub fn reference(&self) -> ProjectRef {
+        ProjectRef {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            color: self.color.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectPage {
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListProjects {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+}
+
+impl Method for ListProjects {
+    const NAME: &'static str = "projects.list";
+    type Reply = ProjectPage;
+}
+
 impl SessionRow {
     /// Sidebar label: the title, else the preview's first line, else "Untitled".
     pub fn display_title(&self) -> String {

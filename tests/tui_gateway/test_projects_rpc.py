@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
@@ -90,6 +91,31 @@ def test_create_list_roundtrip(tmp_path):
     listing = _call("projects.list")
     assert [p["slug"] for p in listing["projects"]] == ["demo"]
     assert listing["active_id"] == created["project"]["id"]
+
+
+def test_projects_list_reports_a_retryable_lock_and_recovers(tmp_path, monkeypatch):
+    from hermes_cli import projects_db
+
+    created = _call("projects.create", {"name": "Legacy folder", "folders": [str(tmp_path)]})
+    open_db = projects_db.open_db
+
+    def no_lock_wait(*args, **kwargs):
+        return open_db(*args, **kwargs, busy_timeout_ms=0)
+
+    monkeypatch.setattr(projects_db, "open_db", no_lock_wait)
+    with contextlib.closing(sqlite3.connect(projects_db.projects_db_path())) as writer:
+        writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+        writer.execute("BEGIN EXCLUSIVE")
+        refused = server.dispatch({"jsonrpc": "2.0", "id": 1, "method": "projects.list", "params": {}})
+        assert refused["error"]["data"]["reason"] == "projects_busy"
+
+    listing = _call("projects.list", {"if_none_match": ""})
+    assert [(project["id"], project["color"]) for project in listing["projects"]] == [
+        (created["project"]["id"], None),
+    ]
+    assert _call("projects.list", {"if_none_match": listing["etag"]}) == {
+        "projects": [], "etag": listing["etag"], "not_modified": True,
+    }
 
 
 def test_add_folder_and_for_cwd(tmp_path):

@@ -323,7 +323,7 @@ pub struct Tile {
     model_confirm: Option<model_switch_confirm::ModelConfirm>,
     create_id: String,
     create_pending: bool,
-    creating: Option<(String, bool)>,
+    pub(super) creating: Option<(String, bool)>,
 }
 
 // Re-measure the live row without changing a detached reader's anchor.
@@ -1419,6 +1419,7 @@ The quick brown fox jumps over the lazy dog.
         self.runtime = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
+        self.pantheon.disconnect_projects();
         self.native.host.disconnect();
         self.cleanup.reset();
         self.prompt_cap.reset();
@@ -1521,6 +1522,7 @@ The quick brown fox jumps over the lazy dog.
         self.pending_setup = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
+        self.pantheon.disconnect_projects();
         self.right_sidebar.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
@@ -1790,6 +1792,13 @@ The quick brown fox jumps over the lazy dog.
                                 this.call(Operation::Setup, SetupStatus {}, cx);
                             }
                             Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(Operation::Pantheon(pantheon_state::PantheonOp::Projects)) => {
+                                this.fail_projects(
+                                    "Gateway did not answer projects.list".into(),
+                                    true,
+                                    cx,
+                                );
+                            }
                             Some(Operation::ReadUpstream) => {
                                 this.updates.error =
                                     Some("Upstream briefing request timed out".into());
@@ -1856,6 +1865,7 @@ The quick brown fox jumps over the lazy dog.
                         // Settings → Voice shows its own reasons beside the list.
                         | Operation::ReadStt
                         | Operation::PickStt(_)
+                        | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
                         | Operation::NativeInventory

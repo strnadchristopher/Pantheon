@@ -15,7 +15,7 @@ pub struct NativeUpdate {
     pub error: Option<String>,
     /// Last failed check, shown in the Updates panel instead of a silent "Up to date".
     pub check_error: Option<String>,
-    /// Update app was pressed; it restarts once no chat has work in flight.
+    /// Update app was pressed; it restarts once client work is safe.
     pub waiting: bool,
     /// The Updates panel's failure details are open.
     pub details: bool,
@@ -231,7 +231,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Activate the download once no chat has work in flight.
+    /// Activate the download once client work is safe.
     pub fn install_native_update(&mut self, cx: &mut Context<Self>) {
         let app = &mut self.native_update;
         if app.waiting || matches!(self.launch.mode, Mode::Fixture { .. }) {
@@ -274,12 +274,32 @@ impl Workspace {
         if !self.native_update.waiting || self.native_update.ready.is_none() {
             return false;
         }
-        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
+        let remote = self.launch.remote.is_some();
+        let tiles = || self.tabs.iter().chain(&self.closing);
+        if tiles().any(|tile| {
+            hermes_desktop_gpui::workspace_lifecycle::app_restart_blocked(
+                remote,
+                tile.running,
+                tile.submission.pending().is_some()
+                    || tile.creating.is_some()
+                    || tile.busy_input
+                    || tile.routing
+                    || tile.staging
+                    || tile.recorder.is_some()
+                    || tile.transcribing,
+                &tile.outbox,
+            )
+        }) {
             return true;
         }
         self.native_update.waiting = false;
         cx.notify();
-        if !self.flush_workspace(cx) {
+        if tiles().any(|tile| !tile.images.is_empty() || !tile.clarify.read(cx).text.is_empty()) {
+            self.native_update.error =
+                Some("Send or clear pending attachments and answers before restarting.".into());
+            return false;
+        }
+        if !self.save_workspace_for_restart(cx) {
             self.native_update.error = Some("Save the native workspace before restarting.".into());
             return false;
         }
