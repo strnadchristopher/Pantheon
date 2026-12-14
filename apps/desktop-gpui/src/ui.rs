@@ -2239,11 +2239,7 @@ impl Workspace {
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning",
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
-            "composerRecording": tile.recorder.is_some() && !tile.transcribing,
-            "composerTranscribing": tile.transcribing,
-            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
-            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
@@ -2273,6 +2269,16 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        let composer = json!({
+            "composerRecording": tile.recorder.is_some() && !tile.transcribing,
+            "composerTranscribing": tile.transcribing,
+            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+        });
+        if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer) {
+            state.extend(fields);
+        }
         state["errors"] = self.errors.len().into();
         state["errorsUnread"] = self.errors.has_unread().into();
         state["errorLatest"] = self
