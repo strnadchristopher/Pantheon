@@ -22,6 +22,8 @@ export const userDisplay = (text: string) => {
 
 type TimelineEventText = (row: TranscriptRow, text: string) => string
 
+const HIDDEN_DISPLAY_KINDS = new Set<string | undefined>(['hidden', 'home_thread_boundary'])
+
 const backgroundFinished: TimelineEventText = ({ display_kind, display_metadata: meta }) => {
   const count = meta && typeof meta.task_count === 'number' ? meta.task_count : undefined
 
@@ -44,7 +46,6 @@ const backgroundFinished: TimelineEventText = ({ display_kind, display_metadata:
 const TIMELINE_EVENTS: Record<string, TimelineEventText> = {
   async_delegation_complete: backgroundFinished,
   auto_continue: () => t('libText.messages.resumedInterruptedTurn'),
-  home_thread_boundary: (_row, text) => text,
   model_switch: () => t('libText.messages.modelChanged'),
   personality_switch: () => t('libText.messages.personalityChanged'),
   // A plugin's card (ctx.post_card): people read its own text, not the model's factual line.
@@ -102,7 +103,7 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
 
     // Display-only timeline events: render as dim ◈ markers instead of
     // opaque user messages. Hidden compaction handoffs are skipped entirely.
-    if (display_kind === 'hidden') {
+    if (HIDDEN_DISPLAY_KINDS.has(display_kind)) {
       continue
     }
 

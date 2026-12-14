@@ -7,7 +7,7 @@ import logging
 import re
 from typing import Any
 from session_rules.turns import (
-    MODEL_ONLY_DISPLAY_METADATA_KEY,
+    HOME_HISTORY_DIGEST, MODEL_ONLY_DISPLAY_METADATA_KEY,
 )
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.rules import (
@@ -67,6 +67,7 @@ def _lineage_rows_sql(columns: str, session_ids, row_filter: str = "") -> str:
 
 
 DISPLAY_VISIBLE_SQL = (
+    f" AND COALESCE(display_kind, '') <> '{HOME_HISTORY_DIGEST}'"
     f" AND COALESCE({_sql_json_extract('display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
 
 

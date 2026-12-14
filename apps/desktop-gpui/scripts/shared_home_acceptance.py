@@ -1,8 +1,16 @@
 """Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
 import json
 
-from fixture import FORMER_HOME, HOME, HOME_ATTENTION
+from fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION
 from parity_driver import require
+
+
+def check_home_history(frame):
+    require(frame['state']['messages'] == [['user', HOME_QUESTION], ['assistant', HOME_ATTENTION]],
+            'Home did not keep its messages on both sides of the hidden marker')
+    require(frame['state']['transcriptItems'] == 2, 'Home has an extra transcript scroll item')
+    require('home-thread-boundary' not in frame['anchors'], 'the historical Home marker painted')
+    require(not any(key.startswith('praxis-') for key in frame['anchors']), 'the removed activity dock painted')
 
 
 def journey(window, out, log):
@@ -32,19 +40,21 @@ def journey(window, out, log):
     require(f'project-header/{canonical_key}' not in frame['anchors'], 'Home displayed stale project metadata')
     forbidden = {'noah-thread', 'noah-links', 'noah-chapter', 'noah-feed', 'home-expand'}
     require(not forbidden.intersection(frame['anchors']), 'removed Home controls still paint')
-    require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1, 'attention was duplicated')
-    window.wait(lambda f: 'home-thread-boundary' in f['anchors'], 'Home thread divider did not paint')
-    window.png(out / 'home-thread-divider.png')
+    check_home_history(frame)
     window.png(out / 'shared-home-attention.png')
     (out / 'shared-home-attention.json').write_text(json.dumps(frame, indent=2))
+    window.click('rightbar-toggle')
+    panel = window.wait(lambda f: 'rightbar-close' in f['anchors'], 'Home right sidebar did not open')
+    require('rightbar-praxis' not in panel['anchors'], 'the removed Praxis tab painted')
+    check_home_history(panel)
+    window.click('rightbar-close')
     window.click(f'stored:{FORMER_HOME}')
     window.state(home=False, session=FORMER_HOME, draft=losing_draft)
     window.click('new-chat')
     window.state(home=False)
     window.click('noah-home')
     frame = window.state(home=True, session=HOME, running=False)
-    require(frame['state']['messages'].count(['assistant', HOME_ATTENTION]) == 1,
-            'viewing Home delivered attention again')
+    check_home_history(frame)
     window.state(draft=reply)
     window.click('send')
     window.wait(lambda f: ['user', reply] in f['state']['messages']

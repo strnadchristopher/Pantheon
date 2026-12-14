@@ -88,6 +88,14 @@ pub struct HydratedSnapshot {
 
 impl HydratedSnapshot {
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
+        // Older owners can send active and archived Home digests in either projection.
+        let is_digest = |row: &Message| row.display_kind.as_deref() == Some("home_thread_boundary");
+        let stored_count = snapshot.messages.len();
+        snapshot.messages.retain(|row| !is_digest(row));
+        if let Some(rows) = &mut snapshot.display_messages {
+            rows.retain(|row| !is_digest(row));
+        }
+        let digests_removed = stored_count - snapshot.messages.len();
         // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
         let artifacts = collect_artifacts(&snapshot.messages);
@@ -97,6 +105,7 @@ impl HydratedSnapshot {
             snapshot
                 .message_count
                 .unwrap_or(0)
+                .saturating_sub(digests_removed)
                 .max(snapshot.messages.len())
                 .max(snapshot.display_messages.as_ref().map_or(0, Vec::len)),
         );
@@ -593,6 +602,46 @@ mod tests {
             assert!(hydrated.messages.is_empty());
             assert!(hydrated.snapshot.messages.is_empty());
             assert_eq!(hydrated.snapshot.message_count, Some(expected));
+        }
+    }
+
+    #[test]
+    fn hydration_drops_home_digest_before_counting_and_parsing() {
+        let history = json!([
+            {"role": "user", "content": "First question", "archived": true},
+            {"role": "assistant", "content": "New thread started", "archived": true,
+             "display_kind": "home_thread_boundary", "api_content": "Private digest"},
+            {"role": "assistant", "content": "Next reply"},
+            {"role": "assistant", "content": "", "display_kind": "home_thread_boundary",
+             "api_content": "Another private digest"}
+        ]);
+        for display in [Value::Null, history.clone()] {
+            let snapshot: Snapshot = serde_json::from_value(json!({
+                "session_id": "home", "stored_session_id": "home",
+                "subscription_id": "sub", "authority_epoch": 1,
+                "replay_epoch": "epoch", "last_sequence": 0, "execution_generation": 0,
+                "running": false, "info": {}, "message_count": 4,
+                "messages": history, "display_messages": display,
+            }))
+            .unwrap();
+            let hydrated = HydratedSnapshot::from_snapshot(snapshot);
+            assert_eq!(hydrated.snapshot.message_count, Some(2));
+            assert_eq!(
+                hydrated
+                    .messages
+                    .iter()
+                    .map(Message::text)
+                    .collect::<Vec<_>>(),
+                ["First question", "Next reply"]
+            );
+            assert_eq!(
+                hydrated
+                    .parsed_tail
+                    .iter()
+                    .map(|(index, _)| *index)
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
         }
     }
 

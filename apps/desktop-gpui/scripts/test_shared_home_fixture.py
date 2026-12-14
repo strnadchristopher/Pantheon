@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from fixture import Fixture, FORMER_HOME, HOME, HOME_ATTENTION
+from fixture import Fixture, FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION
 
 
 class SharedHomeFixture(unittest.TestCase):
@@ -16,7 +16,9 @@ class SharedHomeFixture(unittest.TestCase):
             second = state.request('session.resume', {'home': True, 'session_id': FORMER_HOME})
         self.assertEqual(first['session_id'], FORMER_HOME)
         self.assertEqual(second['session_id'], HOME)
-        self.assertEqual(second['messages'], [{'role': 'assistant', 'content': HOME_ATTENTION}])
+        self.assertEqual([m['content'] for m in second['messages']],
+                         [HOME_QUESTION, 'New thread started', HOME_ATTENTION])
+        self.assertEqual(second['display_messages'][1]['display_kind'], 'home_thread_boundary')
         self.assertEqual(second['info']['session_project']['name'], 'Packaging')
         self.assertEqual(state.creates, {})
 

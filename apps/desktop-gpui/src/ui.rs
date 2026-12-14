@@ -2251,6 +2251,7 @@ impl Workspace {
             "approvalMode": self.chrome.approval, "effort": self.shown_effort(tile),
             "running": tile.running, "interrupting": tile.interrupting,
             "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
+            "transcriptItems": tile.list.item_count(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
@@ -3303,18 +3304,6 @@ fn render_message(
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
     mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
-    if message.display_kind.as_deref() == Some("home_thread_boundary") {
-        return row()
-            .w_full()
-            .relative()
-            .items_center()
-            .gap(px(10.))
-            .py(px(8.))
-            .children(probe::region(&probe.cloned(), "home-thread-boundary", None))
-            .child(div().flex_1().h(px(1.)).bg(palette.hairline))
-            .child(muted("New thread started", palette).text_size(px(12.)))
-            .child(div().flex_1().h(px(1.)).bg(palette.hairline));
-    }
     let text = if cached_blocks.is_some() {
         String::new()
     } else {
