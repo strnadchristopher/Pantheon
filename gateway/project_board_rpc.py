@@ -271,9 +271,6 @@ async def _shelve(connection, ref, row):
 
 
 async def _session(connection, row):
-    from gateway.session_local import commit_local_session, stage_local_session
-    from gateway.session_local_recovery import restore_local_session
-    from gateway.session_runtime_workers import tracked_write
     authority = connection.authority
     if row['session_id']:
         ref = SessionRef(authority.profile_id, row['session_id'])
@@ -283,19 +280,9 @@ async def _session(connection, row):
     project = await asyncio.to_thread(_read, authority, projects_db.get_project, row['project_id'])
     if project is None:
         raise AuthorityRefusal('not_found')
-    params = dict(source='gui', project_id=project.id, request_id='project-' + row['create_key'])
-    from gateway.session_subscriptions import warm_desktop_route
-    await asyncio.to_thread(warm_desktop_route, params)
-    if project.primary_path:
-        params.update(cwd=project.primary_path, cwd_explicit=True)
-    staged = stage_local_session(authority, connection.actor, params, client_local=connection.native_owner,
-                                 desktop_local=getattr(connection.transport, 'desktop_local', False), project_chat=True)
-    store = authority_persistence(authority)
-    if isinstance(staged, dict):
-        await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=staged))
-        ref = restore_local_session(authority, staged['session_id'])
-    else:
-        ref = staged
+    ref = await sessions.create_task_chat(authority, connection.actor, 'project-' + row['create_key'], project,
+                                          client_local=connection.native_owner,
+                                          desktop_local=getattr(connection.transport, 'desktop_local', False))
     row = await asyncio.to_thread(_link_session, authority, row, ref.session_id)
     return ref, row
 

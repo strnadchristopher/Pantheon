@@ -465,21 +465,23 @@ impl Tile {
         }
     }
 
-    fn install(&mut self, hydrated: HydratedSnapshot) {
+    fn install(&mut self, hydrated: HydratedSnapshot, home: bool) {
         let HydratedSnapshot {
             mut snapshot,
             mut messages,
-            parsed_tail,
+            mut parsed_tail,
             artifacts,
         } = hydrated;
         self.artifacts = artifacts;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
-        if !same_session {
+        if !same_session || home {
             self.live_activity = Default::default();
         }
-        self.live_activity.todos_event(&snapshot.todo_state);
+        if !home {
+            self.live_activity.todos_event(&snapshot.todo_state);
+        }
         self.stored = Some(snapshot.stored_session_id.clone());
         self.title = snapshot
             .info
@@ -490,6 +492,10 @@ impl Tile {
         if same_session {
             retain_elapsed(&self.messages, &mut messages);
             busy_input::retain_busy_inputs(&self.messages, &mut messages);
+        }
+        if home {
+            hermes_desktop_gpui::transcript::quiet_home(&mut messages);
+            parsed_tail.clear(); // The projected row indices may have changed.
         }
         if let Some(send) = &mut self.optimistic {
             if send.reconcile(
@@ -2380,6 +2386,7 @@ The quick brown fox jumps over the lazy dog.
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
+        let home = self.home.saved.owns(key);
         if let Some(tile) = self.tile_mut(key) {
             let first = (tile.messages.is_empty() || tile.preview)
                 && tile.stream.is_empty()
@@ -2395,7 +2402,7 @@ The quick brown fox jumps over the lazy dog.
                     s.media_scope = Some(stored_session_id.clone());
                 }
             });
-            tile.install(hydrated);
+            tile.install(hydrated, home);
             if let Some(text) = tile
                 .messages
                 .iter()
@@ -2579,6 +2586,7 @@ The quick brown fox jumps over the lazy dog.
         };
         let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
         let voice_active = self.voice.has_call(key);
+        let home = self.home.saved.owns(key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -2607,6 +2615,9 @@ The quick brown fox jumps over the lazy dog.
                 return;
             }
             tile.sequence = seq;
+        }
+        if home && hermes_desktop_gpui::transcript::home_activity_noise(&event.kind) {
+            return;
         }
         if event.kind == "session.updated"
             && event
@@ -2724,7 +2735,11 @@ The quick brown fox jumps over the lazy dog.
                     notice.display_kind = Some(kind.into());
                     notice.display_metadata =
                         serde_json::json!({"display_text": event.text("display_text")});
-                    if hermes_desktop_gpui::activity_state::machine_notice(&notice) {
+                    if hermes_desktop_gpui::activity_state::machine_notice(&notice)
+                        && !(home
+                            && (kind == "auto_continue"
+                                || event.text("notification_category") == Some("diagnostic")))
+                    {
                         tile.push_message(notice);
                     }
                 }

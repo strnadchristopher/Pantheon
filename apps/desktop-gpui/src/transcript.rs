@@ -26,6 +26,81 @@ pub fn is_machine_notice(message: &Message) -> bool {
     )
 }
 
+pub fn quiet_home(messages: &mut Vec<Message>) {
+    messages.retain_mut(|message| {
+        if matches!(message.role.as_str(), "thinking" | "reasoning")
+            || (message.role == "tool" && message.name.as_deref() != Some("clarify"))
+            || matches!(
+                message.display_kind.as_deref(),
+                Some("hidden" | "auto_continue")
+            )
+            || (message.display_kind.as_deref() == Some("internal_notification")
+                && message.display_metadata["notification_category"].as_str() == Some("diagnostic"))
+        {
+            return false;
+        }
+        if message.role == "assistant" {
+            message.reasoning = None;
+            message.reasoning_content = None;
+            message.reasoning_details = None;
+            message.thinking_duration_s = None;
+            message.tool_calls.clear();
+            if let Some(serde_json::Value::Array(parts)) = &mut message.content {
+                parts.retain(|part| {
+                    !matches!(
+                        part["type"].as_str(),
+                        Some("thinking" | "reasoning" | "redacted_thinking")
+                    )
+                });
+            }
+            return !message.text_str().trim().is_empty();
+        }
+        true
+    });
+}
+
+pub fn home_activity_noise(kind: &str) -> bool {
+    kind.starts_with("tool.")
+        || kind.starts_with("reasoning.")
+        || kind.starts_with("subagent.")
+        || matches!(
+            kind,
+            "todo.updated" | "agent.terminal.output" | "terminal.close"
+        )
+}
+
+#[derive(Clone, Copy)]
+pub struct HomeTask<'a> {
+    pub session: &'a str,
+    pub title: &'a str,
+    pub phase: &'a str,
+}
+
+impl<'a> HomeTask<'a> {
+    pub fn from_notice(message: &'a Message) -> Option<Self> {
+        let reference = &message.display_metadata["home_task"];
+        Some(Self {
+            session: reference["session"].as_str().filter(|id| !id.is_empty())?,
+            title: reference["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())?,
+            phase: reference["phase"].as_str()?,
+        })
+    }
+}
+
+pub fn active_home_tasks(messages: &[Message]) -> Vec<HomeTask<'_>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut active: Vec<_> = messages
+        .iter()
+        .rev()
+        .filter_map(HomeTask::from_notice)
+        .filter(|task| seen.insert(task.session) && matches!(task.phase, "started" | "blocked"))
+        .collect();
+    active.reverse();
+    active
+}
+
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,6 +520,41 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn home_replay_keeps_words_controls_and_task_links() {
+        let mut rows: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role": "user", "content": "Please verify the build."},
+            {"role": "assistant", "reasoning": "Private thinking"},
+            {"role": "tool", "name": "session_search", "text": "Recall results"},
+            {"role": "tool", "name": "clarify", "text": "Which build?"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Private multipart thinking"},
+                {"type": "text", "text": "I started the verification."}
+            ]},
+            {"role": "assistant", "text": "The connection failed.", "display_kind": "failed_turn"},
+            {"role": "assistant", "text": "Task started.", "display_metadata": {
+                "home_task": {"session": "task", "title": "Verify build", "phase": "started"}
+            }}
+        ]))
+        .unwrap();
+        quiet_home(&mut rows);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].role, "user");
+        assert_eq!(rows[1].name.as_deref(), Some("clarify"));
+        assert_eq!(rows[2].text(), "I started the verification.");
+        assert!(rows[2].reasoning_text().is_empty());
+        assert!(is_machine_notice(&rows[3]));
+        assert_eq!(active_home_tasks(&rows)[0].session, "task");
+        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&4));
+        let mut outcome = rows[4].clone();
+        outcome.display_metadata["home_task"]["phase"] = "finished".into();
+        rows.push(outcome);
+        assert!(active_home_tasks(&rows).is_empty());
+        assert!(home_activity_noise("reasoning.delta"));
+        assert!(!home_activity_noise("approval.request"));
+        assert!(!home_activity_noise("message.complete"));
+    }
 
     #[test]
     fn measured_thinking_survives_final_row_hydration_without_inventing_history_times() {

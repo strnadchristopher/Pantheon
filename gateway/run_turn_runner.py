@@ -632,8 +632,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
         if self._approval_owner is not None and ctx.source.platform == Platform.LOCAL:
             from gateway.project_board_sessions import project_guidance
+            from gateway.session_home_dispatch import guidance as home_guidance
             authority, session_id, _ = self._approval_owner
             if guidance := project_guidance(authority, session_id):
+                notes = [*notes, guidance]
+            if guidance := home_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
                 notes = [*notes, guidance]
         arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn)
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
@@ -1410,7 +1413,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped()
+                    from gateway.session_home_dispatch import tool_scope
+                    with tool_scope(self._ctx, self._approval_owner, policy):
+                        result = self._run_sync_scoped()
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             from gateway.session_results import execution_result

@@ -202,7 +202,9 @@ impl Workspace {
             .items_center()
             .px(px(0.))
             .gap(px(8.))
-            .child(self.status_stack(tile, palette, cx))
+            .when(!self.is_home(tile), |view| {
+                view.child(self.status_stack(tile, palette, cx))
+            })
             .children(self.voice_panel(tile, palette, cx))
             .when_some(tile.notice.clone(), |view, notice| {
                 view.child(
@@ -367,7 +369,7 @@ impl Workspace {
                     }),
             )
             .child(
-                // Subagent cards are the only thing docked above the input,
+                // Session cards are the only thing docked above the input,
                 // flush on its top edge.
                 column().w_full().children(cards).child(
                     column()

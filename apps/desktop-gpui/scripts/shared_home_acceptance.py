@@ -1,7 +1,7 @@
 """Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
 import json
 
-from fixture import FORMER_HOME, HOME, HOME_ATTENTION
+from fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_RESULT
 from parity_driver import require
 
 
@@ -58,6 +58,43 @@ def journey(window, out, log):
     require([c['session_id'] for c in calls if c.get('method') == 'prompt.submit'] == [HOME],
             'fixture did not submit exactly one reply to the canonical Home')
     window.png(out / 'shared-home-replied.png')
+
+    def quiet(frame):
+        require(all(role != 'tool' and 'Synthetic private thinking' not in text
+                    and 'Synthetic recall result' not in text for role, text in frame['state']['messages']),
+                'Home displayed tool or recall activity')
+        require(not any(key.startswith(('transcript-thinking', 'activity-tool')) for key in frame['anchors']),
+                'Home painted low-level activity')
+
+    window.click('draft')
+    window.ids.type_ascii(HOME_TASK_PROMPT)
+    window.click('send')
+    live = window.wait(lambda f: f['state']['home'] and f['state']['running']
+                       and ['user', HOME_TASK_PROMPT] in f['state']['messages'],
+                       'Home did not display the live user turn')
+    quiet(live)
+    log.with_name('home-dispatch.release').touch()
+    window.click('noah-home')
+    active = window.wait(lambda f: not f['state']['running'] and f'session-card/{HOME_TASK}' in f['anchors'],
+                         'Home did not display the independently running session')
+    quiet(active)
+    window.png(out / 'shared-home-active-task.png')
+    window.click('draft')
+    window.ids.type_ascii('I can keep writing in Home.')
+    window.state(draft='I can keep writing in Home.', running=False)
+    window.click(f'session-card/{HOME_TASK}')
+    child = window.state(home=False, session=HOME_TASK, running=True)
+    require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
+    log.with_name('home-task.release').touch()
+    window.click('noah-home')
+    finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
+                           and f'session-card/{HOME_TASK}' not in f['anchors'],
+                           'Home did not replace the active card with an outcome')
+    quiet(finished)
+    require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
+            'Home duplicated the dispatch outcome')
+    window.png(out / 'shared-home-task-outcome.png')
+
     window.click('sidebar-settings')
     window.click('settings-tab-1')
     window.wait(lambda f: 'prompt-cap-value' in f['anchors'], 'prompt cap did not load')
@@ -69,4 +106,4 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention and reply passed', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed', flush=True)

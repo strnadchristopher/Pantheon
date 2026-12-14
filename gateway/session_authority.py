@@ -931,7 +931,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False, typed_style=False):
+                     resumes_hold=False, typed_style=False, home_dispatch=False):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -945,7 +945,10 @@ class SessionAuthority:
         checks (``AdmissionRepository.admit``).
 
         ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
-        (``session_queue_hold``) when, and only when, this write admitted it as new."""
+        (``session_queue_hold``) when, and only when, this write admitted it as new.
+
+        ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
+        input. It is a server-side argument, never a field accepted from the prompt payload."""
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
@@ -956,10 +959,11 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, typed_style=typed_style)
+                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
+                                          typed_style=typed_style, home_dispatch=home_dispatch)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False, typed_style=False):
+                      api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -974,14 +978,14 @@ class SessionAuthority:
         from gateway.session_cli_turn import admit_cli_turn
         finite = admit_finite(request.payload)
         store = authority_persistence(self)
-        def admitted():
+        def prior_admission():
             # The exact durable identity (authenticated principal + target + request id); the
             # attachment fields it yields still pass the full payload-digest comparison below.
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
         payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
                    **admit_display(request.payload), **admit_cli_turn(request.payload),
-                   **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
+                   **admit_attachments(request.payload.get('attachments'), admitted=prior_admission)}
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
         source = self.sessions[request.ref.session_id].source
@@ -1001,6 +1005,9 @@ class SessionAuthority:
                     from gateway.project_board_sessions import paused
                     if paused(self, request.ref.session_id):
                         raise AuthorityRefusal('session_busy', detail='Move the To Do item to Triage first')
+                    if home_dispatch:
+                        from gateway.session_home_dispatch import stamp_input
+                        stamp_input(store, actor, request.ref, payload, prior_admission)
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
@@ -1909,6 +1916,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)
+    from gateway.session_home_dispatch import recover_supervision
+    await recover_supervision(authority)
     if register:
         runner.session_authority = authority
     from gateway.session_cron import bind_owner

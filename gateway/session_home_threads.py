@@ -27,11 +27,13 @@ def _clip(text, size):
     return text.encode('utf-8', errors='replace')[:size].decode('utf-8', errors='ignore')
 
 
-def _routine(row):
+def _attention(row):
     metadata = row.get('display_metadata') or {}
     if any(identity.startswith('["cron"') for identity in metadata.get('completion_note', ())
            if isinstance(identity, str)):
-        return metadata.get('home_routine') or {}
+        if 'home_task' in metadata:
+            return 'task', metadata['home_task']
+        return 'routine', metadata.get('home_routine') or {}
     return None
 
 
@@ -49,12 +51,15 @@ def _digest(session_id, history):
         role, content = row.get('role'), row.get('content')
         if role not in {'user', 'assistant'} or not isinstance(content, str) or not content.strip():
             continue
-        routine = _routine(row)
-        entries = recent if routine is None else routines
+        attention = _attention(row)
+        entries = recent if attention is None else routines
         if len(entries) >= 4:
             continue
-        ref = ' '.join(f'{key}={routine[key]}' for key in ('job', 'session') if routine.get(key)) if routine else ''
-        label = role if routine is None else f'routine {ref}'.strip()
+        label = role
+        if attention is not None:
+            kind, reference = attention
+            ref = ' '.join(f'{key}={reference[key]}' for key in ('job', 'session') if reference.get(key))
+            label = f'{kind} {ref}'.strip()
         entries.append(f'- {_clip(label, 140)}: {_clip(" ".join(content[:450].split()), 175)}')
     return _clip('\n'.join([header, *recent, *routines, *prior]), _DIGEST_BYTES)
 
@@ -73,7 +78,7 @@ def _boundary_due(store, session_id, history, gap, now):
             # A marker at the tip already supplies the new turn's digest. If notes arrived
             # since a failed turn, a later cold segment can fold them into the rolling digest.
             return row is not history[-1] and now - max(last_call, row.get('timestamp') or 0) >= gap
-        if row.get('role') == 'assistant' and _routine(row) is None:
+        if row.get('role') == 'assistant' and _attention(row) is None:
             last_call = max(last_call, row.get('timestamp') or 0)
             break
     return now - last_call >= gap
