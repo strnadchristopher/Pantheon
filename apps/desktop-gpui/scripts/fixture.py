@@ -227,6 +227,9 @@ class Fixture:
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
+        # The profile's shared prompt history (``.hermes_history``), newest first.
+        self.prompt_history = ["Summarize the open pull requests and flag anything blocking the release",
+                               "deploy staging"]
         # Activity lane fixture: its stage file lives beside the synthetic quota log.
         self.activity: dict[str, Any] | None = None
         self.activity_phase = ""
@@ -1160,6 +1163,13 @@ class Fixture:
             return {"ok": True}
         if method == "mcp.servers.remove":
             del self.connections[p["name"]]
+            return {"ok": True}
+        if method == "prompt.history.list" and not p:
+            return {"entries": list(self.prompt_history)}
+        if method == "prompt.history.add" and set(p) == {"text"} and isinstance(p["text"], str):
+            text = p["text"].strip()
+            if text and self.prompt_history[:1] != [text]:
+                self.prompt_history.insert(0, text)
             return {"ok": True}
 
         if method == "setup.status":

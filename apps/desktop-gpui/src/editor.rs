@@ -154,6 +154,23 @@ pub struct Editor {
     caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
+    ghost: Option<Ghost>,
+    /// The last paint showed the ghost on the caret's row; only then can it be taken.
+    ghost_painted: Cell<bool>,
+}
+
+/// Dim text painted after the draft on the caret's row: a past-prompt
+/// suggestion, or dictation's live words. It is paint only and never joins the
+/// layout, so it cannot move anything; it is never part of `text`, so Enter
+/// never sends it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ghost {
+    /// The draft it was computed for. Any other draft hides it.
+    pub base: String,
+    pub text: SharedString,
+    /// A suggestion Right or End takes. Live words are display-only and show
+    /// their newest end when the row is too short.
+    pub takeable: bool,
 }
 
 const LINE: Pixels = px(22.);
@@ -261,7 +278,51 @@ impl Editor {
             probe_frame: Cell::new(0),
             caret_motion: Cell::default(),
             pasted: Vec::new(),
+            ghost: None,
+            ghost_painted: Cell::new(false),
         }
+    }
+
+    pub fn set_ghost(&mut self, ghost: Option<Ghost>, cx: &mut Context<Self>) {
+        if self.ghost != ghost {
+            self.ghost = ghost;
+            cx.notify();
+        }
+    }
+
+    pub fn ghost(&self) -> Option<&Ghost> {
+        self.ghost.as_ref()
+    }
+
+    /// The ghost as it applies right now: computed for this draft, with a
+    /// collapsed caret at its very end and no IME composition.
+    fn showable_ghost(&self) -> Option<&Ghost> {
+        self.ghost.as_ref().filter(|ghost| {
+            !ghost.text.is_empty()
+                && !self.single_line
+                && self.marked.is_none()
+                && self.anchor == self.caret
+                && self.caret == self.text.len()
+                && ghost.base == self.text
+        })
+    }
+
+    /// Right or End over a painted suggestion takes it, as one undoable edit.
+    fn accept_ghost(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self
+            .showable_ghost()
+            .filter(|ghost| ghost.takeable && self.ghost_painted.get())
+            .map(|ghost| ghost.text.to_string())
+        else {
+            return false;
+        };
+        let end = self.text.len();
+        self.history.break_burst();
+        if self.replace(end..end, &text, cx).is_ok() {
+            self.typed_only = false;
+        }
+        self.history.break_burst();
+        true
     }
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {

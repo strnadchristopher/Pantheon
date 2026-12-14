@@ -65,6 +65,8 @@ mod state;
 mod status_stack_state;
 #[path = "subscriptions.rs"]
 mod subscriptions;
+#[path = "workspace_suggest.rs"]
+mod suggest;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -945,6 +947,9 @@ enum Operation {
     VoiceSubmit(u64, u64),
     VoiceSteer(u64, u64),
     Transcribe(u64),
+    /// `prompt.history.list` for the machine and profile scope it was asked for.
+    PromptHistory(String),
+    PromptHistoryAdd,
     BusyInput {
         tile: u64,
         session: String,
@@ -969,6 +974,7 @@ enum Operation {
 
 pub struct Workspace {
     voice: voice::Voice,
+    prompt_history: hermes_desktop_gpui::prompt_history::PromptHistory,
     pub right_sidebar: right_sidebar::State,
     /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
     pub(super) known_skills: BTreeSet<String>,
@@ -1230,6 +1236,7 @@ impl Workspace {
             agent_name: None,
             profile_name: None,
             voice: Default::default(),
+            prompt_history: Default::default(),
             stage_height: px(0.),
             status_open: true,
             status_menu: None,
@@ -1761,6 +1768,8 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
                         | Operation::Slash(..)
+                        | Operation::PromptHistory(_)
+                        | Operation::PromptHistoryAdd
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
                         | Operation::NativeInventory
@@ -2115,6 +2124,9 @@ The quick brown fox jumps over the lazy dog.
                 queued,
             } => self.busy_input_written(tile, &session, text, queued, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
+            Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply),
+            // Best effort, as in the CLI: the local cache already holds the prompt.
+            Operation::PromptHistoryAdd => {}
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {
                 self.message_rewound(key, text, typed, reply, cx)
@@ -3704,11 +3716,14 @@ The quick brown fox jumps over the lazy dog.
             draft.text.clone()
         };
         let typed = draft.has_typed_provenance();
-        if tile.running {
+        let prompt = draft.text.clone();
+        let (running, editing) = (tile.running, tile.editing_message);
+        self.remember_prompt(&prompt, cx);
+        if running {
             self.send_busy(key, false, cx);
             return;
         }
-        if let Some(row) = tile.editing_message {
+        if let Some(row) = editing {
             self.rewind_message(key, row, text, typed, cx);
         } else {
             // Publish immediately. All admission paths share the same
