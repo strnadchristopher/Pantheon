@@ -552,7 +552,11 @@ impl Workspace {
             return;
         };
         match frame {
-            Incoming::Closed { reason, .. } => self.end_voice(Some(voice::failure_label(&reason))),
+            Incoming::Closed { reason, key, .. } => {
+                let notice =
+                    voice::failure_notice(&reason, key.as_deref(), call.engine.unwrap_or_default());
+                self.end_voice(Some(&notice));
+            }
             Incoming::Pcm { data, .. }
                 if call.started && data.len() >= 2 && !call.speech.active() =>
             {

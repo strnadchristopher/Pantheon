@@ -81,6 +81,38 @@ def test_hermes_answer_drops_a_progress_line_still_waiting_for_the_voice(engine)
     asyncio.run(scenario())
 
 
+def test_a_rejected_key_ends_the_native_call_naming_the_key_to_replace(monkeypatch, gateway):
+    """Upstream #168758 on the native path: a vendor refusing the key closes the call as
+    ``api_key_rejected`` with the setting to replace, never as a missing credential or vendor text."""
+    launch, _served = gateway
+
+    def refuse(req, **_):
+        body = json.dumps({"error": "Incorrect API key provided: xai-private-fixture."}).encode()
+        raise HTTPError(req.full_url, 401, "private-refusal", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(grok_live, "open_credentialed_url", refuse)
+
+    async def vendor_call(*_, **__):
+        pytest.fail("a refused key reached the vendor socket")
+
+    monkeypatch.setattr(native_voice, "_FixedOrigin", vendor_call)
+
+    async def run():
+        peer = Peer()
+        serving = asyncio.create_task(ws.handle_ws(peer, auth_identity={"user_id": "owner"}))
+        try:
+            await peer.frame()
+            await peer.inbound.put(open_frame("grok-live", launch))
+            closed = await peer.frame()
+            assert closed == {"audio_in": "closed", "stream": 1, "reason": "api_key_rejected", "key": "XAI_API_KEY"}
+            assert "private" not in json.dumps(closed)
+        finally:
+            await peer.inbound.put(None)
+            await asyncio.wait_for(serving, 3)
+
+    asyncio.run(run())
+
+
 @pytest.fixture
 def gateway(monkeypatch, tmp_path):
     launch, served = tmp_path / "launch", tmp_path / "profiles" / "served"

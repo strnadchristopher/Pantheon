@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import sqlite3
 from time import monotonic
 from contextlib import suppress
@@ -35,6 +36,8 @@ _GPT_ENGINES = {_GPT_LIVE, _CHATGPT_LIVE}
 _ENGINES = _GPT_ENGINES | {_GEMINI_LIVE, "elevenlabs-live", "grok-live"}
 _APPEND_EVENTS = {"session.thinking.append", "session.commentary.append"}
 _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.delta"}
+# A refused key's setting name (``KeyRejected.key``): an env var or a ``voice.*`` config path.
+_KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
 # WebSocket DEBUG includes request headers, URLs, and audio payloads.
 _VENDOR_LOG = logging.Logger("hermes.voice.vendor", level=logging.CRITICAL + 1)
 
@@ -427,6 +430,7 @@ class NativeVoice:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, stream, recent):
+        detail = {}
         try:
             reason = await self._exchange(stream, recent)
         except (NativeLiveOriginError, LiveOriginError):
@@ -434,7 +438,13 @@ class NativeVoice:
         except BillingChoice:
             # Settings → Voice pins this engine to the other credential.
             reason = "billing_choice"
-        except (MissingLiveCredential, KeyRejected):
+        except KeyRejected as exc:
+            # The vendor refused the key: say so and name the one setting to replace (an env var
+            # or a voice.* path, never vendor text).
+            reason = "api_key_rejected"
+            if _KEY_NAME.fullmatch(exc.key or ""):
+                detail = {"key": exc.key}
+        except MissingLiveCredential:
             reason = "missing_credential" if self.explicit_engine else "no_key"
         except MissingWebRTC:
             reason = "missing_webrtc"
@@ -461,7 +471,7 @@ class NativeVoice:
                                 await socket.close()
             finally:
                 self._reset()
-        await self._emit("closed", stream, reason=reason)
+        await self._emit("closed", stream, reason=reason, **detail)
 
     def _reset(self):
         self.stream = self.session_id = self.subscription = self.queue = self.task = None

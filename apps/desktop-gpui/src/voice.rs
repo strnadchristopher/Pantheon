@@ -925,8 +925,13 @@ pub enum Incoming {
     Message { stream: u64, message: Value },
     /// Binary PCM from the speech socket.
     Pcm { stream: u64, data: Vec<u8> },
-    /// The socket is gone; `reason` is a short code.
-    Closed { stream: u64, reason: String },
+    /// The socket is gone; `reason` is a short code. `key`: the setting to replace when the
+    /// provider rejected the API key (an env var name or a `voice.*` config path).
+    Closed {
+        stream: u64,
+        reason: String,
+        key: Option<String>,
+    },
 }
 
 /// Parses a transport frame; `None` when it is not an audio frame.
@@ -952,9 +957,38 @@ pub fn parse(value: &Value) -> Option<Incoming> {
                 })
                 .unwrap_or("closed")
                 .to_owned(),
+            key: value["key"]
+                .as_str()
+                .filter(|key| {
+                    (1..=64).contains(&key.len())
+                        && key.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                })
+                .map(str::to_owned),
         }),
         _ => None,
     }
+}
+
+/// The notice a closed call leaves. A rejected API key says so and names where to replace it.
+pub fn failure_notice(reason: &str, key: Option<&str>, engine: EngineChoice) -> String {
+    if reason != "api_key_rejected" {
+        return failure_label(reason).to_owned();
+    }
+    let vendor = match engine {
+        EngineChoice::Gpt | EngineChoice::ChatGpt => "OpenAI",
+        EngineChoice::ElevenLabs => "ElevenLabs",
+        EngineChoice::Grok => "xAI",
+        EngineChoice::Gemini => "Gemini",
+    };
+    let fix = match key {
+        Some(key) if key.starts_with("voice.") => format!("Replace {key} in config.yaml."),
+        Some(key) => format!("Replace your {vendor} API key ({key}) in Settings → Providers → API keys."),
+        None => format!("Replace your {vendor} API key in Settings → Providers → API keys."),
+    };
+    format!("{vendor} rejected the API key. {fix}")
 }
 
 pub fn failure_label(reason: &str) -> &'static str {
@@ -1222,6 +1256,33 @@ mod tests {
         assert_eq!(
             settled_reply(&snapshot, &snapshot.messages, Some(7), 14, "Read my notes"),
             None
+        );
+    }
+
+    #[test]
+    fn a_rejected_key_says_so_and_where_to_replace_it() {
+        let closed = |key: Value| {
+            parse(&json!({"audio_in":"closed","stream":3,"reason":"api_key_rejected","key":key}))
+        };
+        let Some(Incoming::Closed { reason, key, .. }) = closed(json!("XAI_API_KEY")) else {
+            panic!("closed frame")
+        };
+        assert_eq!(
+            failure_notice(&reason, key.as_deref(), EngineChoice::Grok),
+            "xAI rejected the API key. Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys."
+        );
+        assert_eq!(
+            failure_notice(&reason, Some("voice.elevenlabs_live.api_key"), EngineChoice::ElevenLabs),
+            "ElevenLabs rejected the API key. Replace voice.elevenlabs_live.api_key in config.yaml."
+        );
+        // A key name that is not a setting name is never shown.
+        let Some(Incoming::Closed { key, .. }) = closed(json!("sk-live secret")) else {
+            panic!("closed frame")
+        };
+        assert_eq!(key, None);
+        assert_eq!(
+            failure_notice("missing_credential", None, EngineChoice::Gpt),
+            failure_label("missing_credential")
         );
     }
 
