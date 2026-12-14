@@ -321,13 +321,22 @@ class SessionLifecycleMixin:
 
     def clear_resume_pending(self, session_key: str) -> bool:
         """Clear the resume-pending flag after a successful resumed turn; True if cleared."""
-        def _apply(entry: SessionEntry):
-            if not entry.resume_pending:
+        # A failed save must not leave the flag cleared for this process while the next boot loads it
+        # as still set, so the in-memory change is rolled back before the error propagates.
+        with self._lock:
+            entry = self._entry_locked(session_key)
+            if entry is None or not entry.resume_pending:
                 return False
+            prior = (entry.resume_pending, entry.resume_reason, entry.last_resume_marked_at)
             entry.resume_pending = False
             entry.resume_reason = None
             entry.last_resume_marked_at = None
-        return self._update_entry(session_key, _apply)
+            try:
+                self._save()
+            except BaseException:
+                entry.resume_pending, entry.resume_reason, entry.last_resume_marked_at = prior
+                raise
+            return True
 
     def prune_old_entries(self, max_age_days: int) -> int:
         """Drop routing entries idle (by ``updated_at``) for more than max_age_days; suspended
