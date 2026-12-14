@@ -226,61 +226,62 @@ def journey(window, out, log):
     window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
                 "Escape did not close the panel back onto its card")
 
-    # A new To Do item; typing continues while its first save is held.
-    window.click("board-new")
-    type_into_board_body(window, "Draft the launch email")
-    window.wait(lambda f: (card(f, "Draft the launch email")[1] or {}).get("local") is False
-                and not card(f, "Draft the launch email")[1]["saving"], "the new item was not created")
-    flag(log, "board-save-hold")
-    try:
-        window.ids.type_ascii(" now")
-        window.wait(lambda f: any(c["method"] == "projects.board.save" and c["params"].get("body", "").endswith(" now")
-                                  for c in calls(log)), "the edit was not sent")
-        window.ids.key("1", "Shift_L")
-        time.sleep(0.3)
-    finally:
-        flag(log, "board-save-hold", False)
-    title = "Draft the launch email now!"
-    window.wait(lambda f: (card(f, title)[1] or {}).get("body") == title and not card(f, title)[1]["saving"]
-                and not card(f, title)[1]["local"], "typing during a save was lost")
-    saves = [c["params"] for c in calls(log) if c["method"] == "projects.board.save"
-             and c["params"]["body"].startswith("Draft the launch")]
-    require(sum("revision" not in s for s in saves) == 1, f"the item was created more than once: {saves}")
-    require(saves[-1]["body"] == title and "revision" in saves[-1], "the last save is not the full text")
-    # Enter writes a line in To Do text; nothing is sent to any chat.
+    # Editing To Do text: Enter writes a line; nothing is sent to any chat.
+    window.click("board-card:Plan the onboarding tour")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
+    type_into_board_body(window, " with screenshots")
     messages = len(window.read()["state"]["messages"])
     window.ids.key("Return")
     window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Enter did not add a line")
     require(len(window.read()["state"]["messages"]) == messages, "Enter in To Do text sent a message")
     window.ids.key("BackSpace")
-    shot(window, out, "todo-panel")
-
-    # Fast switching keeps every word.
-    window.click("board-card:Plan the onboarding tour")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the second card did not open")
-    window.ids.type_ascii(" with screenshots")
-    window.click(f"board-card:{title}")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == title, "switching lost the first card's text")
     window.wait(lambda f: card(f, "Plan the onboarding tour with screenshots")[1] is not None
                 and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
-                "the switched-away card's text was not saved")
-
-    # Change projects without losing the draft or leaking it across boards.
+                "the To Do text was not saved")
+    shot(window, out, "todo-panel")
     close_panel(window)
+
+    # The composer: pick a model, type, Enter. The words become one new task,
+    # sent straight to Triage with that model; the composer clears.
+    require("board-new" not in window.read()["anchors"], "the old New task button is still there")
+    window.click("board-composer-model")
+    frame = window.wait(lambda f: board(f)["composer"]["menu"] and any(
+        a.startswith("board-composer-option:") and a != "board-composer-option:Auto" for a in f["anchors"]),
+        "the composer's model menu did not list models")
+    shot(window, out, "composer-models")
+    option = next(a for a in frame["anchors"]
+                  if a.startswith("board-composer-option:") and a != "board-composer-option:Auto")
+    window.click(option)
+    frame = window.wait(lambda f: not board(f)["composer"]["menu"] and board(f)["composer"]["model"]
+                        and board(f)["composer"]["focused"], "picking a model did not stick")
+    picked = board(frame)["composer"]
+    flag(log, "board-run-hold")
+    title = "Draft the launch email now!"
+    window.ids.type_ascii("Draft the launch email now")
+    window.ids.key("1", "Shift_L")
+    window.wait(lambda f: board(f)["composer"]["text"] == title, "the composer did not take the words")
+    shot(window, out, "composer")
+    window.ids.key("Return")
+    window.wait(lambda f: card(f, title)[0] in ("triage", "running") and board(f)["composer"]["text"] == "",
+                "sending did not put the task in Triage")
+    saves = [c["params"] for c in calls(log) if c["method"] == "projects.board.save"
+             and c["params"]["body"] == title]
+    require(len(saves) == 1 and "revision" not in saves[0], f"the task was not created exactly once: {saves}")
+    acts = [c["params"] for c in calls(log) if c["method"] == "projects.board.act" and c["params"]["action"] == "triage"]
+    require(acts and (acts[-1].get("model"), acts[-1].get("provider")) == (picked["model"], picked["provider"]),
+            f"triage did not carry the picked model: {acts[-1:]}, {picked}")
+    require(card(window.read(), title)[0] != "todo", "the sent task stopped in To Do")
+
+    # Change projects without leaking the task across boards.
     for label, pid in (("Finances", "p_fin"), (BOARD_TITLE, "p_gimme")):
         window.click("board-picker")
         window.click(f"board-project:{label}")
         frame = window.wait(lambda f: board(f)["project"] == pid and board(f)["loaded"]
                             and not board(f)["picker"], f"project picker did not switch to {label}")
-        require((card(frame, title)[1] is not None) == (pid == "p_gimme"), "wrong project's draft")
+        require((card(frame, title)[1] is not None) == (pid == "p_gimme"), "wrong project's task")
 
-    # Drag to Triage: the routing agent starts a real chat on the next reads.
-    flag(log, "board-run-hold")
-    drag(window, f"board-card:{title}", "board-column:triage", "triage", out, "drag")
-    window.wait(lambda f: card(f, title)[0] in ("triage", "running"), "the drop did not start the card")
+    # Triage: the agent starts a real chat on the next reads.
     window.click(f"board-card:{title}")
-    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage" for c in calls(log)),
-            "no triage action was sent")
     frame = window.wait(lambda f: card(f, title)[0] == "running" and card(f, title)[1]["session"], "no chat started")
     session = card(frame, title)[1]["session"]
     original_title = title

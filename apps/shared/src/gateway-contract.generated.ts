@@ -2712,6 +2712,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
+  title?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
@@ -5194,6 +5195,8 @@ export interface BoardActParams {
   action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
   expected_head_sha?: string
   expected_base?: string
+  model?: string
+  provider?: string
 }
 export interface BoardSettingsParams {
   profile?: string | null
@@ -5850,6 +5853,7 @@ export interface SessionProjectBadge {
 }
 export interface CanonicalResumeParams {
   profile?: string | null
+  home?: boolean
   session_id?: string
   title?: string | null
   latest?: 'cli' | 'tui' | null

@@ -183,6 +183,11 @@ async def _act(connection, request):
         return await _shelve(connection, ref, row)
     if not row['body'].strip():
         raise AuthorityRefusal('invalid_params', field='body')
+    pick = None
+    if request.model.strip() or request.provider.strip():
+        if action != 'triage' or not (request.model.strip() and request.provider.strip()):
+            raise AuthorityRefusal('invalid_params', field='model')
+        pick = {'model': request.model.strip(), 'provider': request.provider.strip()}
     prior = None
     if ref:
         handle = authority._handle(ref)
@@ -201,7 +206,7 @@ async def _act(connection, request):
     if jobs is None:
         jobs = authority._board_jobs = {}
     # Record the task before yielding the revision write to a reader. It waits for this action's lock.
-    task = asyncio.create_task(_launch(connection, pid, cid, attempt))
+    task = asyncio.create_task(_launch(connection, pid, cid, attempt, pick))
     jobs[attempt] = task
     task.add_done_callback(lambda done: jobs.pop(attempt, None))
     changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0)
@@ -295,7 +300,20 @@ async def _session(connection, row):
     return ref, row
 
 
-async def _launch(connection, pid, cid, attempt):
+async def _pin_model(connection, ref, pick):
+    """The person's pick replaces automatic routing on the task's chat."""
+    from gateway.session_assist import mark_manual
+    from gateway.session_mutations import mutate_session
+    authority = connection.authority
+    record = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
+    await mutate_session(authority, connection.actor, ref, {
+        'session_id': ref.session_id, 'request_id': f'board-model-{uuid.uuid4().hex}', 'operation': 'model',
+        'expected_revision': record.runtime_revision, 'expected_generation': record.runtime_generation,
+        'payload': pick})
+    await asyncio.to_thread(mark_manual, authority, ref.session_id)
+
+
+async def _launch(connection, pid, cid, attempt, pick=None):
     from gateway.session_assist import _frozen_route, _prepare
     authority = connection.authority
     key = (pid, cid)
@@ -314,8 +332,10 @@ async def _launch(connection, pid, cid, attempt):
                     if admission.status == 'unknown':
                         await authority.resolve_unknown(connection.actor, ref, admission.admission_id, admission.generation)
                 body = row['body']
+                if pick is not None:
+                    await _pin_model(connection, ref, pick)
             params = await _prepare(connection, ref, {'text': body, 'submission_id': attempt},
-                                    body, attempt, False, triage=True)
+                                    body, attempt, False, triage=pick is None)
             async with _lock(authority, key):
                 row = await asyncio.to_thread(read, board.get, pid, cid)
                 if (row['attempt'], row['status']) != (attempt, 'triage'):

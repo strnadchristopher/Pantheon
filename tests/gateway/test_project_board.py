@@ -132,6 +132,26 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
     run(go(), env)
 
 
+def test_triage_with_a_picked_model_runs_that_model_without_routing(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='picked')
+        card = (await rpc(env, 'projects.board.save', **params, body='Summarize the synthetic sample'))['card']
+        half = await env['owner'].dispatch(dict(id=3, method='projects.board.act', params=dict(
+            **params, revision=card['revision'], action='triage', model='claude-haiku-5-5')))
+        assert half['error']['data']['reason'] == 'invalid_params'
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage',
+                  model='claude-haiku-5-5', provider='claude-1')
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['session_id'] and card['model'] == 'claude-haiku-5-5', card
+        assert env['fake'].calls['route'] == 0
+        snapshot = await rpc(env, 'session.resume', session_id=card['session_id'])
+        assert snapshot['info']['model'] == 'claude-haiku-5-5'
+    run(go(), env)
+
+
 def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env):
     from gateway.project_board_sessions import project_guidance
     from gateway.session_local import create_local_session
