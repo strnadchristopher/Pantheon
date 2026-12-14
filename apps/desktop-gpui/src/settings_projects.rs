@@ -41,20 +41,42 @@ impl Workspace {
         ];
         let projects = &self.pantheon.projects;
         if projects.is_empty() {
-            rows.push(
-                muted(
-                    if self.pantheon.projects_error.is_some() {
-                        "Projects couldn't be loaded."
-                    } else {
-                        "No projects yet. Pantheon makes one when a chat starts working in a new folder, or add your own."
-                    },
+            rows.push(match &self.pantheon.projects_error {
+                Some(reason) => row()
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .gap(px(8.))
+                    .child(
+                        muted(
+                            format!(
+                                "Projects couldn't be loaded: {}",
+                                crate::workspace::pantheon_state::one_line_reason(reason, 80)
+                            ),
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.)),
+                    )
+                    .child(
+                        button("projects-settings-retry", "Retry", palette)
+                            .relative()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .text_size(px(12.))
+                            .on_click(cx.listener(|app, _, _, cx| app.load_projects(cx))),
+                    )
+                    .into_any_element(),
+                None => muted(
+                    "No projects yet. Pantheon makes one when a chat starts working in a new folder, or add your own.",
                     palette,
                 )
                 .px(px(10.))
                 .pb(px(6.))
                 .text_size(px(12.))
                 .into_any_element(),
-            );
+            });
         }
         for project in projects {
             let id = project.id.clone();

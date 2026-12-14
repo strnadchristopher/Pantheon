@@ -32,12 +32,42 @@ pub(crate) const FALLBACK_COLORS: [&str; 10] = [
 pub(crate) struct Project {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    /// The gateway sends `"color": null` for a project without a palette colour (a folder project).
+    #[serde(default, deserialize_with = "null_default")]
     pub color: String,
     #[serde(default)]
     pub instructions: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub auto_created: bool,
+}
+
+/// `null` reads as the type's default, as an absent key already does.
+fn null_default<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
+/// A `projects.list` reply as a page, or why it is not one. A shape mismatch carries serde's message
+/// (which field, which type) so the sidebar can say more than "unexpected response".
+pub(crate) fn decode_project_page(reply: Reply) -> Result<ProjectPage, String> {
+    match reply {
+        Reply::Result(result) => serde_json::from_value(result)
+            .map_err(|err| format!("Unexpected projects.list response: {err}")),
+        other => other.decode::<ListProjects>(),
+    }
+}
+
+/// One line of a load failure for the sidebar and Settings: whitespace collapsed, cut at `max` characters.
+pub(crate) fn one_line_reason(reason: &str, max: usize) -> String {
+    let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 impl Project {
@@ -1477,7 +1507,7 @@ impl Workspace {
 
     pub(super) fn finish_pantheon(&mut self, op: PantheonOp, reply: Reply, cx: &mut Context<Self>) {
         match op {
-            PantheonOp::Projects => match reply.decode::<ListProjects>() {
+            PantheonOp::Projects => match decode_project_page(reply) {
                 Ok(mut page) => {
                     // `not_modified` stands for the cached page it matched: install that page as a
                     // full reply would be (optimistic local edits are replaced either way).
@@ -2101,5 +2131,81 @@ mod tests {
             "revision_conflict"
         );
         assert_eq!(short_reason(""), "refused");
+    }
+
+    /// `projects.list` exactly as tui_gateway/methods_projects.py answers a client that sends no
+    /// `if_none_match` (tests/tui_gateway/test_projects_list_wire_shape.py pins the same shape):
+    /// no `etag`, a folder project's `color` is an explicit null, and a Windows folder path.
+    fn non_compact_projects_list() -> serde_json::Value {
+        serde_json::json!({
+            "projects": [
+                {
+                    "id": "p1", "slug": "plain", "name": "Plain", "description": null, "icon": null,
+                    "color": null, "board_slug": null, "primary_path": "C:\\Users\\Noah\\src\\plain",
+                    "instructions": "", "auto_created": false, "archived": false, "created_at": 1,
+                    "folders": [{
+                        "path": "C:\\Users\\Noah\\src\\plain", "label": null,
+                        "is_primary": true, "added_at": 1
+                    }]
+                },
+                {
+                    "id": "p2", "slug": "tinted", "name": "Tinted", "description": null, "icon": null,
+                    "color": "#4f9dff", "board_slug": null, "primary_path": null,
+                    "instructions": "Be brief", "auto_created": true, "archived": false,
+                    "created_at": 2, "folders": []
+                }
+            ],
+            "active_id": null
+        })
+    }
+
+    #[test]
+    fn the_non_compact_projects_list_decodes() {
+        let page = decode_project_page(Reply::Result(non_compact_projects_list()))
+            .expect("the gateway's own projects.list reply decodes");
+        assert_eq!(page.etag, None);
+        assert_eq!(page.not_modified, None);
+        assert_eq!(page.projects.len(), 2);
+        assert_eq!(page.projects[0].color, "");
+        assert!(!page.projects[0].auto_created);
+        assert_eq!(page.projects[1].color, "#4f9dff");
+        assert_eq!(page.projects[1].instructions.as_deref(), Some("Be brief"));
+        assert!(page.projects[1].auto_created);
+    }
+
+    #[test]
+    fn the_compact_projects_list_still_decodes() {
+        let mut reply = non_compact_projects_list();
+        reply["etag"] = "0123456789abcdef".into();
+        let page = decode_project_page(Reply::Result(reply)).unwrap();
+        assert_eq!(page.etag.as_deref(), Some("0123456789abcdef"));
+        let page = decode_project_page(Reply::Result(
+            serde_json::json!({"projects": [], "etag": "0123456789abcdef", "not_modified": true}),
+        ))
+        .unwrap();
+        assert_eq!(page.not_modified, Some(true));
+    }
+
+    #[test]
+    fn a_shape_mismatch_names_the_field_and_a_refusal_keeps_its_reason() {
+        let reason = decode_project_page(Reply::Result(
+            serde_json::json!({"projects": [{"id": "p", "name": null}]}),
+        ))
+        .unwrap_err();
+        assert!(reason.starts_with("Unexpected projects.list response: "));
+        assert!(reason.contains("expected a string"), "{reason}");
+        assert_eq!(
+            decode_project_page(Reply::Refused("permission denied".into())).unwrap_err(),
+            "permission denied"
+        );
+    }
+
+    #[test]
+    fn a_load_failure_shows_as_one_truncated_line() {
+        assert_eq!(one_line_reason("permission\n denied", 40), "permission denied");
+        let long = "x".repeat(100);
+        let line = one_line_reason(&long, 20);
+        assert_eq!(line.chars().count(), 20);
+        assert!(line.ends_with('…'));
     }
 }
