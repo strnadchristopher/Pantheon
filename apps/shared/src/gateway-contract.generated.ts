@@ -1055,7 +1055,7 @@ export interface GoalSnapshot {
   last_reason?: string | null
   wait_barrier?: WaitBarrierUntil | WaitBarrierTarget | null
 }
-/** ``hermes_cli/goals.py::GoalContract.to_dict``. */
+/** ``hermes_cli/goals/manager.py::GoalContract.to_dict``. */
 export interface GoalContractSnapshot {
   outcome?: string
   verification?: string
@@ -4894,6 +4894,7 @@ export interface PluginsManageResult {
   unchanged?: boolean | null
   restart_required?: boolean | null
   gateway_reloaded?: boolean | null
+  platforms_restarted?: string[] | null
   activation?: PluginActivation | null
   cleared_memory_provider?: boolean | null
   name?: string | null
@@ -5008,7 +5009,7 @@ export interface PluginSettingField {
   has_value?: boolean | null
 }
 export type PluginSettingFieldType = 'string' | 'number' | 'boolean' | 'enum' | 'secret' | 'json'
-/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). */
+/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving). */
 export interface PluginActivation {
   name: string
   key: string
@@ -5018,10 +5019,12 @@ export interface PluginActivation {
   missing_dependencies?: string[]
   missing_in?: PluginRestartTarget[]
   load_error?: string | null
+  dashboard_api_failed?: string[]
 }
 export interface PluginLiveNow {
   mcp_servers?: PluginLiveServer[]
   skills?: PluginLiveSkill[]
+  dashboard_apis?: string[]
 }
 /** One plugin MCP server connected at activation: its callable tool names, or the reason it did not connect. */
 export interface PluginLiveServer {
@@ -5174,6 +5177,9 @@ export interface ProjectCard {
   detail?: string | null
   model?: string | null
   pr?: BoardPullRequest | null
+  created_at?: number | null
+  moved_at?: number | null
+  dismissed_at?: number | null
 }
 export interface BoardPullRequest {
   number: number
@@ -5199,9 +5205,19 @@ export interface BoardActParams {
   project_id: string
   id: string
   revision: number
-  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss' | 'complete'
   expected_head_sha?: string
   expected_base?: string
+  model?: string
+  provider?: string
+}
+export interface BoardDeleteParams {
+  profile?: string | null
+  project_id: string
+  id: string
+}
+export interface BoardDeleteResult {
+  deleted: boolean
 }
 export interface BoardSettingsParams {
   profile?: string | null
@@ -7972,6 +7988,8 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   'projects.board.configure': { params: BoardConfigureParams; result: BoardSettings }
+  /** Delete a To Do card. A chat it was linked to is kept. */
+  'projects.board.delete': { params: BoardDeleteParams; result: BoardDeleteResult }
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
@@ -8075,6 +8093,7 @@ export const CANONICAL_RPC_METHODS = [
   'profiles.list',
   'projects.board.act',
   'projects.board.configure',
+  'projects.board.delete',
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',

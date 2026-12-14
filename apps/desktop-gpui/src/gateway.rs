@@ -31,6 +31,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/project_board_fixture.py"),
     "\n",
+    include_str!("../scripts/goal_fixture.py"),
+    "\n",
     include_str!("../scripts/plugin_routes.py"),
     "\n",
     include_str!("../scripts/workflow_routes.py"),

@@ -776,43 +776,60 @@ impl Workspace {
         } else {
             (&self.rows, self.listing, &self.cursor)
         };
+        // Set once the Drafts heading is drawn, so the first chat group below
+        // it gets the roomier gap between groups.
+        let mut headed = false;
         if !history {
-            rows.extend(
-                self.parked_drafts
-                    .iter()
-                    .rev()
-                    // A board chat's words wait for that chat, not in the list.
-                    .filter(|draft| !draft.board)
-                    .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
-                    .filter(|draft| {
-                        draft
-                            .stored
-                            .as_ref()
-                            .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
-                    })
-                    .map(|draft| {
-                        let id = draft.key;
-                        let title = draft
-                            .text
-                            .lines()
-                            .next()
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or(draft.title.as_str())
-                            .to_owned();
-                        button(("open-draft", id), "", palette)
-                            .relative()
-                            .w_full()
-                            .flex_none()
-                            .child(row_title(title))
-                            .children(probe::region(
-                                &self.probe,
-                                format!("parked-draft-{id}"),
-                                None,
-                            ))
-                            .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
-                            .into_any_element()
-                    }),
-            );
+            let drafts: Vec<_> = self
+                .parked_drafts
+                .iter()
+                .rev()
+                // A board chat's words wait for that chat, not in the list.
+                .filter(|draft| !draft.board)
+                .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
+                .filter(|draft| {
+                    draft
+                        .stored
+                        .as_ref()
+                        .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
+                })
+                .collect();
+            if !drafts.is_empty() {
+                headed = true;
+                rows.push(
+                    muted("Drafts", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "group-Drafts", None))
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(10.))
+                        .pt(px(4.))
+                        .text_size(px(12.))
+                        .into_any_element(),
+                );
+            }
+            rows.extend(drafts.into_iter().map(|draft| {
+                let id = draft.key;
+                let title = draft
+                    .text
+                    .lines()
+                    .next()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(draft.title.as_str())
+                    .to_owned();
+                button(("open-draft", id), "", palette)
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(row_title(title))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("parked-draft-{id}"),
+                        None,
+                    ))
+                    .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
+                    .into_any_element()
+            }));
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -893,7 +910,7 @@ impl Workspace {
                     (label.to_owned(), label.to_owned())
                 };
                 if key != group {
-                    let first = group.is_empty();
+                    let first = group.is_empty() && !headed;
                     group = key;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
@@ -1446,7 +1463,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette_for(window.appearance());
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return div().into_any_element();
         };
         let probe = (tile.key == self.active)
@@ -2241,6 +2258,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["slashSkills"] = tile.slash.names().into();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
@@ -2313,6 +2331,11 @@ impl Workspace {
             "git": tile.live_activity.git.is_some(),
             "changedFiles": tile.live_activity.git.as_ref().map(|git| git.changed),
             "reviewFiles": tile.live_activity.files.as_ref().map(Vec::len),
+            "goal": tile.live_activity.goal.state(tile.running).map(|goal| json!({
+                "state": goal.key(),
+                "label": tile.live_activity.goal.label(goal),
+                "turns": tile.live_activity.goal.turns(),
+            })),
         });
         state["transcriptScrollOffset"] =
             json!(f32::from(tile.list.logical_scroll_top().offset_in_item));
@@ -3648,9 +3671,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                // To Do text is never sent from its editor (Start is explicit), and
-                // Enter in a project field saves that field.
-                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                // Enter in the board composer adds a task to Triage, Enter in the
+                // To Do editor starts it, and Enter in a project field saves that field.
+                if a.board_composer_send(w, cx)
+                    || a.board_body_enter(w, cx)
+                    || a.board_fields_enter(w, cx)
+                {
                     cx.notify();
                 } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
@@ -3963,6 +3989,7 @@ impl Render for Workspace {
                 },
             )
             .children(self.board_ghost(palette))
+            .children(self.board_card_menu(palette, cx))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(

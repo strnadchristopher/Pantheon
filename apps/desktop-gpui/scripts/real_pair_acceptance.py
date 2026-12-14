@@ -994,6 +994,47 @@ def open_elsewhere(j, check):
         probe.close()
 
 
+@step
+def slash_skills(j, check):
+    """`/` lists skills above the composer; Tab completes one and sending runs it."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    type_into_draft(w, "/")
+    frame = soft_wait(w, lambda f: "real-pair-demo" in f["state"]["slashSkills"], 15) or w.read()
+    check("a bare / lists the user's skills", "real-pair-demo" in frame["state"]["slashSkills"],
+          frame["state"]["slashSkills"][:8])
+    check("the list is drawn above the composer", "composer-slash-popover" in frame["anchors"])
+    shot(w, j.out, "slash-open")
+    w.ids.type_ascii("real-pair")
+    frame = soft_wait(w, lambda f: f["state"]["slashSkills"][:1] == ["real-pair-demo"], 10) or w.read()
+    check("typing narrows the list", frame["state"]["slashSkills"][:1] == ["real-pair-demo"],
+          frame["state"]["slashSkills"][:8])
+    w.ids.key("Escape")
+    frame = soft_wait(w, lambda f: not f["state"]["slashSkills"], 5) or w.read()
+    check("Escape closes the list and keeps the draft", not frame["state"]["slashSkills"]
+          and frame["state"]["draft"] == "/real-pair", frame["state"]["draft"])
+    w.ids.type_ascii("-d")
+    wait(w, lambda f: f["state"]["slashSkills"][:1] == ["real-pair-demo"], "the list did not reopen", 10)
+    w.ids.key("Tab")
+    frame = soft_wait(w, lambda f: f["state"]["draft"] == "/real-pair-demo ", 5) or w.read()
+    check("Tab completes the skill and closes the list", frame["state"]["draft"] == "/real-pair-demo "
+          and not frame["state"]["slashSkills"], frame["state"]["draft"])
+    w.ids.type_ascii("check the fixture")
+    text = "/real-pair-demo check the fixture"
+    w.state(draft=text)
+    before = len(w.read()["state"]["messages"])
+    press_send(w, text)
+    frame = soft_wait(w, lambda f: ["user", text] in f["state"]["messages"][max(0, before - 1):], 30) or w.read()
+    check("the bubble shows the typed invocation", ["user", text] in frame["state"]["messages"],
+          frame["state"]["messages"][-2:])
+    wait(w, lambda f: not f["state"]["running"] and f["state"]["messages"][-1][0] == "assistant",
+         "the skill turn did not finish", 40)
+    chat = b.chat_to("REAL_PAIR_SKILL_BODY")
+    check("the model received the skill's body", chat is not None and "check the fixture" in chat["last_user"],
+          chat and chat["last_user"][:300])
+    shot(w, j.out, "slash-sent")
+
+
 # ── runner ──────────────────────────────────────────────────────────────────────────────────
 
 

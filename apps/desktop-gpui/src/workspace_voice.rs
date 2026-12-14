@@ -330,7 +330,7 @@ impl Workspace {
             return;
         }
         self.voice.consent_for = None;
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if tile.refreshing || tile.recorder.is_some() || tile.transcribing {
@@ -401,7 +401,7 @@ impl Workspace {
         let Some(call) = self.voice.call.as_ref().filter(|call| call.tile == key) else {
             return;
         };
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(snapshot) = tile.session.as_ref() else {

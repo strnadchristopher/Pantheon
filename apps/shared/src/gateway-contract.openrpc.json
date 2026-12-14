@@ -7786,7 +7786,9 @@
               "shelve",
               "retry",
               "reopen",
-              "merge"
+              "merge",
+              "dismiss",
+              "complete"
             ],
             "title": "Action",
             "type": "string"
@@ -7799,6 +7801,16 @@
           "expected_base": {
             "default": "",
             "title": "Expected Base",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "title": "Provider",
             "type": "string"
           }
         },
@@ -7871,6 +7883,51 @@
           }
         },
         "title": "BoardConfigureParams",
+        "type": "object"
+      },
+      "BoardDeleteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ],
+        "title": "BoardDeleteParams",
+        "type": "object"
+      },
+      "BoardDeleteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "BoardDeleteResult",
         "type": "object"
       },
       "BoardListResult": {
@@ -21701,7 +21758,7 @@
       },
       "GoalContractSnapshot": {
         "additionalProperties": false,
-        "description": "``hermes_cli/goals.py::GoalContract.to_dict``.",
+        "description": "``hermes_cli/goals/manager.py::GoalContract.to_dict``.",
         "properties": {
           "outcome": {
             "default": "",
@@ -31653,7 +31710,7 @@
       },
       "PluginActivation": {
         "additionalProperties": false,
-        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).",
+        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).",
         "properties": {
           "name": {
             "title": "Name",
@@ -31719,6 +31776,13 @@
             ],
             "default": null,
             "title": "Load Error"
+          },
+          "dashboard_api_failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Api Failed",
+            "type": "array"
           }
         },
         "required": [
@@ -31981,6 +32045,13 @@
               "$ref": "#/components/schemas/PluginLiveSkill"
             },
             "title": "Skills",
+            "type": "array"
+          },
+          "dashboard_apis": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Apis",
             "type": "array"
           }
         },
@@ -32684,6 +32755,21 @@
             ],
             "default": null,
             "title": "Gateway Reloaded"
+          },
+          "platforms_restarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Platforms Restarted"
           },
           "activation": {
             "anyOf": [
@@ -35557,6 +35643,42 @@
               }
             ],
             "default": null
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "moved_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Moved At"
+          },
+          "dismissed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissed At"
           }
         },
         "required": [
@@ -56323,6 +56445,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.board.delete",
+      "summary": "Delete a To Do card. A chat it was linked to is kept.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardDeleteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardDeleteResult"
         }
       }
     },

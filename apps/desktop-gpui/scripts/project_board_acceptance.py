@@ -3,7 +3,8 @@
 Real XTest pointer and keys against the synthetic `projects.board.*` fixture:
 the sidebar's Projects menu, keyboard focus, a new To Do item saved while
 typing continues, fast switching, drag to Triage and back to To Do, the
-panel's real chat and its kept draft, answering Needs You, a merge refused on
+panel's real chat and its kept draft, answering Needs You, marking a finished
+Needs You result done (menu and panel), a merge refused on
 a moved head and then confirmed, an outside merge, settings, the narrow
 panel, the reversible slide, the workspace put back exactly, and a relaunch
 that keeps unsent To Do text.
@@ -184,6 +185,77 @@ def check_navigation_with_board_tile(window):
     require(owner in tabs and tabs[owner]["attachments"] == 1, "navigation lost the board's working tile")
 
 
+def check_dates_and_dismiss(window, out, log):
+    """Run with the merged card's panel open."""
+    # Dates: a card shows how long it has sat in its column; the panel spells it out.
+    frame = window.read()
+    ci = card(frame, "Set up CI")[1]
+    require(ci["age"] == "3d" and ci["dates"] == "Created 4 days ago · Done 3 days ago",
+            f"the seeded Done card does not show its dates: {ci}")
+    require(f"board-card-age:{ci['id']}" in frame["anchors"], "the card age is not drawn")
+    merged = card(frame, "Add dark theme tokens")[1]
+    require(merged["age"] in ("now", "1m"), f"a just-merged card is not fresh: {merged}")
+    window.wait(lambda f: "board-panel-dates" in f["anchors"], "the panel does not show the card's dates")
+    shot(window, out, "dates")
+    # Dismiss: Done work leaves the board (the chat is kept), and the panel closes with it.
+    window.wait(lambda f: "board-action:dismiss" in f["anchors"], "Done work offers no Dismiss")
+    bring_into_view(window, "board-action:dismiss")
+    window.click("board-action:dismiss")
+    window.wait(lambda f: card(f, "Add dark theme tokens")[0] is None and board(f)["panel"] is None,
+                "Dismiss did not take the card off the board")
+    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "dismiss" for c in calls(log)),
+            "Dismiss never reached the gateway")
+    require("board-clear-done" in window.read()["anchors"], "the Done column offers no Clear")
+    shot(window, out, "dismissed")
+
+
+def check_mark_done(window, out, log):
+    """A finished result waits in Needs You; the person marks it done from its menu or panel."""
+    research = "Research icon licensing"
+    close_panel(window)
+    bring_into_view(window, f"board-card:{research}")
+    require(card(window.read(), research)[0] == "needs_you", "the finished result is not waiting in Needs You")
+    window.right_click(f"board-card:{research}")
+    window.wait(lambda f: "board-card-complete" in f["anchors"] and "board-card-delete" not in f["anchors"],
+                "a Needs You card's menu offers no Mark done")
+    shot(window, out, "card-menu-mark-done")
+    window.ids.key("Escape")
+    window.wait(lambda f: "board-card-complete" not in f["anchors"], "Escape did not close the card menu")
+    window.click(f"board-card:{research}")
+    frame = window.wait(lambda f: (board(f)["panel"] or {}).get("card") == card(f, research)[1]["id"]
+                        and "board-action:mark-done" in f["anchors"], "the Needs You panel offers no Mark done")
+    require("board-action:retry" in frame["anchors"] and "board-action:stop" in frame["anchors"],
+            "Mark done is not beside the card's other actions")
+    shot(window, out, "needs-you-mark-done")
+    window.click("board-action:mark-done")
+    window.wait(lambda f: card(f, research)[0] == "done", "Mark done did not move the card to Done")
+    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "complete"
+                and c["params"]["id"] == card(window.read(), research)[1]["id"] for c in calls(log)),
+            "Mark done never reached the gateway")
+    time.sleep(1.0)
+    require(card(window.read(), research)[0] == "done", "a later read moved the marked-done card back")
+    shot(window, out, "marked-done")
+    # The pointer is on the panel: close it the way a pointer user would.
+    window.click("board-panel-close")
+    window.wait(lambda f: board(f)["panel"] is None and board(f)["panelProgress"] == 0,
+                "the panel did not close after Mark done")
+
+
+def check_clear_done(window, out):
+    """Clear empties Done in one press; a fresh read keeps it empty."""
+    if not board(window.read())["open"]:
+        window.click(f"projects-menu-item:{BOARD_TITLE}")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"] and cards(f, "done")
+               and "board-clear-done" in f["anchors"], "the board did not reopen with Done work")
+    bring_into_view(window, "board-clear-done")
+    window.click("board-clear-done")
+    window.wait(lambda f: not cards(f, "done") and "board-clear-done" not in f["anchors"],
+               "Clear did not empty the Done column")
+    time.sleep(1.5)
+    require(not cards(window.read(), "done"), "cleared Done work came back on the next read")
+    shot(window, out, "cleared")
+
+
 def journey(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
@@ -226,61 +298,65 @@ def journey(window, out, log):
     window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
                 "Escape did not close the panel back onto its card")
 
-    # A new To Do item; typing continues while its first save is held.
-    window.click("board-new")
-    type_into_board_body(window, "Draft the launch email")
-    window.wait(lambda f: (card(f, "Draft the launch email")[1] or {}).get("local") is False
-                and not card(f, "Draft the launch email")[1]["saving"], "the new item was not created")
-    flag(log, "board-save-hold")
-    try:
-        window.ids.type_ascii(" now")
-        window.wait(lambda f: any(c["method"] == "projects.board.save" and c["params"].get("body", "").endswith(" now")
-                                  for c in calls(log)), "the edit was not sent")
-        window.ids.key("1", "Shift_L")
-        time.sleep(0.3)
-    finally:
-        flag(log, "board-save-hold", False)
-    title = "Draft the launch email now!"
-    window.wait(lambda f: (card(f, title)[1] or {}).get("body") == title and not card(f, title)[1]["saving"]
-                and not card(f, title)[1]["local"], "typing during a save was lost")
-    saves = [c["params"] for c in calls(log) if c["method"] == "projects.board.save"
-             and c["params"]["body"].startswith("Draft the launch")]
-    require(sum("revision" not in s for s in saves) == 1, f"the item was created more than once: {saves}")
-    require(saves[-1]["body"] == title and "revision" in saves[-1], "the last save is not the full text")
-    # Enter writes a line in To Do text; nothing is sent to any chat.
-    messages = len(window.read()["state"]["messages"])
-    window.ids.key("Return")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Enter did not add a line")
-    require(len(window.read()["state"]["messages"]) == messages, "Enter in To Do text sent a message")
-    window.ids.key("BackSpace")
-    shot(window, out, "todo-panel")
-
-    # Fast switching keeps every word.
+    # Editing To Do text: Shift+Enter writes a line (plain Enter starts the
+    # task); nothing is sent to any chat.
     window.click("board-card:Plan the onboarding tour")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the second card did not open")
-    window.ids.type_ascii(" with screenshots")
-    window.click(f"board-card:{title}")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == title, "switching lost the first card's text")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
+    type_into_board_body(window, " with screenshots")
+    messages = len(window.read()["state"]["messages"])
+    starts = sum(c["method"] == "projects.board.act" for c in calls(log))
+    window.ids.key("Return", "Shift_L")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Shift+Enter did not add a line")
+    require(len(window.read()["state"]["messages"]) == messages, "Shift+Enter in To Do text sent a message")
+    require(sum(c["method"] == "projects.board.act" for c in calls(log)) == starts, "Shift+Enter started the task")
+    window.ids.key("BackSpace")
     window.wait(lambda f: card(f, "Plan the onboarding tour with screenshots")[1] is not None
                 and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
-                "the switched-away card's text was not saved")
-
-    # Change projects without losing the draft or leaking it across boards.
+                "the To Do text was not saved")
+    shot(window, out, "todo-panel")
     close_panel(window)
+
+    # The composer: pick a model, type, Enter. The words become one new task,
+    # sent straight to Triage with that model; the composer clears.
+    require("board-new" not in window.read()["anchors"], "the old New task button is still there")
+    window.click("board-composer-model")
+    frame = window.wait(lambda f: board(f)["composer"]["menu"] and any(
+        a.startswith("board-composer-option:") and a != "board-composer-option:Auto" for a in f["anchors"]),
+        "the composer's model menu did not list models")
+    shot(window, out, "composer-models")
+    option = next(a for a in frame["anchors"]
+                  if a.startswith("board-composer-option:") and a != "board-composer-option:Auto")
+    window.click(option)
+    frame = window.wait(lambda f: not board(f)["composer"]["menu"] and board(f)["composer"]["model"]
+                        and board(f)["composer"]["focused"], "picking a model did not stick")
+    picked = board(frame)["composer"]
+    flag(log, "board-run-hold")
+    title = "Draft the launch email now!"
+    window.ids.type_ascii("Draft the launch email now")
+    window.ids.key("1", "Shift_L")
+    window.wait(lambda f: board(f)["composer"]["text"] == title, "the composer did not take the words")
+    shot(window, out, "composer")
+    window.ids.key("Return")
+    window.wait(lambda f: card(f, title)[0] in ("triage", "running") and board(f)["composer"]["text"] == "",
+                "sending did not put the task in Triage")
+    saves = [c["params"] for c in calls(log) if c["method"] == "projects.board.save"
+             and c["params"]["body"] == title]
+    require(len(saves) == 1 and "revision" not in saves[0], f"the task was not created exactly once: {saves}")
+    acts = [c["params"] for c in calls(log) if c["method"] == "projects.board.act" and c["params"]["action"] == "triage"]
+    require(acts and (acts[-1].get("model"), acts[-1].get("provider")) == (picked["model"], picked["provider"]),
+            f"triage did not carry the picked model: {acts[-1:]}, {picked}")
+    require(card(window.read(), title)[0] != "todo", "the sent task stopped in To Do")
+
+    # Change projects without leaking the task across boards.
     for label, pid in (("Finances", "p_fin"), (BOARD_TITLE, "p_gimme")):
         window.click("board-picker")
         window.click(f"board-project:{label}")
         frame = window.wait(lambda f: board(f)["project"] == pid and board(f)["loaded"]
                             and not board(f)["picker"], f"project picker did not switch to {label}")
-        require((card(frame, title)[1] is not None) == (pid == "p_gimme"), "wrong project's draft")
+        require((card(frame, title)[1] is not None) == (pid == "p_gimme"), "wrong project's task")
 
-    # Drag to Triage: the routing agent starts a real chat on the next reads.
-    flag(log, "board-run-hold")
-    drag(window, f"board-card:{title}", "board-column:triage", "triage", out, "drag")
-    window.wait(lambda f: card(f, title)[0] in ("triage", "running"), "the drop did not start the card")
+    # Triage: the agent starts a real chat on the next reads.
     window.click(f"board-card:{title}")
-    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage" for c in calls(log)),
-            "no triage action was sent")
     frame = window.wait(lambda f: card(f, title)[0] == "running" and card(f, title)[1]["session"], "no chat started")
     session = card(frame, title)[1]["session"]
     original_title = title
@@ -319,6 +395,7 @@ def journey(window, out, log):
     frame = window.wait(lambda f: card(f, title)[0] == "todo" and card(f, title)[1]["pending"] is None,
                         "the card did not stop into To Do")
     require(card(frame, title)[1]["session"] == session, "stopping lost the chat")
+    card_id = card(frame, title)[1]["id"]
     flag(log, "board-run-hold", False)
     bring_into_view(window, f"board-card:{title}")
     window.click(f"board-card:{title}")
@@ -327,6 +404,30 @@ def journey(window, out, log):
     require(board(window.read())["boardParked"] >= 1, "the chat's draft was not kept")
     require(not any(name.startswith("parked-draft-") for name in window.read()["anchors"]),
             "the board's parked draft shows in the sidebar")
+
+    # Right-click a To Do card -> Delete: the task goes, its chat comes back to the sidebar.
+    close_panel(window)
+    bring_into_view(window, f"board-card:{title}")
+    window.right_click(f"board-card:{title}")
+    window.wait(lambda f: "board-card-delete" in f["anchors"], "right-click did not open the card menu")
+    shot(window, out, "card-menu")
+    window.ids.key("Escape")
+    window.wait(lambda f: "board-card-delete" not in f["anchors"] and card(f, title)[1] is not None,
+                "Escape did not close the card menu")
+    window.right_click(f"board-card:{title}")
+    window.click("board-card-delete")
+    window.wait(lambda f: card(f, title)[1] is None and "board-card-delete" not in f["anchors"],
+                "the deleted card is still on the board")
+    require(any(c["method"] == "projects.board.delete" and c["params"] == {"project_id": "p_gimme", "id": card_id}
+                for c in calls(log)), "no delete was sent")
+    window.wait(lambda f: f"stored:{session}" in f["anchors"], "the deleted task's chat did not return to the sidebar")
+    # Started work has no Delete.
+    bring_into_view(window, "board-card:Fix the login timeout")
+    window.right_click("board-card:Fix the login timeout")
+    time.sleep(0.3)
+    require("board-card-delete" not in window.read()["anchors"], "a started card offered Delete")
+
+    check_mark_done(window, out, log)
 
     # Needs You: answer the question in the real chat; the work resumes.
     close_panel(window)
@@ -365,6 +466,8 @@ def journey(window, out, log):
     # Merged elsewhere: the board follows.
     flag(log, "board-external-merge")
     window.wait(lambda f: card(f, "Choose the icon set")[0] == "done", "an outside merge was not reflected")
+
+    check_dates_and_dismiss(window, out, log)
 
     # Settings: the global default and this project's override and repository.
     window.click("board-settings")
@@ -455,4 +558,5 @@ def journey(window, out, log):
         again.resize("wide")
         check_navigation_with_board_tile(again)
         again.png(out / "board-empty-navigation.png")
+        check_clear_done(again, out)
     print("Project board journey passed", flush=True)

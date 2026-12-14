@@ -122,35 +122,9 @@ pub(crate) fn session_name(
         .min_w_0()
         .gap(px(8.))
         .child(slot)
-        .child(match project {
-            None => row().flex_1().min_w_0().child(title),
-            Some(project) => {
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_shrink()
-                            .min_w_0()
-                            .max_w(relative(0.45))
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .text_color(
-                                project_ink(&project.color, palette)
-                                    .opacity(if unread || selected { 1. } else { 0.8 }),
-                            )
-                            .child(super::row_fade::Leaf(StyledText::new(project.name.clone()))),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(4.))
-                            .text_color(palette.muted.opacity(0.8))
-                            .child(super::row_fade::Leaf(StyledText::new("/"))),
-                    )
-                    .child(title)
-            }
-        })
+        // The row's leading bar carries the project colour; the title gets
+        // the whole width rather than sharing it with the project's name.
+        .child(row().flex_1().min_w_0().child(title))
 }
 
 #[derive(Clone, Debug, PartialEq)]

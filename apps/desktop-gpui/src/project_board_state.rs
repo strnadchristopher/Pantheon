@@ -10,8 +10,10 @@ use gpui::{
 };
 use hermes_desktop_gpui::{
     gateway::Reply,
+    model_catalog::ModelChoice,
     project_board::{
-        self as model, Action, Begin, Board, BoardSettings, Memory, PrMode, SavedDraft, Status,
+        self as model, Action, Begin, Board, BoardSettings, Delete, Memory, PrMode, SavedDraft,
+        Status,
     },
     sidebar_motion::Motion,
     workspace_lifecycle::OverlayAction,
@@ -53,6 +55,18 @@ pub(crate) enum BoardOp {
         project: Option<String>,
         token: u64,
     },
+    Delete {
+        project: String,
+        id: String,
+    },
+}
+
+/// The right-click menu on a card: Delete on To Do, Mark done on Needs You.
+pub(crate) struct CardMenu {
+    pub card: String,
+    pub position: Point<Pixels>,
+    /// A Needs You card: the menu offers Mark done instead of Delete.
+    pub complete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,17 +194,26 @@ pub(crate) struct Boards {
     pub scroll: ScrollHandle,
     pub focus: Option<FocusHandle>,
     pub picker_focus: Option<FocusHandle>,
-    pub new_focus: Option<FocusHandle>,
     pub card_focus: BTreeMap<String, FocusHandle>,
     focused_card: Option<String>,
     focus_next: Option<FocusNext>,
     pub confirm: Option<MergeConfirm>,
+    pub card_menu: Option<CardMenu>,
+    pub card_menu_focus: Option<FocusHandle>,
     pub global: Load<BoardSettings>,
     pub settings: BTreeMap<String, Load<BoardSettings>>,
     /// A refused settings change, by project ("" for the global default).
     pub settings_note: BTreeMap<String, String>,
     configuring: BTreeMap<String, Configuring>,
     pub fields: Option<Fields>,
+    /// The composer at the bottom: each send is a new task, straight to Triage.
+    pub composer: Option<Entity<Editor>>,
+    /// The composer's model; `None` lets triage route it.
+    pub composer_model: Option<ModelChoice>,
+    pub composer_menu: bool,
+    composer_menu_closed: Option<Instant>,
+    /// Model picks waiting for their task's Start, by card id.
+    picks: BTreeMap<String, ModelChoice>,
 }
 
 impl Boards {
@@ -228,16 +251,22 @@ impl Boards {
             scroll: ScrollHandle::new(),
             focus: None,
             picker_focus: None,
-            new_focus: None,
             card_focus: BTreeMap::new(),
             focused_card: None,
             focus_next: None,
             confirm: None,
+            card_menu: None,
+            card_menu_focus: None,
             global: Load::Idle,
             settings: BTreeMap::new(),
             settings_note: BTreeMap::new(),
             configuring: BTreeMap::new(),
             fields: None,
+            composer: None,
+            composer_model: None,
+            composer_menu: false,
+            composer_menu_closed: None,
+            picks: BTreeMap::new(),
         }
     }
 
@@ -276,6 +305,19 @@ impl Boards {
     /// The picker's own click that follows a press which just closed its menu.
     pub(crate) fn picker_just_closed(&self) -> bool {
         self.picker_closed
+            .is_some_and(|at| at.elapsed() < CLICK_AFTER_DROP)
+    }
+
+    /// A press outside the composer's model menu closed it.
+    pub(crate) fn close_composer_menu(&mut self) {
+        if std::mem::take(&mut self.composer_menu) {
+            self.composer_menu_closed = Some(Instant::now());
+        }
+    }
+
+    /// The model pill's own click that follows a press which just closed its menu.
+    pub(crate) fn composer_menu_just_closed(&self) -> bool {
+        self.composer_menu_closed
             .is_some_and(|at| at.elapsed() < CLICK_AFTER_DROP)
     }
 
@@ -323,6 +365,16 @@ impl Boards {
 }
 
 impl Workspace {
+    /// Older gateways have no `projects.board.delete`: they get no Delete.
+    pub(crate) fn board_delete_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == "project-board-delete-v1")
+        })
+    }
+
     pub(crate) fn board_supported(&self) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| {
             runtime
@@ -460,6 +512,7 @@ impl Workspace {
         }
         self.boards.picker = false;
         self.boards.confirm = None;
+        self.boards.card_menu = None;
         self.boards.board(&project);
         self.list_board(cx);
         self.read_board_settings(Some(project), cx);
@@ -481,6 +534,7 @@ impl Workspace {
         self.boards.open = false;
         self.boards.picker = false;
         self.boards.confirm = None;
+        self.boards.card_menu = None;
         self.boards.press = None;
         self.boards.drag = None;
         self.boards.focus_next = None;
@@ -577,6 +631,7 @@ impl Workspace {
         self.boards.closing = None;
         self.boards.confirm = None;
         self.boards.picker = false;
+        self.boards.card_menu = None;
         if !self.boards.panel_motion.open() {
             self.boards.panel_motion.set(
                 true,
@@ -601,15 +656,6 @@ impl Workspace {
     }
 
     /// A new To Do item at the top of To Do, open in the panel.
-    pub(crate) fn new_board_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.boards.project.clone() else {
-            return;
-        };
-        let id = uuid::Uuid::new_v4().to_string();
-        self.boards.board(&project).create(id.clone());
-        self.open_board_card(id, window, cx);
-    }
-
     /// Close the panel. Its text and chat draft are kept; the card keeps focus.
     pub(crate) fn close_board_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.boards.panel.take() else {
@@ -786,19 +832,90 @@ impl Workspace {
         }
     }
 
-    /// Enter in the To Do editor writes a new line; it never sends anything.
-    pub(crate) fn board_body_newline(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some((_, editor)) = &self.boards.body else {
+    /// Enter in the board's composer: the words become a new task and go
+    /// straight to Triage with the chosen model. True when the composer had focus.
+    pub(crate) fn board_composer_send(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.boards.composer.clone() else {
             return false;
         };
         if !editor.read(cx).focus.is_focused(window) {
             return false;
         }
-        editor.update(cx, |editor, cx| {
-            if !editor.is_composing() {
-                editor.insert("\n", cx);
+        self.submit_board_composer(cx);
+        true
+    }
+
+    pub(crate) fn submit_board_composer(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.boards.composer.clone() else {
+            return;
+        };
+        let (text, composing) = {
+            let editor = editor.read(cx);
+            (editor.text.trim().to_owned(), editor.is_composing())
+        };
+        let Some(project) = self.boards.project.clone() else {
+            return;
+        };
+        if composing || text.is_empty() || self.boot != Boot::Ready {
+            return;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let board = self.boards.board(&project);
+        board.create(id.clone());
+        board.edit(&id, &text);
+        if let Some(choice) = self.boards.composer_model.clone() {
+            self.boards.picks.insert(id.clone(), choice);
+        }
+        editor.update(cx, |editor, cx| editor.set_text(String::new(), cx));
+        self.board_act(id, Action::Triage, cx);
+    }
+
+    pub(crate) fn choose_composer_model(
+        &mut self,
+        choice: Option<ModelChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.boards.composer_model = choice;
+        self.boards.composer_menu = false;
+        if let Some(editor) = &self.boards.composer {
+            editor.read(cx).focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_composer_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.boards.composer_menu && !self.boards.composer_menu_just_closed() {
+            self.boards.composer_menu = true;
+            if self.models.catalog.is_none() {
+                self.warm_model_catalog(cx);
             }
-        });
+        } else {
+            self.boards.composer_menu = false;
+        }
+        cx.notify();
+    }
+
+    /// Enter in the To Do editor starts the todo, like Start (Shift+Enter
+    /// still writes a new line). Empty text or a composing IME does nothing.
+    pub(crate) fn board_body_enter(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some((panel, editor)) = &self.boards.body else {
+            return false;
+        };
+        let (focused, ready) = {
+            let editor = editor.read(cx);
+            (
+                editor.focus.is_focused(window),
+                !editor.is_composing() && !editor.text.trim().is_empty(),
+            )
+        };
+        if !focused {
+            return false;
+        }
+        if ready {
+            let id = panel.card.clone();
+            self.board_act(id, Action::Triage, cx);
+        }
         true
     }
 
@@ -1012,7 +1129,7 @@ impl Workspace {
 
     // --- actions -------------------------------------------------------------------
 
-    /// Start, Stop, Retry or Reopen. Merge first asks (see `begin_merge`).
+    /// Start, Stop, Retry, Reopen or Dismiss. Merge first asks (see `begin_merge`).
     pub(crate) fn board_act(&mut self, id: String, action: Action, cx: &mut Context<Self>) {
         let Some(project) = self.boards.project.clone() else {
             return;
@@ -1043,6 +1160,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Clear the Done column: every finished card leaves the board, chats kept.
+    pub(crate) fn dismiss_done(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.boards.project.clone() else {
+            return;
+        };
+        for id in self.boards.board(&project).dismissable() {
+            let token = self.boards.next_token();
+            if let Begin::Send(revision) =
+                self.boards
+                    .board(&project)
+                    .begin_act(&id, Action::Dismiss, token)
+            {
+                self.send_board_act(
+                    project.clone(),
+                    id,
+                    Action::Dismiss,
+                    revision,
+                    token,
+                    None,
+                    cx,
+                );
+            }
+        }
+        self.sync_board_panel(cx);
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_board_act(
         &mut self,
@@ -1055,6 +1199,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (expected_head_sha, expected_base) = merge.unzip();
+        let pick = (action == Action::Triage)
+            .then(|| self.boards.picks.get(&id).cloned())
+            .flatten();
+        let (pick_model, pick_provider) = pick.map(|c| (c.model, c.provider)).unzip();
         let sent = self.call(
             Operation::Board(BoardOp::Act {
                 project: project.clone(),
@@ -1068,6 +1216,8 @@ impl Workspace {
                 action,
                 expected_head_sha,
                 expected_base,
+                model: pick_model,
+                provider: pick_provider,
             },
             cx,
         );
@@ -1075,6 +1225,124 @@ impl Workspace {
             self.boards
                 .board(&project)
                 .act_refused(&id, token, "Offline");
+        }
+    }
+
+    /// Right-click (or the menu key) on a To Do or Needs You card.
+    pub(crate) fn open_board_card_menu(
+        &mut self,
+        id: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.boards.drag.is_some() {
+            return;
+        }
+        let status = self.boards.current().and_then(|(project, board)| {
+            board
+                .view(project, &id)
+                .filter(|view| view.pending.is_none())
+                .map(|view| view.status)
+        });
+        let complete = match status {
+            Some(Status::Todo) if self.board_delete_supported() => false,
+            Some(Status::NeedsYou) => true,
+            _ => return,
+        };
+        self.boards.press = None;
+        self.boards.picker = false;
+        let focus = self
+            .boards
+            .card_menu_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.boards.card_menu = Some(CardMenu {
+            card: id,
+            position,
+            complete,
+        });
+        focus.focus(window);
+        cx.notify();
+    }
+
+    /// From the keyboard: at the card's lower right.
+    pub(crate) fn board_card_menu_from_keys(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.boards.card_bounds.borrow().get(&id).copied();
+        let position = bounds.map_or_else(
+            || gpui::point(gpui::px(240.), gpui::px(120.)),
+            |bounds| gpui::point(bounds.right() - gpui::px(6.), bounds.bottom() - gpui::px(4.)),
+        );
+        self.open_board_card_menu(id, position, window, cx);
+    }
+
+    /// Close the menu; focus goes back to its card.
+    pub(crate) fn close_board_card_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.boards.card_menu.take() else {
+            return false;
+        };
+        self.boards.focus_next = Some(FocusNext::Card(menu.card));
+        cx.notify();
+        true
+    }
+
+    /// Mark done from the card's menu: the same request as the panel's button.
+    pub(crate) fn complete_board_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.boards.card_menu = None;
+        self.boards.focus_next = Some(FocusNext::Card(id.clone()));
+        self.board_act(id, Action::Complete, cx);
+    }
+
+    /// Delete a To Do card. A chat it was shelved from stays a regular chat.
+    pub(crate) fn delete_board_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.boards.card_menu = None;
+        let Some(project) = self.boards.project.clone() else {
+            return;
+        };
+        let editing = self
+            .boards
+            .body
+            .as_ref()
+            .is_some_and(|(panel, _)| panel.project == project && panel.card == id);
+        if editing {
+            // Its words go with it; nothing is saved on the way out.
+            self.boards.body = None;
+        }
+        match self.boards.board(&project).delete(&id) {
+            Delete::Gone | Delete::AfterSave => {}
+            Delete::Send => self.send_board_delete(project, id, cx),
+            Delete::Busy => {
+                self.boards.focus_next = Some(FocusNext::Card(id));
+                cx.notify();
+                return;
+            }
+        }
+        // The panel shows nothing now if it showed this card.
+        self.sync_board_panel(cx);
+        self.boards.focus_next = Some(FocusNext::Board);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn send_board_delete(&mut self, project: String, id: String, cx: &mut Context<Self>) {
+        let sent = self.call(
+            Operation::Board(BoardOp::Delete {
+                project: project.clone(),
+                id: id.clone(),
+            }),
+            model::DeleteCard {
+                project_id: project.clone(),
+                id: id.clone(),
+            },
+            cx,
+        );
+        if !sent {
+            self.boards.board(&project).delete_refused(&id, "Offline");
         }
     }
 
@@ -1549,6 +1817,10 @@ impl Workspace {
             BoardOp::Save { project, id } => match reply.decode::<model::SaveCard>() {
                 Ok(saved) => {
                     let queued = self.boards.board(&project).save_done(saved.card);
+                    // A new item deleted while its first save was out goes now.
+                    if self.boards.board(&project).delete_after_save(&id) {
+                        self.send_board_delete(project.clone(), id.clone(), cx);
+                    }
                     // Words typed while that save was out follow it.
                     self.send_board_save(project.clone(), id.clone(), cx);
                     if queued.is_some() {
@@ -1566,7 +1838,10 @@ impl Workspace {
             },
             BoardOp::Act { project, id, token } => {
                 match reply.decode::<model::ActOnCard>() {
-                    Ok(done) => self.boards.board(&project).act_done(&id, token, done.card),
+                    Ok(done) => {
+                        self.boards.picks.remove(&id);
+                        self.boards.board(&project).act_done(&id, token, done.card)
+                    }
                     Err(reason) => {
                         self.boards.board(&project).act_refused(&id, token, &reason);
                         self.list_board(cx);
@@ -1616,6 +1891,20 @@ impl Workspace {
                     }
                     Err(reason) => self.configure_failed(key, token, reason, cx),
                 }
+            }
+            BoardOp::Delete { project, id } => {
+                match reply.decode::<model::DeleteCard>() {
+                    Ok(_) => {
+                        self.boards.board(&project).delete_done(&id);
+                        // A chat it was shelved from is listed again.
+                        self.refresh_list(false, cx);
+                    }
+                    Err(reason) => {
+                        self.boards.board(&project).delete_refused(&id, &reason);
+                        self.list_board(cx);
+                    }
+                }
+                self.sync_board_panel(cx);
             }
         }
         self.schedule_save(cx);
@@ -1714,10 +2003,16 @@ impl Workspace {
             // A stop in the tab order, so Tab from the board goes on into it.
             self.boards.focus = Some(cx.focus_handle().tab_stop(true));
         }
-        for handle in [&mut self.boards.picker_focus, &mut self.boards.new_focus] {
-            if handle.is_none() {
-                *handle = Some(cx.focus_handle().tab_stop(true));
-            }
+        if self.boards.picker_focus.is_none() {
+            self.boards.picker_focus = Some(cx.focus_handle().tab_stop(true));
+        }
+        if self.boards.composer.is_none() {
+            self.boards.composer = Some(cx.new(|cx| {
+                let mut editor =
+                    Editor::new(cx, "Describe a task — Enter sends it to Triage", false);
+                editor.min_height = gpui::px(22.);
+                editor
+            }));
         }
         if let Some((project, board)) = self
             .boards
@@ -1748,7 +2043,7 @@ impl Workspace {
                 FocusNext::Draft => self
                     .boards
                     .shown
-                    .and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+                    .and_then(|key| self.tile_ref(key))
                     .map(|tile| tile.draft.read(cx).focus.clone()),
                 FocusNext::Card(id) => self.boards.card_focus.get(&id).cloned(),
                 FocusNext::Board => None,
@@ -1877,6 +2172,9 @@ impl Workspace {
         if self.board_cancel_drag(cx) {
             return true;
         }
+        if self.close_board_card_menu(cx) {
+            return true;
+        }
         if self.boards.confirm.take().is_some() || std::mem::take(&mut self.boards.picker) {
             cx.notify();
             return true;
@@ -1924,6 +2222,8 @@ impl Workspace {
                                     "saveError": view.save_error, "note": view.note,
                                     "pending": view.pending.map(Action::label),
                                     "detail": view.card.detail, "model": view.card.model,
+                                    "age": model::card_age(&view.card, model::now()),
+                                    "dates": model::card_dates(&view.card, view.status, model::now()),
                                     "pr": view.card.pr.as_ref().map(|pr| serde_json::json!({
                                         "number": pr.number, "repo": pr.repo, "base": pr.base,
                                         "headSha": pr.head_sha, "mergeable": pr.mergeable})),
@@ -1946,7 +2246,7 @@ impl Workspace {
                 "bodyFocused": body.is_some_and(|(_, editor)| editor.read(cx).focus.is_focused(window)),
                 "tile": boards.shown,
                 "ownTile": boards.tile.is_some() && boards.tile == boards.shown,
-                "session": boards.shown.and_then(|key| self.tabs.iter().find(|tile| tile.key == key))
+                "session": boards.shown.and_then(|key| self.tile_ref(key))
                     .and_then(|tile| tile.stored.clone()),
             })
         });
@@ -1965,6 +2265,11 @@ impl Workspace {
             "loaded": current.is_some_and(|(_, board)| board.loaded),
             "error": current.and_then(|(_, board)| board.error.clone()),
             "columns": columns, "panel": panel, "panelProgress": boards.panel_progress,
+            "composer": boards.composer.as_ref().map(|editor| serde_json::json!({
+                "text": editor.read(cx).text, "focused": editor.read(cx).focus.is_focused(window),
+                "model": boards.composer_model.as_ref().map(|c| &c.model),
+                "provider": boards.composer_model.as_ref().map(|c| &c.provider),
+                "menu": boards.composer_menu})),
             "drag": boards.drag.as_ref().map(|drag| serde_json::json!({
                 "card": drag.card, "over": drag.over.map(Status::id)})),
             "confirm": boards.confirm.as_ref().map(|confirm| serde_json::json!({
