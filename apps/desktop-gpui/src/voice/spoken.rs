@@ -64,6 +64,7 @@ impl SpokenLine {
 struct Line {
     speaker: Speaker,
     text: String,
+    began: Instant,
     last: Instant,
     range: (u64, u64),
     claimed: bool,
@@ -113,6 +114,7 @@ impl Captions {
         let line = self.open.get_or_insert_with(|| Line {
             speaker,
             text: String::new(),
+            began: now,
             last: now,
             range: (start, end),
             claimed: false,
@@ -169,7 +171,20 @@ impl Captions {
     /// Lines ready to show, oldest first. `pending` is how long the oldest delegation has waited
     /// for its words: until it routes, later lines wait so an acknowledgement files under the
     /// request it acknowledges and the user's words are not shown twice.
+    #[cfg(test)]
     pub fn take(&mut self, now: Instant, pending: Option<Duration>) -> Vec<(Speaker, String)> {
+        self.take_timed(now, pending)
+            .into_iter()
+            .map(|(speaker, text, _)| (speaker, text))
+            .collect()
+    }
+
+    /// `take`, with when each line began (filing keeps a line with what was going on then).
+    pub fn take_timed(
+        &mut self,
+        now: Instant,
+        pending: Option<Duration>,
+    ) -> Vec<(Speaker, String, Instant)> {
         if self
             .open
             .as_ref()
@@ -188,7 +203,7 @@ impl Captions {
                 break;
             }
             let line = self.queue.pop_front().expect("front line");
-            ready.push((line.speaker, line.text));
+            ready.push((line.speaker, line.text, line.began));
         }
         ready
     }
@@ -238,6 +253,24 @@ pub fn placements<'a>(messages: &[Message], lines: &'a [SpokenLine]) -> Vec<(usi
         .collect();
     placed.sort_by_key(|(index, order, _)| (*index, *order));
     placed.into_iter().map(|(index, _, line)| (index, line)).collect()
+}
+
+/// Where a line that `began` then is filed. While a task runs, under its request. A line begun
+/// before the last task settled (the voice's "Going with just the top pick." still closing as the
+/// answer arrives) stays under that task's request, above its answer, in the order it was said;
+/// anything later follows the newest row.
+pub fn line_anchor(
+    began: Instant,
+    running: Option<&Anchor>,
+    settled: Option<&(Anchor, Instant)>,
+    newest: &Anchor,
+) -> Anchor {
+    running
+        .or(settled
+            .filter(|(_, at)| began < *at)
+            .map(|(anchor, _)| anchor))
+        .unwrap_or(newest)
+        .clone()
 }
 
 /// The newest stored row a line said now follows.
@@ -330,5 +363,34 @@ mod tests {
             [(2, "Hi there."), (3, "Sure, booking it."), (3, "Still on it."), (5, "Enjoy dinner.")]
         );
         assert_eq!(newest_anchor(&[]), Anchor::Start);
+    }
+
+    #[test]
+    fn a_line_begun_before_its_task_settled_stays_above_that_answer() {
+        let now = Instant::now();
+        let request = Anchor::Request {
+            after_row: 2,
+            text: "Book a table".into(),
+        };
+        let newest = Anchor::After(5);
+        let settled = (request.clone(), now + Duration::from_secs(4));
+        let mut captions = Captions::default();
+        captions.transcript(false, &delta(0, 300, "Going with just the top pick."), now);
+        captions.transcript(false, &delta(900, 1200, "Anything else?"), now + Duration::from_secs(6));
+        let lines = captions.take_timed(now + Duration::from_secs(9), None);
+        let anchors: Vec<_> = lines
+            .iter()
+            .map(|(_, text, began)| (text.as_str(), line_anchor(*began, None, Some(&settled), &newest)))
+            .collect();
+        assert_eq!(
+            anchors,
+            [("Going with just the top pick.", request.clone()), ("Anything else?", newest.clone())]
+        );
+        // While a task runs, every line files under its request.
+        let running = Anchor::Request {
+            after_row: 5,
+            text: "Next".into(),
+        };
+        assert_eq!(line_anchor(now, Some(&running), Some(&settled), &newest), running);
     }
 }

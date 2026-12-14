@@ -65,6 +65,8 @@ struct Call {
     preroll: VecDeque<(Instant, Vec<i16>)>,
     upload: VecDeque<(Instant, Vec<i16>)>,
     task: Option<AgentTask>,
+    /// The last settled task's request anchor and when it settled (voice::line_anchor).
+    settled: Option<(Anchor, Instant)>,
     replies: Replies,
     steering: Option<Steering>,
 }
@@ -173,25 +175,26 @@ impl Workspace {
             let pending = call.conversation.pending.front();
             (now, pending.map(|item| now.duration_since(item.heard_at)))
         };
-        let ready = call.captions.take(at, pending);
+        let ready = call.captions.take_timed(at, pending);
         if ready.is_empty() {
             return;
         }
-        // Said while a task runs: under its request. Otherwise after the newest row.
-        let anchor = call
+        // Said while a task runs, or begun before it settled: under its request. Otherwise after
+        // the newest row.
+        let running = call
             .task
             .as_ref()
             .filter(|task| task.terminal.is_none())
             .map(|task| Anchor::Request {
                 after_row: task.after_row,
                 text: task.text.clone(),
-            })
-            .unwrap_or_else(|| voice::newest_anchor(&tile.messages));
+            });
+        let newest = voice::newest_anchor(&tile.messages);
         let lines = self.voice.spoken.entry(stored).or_default();
-        lines.extend(ready.into_iter().map(|(speaker, text)| SpokenLine {
+        lines.extend(ready.into_iter().map(|(speaker, text, began)| SpokenLine {
             speaker,
             text,
-            anchor: anchor.clone(),
+            anchor: voice::line_anchor(began, running.as_ref(), call.settled.as_ref(), &newest),
         }));
         if lines.len() > voice::MAX_LINES {
             lines.drain(..lines.len() - voice::MAX_LINES);
@@ -377,6 +380,7 @@ impl Workspace {
             preroll: VecDeque::new(),
             upload: VecDeque::new(),
             task: None,
+            settled: None,
             replies: Replies::default(),
             steering: None,
         });
@@ -1194,6 +1198,13 @@ impl Workspace {
             }
         };
         hermes_desktop_gpui::kpi::mark("voice_task_settled", call.stream);
+        call.settled = Some((
+            Anchor::Request {
+                after_row: task.after_row,
+                text: task.text.clone(),
+            },
+            Instant::now(),
+        ));
         call.replies.push(task.route, &result);
     }
 

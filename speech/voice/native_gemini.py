@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 
 from speech.voice import gemini_live
 from speech.voice.live_auth import LiveOriginError
-from speech.voice.native_vendor import NativeVendor, array_field, event_id, object_field, pcm16_at_16khz
+from speech.voice.native_vendor import (NativeVendor, array_field, drop_stale_progress, event_id, object_field,
+                                        pcm16_at_16khz)
 
 
 class GeminiVoice(NativeVendor):
@@ -39,6 +40,8 @@ class GeminiVoice(NativeVendor):
         await self.transmit({"realtimeInput": {"audio": {"data": encoded, "mimeType": "audio/pcm;rate=16000"}}})
 
     async def append(self, event):
+        if event.get("final"):
+            drop_stale_progress(self.appends)
         if len(self.appends) == 32:
             raise RuntimeError("Voice output backlog")
         self.appends.append(event)

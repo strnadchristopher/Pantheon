@@ -46,6 +46,41 @@ def test_gemini_untimed_late_events_cannot_target_a_new_utterance():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("engine", ["grok-live", "gemini-live"])
+def test_hermes_answer_drops_a_progress_line_still_waiting_for_the_voice(engine):
+    """Upstream #168833: a progress line queued while the voice talked ran once Hermes' answer had
+    been read, and the voice restated the answer from it. The answer arriving drops what waits."""
+    from unittest.mock import AsyncMock
+    from speech.voice.native_gemini import GeminiVoice
+    from speech.voice.native_realtime import RealtimeVoice
+
+    def update(kind, content, **extra):
+        return {"type": kind, "delegation_id": "call", "content": content, **extra}
+
+    async def scenario():
+        socket = AsyncMock()
+        if engine == "gemini-live":
+            stream = GeminiVoice(socket, {})
+            stream.busy = True
+        else:
+            stream = RealtimeVoice(socket, {}, eleven=False)
+            stream.user_speaking = True
+        await stream.append(update("session.thinking.append", "The agent is using a tool."))
+        await stream.append(update("session.commentary.append", "Approval is waiting in the chat."))
+        await stream.append(update("session.commentary.append", "Lisbon is warmest.", final=True))
+        assert [event["content"] for event in stream.appends] == ["Lisbon is warmest."]
+        if engine == "gemini-live":
+            stream.busy = False
+        else:
+            stream.user_speaking = False
+        await stream._drain_appends()
+        sent = [json.loads(call.args[0]) for call in socket.send.await_args_list]
+        assert len(sent) == 1 and "Lisbon is warmest." in json.dumps(sent[0])
+        assert "using a tool" not in json.dumps(sent)
+
+    asyncio.run(scenario())
+
+
 @pytest.fixture
 def gateway(monkeypatch, tmp_path):
     launch, served = tmp_path / "launch", tmp_path / "profiles" / "served"
