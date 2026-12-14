@@ -46,3 +46,5 @@ pub mod optimistic_send;
 pub mod praxis;
 pub mod prompt_history;
 pub mod stt_settings;
+pub mod user_echo;
+pub mod busy_attachments;

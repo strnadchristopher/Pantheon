@@ -197,14 +197,31 @@ impl Workspace {
                         .pl(px(36.))
                         .pr(px(4.))
                         .justify_between()
-                        .child(muted(
-                            if self.pantheon.projects_error.is_some() {
-                                "Projects couldn't load"
-                            } else {
-                                "No projects yet"
-                            },
-                            palette,
-                        ))
+                        .child(
+                            muted(
+                                match &self.pantheon.projects_error {
+                                    Some(reason) => format!(
+                                        "Projects couldn't load: {}",
+                                        super::pantheon_state::one_line_reason(reason, 60)
+                                    ),
+                                    None => "No projects yet".into(),
+                                },
+                                palette,
+                            )
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate(),
+                        )
+                        .children(self.pantheon.projects_error.is_some().then(|| {
+                            button("projects-retry", "Retry", palette)
+                                .relative()
+                                .h(px(28.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .children(probe::region(&self.probe, "projects-retry", None))
+                                .on_click(cx.listener(|app, _, _, cx| app.load_projects(cx)))
+                        }))
                         .child(
                             button("projects-menu-new", "New project", palette)
                                 .relative()

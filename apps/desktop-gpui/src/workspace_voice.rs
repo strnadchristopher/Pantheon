@@ -997,6 +997,7 @@ impl Workspace {
                 text: text.clone(),
                 // The live voice already answered aloud; the row stays the user's words.
                 voice_aside: Some(VoiceAside::LIVE),
+                attachments: Vec::new(),
             };
             call.steering = Some(Steering {
                 generation,

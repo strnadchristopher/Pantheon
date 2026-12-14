@@ -486,6 +486,10 @@ method!(Steer, "session.steer", SteerReply, {
     /// words, the model's copy carries the mode's note. Absent for typed steers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_aside: Option<VoiceAside>,
+    /// `steer-attachments-v1` only: staged images, `prompt.submit`'s shape. Absent when empty, so an
+    /// owner without the capability never sees the key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 });
 /// `{spoken: true, mode}`: `live` when a live voice already answered the user aloud.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -504,7 +508,11 @@ pub struct SteerReply {
     pub status: String,
     pub execution_generation: u64,
     pub authority_epoch: u64,
+    /// The text was steered; the attachments, with the same text, were queued as the next prompt.
+    #[serde(default)]
+    pub attachments_queued: bool,
 }
+pub const STEER_ATTACHMENTS_CAPABILITY: &str = "steer-attachments-v1";
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
     pub content_base64: String,
@@ -1312,6 +1320,7 @@ mod pending_admission_tests {
             execution_generation: 3,
             text: "Swap Paris for Rome.".into(),
             voice_aside,
+            attachments: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],

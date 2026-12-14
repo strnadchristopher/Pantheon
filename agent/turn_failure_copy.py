@@ -109,6 +109,33 @@ def failed_turn_notice(turn_messages: Any) -> str:
     return FAILED_TURN_NOTICE
 
 
+def quota_reset_at(surface: Any) -> Optional[float]:
+    """Epoch seconds when a provider quota/rate-limit failure lifts, from a stored ``error_surface``;
+    None for any failure that names no reset time."""
+    resets = surface.get("resets_at") if isinstance(surface, dict) else None
+    return float(resets) if isinstance(resets, (int, float)) and not isinstance(resets, bool) else None
+
+
+def quota_failure_line(surface: Any) -> Optional[str]:
+    """Plain-words reason for a quota failure that carries a reset time ("Claude 5-hour limit reached.
+    Resets 4:10 AM."): the surface's own sentence, else the error-surface title, plus the local reset
+    time (with the date when it is not today). None when the failure has no reset time."""
+    resets = quota_reset_at(surface)
+    if resets is None:
+        return None
+    from tui_gateway.user_messages import turn_error_title
+
+    first = str(surface.get("message") or "").strip().splitlines()[:1]
+    base = (first[0] if first else turn_error_title(surface)).strip().rstrip(".")
+    if "reset" in base.lower():
+        return base + "."
+    when = time.localtime(resets)
+    stamp = time.strftime("%I:%M %p", when).lstrip("0")
+    if time.strftime("%Y-%m-%d", when) != time.strftime("%Y-%m-%d"):
+        stamp = f"{time.strftime('%b', when)} {when.tm_mday} {stamp}"
+    return f"{base}. Resets {stamp}."
+
+
 def provider_label_for(provider: Any) -> str:
     """Human-friendly provider name for chat copy (``"OpenRouter"``, ``"Nous Portal"``…)."""
     from hermes_cli.models import provider_label

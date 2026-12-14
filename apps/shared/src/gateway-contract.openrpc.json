@@ -9650,6 +9650,30 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          },
+          "admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
           }
         },
         "required": [
@@ -12339,6 +12363,18 @@
             "default": null,
             "title": "Display Messages"
           },
+          "stream_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stream Text"
+          },
           "message_count": {
             "title": "Message Count",
             "type": "integer"
@@ -13057,6 +13093,81 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSteerParams": {
+        "additionalProperties": false,
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "text"
+        ],
+        "title": "CanonicalSteerParams",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -13086,6 +13197,82 @@
           "admission_id"
         ],
         "title": "CanonicalSteerQueuedParams",
+        "type": "object"
+      },
+      "CanonicalSteerQueuedResult": {
+        "additionalProperties": false,
+        "description": "``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.\nOnly its text was steered into the running turn; the admission itself (text and attachments) stays\n``queued`` in its place and runs as its own turn.",
+        "properties": {
+          "admission_id": {
+            "title": "Admission Id",
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/CanonicalSessionRef"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "started",
+              "unknown",
+              "terminal"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Generation"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          }
+        },
+        "required": [
+          "admission_id",
+          "ref",
+          "sequence",
+          "status",
+          "outcome",
+          "authority_epoch",
+          "execution_generation"
+        ],
+        "title": "CanonicalSteerQueuedResult",
         "type": "object"
       },
       "CanonicalSubmitParams": {
@@ -28042,7 +28229,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's\nasync-result card (``session_automation.admission_display``: a background-process completion)\nand its model text, so a viewer that did not submit the turn paints the same header the\nsubmitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so\nevery subscriber paints the user bubble before the reply; never both.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -28103,6 +28290,17 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEcho"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "MessageStartPayload",
@@ -46009,6 +46207,26 @@
         "title": "SessionUndoResult",
         "type": "object"
       },
+      "SessionUpdatedPayload": {
+        "additionalProperties": true,
+        "description": "Session-authority change notice; mutations may also carry their operation-specific result.",
+        "properties": {
+          "transcript_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transcript Changed"
+          }
+        },
+        "title": "SessionUpdatedPayload",
+        "type": "object"
+      },
       "SessionUsageParams": {
         "additionalProperties": false,
         "properties": {
@@ -53867,6 +54085,98 @@
         "title": "UserDeviceOff",
         "type": "object"
       },
+      "UserEcho": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).\n``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as\n``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the\nadmission's request id (the ``submission_id``/``input_id`` the sender used; null on the\nstandalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user\nrow's uid when it is already written (null when the turn writes it later).",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          },
+          "message_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Uid"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/UserEchoAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "session_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "UserEcho",
+        "type": "object"
+      },
+      "UserEchoAttachment": {
+        "additionalProperties": false,
+        "description": "One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored\nuser image row with (``@image:<path>``, quoted like ``format_reference_value``).",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mime",
+          "kind",
+          "path",
+          "ref"
+        ],
+        "title": "UserEchoAttachment",
+        "type": "object"
+      },
       "ValueResult": {
         "additionalProperties": false,
         "description": "The answer to any one-string prompt (sudo, secret, vault prompts, desktop bridges):\n``''`` means skipped / declined.",
@@ -57036,7 +57346,7 @@
     },
     {
       "name": "prompt.steer_queued",
-      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
+      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
         {
           "name": "params",
@@ -57048,7 +57358,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/AdmissionStatus"
+          "$ref": "#/components/schemas/CanonicalSteerQueuedResult"
         }
       }
     },
@@ -57419,7 +57729,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalCorrectionParams"
+            "$ref": "#/components/schemas/CanonicalSteerParams"
           }
         }
       ],
@@ -58254,7 +58564,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; an automation turn carries its async-result card, a person's prompt its user_message echo.",
       "params": [
         {
           "name": "payload",
@@ -58620,6 +58930,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SessionTitlePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session.updated",
+      "summary": "A session changed; refresh its transcript when requested.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/SessionUpdatedPayload"
           }
         }
       ]

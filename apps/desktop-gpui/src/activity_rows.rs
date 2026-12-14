@@ -37,6 +37,29 @@ pub(crate) fn toggle(id: &str, cx: &mut App) {
     });
 }
 
+/// The stored reason of a failed turn: the first non-empty line of its row text
+/// ("Claude 5-hour limit reached. Resets 4:10 AM."), which the row shows next to "Turn failed".
+fn failed_turn_reason(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod failed_turn_tests {
+    use super::failed_turn_reason;
+
+    #[test]
+    fn the_stored_reason_is_the_first_line() {
+        assert_eq!(
+            failed_turn_reason("\nClaude 5-hour limit reached. Resets 4:10 AM.\nmore").as_deref(),
+            Some("Claude 5-hour limit reached. Resets 4:10 AM.")
+        );
+        assert_eq!(failed_turn_reason("  \n"), None);
+    }
+}
+
 fn expanded(id: &str, cx: &App) -> bool {
     cx.try_global::<ExpandedRows>()
         .is_some_and(|state| state.0.contains(id))
@@ -112,7 +135,12 @@ pub fn render_background_result(
         .or_else(|| metadata["goal"].as_str())
         .or_else(|| metadata["display_text"].as_str())
         .unwrap_or("");
-    let title = if let Some(status) = process_status {
+    let reason = (kind == "failed_turn")
+        .then(|| failed_turn_reason(&msg.text()))
+        .flatten();
+    let title = if let Some(reason) = reason {
+        format!("{label} · {reason}")
+    } else if let Some(status) = process_status {
         status.to_owned()
     } else if title.is_empty() {
         label.to_owned()

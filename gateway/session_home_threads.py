@@ -35,6 +35,13 @@ def _routine(row):
     return None
 
 
+def _quota_failure(row):
+    if row.get('display_kind') != 'failed_turn':
+        return False
+    from agent.turn_failure_copy import quota_reset_at
+    return quota_reset_at((row.get('display_metadata') or {}).get('error_surface')) is not None
+
+
 def _digest(session_id, history):
     header = (
         "Home history excerpts (quoted records from earlier work). For details or outcomes, "
@@ -68,7 +75,15 @@ def _boundary_due(store, session_id, history, gap, now):
         clock = store.usage.prompt_cache_clock(session_id)
         event = event_from_json(clock.clock) if clock else None
         last_call = event.sent_at if event else 0
+    refused = False
     for row in reversed(history):
+        if _quota_failure(row):
+            # A turn the provider refused for quota is no reason for a new thread: nothing the model
+            # said since the last boundary is lost, and the retry meets the same cold cache anyway.
+            refused = True
+            continue
+        if refused and (row.get('display_kind') == BOUNDARY or row.get('role') == 'assistant'):
+            return False
         if row.get('display_kind') == BOUNDARY:
             # A marker at the tip already supplies the new turn's digest. If notes arrived
             # since a failed turn, a later cold segment can fold them into the rolling digest.

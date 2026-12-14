@@ -1583,8 +1583,13 @@ class SessionAuthority:
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
                 live.event_stream.turn_segments = (row['generation'], segments)
-                start_payload = stamp_reply_frame(
-                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                card = admission_display(row.get('payload') or {})
+                if not card:
+                    # A person's prompt: every subscriber paints its bubble before the reply (user-echo-v1).
+                    from tui_gateway.user_echo import admission_user_echo
+                    if echo := admission_user_echo(row):
+                        card = {'user_message': echo}
+                start_payload = stamp_reply_frame(segments, 'message.start', card)
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row

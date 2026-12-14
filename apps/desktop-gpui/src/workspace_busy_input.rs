@@ -1,6 +1,6 @@
 use super::{Operation, Workspace};
 use gpui::{Context, Window};
-use hermes_desktop_gpui::{gateway::Reply, wire::*};
+use hermes_desktop_gpui::{busy_attachments, gateway::Reply, wire::*};
 
 impl Workspace {
     /// A fixed composer budget, independent of queue length and model-facing payload size.
@@ -60,23 +60,41 @@ impl Workspace {
         if draft.is_composing() || draft.text.trim().is_empty() {
             return;
         }
-        if !tile.images.is_empty() {
-            if let Some(tile) = self.tile_mut(key) {
-                tile.notice = Some("Send attachments after this turn finishes".into());
-            }
-            cx.notify();
-            return;
-        }
+        let steer_attachments = self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|capability| capability == STEER_ATTACHMENTS_CAPABILITY)
+        });
+        let chips: Vec<_> = tile
+            .images
+            .iter()
+            .map(|image| busy_attachments::Chip {
+                staged: image.staged.as_ref(),
+                reference: image.reference.as_deref(),
+            })
+            .collect();
+        let (text, attachments) =
+            match busy_attachments::busy_payload(&draft.text, &chips, !queued, steer_attachments) {
+                Ok(payload) => payload,
+                Err(reason) => {
+                    if let Some(tile) = self.tile_mut(key) {
+                        tile.notice = Some(reason.into());
+                    }
+                    cx.notify();
+                    return;
+                }
+            };
         let Some(snapshot) = &tile.session else {
             return;
         };
         let session = snapshot.session_id.clone();
-        let text = draft.text.clone();
         let operation = Operation::BusyInput {
             tile: key,
             session: session.clone(),
             text: text.clone(),
             queued,
+            attachments: attachments.clone(),
         };
         let sent = if queued {
             self.call(
@@ -87,7 +105,7 @@ impl Workspace {
                     text: text.clone(),
                     typed_style: None,
                     queued: Some(true),
-                    attachments: Vec::new(),
+                    attachments,
                     enhance: self.enhance_flag(),
                     voice: None,
                 },
@@ -101,12 +119,15 @@ impl Workspace {
                     execution_generation: tile.generation,
                     text: text.clone(),
                     voice_aside: None,
+                    attachments,
                 },
                 cx,
             )
         };
         if sent && let Some(tile) = self.tile_mut(key) {
             tile.busy_input = true;
+            // In flight with the send; a refused send puts them back (busy_input_written).
+            tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 editor.last_sent = text.clone();
                 editor.set_text(String::new(), cx);
@@ -127,6 +148,7 @@ impl Workspace {
         session: &str,
         text: String,
         queued: bool,
+        attachments: Vec<Attachment>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -155,7 +177,7 @@ impl Workspace {
                         && ack.authority_epoch == epoch
                         && matches!(ack.status.as_str(), "queued" | "started" | "terminal") =>
                 {
-                    Ok(())
+                    Ok(false)
                 }
                 _ => Err("The message was not queued".into()),
             })
@@ -165,7 +187,8 @@ impl Workspace {
                     && receipt.execution_generation == tile.generation
                     && receipt.authority_epoch == epoch
                 {
-                    Ok(())
+                    // steer-attachments-v1: the text joined the turn, the attachments wait for the next.
+                    Ok(receipt.attachments_queued)
                 } else {
                     Err("The turn no longer accepts steering. Send the message again.".into())
                 }
@@ -193,6 +216,9 @@ impl Workspace {
                 tile.reset_list();
             }
         }
+        if result == Ok(true) {
+            tile.notice = Some(busy_attachments::QUEUED_NOTICE.into());
+        }
         if let Err(reason) = result {
             tile.draft.update(cx, |editor, cx| {
                 let recovered = if editor.text.is_empty() {
@@ -202,6 +228,8 @@ impl Workspace {
                 };
                 editor.set_text(recovered, cx);
             });
+            // Nothing was queued: the images go back on the composer with the text.
+            super::outbox::restore_images(tile, &attachments);
             tile.notice = Some(reason);
         }
         tile.scroll_to_bottom();

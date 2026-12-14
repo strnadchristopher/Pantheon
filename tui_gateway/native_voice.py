@@ -202,7 +202,7 @@ class NativeVoice:
         return (self.subscription is not None
                 and self.connection.subscriptions.get(self.session_id) == self.subscription)
 
-    async def _emit(self, kind, stream, **fields):
+    async def _write_audio_frame(self, kind, stream, **fields):
         return await self.write({"audio_in": kind, "stream": stream, **fields})
 
     async def handle(self, frame):
@@ -212,25 +212,25 @@ class NativeVoice:
         if op == "open":
             session_id = frame.get("session_id")
             if self.task is not None or not isinstance(session_id, str) or not self._authorize(session_id):
-                await self._emit("closed", stream, reason="unauthorized")
+                await self._write_audio_frame("closed", stream, reason="unauthorized")
                 return
             self.stream, self.session_id = stream, session_id
             self.subscription = self.connection.subscriptions[session_id]
             if frame.get("subscription_id", self.subscription) != self.subscription:
                 self._reset()
-                await self._emit("closed", stream, reason="unauthorized")
+                await self._write_audio_frame("closed", stream, reason="unauthorized")
                 return
             engine = frame.get("engine", _GPT_LIVE)
             if not isinstance(engine, str) or engine not in _ENGINES:
                 self._reset()
-                await self._emit("closed", stream, reason="unsupported_engine")
+                await self._write_audio_frame("closed", stream, reason="unsupported_engine")
                 return
             # The billing source the client disclosed before consent (Grok only: the GPT engines
             # name theirs, gpt-live the key and chatgpt-live the ChatGPT plan).
             billing = frame.get("billing")
             if billing is not None and (engine != "grok-live" or billing not in (KIND_API_KEY, KIND_SUBSCRIPTION)):
                 self._reset()
-                await self._emit("closed", stream, reason="unsupported_engine")
+                await self._write_audio_frame("closed", stream, reason="unsupported_engine")
                 return
             self.engine = engine
             self.billing = billing
@@ -245,7 +245,7 @@ class NativeVoice:
             return
         if not self._attached():
             await self.close()
-            await self._emit("closed", stream, reason="unauthorized")
+            await self._write_audio_frame("closed", stream, reason="unauthorized")
             return
         queue = self.queue
         if not self.ready or queue is None:
@@ -256,7 +256,7 @@ class NativeVoice:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
                 await self.close()
-                await self._emit("closed", stream, reason="backlog")
+                await self._write_audio_frame("closed", stream, reason="backlog")
 
     def _track_question(self, start, end, delta):
         # A provider can transcribe a question without issuing a delegation.
@@ -346,7 +346,7 @@ class NativeVoice:
                 continue
             if kind == "session.output_audio.delta":
                 audio = _provider_audio(event.get("delta"))
-                if audio and not await self._emit("pcm", stream, data=audio):
+                if audio and not await self._write_audio_frame("pcm", stream, data=audio):
                     break
             elif kind in _TRANSCRIPTS:
                 delta, start, end = (event.get(k) for k in ("delta", "start_ms", "end_ms"))
@@ -356,7 +356,7 @@ class NativeVoice:
                 if kind == "session.input_transcript.delta":
                     self._track_question(start, end, delta)
                 message = {"type": kind, "delta": delta, "start_ms": start, "end_ms": end}
-                if not await self._emit("message", stream, message=message):
+                if not await self._write_audio_frame("message", stream, message=message):
                     break
             elif kind == "session.delegation.created":
                 delegation = event.get("delegation")
@@ -372,7 +372,7 @@ class NativeVoice:
                     continue
                 self.delegations[task] = False
                 message = {"type": kind, "offset_ms": offset, "delegation": {"id": task}}
-                if not await self._emit("message", stream, message=message):
+                if not await self._write_audio_frame("message", stream, message=message):
                     break
             elif kind == "error" and not self._append_error(event):
                 return "provider_error"
@@ -472,7 +472,7 @@ class NativeVoice:
         self.ready = True
         started = {"type": "session.started", **public, "engine": self.engine,
                    "can_interrupt": bool(getattr(socket, "can_interrupt", False))}
-        if not await self._emit("message", stream, message=started):
+        if not await self._write_audio_frame("message", stream, message=started):
             return "disconnected"
         sender = asyncio.create_task(self._send(socket))
         receiver = asyncio.create_task(self._receive(socket, stream))
@@ -537,7 +537,7 @@ class NativeVoice:
                     closing = asyncio.get_running_loop().create_task(self._release(home, release))
                     _RELEASES.add(closing)
                     closing.add_done_callback(_RELEASES.discard)
-        await self._emit("closed", stream, reason=reason, **detail)
+        await self._write_audio_frame("closed", stream, reason=reason, **detail)
 
     def _reset(self):
         self.stream = self.session_id = self.subscription = self.queue = self.task = None

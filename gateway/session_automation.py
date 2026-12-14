@@ -107,8 +107,22 @@ def _replaced_tick_claimed(runner, prepared):
 
 async def admit_process_notice(runner, authority, adapter, event, evt):
     """Admit a process notice. A completion and the withdrawal of its process's waiting ticks hold
-    the heartbeat lock together; a tick already holds it (``deliver_heartbeat``)."""
+    the heartbeat lock together; a tick already holds it (``deliver_heartbeat``). While the session's
+    model quota is known to be exhausted the notice is held and delivered coalesced after the reset
+    (``gateway.quota_hold``)."""
     identity = producer_identity(runner, evt)
+    try:
+        session_id = _owner(runner, event, authority).session_id
+    except AuthorityRefusal:
+        session_id = None  # the admission below refuses it with its own reason
+    if session_id is not None:
+        from gateway.quota_hold import hold_if_exhausted
+        if await hold_if_exhausted(runner, authority, adapter, event, evt, identity, session_id, _admit_process_notice):
+            return None
+    return await _admit_process_notice(runner, authority, adapter, event, evt, identity)
+
+
+async def _admit_process_notice(runner, authority, adapter, event, evt, identity):
     if evt.get('type') == 'heartbeat':
         # The tick's raw output rides its stored admission: a later tick folds from the ledger.
         event.metadata['heartbeat_tick'] = {'output': str(evt.get('output') or ''),

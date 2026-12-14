@@ -148,7 +148,7 @@ def test_idle_tick_without_an_admitted_turn_queues_nothing():
         conn.close()
 
 
-def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
+def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_only_its_user_echo():
     from gateway.session_authority import SessionAuthority
     from gateway.session_contract import SessionRef
     from gateway.session_events import SessionEvents
@@ -163,14 +163,16 @@ def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
         "display_kind": "process_complete", "display_text": DISPLAY}}
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 9, "admission_id": "adm-9", "payload": automation})
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 10, "admission_id": "adm-10",
-                                                         "payload": {"text": "typed"}})
+                                                         "request_id": "sub-10", "payload": {"text": "typed"}})
     assert [event for event, _ in published] == ["message.start", "message.start"]
     (_, card), (_, ordinary) = published
     # Each claim's message.start also carries its turn's wire identity (tui_gateway/stream_segments.py).
     turn_ids = [card.pop("turn_id"), ordinary.pop("turn_id")]
     assert all(isinstance(t, str) and t for t in turn_ids) and turn_ids[0] != turn_ids[1]
     assert card == {"display_kind": "process_complete", "display_text": DISPLAY, "text": MODEL_TEXT}
-    assert ordinary == {}
+    # No card for a person's prompt: only the user-echo-v1 echo, so other viewers paint the bubble.
+    assert ordinary == {"user_message": {"text": "typed", "submission_id": "sub-10", "message_uid": None,
+                                         "attachments": [], "session_refs": []}}
 
 
 def test_claim_stamp_carries_the_automation_card_on_message_start():
