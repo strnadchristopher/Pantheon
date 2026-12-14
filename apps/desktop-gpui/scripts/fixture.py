@@ -1362,6 +1362,12 @@ class Fixture:
                 raise ValueError("stale generation")
             if self.voice and self.voice.session == sid and self.held_voice_task == sid:
                 self.voice.record("steer", generation=row["generation"], text=p["text"])
+            if p.get("voice_aside"):
+                # Like the gateway (#168609): a spoken correction persists as the user's own words,
+                # marked so the voice reads only the reply that follows it (voice::corrected_reply).
+                self.append_message(sid, "user", p["text"])
+                self.sessions[sid]["messages"][-1].update(display_kind="steer",
+                                                          display_metadata={"voice_aside": True})
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
