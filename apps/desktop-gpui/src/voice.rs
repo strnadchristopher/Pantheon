@@ -1285,6 +1285,55 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_off_for_the_voices_own_monologue_files_only_the_users_words() {
+        // Upstream #169044 (recorded live): at call start GPT-Live voiced an invented "user"
+        // question and opened a delegation for it before the user said a word. A hand-off carries
+        // only words the user's input transcription produced, never the voice's own lines.
+        let monologue = "Hey there. I sent a friend request to somebody on Facebook. \
+                         What could have happened to that friend request?";
+        let mut conversation = Conversation::default();
+        let mut speech = Speech::default();
+        let now = Instant::now();
+        for _ in 0..45 {
+            speech.upload(&[0; FRAME_SAMPLES], false);
+        }
+        conversation.transcript(
+            &json!({"start_ms":0,"end_ms":700,"delta":monologue}),
+            false,
+            now,
+        );
+        conversation.delegate("item_own", 700, now);
+        let settled = now + Duration::from_secs(2);
+        assert_eq!(conversation.utterance(Some(700), &speech, settled), None);
+
+        let mut speech = Speech::default();
+        for _ in 0..10 {
+            speech.upload(&[10000; FRAME_SAMPLES], false);
+        }
+        for _ in 0..35 {
+            speech.upload(&[0; FRAME_SAMPLES], false);
+        }
+        let mut conversation = Conversation::default();
+        conversation.transcript(
+            &json!({"start_ms":0,"end_ms":200,"delta":monologue}),
+            false,
+            now,
+        );
+        conversation.transcript(
+            &json!({"start_ms":0,"end_ms":200,"delta":"What's the weather like in Tokyo right now?"}),
+            true,
+            now,
+        );
+        conversation.delegate("item_user", 200, now);
+        assert_eq!(
+            conversation
+                .utterance(Some(200), &speech, settled)
+                .as_deref(),
+            Some("What's the weather like in Tokyo right now?")
+        );
+    }
+
+    #[test]
     fn a_refreshed_terminal_turn_can_only_speak_its_matching_reply() {
         let mut snapshot: Snapshot = serde_json::from_value(json!({
             "session_id":"chat","stored_session_id":"chat","subscription_id":"sub",
