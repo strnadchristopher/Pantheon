@@ -508,6 +508,13 @@ method!(StageImage, "image.attach_bytes", StagedImage, {
     pub content_base64: String,
     pub ext: String,
 });
+// An audio file or video; `ext` decides which. The reply mirrors `image.attach_bytes`.
+method!(StageMedia, "media.attach_bytes", StagedImage, {
+    pub session_id: String,
+    pub content_base64: String,
+    pub ext: String,
+    pub filename: String,
+});
 #[derive(Debug, Deserialize)]
 pub struct StagedImage {
     pub path: String,
@@ -778,6 +785,14 @@ mod attachment_tests {
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
         );
+    }
+
+    #[test]
+    fn staged_media_keeps_the_backend_mime() {
+        assert_eq!(StageMedia::NAME, "media.attach_bytes");
+        let staged: StagedImage =
+            serde_json::from_str(r#"{"path":"/p/a.mp3","mime":"audio/mpeg"}"#).unwrap();
+        assert_eq!(staged.attachment("mp3").mime, "audio/mpeg");
     }
 }
 
