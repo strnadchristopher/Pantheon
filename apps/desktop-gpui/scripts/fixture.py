@@ -35,6 +35,10 @@ HOME = "fixture-shared-home"
 FORMER_HOME = "fixture-former-home"
 HOME_QUESTION = "Can you check the packaging build?"
 HOME_ATTENTION = "The release review routine found a failing packaging check. Please review the build artifacts."
+HOME_TASK = "home-packaging-task"
+HOME_TASK_TITLE = "Investigate packaging check"
+HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
+HOME_TASK_RESULT = "Investigate packaging check — Task completed. The synthetic packaging check passes."
 CANVAS_BOT = "canvas-persistent"
 CANVAS_CHAT = "canvas-normal"
 CANVAS_BOARD = "canvas-board"
@@ -213,7 +217,9 @@ class Fixture:
                     ] if name == "history" else []),
                     "running": name == "running", "seq": 0, "generation": 0, "prompts": [],
                 }
-        self.home_migration = os.environ.get("PARITY_HOME_ONLY") == "1"
+        self.home_dispatch_fixture = os.environ.get("PARITY_HOME_ONLY") == "1"
+        self.home_migration = self.home_dispatch_fixture
+        self.home_dispatch_pending = False
         if self.home_migration:
             self.seed_home(HOME, "Shared Home conversation", HOME_ATTENTION)
             self.seed_home(FORMER_HOME, "Earlier Home conversation", "This is the earlier Home history.")
@@ -1132,6 +1138,17 @@ class Fixture:
                               "seq": 0, "generation": 0, "prompts": []}
 
     def home_request(self, method, p):
+        if self.home_dispatch_pending and self.quota_log_path:
+            release = self.quota_log_path.with_name("home-dispatch.release")
+            if release.exists():
+                release.unlink()
+                self.finish_home_dispatch()
+        if self.home_dispatch_fixture and self.quota_log_path and HOME_TASK in self.sessions:
+            release = self.quota_log_path.with_name("home-task.release")
+            if self.sessions[HOME_TASK]["running"] and release.exists():
+                release.unlink()
+                self.complete(HOME_TASK, "The synthetic packaging check passes.")
+                self.home_task_notice("finished", HOME_TASK_RESULT)
         if method != "session.resume":
             return None
         if p.get("home") is True:
@@ -1143,6 +1160,33 @@ class Fixture:
         if p.get("session_id") == HOME:
             self.home_migration = False
         return None
+
+    def begin_home_dispatch(self):
+        self.home_dispatch_pending = True
+        self.event(HOME, "reasoning.delta", {"text": "Synthetic private thinking"})
+        self.event(HOME, "tool.start", {"name": "session_search", "call_id": "home-recall"})
+        self.event(HOME, "tool.complete", {"name": "session_search", "call_id": "home-recall"})
+        self.sessions[HOME]["messages"].extend([
+            {"role": "assistant", "reasoning_content": "Synthetic private thinking"},
+            {"role": "tool", "name": "session_search", "content": "Synthetic recall result"},
+        ])
+
+    def home_task_notice(self, phase, text):
+        self.append_message(HOME, "assistant", text)
+        self.sessions[HOME]["messages"][-1]["display_metadata"] = {
+            "home_task": {"session": HOME_TASK, "title": HOME_TASK_TITLE, "phase": phase},
+        }
+        self.event(HOME, "session.updated", {"transcript_changed": True})
+
+    def finish_home_dispatch(self):
+        self.home_dispatch_pending = False
+        self.sessions[HOME_TASK] = {
+            "title": HOME_TASK_TITLE, "running": True, "seq": 0, "generation": 1, "prompts": [],
+            "project_id": self.sessions[HOME]["project_id"],
+            "messages": [{"role": "user", "content": HOME_TASK_PROMPT}],
+        }
+        self.complete(HOME, "I started a packaging investigation.")
+        self.home_task_notice("started", "Investigate packaging check — Task started.")
 
     def hold_navigation_resume(self, sid):
         """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
@@ -1626,6 +1670,8 @@ class Fixture:
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
         if self.goal.submit(sid, text):
             pass
+        elif self.home_dispatch_fixture and sid == HOME and text == HOME_TASK_PROMPT:
+            self.begin_home_dispatch()
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
             self.canvas_pending = sid, part

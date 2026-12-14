@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from fixture import Fixture, FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION
+from fixture import Fixture, FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_TITLE
 
 
 class SharedHomeFixture(unittest.TestCase):
@@ -20,6 +20,23 @@ class SharedHomeFixture(unittest.TestCase):
                          [HOME_QUESTION, 'New thread started', HOME_ATTENTION])
         self.assertEqual(second['display_messages'][1]['display_kind'], 'home_thread_boundary')
         self.assertEqual(second['info']['session_project']['name'], 'Packaging')
+        self.assertEqual(state.creates, {})
+
+    def test_task_fixture_opens_a_separate_running_session(self):
+        with patch.dict(os.environ, {'PARITY_HOME_ONLY': '1'}, clear=True), patch('fixture.write'):
+            state = Fixture(first_run=False)
+            state.request('session.resume', {'session_id': HOME})
+            state.submit(HOME, {'input_id': 'dispatch', 'text': HOME_TASK_PROMPT})
+            self.assertTrue(state.snapshot(HOME)['running'])
+            state.finish_home_dispatch()
+            home = state.snapshot(HOME)
+            child = state.request('session.resume', {'session_id': HOME_TASK})
+        self.assertFalse(home['running'])
+        self.assertTrue(child['running'])
+        self.assertEqual(home['messages'][-1]['display_metadata']['home_task'], {
+            'session': HOME_TASK, 'title': HOME_TASK_TITLE, 'phase': 'started',
+        })
+        self.assertEqual(child['messages'], [{'role': 'user', 'content': HOME_TASK_PROMPT}])
         self.assertEqual(state.creates, {})
 
 

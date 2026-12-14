@@ -134,8 +134,8 @@ async def note_if_unviewed(authority, ref, row):
     target = _physical_target(authority, ref.session_id)
     # The admission key makes an append retry exact, including Home's replay after owner loss.
     home_result = descriptor.get('home_result') is True and _producer(descriptor['identity']) == 'cron'
-    if home_result and 'home_routine' in descriptor:
-        metadata['home_routine'] = descriptor['home_routine']
+    if home_result:
+        metadata.update({key: descriptor[key] for key in ('home_routine', 'home_task') if key in descriptor})
     kind = 'text' if home_result else descriptor.get('display_kind', 'internal_notification')
     await tracked_write(authority, partial(
         authority_persistence(authority).messages.append_completion_note, target, row['admission_id'], row['payload']['text'],

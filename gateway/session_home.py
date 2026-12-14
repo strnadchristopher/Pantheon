@@ -110,7 +110,7 @@ def is_home(store, session_id):
     return row is not None and row.chat_id == saved
 
 
-async def admit_attention(authority, job, text):
+async def admit_attention(authority, job, text, *, task=None):
     """Finished agent output enters the ordinary local FIFO once per execution."""
     from gateway.session_authorities import async_owner_scope
     from gateway.session_automation import route_wake_identity
@@ -123,7 +123,9 @@ async def admit_attention(authority, job, text):
         metadata = {'home_result': True}
         reference = {key: value for key, value in (('job', job.get('id')), ('session', job.get('session_id')))
                      if isinstance(value, str) and value}
-        if reference:
+        if task is not None:
+            metadata['home_task'] = task
+        elif reference:
             metadata['home_routine'] = reference
         try:
             return await _admit_local_delivery(
@@ -132,14 +134,16 @@ async def admit_attention(authority, job, text):
             if exc.reason != 'admission_conflict':
                 raise
             # An acknowledgment lost before a reset can replay with a different physical target.
-            # The same cron execution and text already belong to this logical Home.
+            # The same execution or task phase already belongs to this logical Home.
             live = authority.sessions[ref.session_id]
             identity = route_wake_identity(authority.runner, live.source, 'cron', request_id)
             matches = await asyncio.to_thread(authority_persistence(authority).admissions.match,
                 session_id=ref.session_id, principal_id='automation:' + live.route, request_id=identity)
-            if any(row.payload.get('text') == text
-                   and (row.payload.get('local_automation_v1') or {}).get('home_result') is True for row in matches):
-                return True
+            for row in matches:
+                saved = row.payload.get('local_automation_v1') or {}
+                if saved.get('home_result') is True and (
+                        row.payload.get('text') == text if task is None else saved.get('home_task') == task):
+                    return True
             raise
 
 

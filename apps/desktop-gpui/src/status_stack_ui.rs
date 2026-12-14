@@ -20,6 +20,18 @@ const CARD_MAX_WIDTH: f32 = 240.;
 /// Only the row's two outer top corners take this radius.
 const CARD_RADIUS: f32 = 10.;
 
+struct SessionCard {
+    id: String,
+    session: String,
+    label: String,
+    hint: String,
+    action: String,
+    color: Hsla,
+    elapsed: Option<String>,
+    leaving: bool,
+    stopping: Option<bool>,
+}
+
 // Every shelf row shares one geometry: a fixed leading glyph column, the
 // content and a chevron. Process rows also reserve an action column.
 const LEAD: f32 = 14.;
@@ -554,7 +566,28 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let cards = tile.live_activity.session_cards();
+        let cards: Vec<_> = if self.is_home(tile) {
+            hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
+                .into_iter()
+                .map(|task| SessionCard {
+                    id: task.session.into(),
+                    session: task.session.into(),
+                    label: task.title.into(),
+                    hint: format!("Open {}", task.title),
+                    action: "Open session".into(),
+                    color: palette.online,
+                    elapsed: None,
+                    leaving: false,
+                    stopping: None,
+                })
+                .collect()
+        } else {
+            tile.live_activity
+                .session_cards()
+                .into_iter()
+                .map(|child| self.worker_card(child, palette))
+                .collect()
+        };
         if cards.is_empty() {
             return None;
         }
@@ -568,9 +601,11 @@ impl Workspace {
                 .when(tile.key == self.active, |view| {
                     view.children(probe::region(&self.probe, "session-cards", None))
                 })
-                .children(cards.into_iter().enumerate().map(|(index, child)| {
-                    self.session_card(tile, child, index, count, palette, cx)
-                }))
+                .children(
+                    cards.into_iter().enumerate().map(|(index, card)| {
+                        self.session_card(tile, card, index, count, palette, cx)
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -605,10 +640,40 @@ impl Workspace {
             })
     }
 
+    fn worker_card(&self, child: &Subagent, palette: Palette) -> SessionCard {
+        let label = self.session_card_title(child);
+        let leaving = child.terminal();
+        let hint = child.feedback.clone().unwrap_or_else(|| {
+            if !child.child_session_id.is_empty() {
+                format!("Open {label}")
+            } else {
+                "Starting…".into()
+            }
+        });
+        SessionCard {
+            id: child.subagent_id.clone(),
+            session: child.child_session_id.clone(),
+            label,
+            hint,
+            action: card_action(child),
+            color: match child.status.as_str() {
+                "queued" => palette.muted,
+                "failed" | "error" | "timeout" => palette.error,
+                _ if leaving => palette.muted,
+                _ => palette.online,
+            },
+            elapsed: child
+                .elapsed()
+                .map(hermes_desktop_gpui::transcript::elapsed_label),
+            leaving,
+            stopping: (!leaving).then_some(child.stopping),
+        }
+    }
+
     fn session_card(
         &self,
         tile: &Tile,
-        child: &Subagent,
+        card: SessionCard,
         index: usize,
         count: usize,
         palette: Palette,
@@ -616,24 +681,19 @@ impl Workspace {
     ) -> AnyElement {
         let key = tile.key;
         let observed = key == self.active;
-        let id = child.subagent_id.clone();
-        let session = child.child_session_id.clone();
-        let label = self.session_card_title(child);
+        let SessionCard {
+            id,
+            session,
+            label,
+            hint,
+            action,
+            color,
+            elapsed,
+            leaving,
+            stopping,
+        } = card;
         let (round_left, round_right) = card_corners(index, count);
         let openable = !session.is_empty();
-        let leaving = child.terminal();
-        let stop_id = id.clone();
-        let hint = child.feedback.clone().unwrap_or_else(|| {
-            if openable {
-                format!("Open {label}")
-            } else {
-                "Starting…".into()
-            }
-        });
-        let elapsed = child
-            .elapsed()
-            .map(hermes_desktop_gpui::transcript::elapsed_label);
-        let action = card_action(child);
         let observed_action = action.clone();
         let card =
             row()
@@ -682,14 +742,7 @@ impl Workspace {
                         .inset_0()
                     }))
                 })
-                .child(div().size(px(6.)).flex_none().rounded_full().bg(
-                    match child.status.as_str() {
-                        "queued" => palette.muted,
-                        "failed" | "error" | "timeout" => palette.error,
-                        _ if leaving => palette.muted,
-                        _ => palette.online,
-                    },
-                ))
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
                 .child(
                     // Two clamped lines: `truncate` inside a nested column
                     // lays out at its min-content width and shows only "…".
@@ -726,7 +779,8 @@ impl Workspace {
                         .text_color(palette.muted)
                         .child(label)
                 }))
-                .when(!leaving, |card| {
+                .when_some(stopping, |card, stopping| {
+                    let stop_id = id.clone();
                     card.child(
                         div()
                             .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
@@ -738,7 +792,7 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(5.))
                             .cursor_pointer()
-                            .opacity(if child.stopping { 0.45 } else { 1. })
+                            .opacity(if stopping { 0.45 } else { 1. })
                             .hover(move |stop| stop.bg(palette.hover))
                             .when(observed, |stop| {
                                 stop.children(probe::region(
@@ -749,7 +803,7 @@ impl Workspace {
                             })
                             .child(crate::icons::icon("stop", palette.muted, 10.))
                             .tooltip(tooltip(
-                                if child.stopping {
+                                if stopping {
                                     "Stopping…"
                                 } else {
                                     "Stop subagent"

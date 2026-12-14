@@ -21,6 +21,19 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.session_search_tool import session_search
 
 
+def test_home_task_and_routine_survive_two_digests():
+    from gateway.session_home_threads import _digest
+
+    rows = [{'role': 'assistant', 'content': f'{kind} complete', 'display_metadata': {
+        'completion_note': ['["cron","note"]'], f'home_{kind}': {'session': f'{kind}-id'},
+    }} for kind in ('task', 'routine')]
+    first = _digest('shared-home', rows)
+    second = _digest('shared-home', [{'display_kind': HOME_HISTORY_DIGEST, 'api_content': first}])
+    for digest in (first, second):
+        for kind in ('task', 'routine'):
+            assert f'{kind} session={kind}-id: "{kind} complete"' in digest
+
+
 def _home(store):
     sid = seed_session(store, 'shared-home', 'gui')
     store.sessions.bind_home(sid)

@@ -1,5 +1,7 @@
 """Project membership and board projections of canonical admissions and pending controls."""
+import asyncio
 from dataclasses import replace
+from functools import partial
 import json
 import logging
 import re
@@ -27,6 +29,28 @@ def creation_policy(policy, eligible):
 
 def database(authority):
     return projects_db.connect_closing(Path(authority_persistence(authority).scope.profile_dir) / 'projects.db')
+
+
+async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False):
+    """Create a native task chat without attaching the caller as a viewer."""
+    from gateway.session_local import commit_local_session, stage_local_session
+    from gateway.session_local_recovery import restore_local_session
+    from gateway.session_runtime_workers import tracked_write
+    from gateway.session_subscriptions import warm_desktop_route
+
+    params = dict(source='gui', request_id=request_id)
+    if project is not None:
+        params['project_id'] = project.id
+        if project.primary_path:
+            params.update(cwd=project.primary_path, cwd_explicit=True)
+    await asyncio.to_thread(warm_desktop_route, params)
+    staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                 desktop_local=desktop_local, project_chat=True)
+    if not isinstance(staged, dict):
+        return staged
+    await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
+                                           epoch=authority.epoch, receipt=staged))
+    return restore_local_session(authority, staged['session_id'])
 
 
 def named_card(authority, card):

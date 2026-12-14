@@ -278,7 +278,7 @@ async def replace_queued(connection, ref, params):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
-                                          replaces=QueuedReplacement(old_id))
+                                          replaces=QueuedReplacement(old_id), home_dispatch=True)
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

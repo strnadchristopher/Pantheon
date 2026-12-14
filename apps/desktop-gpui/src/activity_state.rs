@@ -531,6 +531,11 @@ pub fn result_failed(value: Option<&Value>, text: &str) -> bool {
 
 /// Tool-only assistant scaffolding carries arguments, never its own blank transcript row.
 pub fn scaffolding(message: &Message) -> bool {
+    // The active session card already represents the launch. Keep its durable
+    // marker for replay without adding another message for every assignment.
+    if message.display_metadata["home_task"]["phase"] == "started" {
+        return true;
+    }
     message.reasoning_text().trim().is_empty()
         && (message.display_kind.as_deref() == Some("hidden")
             || message.role == "assistant"

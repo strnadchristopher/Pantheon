@@ -1145,7 +1145,8 @@ class AuthorityConnection:
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
-                                              resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True)
+                                              resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
+                                              home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         if explicit_attachments:
