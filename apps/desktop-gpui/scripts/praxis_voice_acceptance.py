@@ -210,6 +210,11 @@ def conversation_continuity(window, out, log):
         window.wait(selected, "provider selection did not paint on the selected choice")
         require(not active.exists(), "provider selection activated the microphone before consent")
 
+    def aired():
+        # Let a spoken reply finish. Speech over it is a barge-in: the stream rotates and the
+        # reply stays unheard, so a later status question replays it.
+        time.sleep(1.7)
+
     provider("gemini-live")
     window.click("voice-cancel")
     require(not records("open"), "cancelled consent opened voice")
@@ -239,6 +244,7 @@ def conversation_continuity(window, out, log):
     require(not records("agent_interrupt"), "speech barge-in stopped agent work")
     wait_event(log, "session.commentary.append", stream=status_stream, delegation="task-status",
                content="The agent is using a tool for your request.", final=None)
+    aired()
     anchors(window, "voice-user-caption", "voice-output-caption", "voice-listening")
     say("correct", "Actually, use the preview.", delegate=False)
     wait_event(log, "steer", text="Actually, use the preview.", stream=status_stream)
@@ -266,11 +272,14 @@ def conversation_continuity(window, out, log):
     require(CONTINUITY_RESULT not in [row.get("content") for row in records("session.commentary.append")],
             "the detailed chat result was forwarded verbatim")
 
+    aired()
     say("clarify", "Fixture clarify")
     anchors(window, "voice-clarify-choice", "voice-waiting")
     say("choice", "Answer option two.")
     wait_event(log, "prompt_answer", session=session, prompt_kind="clarify", value="Preview")
     window.state(running=False)
+    wait_event(log, "session.commentary.append", session=session, delegation="task-choice", final=True)
+    aired()
     anchors(window, "voice-listening")
 
     say("approval", "Fixture approval")
