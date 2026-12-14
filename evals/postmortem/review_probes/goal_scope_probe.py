@@ -38,7 +38,7 @@ try:
   c=CLI();c.session_id='root';c.agent=SimpleNamespace(session_id='root');c._pending_input=queue.Queue();c.conversation_history=[{'role':'assistant','content':'Waiting on workers'}]
   class GW(GatewayGoalsMixin):
    async def _post_turn_manager(self,*a):return self.mgr
-   async def _run_in_executor_with_context(self,fn):return fn()
+   async def _run_in_executor_with_context(self,func,*args):return func(*args)
   g=GW()
   with patch.object(goals,'judge_goal',side_effect=judge):
    for label in ['cli','gateway','tui']:
