@@ -96,11 +96,13 @@ class ProjectBoardLane:
                                       "model": "mock-model", "project_id": pid}
         return sid
 
-    def card(self, pid, title, body, status, session_id=None, detail=None, pr=None):
+    def card(self, pid, title, body, status, session_id=None, detail=None, pr=None, age=600):
         cid = "card-" + uuid.uuid4().hex[:10]
+        at = int(time.time()) - age
         self.cards[cid] = {"id": cid, "project_id": pid, "session_id": session_id, "title": title, "body": body,
                            "status": status, "revision": 1, "detail": detail,
-                           "model": "mock-model" if session_id else None, "pr": pr}
+                           "model": "mock-model" if session_id else None, "pr": pr,
+                           "created_at": at - 86_400, "moved_at": at, "dismissed_at": None}
         self.order.append(cid)
         return self.cards[cid]
 
@@ -132,18 +134,21 @@ class ProjectBoardLane:
                       "base": "main", "head_sha": "c0ffee1234567890", "mergeable": True, "detail": "2 checks passed"})
         ci = self.session("board-ci", "Set up CI", pid, [
             {"role": "user", "content": "Set up CI"}, {"role": "assistant", "content": "CI runs on every push now."}])
-        self.card(pid, "Set up CI", "Set up CI", "done", ci, detail="CI runs on every push")
+        self.card(pid, "Set up CI", "Set up CI", "done", ci, detail="CI runs on every push", age=3 * 86_400)
         self.save()
 
     def shown(self, card):
         shown = {key: card[key] for key in ("id", "project_id", "session_id", "title", "body", "status",
-                                          "revision", "detail", "model", "pr")}
+                                          "revision", "detail", "model", "pr", "created_at", "moved_at",
+                                          "dismissed_at")}
         session = self.fixture.sessions.get(card["session_id"])
         if card["status"] != "todo" and session and (session.get("title") or "").strip():
             shown["title"] = session["title"]
         return shown
 
     def bump(self, card, **changes):
+        if changes.get("status", card["status"]) != card["status"]:
+            changes.update(moved_at=int(time.time()), dismissed_at=None)
         card.update(changes)
         card["revision"] += 1
         return card
@@ -245,7 +250,7 @@ class ProjectBoardLane:
         self.outside_changes()
         self.advance(pid)
         return {"cards": [self.shown(self.cards[cid]) for cid in reversed(self.order)
-                          if self.cards[cid]["project_id"] == pid]}
+                          if self.cards[cid]["project_id"] == pid and not self.cards[cid].get("dismissed_at")]}
 
     def save_card(self, p):
         pid = self.project(p)
@@ -265,7 +270,8 @@ class ProjectBoardLane:
                     return {"card": self.shown(card)}
                 raise ValueError("stale_revision")
             card = {"id": cid, "project_id": pid, "session_id": None, "title": board_title(body), "body": body,
-                    "status": "todo", "revision": 1, "detail": None, "model": None, "pr": None}
+                    "status": "todo", "revision": 1, "detail": None, "model": None, "pr": None,
+                    "created_at": int(time.time()), "moved_at": int(time.time()), "dismissed_at": None}
             self.cards[cid] = card
             self.order.append(cid)
             return {"card": self.shown(card)}
@@ -314,6 +320,8 @@ class ProjectBoardLane:
             if row is not None:
                 row["prompts"].clear()
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
+        if action == "dismiss" and status == "done" and not card.get("dismissed_at"):
+            return {"card": self.shown(self.bump(card, dismissed_at=int(time.time())))}
         if action == "reopen" and status == "done":
             return {"card": self.shown(self.bump(card, status="triage", pr=None, detail=None))}
         if action == "merge" and status == "pr_open":

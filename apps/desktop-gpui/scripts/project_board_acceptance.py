@@ -184,6 +184,45 @@ def check_navigation_with_board_tile(window):
     require(owner in tabs and tabs[owner]["attachments"] == 1, "navigation lost the board's working tile")
 
 
+def check_dates_and_dismiss(window, out, log):
+    """Run with the merged card's panel open."""
+    # Dates: a card shows how long it has sat in its column; the panel spells it out.
+    frame = window.read()
+    ci = card(frame, "Set up CI")[1]
+    require(ci["age"] == "3d" and ci["dates"] == "Created 4 days ago · Done 3 days ago",
+            f"the seeded Done card does not show its dates: {ci}")
+    require(f"board-card-age:{ci['id']}" in frame["anchors"], "the card age is not drawn")
+    merged = card(frame, "Add dark theme tokens")[1]
+    require(merged["age"] in ("now", "1m"), f"a just-merged card is not fresh: {merged}")
+    window.wait(lambda f: "board-panel-dates" in f["anchors"], "the panel does not show the card's dates")
+    shot(window, out, "dates")
+    # Dismiss: Done work leaves the board (the chat is kept), and the panel closes with it.
+    window.wait(lambda f: "board-action:dismiss" in f["anchors"], "Done work offers no Dismiss")
+    bring_into_view(window, "board-action:dismiss")
+    window.click("board-action:dismiss")
+    window.wait(lambda f: card(f, "Add dark theme tokens")[0] is None and board(f)["panel"] is None,
+                "Dismiss did not take the card off the board")
+    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "dismiss" for c in calls(log)),
+            "Dismiss never reached the gateway")
+    require("board-clear-done" in window.read()["anchors"], "the Done column offers no Clear")
+    shot(window, out, "dismissed")
+
+
+def check_clear_done(window, out):
+    """Clear empties Done in one press; a fresh read keeps it empty."""
+    if not board(window.read())["open"]:
+        window.click(f"projects-menu-item:{BOARD_TITLE}")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"] and cards(f, "done")
+               and "board-clear-done" in f["anchors"], "the board did not reopen with Done work")
+    bring_into_view(window, "board-clear-done")
+    window.click("board-clear-done")
+    window.wait(lambda f: not cards(f, "done") and "board-clear-done" not in f["anchors"],
+               "Clear did not empty the Done column")
+    time.sleep(1.5)
+    require(not cards(window.read(), "done"), "cleared Done work came back on the next read")
+    shot(window, out, "cleared")
+
+
 def journey(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
@@ -389,6 +428,8 @@ def journey(window, out, log):
     flag(log, "board-external-merge")
     window.wait(lambda f: card(f, "Choose the icon set")[0] == "done", "an outside merge was not reflected")
 
+    check_dates_and_dismiss(window, out, log)
+
     # Settings: the global default and this project's override and repository.
     window.click("board-settings")
     window.wait(lambda f: f["state"]["overlay"] == "appearance" and "setting-open-prs" in f["anchors"]
@@ -478,4 +519,5 @@ def journey(window, out, log):
         again.resize("wide")
         check_navigation_with_board_tile(again)
         again.png(out / "board-empty-navigation.png")
+        check_clear_done(again, out)
     print("Project board journey passed", flush=True)

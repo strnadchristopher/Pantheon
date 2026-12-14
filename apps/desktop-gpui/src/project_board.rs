@@ -73,6 +73,8 @@ pub enum Action {
     Retry,
     Reopen,
     Merge,
+    /// Take Done work off the board. The chat itself is kept.
+    Dismiss,
 }
 
 impl Action {
@@ -82,7 +84,7 @@ impl Action {
         match self {
             Self::Triage | Self::Retry | Self::Reopen => Status::Triage,
             Self::Shelve => Status::Todo,
-            Self::Merge => from,
+            Self::Merge | Self::Dismiss => from,
         }
     }
 
@@ -93,6 +95,7 @@ impl Action {
             Self::Retry => "Retry",
             Self::Reopen => "Reopen",
             Self::Merge => "Merge…",
+            Self::Dismiss => "Dismiss",
         }
     }
 
@@ -103,6 +106,7 @@ impl Action {
             Self::Retry => "Retrying…",
             Self::Reopen => "Reopening…",
             Self::Merge => "Merging…",
+            Self::Dismiss => "Dismissing…",
         }
     }
 
@@ -113,6 +117,7 @@ impl Action {
             Self::Retry => "Not retried",
             Self::Reopen => "Not reopened",
             Self::Merge => "Not merged",
+            Self::Dismiss => "Not dismissed",
         }
     }
 }
@@ -140,7 +145,7 @@ pub fn actions(status: Status) -> &'static [Action] {
         Status::Triage | Status::Running => &[Action::Shelve],
         Status::NeedsYou => &[Action::Retry, Action::Shelve],
         Status::PrOpen => &[Action::Merge, Action::Shelve],
-        Status::Done => &[Action::Reopen],
+        Status::Done => &[Action::Reopen, Action::Dismiss],
         Status::Unknown => &[],
     }
 }
@@ -175,6 +180,15 @@ pub struct Card {
     pub model: Option<String>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
+    /// Epoch seconds; `None` on cards made before the board kept time.
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    /// When the card last changed column.
+    #[serde(default)]
+    pub moved_at: Option<i64>,
+    /// Set once Done work is dismissed: the card leaves the board.
+    #[serde(default)]
+    pub dismissed_at: Option<i64>,
 }
 
 impl Card {
@@ -920,6 +934,9 @@ impl Board {
                 detail: None,
                 model: None,
                 pr: None,
+                created_at: None,
+                moved_at: None,
+                dismissed_at: None,
             })
         });
         local
@@ -937,6 +954,11 @@ impl Board {
 
     fn view_of(&self, mut card: Card) -> Option<CardView> {
         card.status.column()?;
+        // Kept (not dropped) so a list read that crossed the dismissal can't
+        // bring an older revision back; the next read leaves it out.
+        if card.dismissed_at.is_some() {
+            return None;
+        }
         let draft = self.drafts.get(&card.id);
         let local = self.card(&card.id).is_none();
         if let Some(draft) = draft
@@ -964,6 +986,16 @@ impl Board {
             note: self.notes.get(&card.id).cloned(),
             card,
         })
+    }
+
+    /// Done cards the person can still dismiss (none already on their way).
+    pub fn dismissable(&self) -> Vec<String> {
+        self.cards
+            .iter()
+            .filter(|card| card.status == Status::Done && card.dismissed_at.is_none())
+            .filter(|card| self.pending.get(&card.id).is_none())
+            .map(|card| card.id.clone())
+            .collect()
     }
 
     /// Chats parked in To Do: the sidebar never lists them.
@@ -1020,6 +1052,67 @@ fn truncate(text: &str, limit: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Seconds since the epoch, for the board's ages.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// A card's compact age: `now`, `5m`, `3h`, `2d`, `6w`, `4mo`, `1y`.
+pub fn age(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    let (count, unit) = match minutes {
+        0 => return "now".into(),
+        1..=59 => (minutes, "m"),
+        60..=1_439 => (minutes / 60, "h"),
+        1_440..=20_159 => (minutes / 1_440, "d"),
+        20_160..=86_399 => (minutes / 10_080, "w"),
+        86_400..=525_599 => (minutes / 43_200, "mo"),
+        _ => (minutes / 525_600, "y"),
+    };
+    format!("{count}{unit}")
+}
+
+fn long_age(seconds: i64) -> String {
+    let short = age(seconds);
+    if short == "now" {
+        return "just now".into();
+    }
+    let split = short
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(short.len());
+    let (count, unit) = short.split_at(split);
+    let unit = match unit {
+        "m" => "minute",
+        "h" => "hour",
+        "d" => "day",
+        "w" => "week",
+        "mo" => "month",
+        _ => "year",
+    };
+    let plural = if count == "1" { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
+}
+
+/// How long the card has sat in its column (else since it was made).
+pub fn card_age(card: &Card, now: i64) -> Option<String> {
+    card.moved_at.or(card.created_at).map(|at| age(now - at))
+}
+
+/// The panel's dates: when the work was made and when it reached its column.
+pub fn card_dates(card: &Card, status: Status, now: i64) -> Option<String> {
+    let created = card
+        .created_at
+        .map(|at| format!("Created {}", long_age(now - at)));
+    let moved = card
+        .moved_at
+        .filter(|at| Some(*at) != card.created_at)
+        .map(|at| format!("{} {}", status.label(), long_age(now - at)));
+    let parts: Vec<String> = [created, moved].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The first line of a refusal, short enough for a card.
 pub fn short(reason: &str) -> String {
     let line = reason.lines().next().unwrap_or(reason).trim();
@@ -1051,7 +1144,88 @@ mod tests {
             detail: None,
             model: None,
             pr: None,
+            created_at: None,
+            moved_at: None,
+            dismissed_at: None,
         }
+    }
+
+    #[test]
+    fn dismissed_done_work_leaves_the_board_and_a_crossed_read_cant_bring_it_back() {
+        let mut board = Board::default();
+        board.apply_list(
+            vec![
+                card("d", Status::Done, 4, "Ship"),
+                card("t", Status::Todo, 1, "Later"),
+            ],
+            0,
+        );
+        assert_eq!(board.dismissable(), ["d"]);
+        assert_eq!(actions(Status::Done), [Action::Reopen, Action::Dismiss]);
+        let read = board.begin_list();
+        assert!(matches!(
+            board.begin_act("d", Action::Dismiss, 7),
+            Begin::Send(4)
+        ));
+        assert!(board.dismissable().is_empty(), "one request at a time");
+        // Still shown in Done while the gateway decides.
+        assert_eq!(board.view("p", "d").unwrap().status, Status::Done);
+        let mut gone = card("d", Status::Done, 5, "Ship");
+        gone.dismissed_at = Some(100);
+        board.act_done("d", 7, gone);
+        assert!(board.view("p", "d").is_none());
+        // A read sent before the dismissal still lists the old revision.
+        board.apply_list(
+            vec![
+                card("d", Status::Done, 4, "Ship"),
+                card("t", Status::Todo, 1, "Later"),
+            ],
+            read,
+        );
+        assert!(board.view("p", "d").is_none());
+        // Reopened elsewhere: the gateway lists it again, newer and undismissed.
+        board.apply_list(
+            vec![card("d", Status::Triage, 6, "Ship")],
+            board.begin_list(),
+        );
+        assert_eq!(board.view("p", "d").unwrap().status, Status::Triage);
+    }
+
+    #[test]
+    fn cards_show_compact_ages_and_the_panel_spells_out_dates() {
+        for (seconds, expected) in [
+            (-5, "now"),
+            (59, "now"),
+            (60, "1m"),
+            (3_599, "59m"),
+            (3_600, "1h"),
+            (86_399, "23h"),
+            (86_400, "1d"),
+            (13 * 86_400, "13d"),
+            (14 * 86_400, "2w"),
+            (59 * 86_400, "8w"),
+            (60 * 86_400, "2mo"),
+            (400 * 86_400, "1y"),
+        ] {
+            assert_eq!(age(seconds), expected, "{seconds}");
+        }
+        let mut made = card("a", Status::Done, 1, "Ship");
+        assert_eq!(card_age(&made, 1_000), None, "legacy cards show no age");
+        assert_eq!(card_dates(&made, Status::Done, 1_000), None);
+        made.created_at = Some(1_000);
+        made.moved_at = Some(1_000);
+        assert_eq!(card_age(&made, 1_000 + 7_200).as_deref(), Some("2h"));
+        assert_eq!(
+            card_dates(&made, Status::Todo, 1_030).as_deref(),
+            Some("Created just now")
+        );
+        made.moved_at = Some(1_000 + 3 * 86_400);
+        let now = 1_000 + 3 * 86_400 + 60;
+        assert_eq!(card_age(&made, now).as_deref(), Some("1m"));
+        assert_eq!(
+            card_dates(&made, Status::Done, now).as_deref(),
+            Some("Created 3 days ago · Done 1 minute ago")
+        );
     }
 
     fn params<M: Method>(method: M) -> serde_json::Value {

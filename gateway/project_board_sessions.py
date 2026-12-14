@@ -119,10 +119,15 @@ def sync_membership(authority, sid, text=''):
                     from hermes_cli import session_assist_db
                     original = session_assist_db.submission(store.scope.profile_dir, sid, historical.request_id)
                     text = original['original_text'] if original else historical.payload['text']
-            db.execute("""INSERT INTO project_cards(project_id,id,owner,session_id,body,title,status)
-                          VALUES(?,?,?,?,?,?,'needs_you')""", (pid, sid, live.source.user_id, sid, text, board.title(text)))
+            at = board.now()
+            db.execute("""INSERT INTO project_cards(project_id,id,owner,session_id,body,title,status,created_at,moved_at)
+                          VALUES(?,?,?,?,?,?,'needs_you',?,?)""",
+                       (pid, sid, live.source.user_id, sid, text, board.title(text), at, at))
         else:
             changes = {'body': text, 'title': board.title(text)} if text and not row['body'] and row['status'] != 'todo' else {}
+            if text:
+                # A dismissed chat that gets a new message is live work again.
+                changes['dismissed_at'] = None
             board.update(db, row, project_id=pid, **changes)
 
 

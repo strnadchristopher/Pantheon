@@ -92,6 +92,51 @@ def test_deleting_a_shelved_task_keeps_its_chat(env):
     run(go(), env)
 
 
+def test_cards_keep_time_and_dismissed_done_work_leaves_the_board(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='finished')
+        card = (await rpc(env, 'projects.board.save', **params, body='Ship the sample'))['card']
+        assert card['created_at'] and card['moved_at'] == card['created_at']
+        assert card['dismissed_at'] is None
+        refused = await env['owner'].dispatch(dict(id=3, method='projects.board.act',
+            params={**params, 'revision': card['revision'], 'action': 'dismiss'}))
+        assert refused['error']['data']['reason'] == 'revision_conflict', 'only Done work is dismissed'
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            db.execute('UPDATE project_cards SET moved_at=1 WHERE id=?', ('finished',))
+            row = project_board.update(db, project_board.get(db, pid, 'finished'), status='done')
+            assert row['moved_at'] > 1, 'a column change records when'
+        done, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert done['created_at'] == card['created_at']
+        dismissed = (await rpc(env, 'projects.board.act', **params, revision=done['revision'],
+                               action='dismiss'))['card']
+        assert dismissed['dismissed_at'] and dismissed['status'] == 'done'
+        assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
+        again = await env['owner'].dispatch(dict(id=4, method='projects.board.act',
+            params={**params, 'revision': dismissed['revision'], 'action': 'dismiss'}))
+        assert again['error']['data']['reason'] == 'revision_conflict'
+        # Work that moves again (continued elsewhere) returns to the board.
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'finished'), status='running')
+        back, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert back['dismissed_at'] is None
+    run(go(), env)
+
+
+def test_legacy_card_table_gains_time_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / 'projects.db'
+    legacy = sqlite3.connect(path)
+    legacy.executescript(projects_db.SCHEMA_SQL.replace(
+        'created_at INTEGER,\n    moved_at INTEGER,\n    dismissed_at INTEGER,\n', ''))
+    legacy.close()
+    assert 'dismissed_at' not in {r[1] for r in sqlite3.connect(path).execute('PRAGMA table_info(project_cards)')}
+    with projects_db.connect_closing(path) as db:
+        columns = {r['name'] for r in db.execute('PRAGMA table_info(project_cards)')}
+    assert {'created_at', 'moved_at', 'dismissed_at'} <= columns
+
+
 @pytest.mark.parametrize('status', ['todo', 'triage', 'running', 'needs_you', 'pr_open', 'done'])
 def test_board_uses_current_linked_session_name_without_rewriting_task(env, status):
     async def go():

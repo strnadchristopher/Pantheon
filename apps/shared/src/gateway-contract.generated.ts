@@ -5167,6 +5167,9 @@ export interface ProjectCard {
   detail?: string | null
   model?: string | null
   pr?: BoardPullRequest | null
+  created_at?: number | null
+  moved_at?: number | null
+  dismissed_at?: number | null
 }
 export interface BoardPullRequest {
   number: number
@@ -5192,7 +5195,7 @@ export interface BoardActParams {
   project_id: string
   id: string
   revision: number
-  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss'
   expected_head_sha?: string
   expected_base?: string
 }

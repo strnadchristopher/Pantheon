@@ -636,6 +636,24 @@ impl Workspace {
                                 .text_color(palette.muted)
                                 .child(cards.len().to_string()),
                         )
+                    })
+                    // Done work piles up: one press clears it (chats are kept).
+                    .when(status == Status::Done && !cards.is_empty(), |header| {
+                        header.child(div().flex_1()).child(
+                            button("board-clear-done", "", palette)
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .children(probe::region(&self.probe, "board-clear-done", None))
+                                .tooltip(tooltip(
+                                    "Dismiss every finished card. Chats are kept.",
+                                    palette,
+                                ))
+                                .child("Clear")
+                                .on_click(cx.listener(|app, _, _, cx| app.dismiss_done(cx))),
+                        )
                     }),
             )
             .when(status == Status::Todo, |column| {
@@ -730,6 +748,7 @@ impl Workspace {
         } else {
             view.card.model.clone().map(|model| (model, palette.muted))
         };
+        let age = model::card_age(&view.card, model::now());
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
         let (press_id, click_id, key_id, bounds_id, menu_id) =
@@ -813,14 +832,35 @@ impl Workspace {
                         view.title.clone()
                     }),
             )
-            .children(meta.map(|(text, color)| {
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .line_clamp(2)
-                    .text_color(color)
-                    .child(text)
-            }))
+            .when(meta.is_some() || age.is_some(), |card| {
+                // What's happening on the left, how long it's sat here on the right.
+                card.child(
+                    row()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().children(meta.map(|(text, color)| {
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .line_clamp(2)
+                                .text_color(color)
+                                .child(text)
+                        })))
+                        .children(age.map(|age| {
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .line_height(px(17.))
+                                .text_color(palette.muted.opacity(0.8))
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("board-card-age:{id}"),
+                                    None,
+                                ))
+                                .child(age)
+                        })),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, event: &MouseDownEvent, _, _| {
@@ -1043,6 +1083,7 @@ impl Workspace {
             .detail
             .clone()
             .filter(|detail| !detail.trim().is_empty() && view.card.pr.is_none());
+        let dates = model::card_dates(&view.card, view.status, model::now());
         column()
             .flex_none()
             .px(px(16.))
@@ -1096,6 +1137,13 @@ impl Workspace {
                         .child(view.title.clone()),
                 )
             })
+            .children(dates.map(|dates| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .children(probe::region(&self.probe, "board-panel-dates", None))
+                    .child(dates)
+            }))
             .children(detail.map(|detail| {
                 div()
                     .text_size(px(13.))
