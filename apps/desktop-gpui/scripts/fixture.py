@@ -1109,7 +1109,7 @@ class Fixture:
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
-                    + (["project-board-v1"] if self.board_on else [])
+                    + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (["native-live-voice-v1", "native-live-voice-engines-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}

@@ -319,6 +319,7 @@ def journey(window, out, log):
     frame = window.wait(lambda f: card(f, title)[0] == "todo" and card(f, title)[1]["pending"] is None,
                         "the card did not stop into To Do")
     require(card(frame, title)[1]["session"] == session, "stopping lost the chat")
+    card_id = card(frame, title)[1]["id"]
     flag(log, "board-run-hold", False)
     bring_into_view(window, f"board-card:{title}")
     window.click(f"board-card:{title}")
@@ -327,6 +328,28 @@ def journey(window, out, log):
     require(board(window.read())["boardParked"] >= 1, "the chat's draft was not kept")
     require(not any(name.startswith("parked-draft-") for name in window.read()["anchors"]),
             "the board's parked draft shows in the sidebar")
+
+    # Right-click a To Do card -> Delete: the task goes, its chat comes back to the sidebar.
+    close_panel(window)
+    bring_into_view(window, f"board-card:{title}")
+    window.right_click(f"board-card:{title}")
+    window.wait(lambda f: "board-card-delete" in f["anchors"], "right-click did not open the card menu")
+    shot(window, out, "card-menu")
+    window.ids.key("Escape")
+    window.wait(lambda f: "board-card-delete" not in f["anchors"] and card(f, title)[1] is not None,
+                "Escape did not close the card menu")
+    window.right_click(f"board-card:{title}")
+    window.click("board-card-delete")
+    window.wait(lambda f: card(f, title)[1] is None and "board-card-delete" not in f["anchors"],
+                "the deleted card is still on the board")
+    require(any(c["method"] == "projects.board.delete" and c["params"] == {"project_id": "p_gimme", "id": card_id}
+                for c in calls(log)), "no delete was sent")
+    window.wait(lambda f: f"stored:{session}" in f["anchors"], "the deleted task's chat did not return to the sidebar")
+    # Started work has no Delete.
+    bring_into_view(window, "board-card:Choose the icon set")
+    window.right_click("board-card:Choose the icon set")
+    time.sleep(0.3)
+    require("board-card-delete" not in window.read()["anchors"], "a started card offered Delete")
 
     # Needs You: answer the question in the real chat; the work resumes.
     close_panel(window)

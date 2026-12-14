@@ -197,8 +197,8 @@ class X11:
             return x.value, y.value
         return None
 
-    def button(self, down):
-        self.xtest.XTestFakeButtonEvent(self.display, 1, down, 0)
+    def button(self, down, number=1):
+        self.xtest.XTestFakeButtonEvent(self.display, number, down, 0)
         self.lib.XFlush(self.display)
 
     def key(self, name, *modifiers):
@@ -331,6 +331,14 @@ class Window:
         self.ids.move_in_client(self.window, round(x), round(y))
         self.ids.button(True)
         self.ids.button(False)
+
+    def right_click(self, name):
+        frame = self.wait(lambda frame: name in frame["anchors"], f"control {name} not painted")
+        left, top, right, bottom = apply_rect(frame["anchors"][name])
+        x, y = (left + right) / 2, (top + bottom) / 2
+        self.ids.move_in_client(self.window, round(x), round(y))
+        self.ids.button(True, 3)
+        self.ids.button(False, 3)
 
     def ready(self):
         return self.state(boot="ready", overlay=None)

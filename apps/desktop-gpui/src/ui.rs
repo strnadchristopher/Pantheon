@@ -3938,6 +3938,7 @@ impl Render for Workspace {
                 },
             )
             .children(self.board_ghost(palette))
+            .children(self.board_card_menu(palette, cx))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(

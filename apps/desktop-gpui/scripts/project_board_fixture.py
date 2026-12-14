@@ -227,7 +227,7 @@ class ProjectBoardLane:
         self.record(method, p)
         handler = {"projects.board.list": self.list, "projects.board.save": self.save_card,
                    "projects.board.act": self.act, "projects.board.settings": self.read_settings,
-                   "projects.board.configure": self.configure}.get(method)
+                   "projects.board.configure": self.configure, "projects.board.delete": self.delete}.get(method)
         if handler is None:
             raise ValueError("unsupported_request")
         result = handler(p)
@@ -274,6 +274,21 @@ class ProjectBoardLane:
         if card["status"] != "todo":
             raise ValueError("not_editable")
         return {"card": self.shown(self.bump(card, body=body, title=board_title(body)))}
+
+    def delete(self, p):
+        """Only To Do goes; a shelved chat goes back to being a regular chat."""
+        pid = self.project(p)
+        card = self.cards.get(p.get("id"))
+        if card is None or card["project_id"] != pid:
+            return {"deleted": False}
+        if card["status"] != "todo":
+            raise ValueError("invalid_params")
+        row = self.fixture.sessions.get(card.get("session_id") or "")
+        if row is not None:
+            row.pop("board_shelved", None)
+        del self.cards[card["id"]]
+        self.order.remove(card["id"])
+        return {"deleted": True}
 
     def act(self, p):
         pid = self.project(p)
