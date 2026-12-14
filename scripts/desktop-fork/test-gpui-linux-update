@@ -55,11 +55,21 @@ old_hash=$(sha "$root/current/hermes-desktop-gpui")
 [[ $old_hash == "$(sha "$work/old/hermes-desktop-gpui")" ]] || fail "installed old binary differs from archive"
 [[ $(bash "$installer") == *"already installed"* ]] || fail "re-run should be idempotent"
 
+echo "== installer and updater share the existing flock"
+touch "$root/.update-lock" # leftover from an old native client
+exec 8>>"$root/install.lock"
+flock -n 8
+if output=$(bash "$installer" 8>&- 2>&1); then fail "installer ignored active lock"; fi
+[[ $output == *"Try again when it finishes"* ]] || fail "installer did not report lock contention: $output"
+if output=$("$cli" rollback 8>&- 2>&1); then fail "updater ignored active lock"; fi
+[[ $output == *"Try again when it finishes"* ]] || fail "updater did not report lock contention: $output"
+exec 8>&-
+
 echo "== updater: tampered feed hash must not switch"
 feed "$new_build" "Hermes-gpui-$new_build-linux-x64.tar.gz" "$(printf 'b%.0s' $(seq 64))"
 "$cli" apply && fail "tampered update applied"
 [[ $(readlink "$root/current") == "$root/releases/$old_build" ]] || fail "pointer moved on failure"
-[[ ! -e $root/releases/$new_build && ! -e $root/.update-lock ]] || fail "failed update left files behind"
+[[ ! -e $root/releases/$new_build ]] || fail "failed update left a release behind"
 
 echo "== updater: check + apply"
 feed "$new_build" "Hermes-gpui-$new_build-linux-x64.tar.gz"
@@ -88,4 +98,5 @@ dev=$work/dev; mkdir "$dev"; cp "$cli" "$dev/"   # a dev build has no fork-build
 echo "== rollback"
 "$cli" rollback
 [[ $(readlink "$root/current") == "$root/releases/$old_build" && $(sha "$root/current/hermes-desktop-gpui") == "$old_hash" ]] || fail "rollback"
+[[ -f $root/install.lock && -f $root/.update-lock ]] || fail "an updater removed a lock file"
 echo "PASS: install $old_build -> update $new_build (binary $old_hash -> $new_hash), rollback ok"

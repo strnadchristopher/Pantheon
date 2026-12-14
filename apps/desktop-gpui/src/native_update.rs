@@ -55,6 +55,9 @@ impl Channel {
 type Result<T> = std::result::Result<T, String>;
 #[path = "native_update_beta.rs"]
 mod beta;
+#[path = "native_update_lock.rs"]
+mod lock;
+use lock::UpdateLock;
 #[cfg(test)]
 #[path = "native_update_tests.rs"]
 mod tests;
@@ -559,9 +562,14 @@ pub fn activate(
 #[derive(Debug)]
 pub struct PreparedUpdate {
     pub directory: PathBuf,
+    root: PathBuf,
+    platform: Platform,
+    identity: BuildIdentity,
     stage: PathBuf,
-    _lock: UpdateLock,
+    lock: Option<UpdateLock>,
     stage_created: bool,
+    staged: bool,
+    current_at_prepare: Option<PathBuf>,
     before: Option<(Option<PathBuf>, Option<PathBuf>)>,
 }
 impl Drop for PreparedUpdate {
@@ -572,24 +580,30 @@ impl Drop for PreparedUpdate {
     }
 }
 
-#[derive(Debug)]
-struct UpdateLock(PathBuf);
-
-impl UpdateLock {
-    fn acquire(root: &Path) -> Result<Self> {
-        let path = root.join(".update-lock");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("Could not lock the native install (.update-lock): {e}"))?;
-        Ok(Self(path))
+impl PreparedUpdate {
+    fn reacquire(&self) -> Result<Option<UpdateLock>> {
+        if self.lock.is_some() {
+            return Ok(None);
+        }
+        UpdateLock::acquire(&self.root).map(Some)
     }
-}
 
-impl Drop for UpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+    fn publish(&mut self) -> Result<()> {
+        if !self.staged {
+            return Ok(());
+        }
+        if self.directory.exists() {
+            // Rollback and channel switches can revisit a build. Keep existing trees immutable.
+            let serial = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            self.directory
+                .set_file_name(format!("{}-{serial}", self.identity.build_id));
+        }
+        fs::rename(self.stage.join("unpacked"), &self.directory).map_err(|e| e.to_string())?;
+        self.staged = false;
+        Ok(())
     }
 }
 
@@ -620,10 +634,12 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
 }
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
-    prepare_with(root, platform, release, beta::build)
+    let mut prepared = prepare_staged_with(root, platform, release, beta::build)?;
+    prepared.publish()?;
+    Ok(prepared)
 }
 
-fn prepare_with(
+fn prepare_staged_with(
     root: &Path,
     platform: Platform,
     release: &Release,
@@ -645,12 +661,16 @@ fn prepare_with(
     fs::create_dir_all(root.join("releases")).map_err(|e| e.to_string())?;
     let mut prepared = PreparedUpdate {
         directory: root.join("releases").join(&release.identity.build_id),
-        stage: root.join(format!(".stage-{}", std::process::id())),
-        _lock: UpdateLock::acquire(root)?,
+        root: root.to_path_buf(),
+        platform,
+        identity: release.identity.clone(),
+        stage: root.join(format!(".stage-{:016x}", rand::random::<u64>())),
+        lock: Some(UpdateLock::acquire(root)?),
         stage_created: false,
+        staged: false,
+        current_at_prepare: None,
         before: None,
     };
-    let _ = fs::remove_dir_all(&prepared.stage); // leftover of a crashed run with this pid
     fs::create_dir(&prepared.stage).map_err(|e| e.to_string())?;
     prepared.stage_created = true;
     let unpacked = prepared.stage.join("unpacked");
@@ -666,18 +686,7 @@ fn prepare_with(
         )?,
     }
     verify_tree(platform, &unpacked, &release.identity)?;
-    if prepared.directory.exists() {
-        // Rollback and switching channels can revisit a build. Keep every live tree
-        // immutable and activate this newly verified copy.
-        let serial = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        prepared
-            .directory
-            .set_file_name(format!("{}-{serial}", release.identity.build_id));
-    }
-    fs::rename(&unpacked, &prepared.directory).map_err(|e| e.to_string())?;
+    prepared.staged = true;
     Ok(prepared)
 }
 
@@ -725,26 +734,30 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
 pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
-    prepare(&root(platform)?, platform, release)
+    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, beta::build)?;
+    prepared.release_preparation_lock()?;
+    Ok(prepared)
 }
+
+pub const UPDATE_BUSY: &str = lock::BUSY;
+pub const PREPARED_UPDATE_EXPIRED: &str =
+    "The native install changed while this update was ready. Check for updates and try again.";
 
 /// Activate the prepared release and launch it when the user requests an update.
 pub fn install_and_restart(prepared: &mut PreparedUpdate) -> Result<()> {
-    let platform =
-        Platform::current().ok_or("Native updates are not available on this platform")?;
-    switch(&root(platform)?, platform, prepared)?;
-    restart(prepared)
+    let _lock = prepared.reacquire()?;
+    prepared.switch()?;
+    restart_locked(prepared)
 }
 
 pub fn apply_in(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare(root, platform, release)?;
-    switch(root, platform, &mut prepared)?;
+    prepared.switch()?;
     Ok(prepared)
 }
 
 #[path = "native_update_activation.rs"]
 mod activation;
-use activation::{restore, switch};
 
 /// Swap `current` and `previous` (manual rollback, and recovery from a failed launch).
 pub fn rollback_in(root: &Path, platform: Platform) -> Result<()> {
@@ -796,24 +809,20 @@ fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
 /// Launch the newly activated build. When it cannot be started the pointers are rolled
 /// back so the previous release stays the default. The caller quits afterwards.
 pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-    let platform =
-        Platform::current().ok_or("Native updates are not available on this platform")?;
-    let root = root(platform)?;
-    let build = prepared
-        .directory
-        .file_name()
-        .ok_or("Invalid release directory")?;
-    if fs::read_link(root.join("current"))
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_owned()))
-        != Some(build.to_owned())
-    {
+    let _lock = prepared.reacquire()?;
+    restart_locked(prepared)
+}
+
+fn restart_locked(prepared: &PreparedUpdate) -> Result<()> {
+    let root = &prepared.root;
+    let platform = prepared.platform;
+    if prepared.before.is_none() || !same_release(&root.join("current"), &prepared.directory) {
         return Err("The update is not the active release".into());
     }
     let mut launch = launcher(root.join("current").join(platform.binary()));
     launch.args(std::env::args_os().skip(1));
     if let Err(error) = launch.spawn() {
-        return match restore(&root, platform, prepared) {
+        return match prepared.restore() {
             Ok(()) => Err(format!(
                 "Could not restart Pantheon: {error}. Restored the previous install."
             )),
@@ -823,7 +832,7 @@ pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
         };
     }
     #[cfg(unix)]
-    prune_releases(&root);
+    prune_releases(root);
     Ok(())
 }
 
